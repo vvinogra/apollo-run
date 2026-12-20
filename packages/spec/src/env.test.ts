@@ -30,6 +30,17 @@ test('loads app ids, variables and secrets from the process env', async () => {
   assert.deepEqual(env.warnings, []);
 });
 
+test('app_file and symbols resolve per platform from the env file\'s directory', async () => {
+  const root = await makeTree({
+    '.apollo/env/rel.yaml': yaml('app:', '  android: com.example.app', 'app_file:', '  android: ../../build/app.apk', 'symbols:', '  android: ../../build/mapping.txt', '  ios: /abs/App.app.dSYM'),
+  });
+  const env = await loadEnvFile(path.join(root, '.apollo/env/rel.yaml'), { processEnv });
+  assert.deepEqual(env.appFile, { android: path.join(root, 'build/app.apk') });
+  assert.deepEqual(env.symbols, { android: path.join(root, 'build/mapping.txt'), ios: path.resolve('/abs/App.app.dSYM') });
+  const bad = await makeTree({ 'dev.yaml': yaml('symbols:', '  windows: x') });
+  await assert.rejects(loadEnvFile(path.join(bad, 'dev.yaml'), { processEnv }), SpecError);
+});
+
 test('a missing env var is a clear error with file, line, secret and variable (when required)', async () => {
   const root = await makeTree({ 'dev.yaml': devEnv });
   const env = await loadEnvFile(path.join(root, 'dev.yaml'), { processEnv: { APP_EMAIL: 'x@y.z' } });

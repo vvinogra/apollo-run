@@ -122,6 +122,18 @@ export interface NetworkCaptureOptions extends MitmdumpCommand {
   stopTimeoutMs?: number;
   /** Runs `dispose()` on SIGINT/SIGTERM (default: the process-wide one; null to opt out). */
   signalCleanup?: SignalCleanup | null;
+  /**
+   * The address mitmdump listens on (default 127.0.0.1). `0.0.0.0` makes it reachable from the
+   * local network (a real iPhone's Wi-Fi proxy); readiness is still probed on 127.0.0.1.
+   */
+  listenHost?: '127.0.0.1' | '0.0.0.0';
+  /** Arguments put after mitmdump's own (start only, not the preflight): addons (`-s`), `--mode`, options. */
+  extraArgs?: readonly string[];
+  /**
+   * Spawn mitmdump with a stdin pipe this process holds open (SpawnOptions.stdin), for the host
+   * addon's `apollo_watch_stdin`: mitmdump then exits when this process dies, even by SIGKILL.
+   */
+  stdinPipe?: boolean;
 }
 
 export interface StartOptions {
@@ -223,6 +235,11 @@ export class NetworkCapture {
     return this.child !== undefined && !this.child.hasExited();
   }
 
+  /** mitmdump's process id while it runs. */
+  get pid(): number | undefined {
+    return this.running ? this.child?.pid : undefined;
+  }
+
   /**
    * Set by `stop()` when mitmdump had already exited on its own (it crashed
    * mid-test), so the report can say the capture is incomplete. Cleared by
@@ -270,7 +287,7 @@ export class NetworkCapture {
     this.cleanup.add('mitmdump', async () => { await this.kill(); });
     const args = [
       ...(this.opts.commandArgs ?? []),
-      '--listen-host', '127.0.0.1',
+      '--listen-host', this.opts.listenHost ?? '127.0.0.1',
       '--listen-port', String(port),
       '--set', `hardump=${rawHarPath}`,
       '--set', `confdir=${confdir}`,
@@ -278,11 +295,12 @@ export class NetworkCapture {
       // owns the port (the TCP probe alone could reach another process). flow_detail=0 keeps
       // per-request lines out of stdout.
       '--set', 'flow_detail=0',
+      ...(this.opts.extraArgs ?? []),
     ];
     const command = this.opts.command ?? 'mitmdump';
     let child: ChildHandle;
     try {
-      child = this.spawn(command, args, { env: this.opts.env });
+      child = this.spawn(command, args, { env: this.opts.env, ...(this.opts.stdinPipe ? { stdin: 'pipe' as const } : {}) });
     } catch (e) {
       await this.cleanup.runOne('mitmdump');
       throw e;

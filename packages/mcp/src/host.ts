@@ -69,10 +69,34 @@ import { assertRealWithin, compileTestSource, isWithin, listEnvNames, nonTestPat
 import { z } from 'zod';
 import { describeTarget, MAX_RECORDED_ACTS, recordIntent, recordLine, stepOf, testYaml, type RecordedAct, type SavedStep } from './host-record.js';
 import { HostNetworkCapture, selectRequests, type HostRequest, type NetworkQuery } from './host-network.js';
-import { HostLogCapture, selectLogLines, type LogQuery, type LogResult } from './host-logs.js';
+import { HostLogCapture, maskTokens, selectLogLines, type LogQuery, type LogResult } from './host-logs.js';
+import {
+  changedElements,
+  describeCondition,
+  elementChanges,
+  elementDetail,
+  elementLines,
+  findElement,
+  listedLine,
+  findRequest,
+  pollUntil,
+  previousElements,
+  rememberElements,
+  WAIT_CALL_MARGIN_MS,
+  WAIT_POLL_MS,
+  type ObservationChanges,
+  type WaitCondition,
+  type WaitHit,
+} from './host-wait.js';
+import type { HostRecordings } from './host-recording.js';
+import { rememberInstall, resolveGivenSymbols, symbolicateCrashes, type FoundSymbols, type SymbolicatedCrash } from './host-symbols.js';
+import { IOS_CAPTURE_OPT_IN, planIosCapture, type IosNetworkOptions } from './host-network-ios.js';
+import { faultScopeRefusal, faultsOf, type FaultSummary } from './host-network-fault.js';
+import { readAppState, type AppStateRequest, type AppStateResult } from './host-appstate.js';
+import { readPerf, type PerfResult } from './host-perf.js';
 import { MIN_SECRET_VALUE_LENGTH } from './redaction.js';
 import type { InflightCalls, ToolImage } from './registry.js';
-import type { RunNetworkCaptureOptions } from '@apollo-run/network';
+import { validateFaultRules, type FaultRule, type RunNetworkCaptureOptions } from '@apollo-run/network';
 import type { HostAllow, LoadedRunLimits } from './run-config.js';
 import type { McpPool } from './runs.js';
 
@@ -297,6 +321,11 @@ export interface HostCallContext {
   addSecret(value: string): void;
   attachImage(image: ToolImage): void;
   workspace(): Promise<Workspace>;
+  /**
+   * The call this one runs inside (HostCall.inner): it runs as part of that call, which holds the
+   * session, without the busy check or a time limit of its own. Any other call is refused as busy.
+   */
+  within?: object;
 }
 
 export interface HostSessionsDeps {
@@ -320,6 +349,8 @@ export interface HostSessionsDeps {
   pendingWaitMs?: number;
   /** mitmdump for `captureNetwork` sessions (tests: a fake mitmdump). */
   networkCapture?: RunNetworkCaptureOptions;
+  /** iOS capture (host-network-ios.ts): the kept mitmproxy directory, simctl, the LAN address (tests: fakes). */
+  iosNetwork?: IosNetworkOptions;
 }
 
 export interface SaveAsTestRequest {
@@ -378,6 +409,8 @@ export class HostSession {
   busy: Promise<unknown> | undefined;
   /** What `busy` is (`act tap`), for messages. */
   calling: string | undefined;
+  /** The token of the call that holds the session now: a call whose context is `within` it runs inside it. */
+  holder: object | undefined;
   /**
    * Masks the secret values of every env of the workspace, from 3 characters (the server's redactor
    * masks from 8; under 8 only as a whole word: secretMask): every node's text and every act error
@@ -394,18 +427,24 @@ export class HostSession {
    * The latest driver call, until it settles: a call cut short stops waiting for its driver call,
    * which may still run. The next call waits for it (HOST_PENDING_WAIT_MS) or is refused.
    */
-  pending: { what: string; settled: Promise<void> } | undefined;
+  pending: { what: string; settled: Promise<void>; recorderStop?: boolean } | undefined;
   timer: NodeJS.Timeout | undefined;
   /** The device log capture (`logs`), set once acquire started it. */
   logs: HostLogCapture | undefined;
   /** The network capture (`network`), when acquire was asked for it. */
   network: HostNetworkCapture | undefined;
+  /** The user allowed network-faults when the session was acquired. */
+  faultsAllowed = false;
   /** install_app may install the session's app: an env names it for this platform and it is no system app (other-apps does not widen this). */
   installable = false;
   /** The acts whose device actions all ran, in order (save_as_test); at most MAX_RECORDED_ACTS. */
   readonly recorded: RecordedAct[] = [];
   /** Acts recorded so far, dropped ones included: the next record's `n` is this plus 1. */
   recordedCount = 0;
+  /** The session's screen recordings (`record`, host-recording.ts), once one was started; stopped at release. */
+  recordings: HostRecordings | undefined;
+  /** What install_app last installed (export_report names the build). */
+  installed: { appId: string; version: string | null } | undefined;
 
   constructor(
     readonly id: string,
@@ -442,6 +481,8 @@ export class HostSessions {
   #acquiring = false;
   #closed = false;
   readonly #ended = new Map<string, string>();
+  /** What the user must undo by hand after an ended session (a real iPhone's Wi-Fi proxy), by session id. */
+  readonly #reminders = new Map<string, string>();
   /** Sessions whose device is being given back now (#end), by id: close and release_device wait for them. */
   readonly #ending = new Map<string, Promise<void>>();
 
@@ -552,14 +593,25 @@ export class HostSessions {
       if (logs.unavailable !== undefined) this.#deps.log(`host session ${id}: ${logs.unavailable}`);
       ctx.signal.throwIfAborted();
       if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back');
+      session.faultsAllowed = names.includes('network-faults');
       if (req.captureNetwork) {
+        if (device.platform === 'ios' && !names.includes('ios-network-capture')) throw new HostRefusal(`${IOS_CAPTURE_OPT_IN}; the device was given back`);
         try {
-          network = await HostNetworkCapture.open(driver, this.#deps.networkCapture ?? {}, ctx.signal);
+          const ios = device.platform === 'ios'
+            ? await planIosCapture(device, { bundleId: appIds[0], appFile: env?.appFile?.ios }, this.#deps.iosNetwork ?? {}, ctx.signal)
+            : undefined;
+          network = await HostNetworkCapture.open(driver, this.#deps.networkCapture ?? {}, ctx.signal, { faults: session.faultsAllowed, ...(ios ? { ios } : {}) });
         } catch (err) {
           ctx.signal.throwIfAborted();
           throw new HostRefusal(`captureNetwork: ${messageOf(err).split('\n')[0]}; the device was given back (acquire without captureNetwork to go on without it)`);
         }
         session.network = network;
+        // The LAN proxy's password: shown once (acquire's networkSetup), masked in every other result.
+        const password = network.setup?.proxyPassword;
+        if (password) session.mask = secretMask([...secrets, password]);
+        if (network.listening.host === '0.0.0.0') {
+          this.#deps.log(`host session ${id}: WARNING: mitmdump listens on 0.0.0.0:${network.listening.port ?? '?'} (every network interface of this machine) for a real iPhone's Wi-Fi proxy, with proxy authentication, serving only the first device that authenticates, until release`);
+        }
         ctx.signal.throwIfAborted();
         if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back');
       }
@@ -673,19 +725,21 @@ export class HostSessions {
   }
 
   /** Release the session's device. Resolves once the device is given back; idempotent for a known session. */
-  async release(id: string, reason = 'released by release_device'): Promise<{ deviceId: string | null; alreadyEnded: string | null }> {
+  async release(id: string, reason = 'released by release_device'): Promise<{ deviceId: string | null; alreadyEnded: string | null; reminder?: string }> {
     const session = this.#session;
     if (!session || session.id !== id) {
       const ended = this.#ended.get(id);
       if (ended !== undefined) {
         // Ended a moment ago (idle, shutdown) and still being given back: resolve once it is.
         await this.#ending.get(id);
-        return { deviceId: null, alreadyEnded: ended };
+        const reminder = this.#reminders.get(id);
+        return { deviceId: null, alreadyEnded: ended, ...(reminder ? { reminder } : {}) };
       }
       throw new HostRefusal(`no host session ${id}`);
     }
     await this.#end(session, reason);
-    return { deviceId: session.device.id, alreadyEnded: null };
+    const reminder = this.#reminders.get(id);
+    return { deviceId: session.device.id, alreadyEnded: null, ...(reminder ? { reminder } : {}) };
   }
 
   /**
@@ -703,17 +757,144 @@ export class HostSessions {
     return this.#deps.inflight.track(Promise.all(ending).then(() => undefined));
   }
 
-  /** Take an observation, with the screenshot unless `includeScreenshot` is false. */
-  observe(session: HostSession, includeScreenshot: boolean, ctx: HostCallContext): Promise<{ observation: HostObservation; screenshot: HostScreenshot }> {
+  /**
+   * Take an observation, with the screenshot unless `includeScreenshot` is false. With `changes`,
+   * compared with the session's previous one (elementChanges): unless most of the screen changed,
+   * `elements` lists only the added elements and the kept ones whose index changed (their indices
+   * valid for act, as always), with the list's header and notes (changedElements).
+   */
+  observe(
+    session: HostSession,
+    includeScreenshot: boolean,
+    ctx: HostCallContext,
+    changes = false,
+  ): Promise<{ observation: HostObservation; screenshot: HostScreenshot; changes?: ObservationChanges }> {
     return this.#call(session, ctx, 'observe', async (signal, scrub) => {
       const network = session.network;
       if (network && (await this.#device(session, (sig) => network.check(scrub.text, sig), signal))) {
-        this.#deps.log(`host session ${session.id}: mitmdump stopped; network capture off, device proxy reset`);
+        this.#deps.log(`host session ${session.id}: mitmdump stopped; ${network.stoppedNote}`);
       }
+      const before = previousElements(session);
       const obs = await this.#stable(session, signal);
       const { observation, masked } = this.#record(session, obs, scrub.text);
-      return { observation, screenshot: includeScreenshot ? this.#screenshot(obs, masked, ctx) : null };
+      const screenshot = includeScreenshot ? this.#screenshot(obs, masked, ctx) : null;
+      if (!changes) return { observation, screenshot };
+      const diff = elementChanges(before, elementLines(observation.elements));
+      return { observation: diff.full ? observation : { ...observation, elements: changedElements(observation.elements, diff) }, screenshot, changes: diff };
     });
+  }
+
+  /**
+   * Wait until `condition` holds or `timeoutMs` passed (host-wait.ts), checking it every
+   * WAIT_POLL_MS (a request reads the capture's live flows: nothing restarts), then
+   * return a fresh observation: the one an element condition matched on, else a stable one. A log
+   * condition reads the session app's lines (every app's without an app, which needs the leave-app
+   * or other-apps opt-in, as `logs`), a request one needs a captureNetwork session; both see only
+   * what came after the wait began. Every text is compared after the call's scrub, and what
+   * matched is returned masked. Not matched at the timeout is a result, not an error.
+   */
+  waitFor(
+    session: HostSession,
+    condition: WaitCondition,
+    timeoutMs: number,
+    includeScreenshot: boolean,
+    ctx: HostCallContext,
+  ): Promise<{ matched: boolean; condition: string; detail: string | null; elapsedMs: number; observation: HostObservation; screenshot: HostScreenshot }> {
+    return this.#call(
+      session,
+      ctx,
+      `wait_for ${condition.kind}`,
+      async (signal, scrub) => {
+        const check = await this.#waitCheck(session, condition, signal, scrub.text);
+        const { hit, elapsedMs } = await pollUntil(check, { timeoutMs, pollMs: WAIT_POLL_MS, signal });
+        const obs = hit?.obs ?? (await this.#stable(session, signal));
+        const { observation, masked } = this.#record(session, obs, scrub.text);
+        return {
+          matched: hit !== undefined,
+          condition: describeCondition(condition, scrub.text),
+          detail: hit?.detail ?? null,
+          elapsedMs,
+          observation,
+          screenshot: includeScreenshot ? this.#screenshot(obs, masked, ctx) : null,
+        };
+      },
+      timeoutMs + WAIT_CALL_MARGIN_MS,
+    );
+  }
+
+  /** wait_for's check of `condition` (refused here when the session cannot see it); `final` is the last one, at the timeout. */
+  async #waitCheck(session: HostSession, condition: WaitCondition, signal: AbortSignal, scrub: (text: string) => string): Promise<(final: boolean) => Promise<WaitHit | undefined>> {
+    const text = condition.text;
+    if (condition.kind === 'element' || condition.kind === 'gone') {
+      let seen: string | undefined;
+      return async () => {
+        const obs = await this.#observeNow(session, signal, scrub);
+        if (condition.kind === 'element') {
+          // Only an element the list shows: its [index] is one act accepts.
+          const { formatted } = hostElements(obs, scrub, session.device.platform);
+          const node = findElement(obs, text, scrub, formatted.listed);
+          return node ? { detail: listedLine(formatted.text, node.index) ?? elementDetail(node, scrub), obs } : undefined;
+        }
+        // Gone: no shown element holds it, listed or not; the detail carries no index.
+        const node = findElement(obs, text, scrub);
+        if (node) seen = elementDetail(node, scrub).replace(/^\[\d+\] /, '');
+        return node ? undefined : { detail: seen === undefined ? null : `gone: ${seen}`, obs };
+      };
+    }
+    if (condition.kind === 'log') {
+      const capture = session.logs;
+      if (!capture || capture.unavailable !== undefined) throw new HostRefusal(`no device log to wait on: ${capture?.unavailable ?? 'no device log capture'}`);
+      const app = session.appIds[0];
+      if (app === undefined && !session.policy.allowLeaveApp && !session.otherApps) {
+        throw new HostRefusal('refused by policy: this session has no app, and every app\'s log lines need the leave-app or other-apps opt-in (in the allow: list of the user-level config)');
+      }
+      // Each check reads only what came after the previous one (the app's processes are learned
+      // from every line by capture.learn, so nothing read before is needed again).
+      let from = await capture.size();
+      const appProcessIds = session.driver.appProcessIds?.bind(session.driver);
+      return async () => {
+        if (app !== undefined) await capture.learn(app);
+        const read = await capture.read(from);
+        from = Math.max(from, read.end);
+        if (app !== undefined && appProcessIds) {
+          const pids = await this.#device(session, (s) => appProcessIds(app, s), signal).catch((err: unknown) => {
+            if (signal.aborted) throw err;
+            return [] as number[];
+          });
+          for (const pid of pids) capture.learned.pids.add(pid);
+        }
+        const filter = app !== undefined ? { appId: app, pids: capture.learned.pids, processes: capture.learned.processes } : undefined;
+        const found = selectLogLines(read.lines, { since: 'session', scope: app !== undefined ? 'app' : 'all', match: text, maxLines: Number.MAX_SAFE_INTEGER }, filter, scrub, read.cut);
+        return found.lines[0] !== undefined ? { detail: found.lines[0] } : undefined;
+      };
+    }
+    const capture = session.network;
+    if (!capture) {
+      throw new HostRefusal(
+        'network capture is off in this session: release_device, then acquire_device with captureNetwork: true (Android, or iOS with the ' +
+          'user\'s ios-network-capture opt-in; needs mitmdump), to wait for a request',
+      );
+    }
+    const stopped = (when: string): HostRefusal =>
+      new HostRefusal(
+        `network capture stopped ${when}, so no request can be waited for: ${capture.problems.join('; ') || 'no problem was recorded'}; ` +
+          'release_device, then acquire_device with captureNetwork: true to capture again',
+      );
+    const checkCapture = async (): Promise<void> => {
+      if (await this.#device(session, (s) => capture.check(scrub, s), signal)) this.#deps.log(`host session ${session.id}: mitmdump stopped; ${capture.stoppedNote}`);
+    };
+    await checkCapture();
+    if (!capture.running) throw stopped('before the wait');
+    // Everything captured so far came before the wait.
+    const before = new Set(capture.poll(scrub));
+    return async () => {
+      await checkCapture();
+      const found = findRequest(capture.poll(scrub), text, (r) => !before.has(r));
+      if (found !== undefined) return { detail: found };
+      // Stopped (mitmdump exited): nothing more can come.
+      if (!capture.running) throw stopped('during the wait');
+      return undefined;
+    };
   }
 
   /**
@@ -752,7 +933,7 @@ export class HostSessions {
       const last = listedIn(session, targets);
       // Everything from here is judged on the screen as it is now, before anything is performed:
       // the last observation may be stale, or there may be none yet.
-      const actOn = await this.#observeNow(session, signal);
+      const actOn = await this.#observeNow(session, signal, scrub.text);
       session.leftApp = outsideApp(session, actOn);
       const front = foregroundRefusal(session, intent, actOn);
       if (front !== undefined) throw new HostRefusal(front);
@@ -776,7 +957,7 @@ export class HostSessions {
       if (session.network) {
         session.network.actMs = Date.now();
         const network = session.network;
-        if (await this.#device(session, (sig) => network.check(scrub.text, sig), signal)) this.#deps.log(`host session ${session.id}: mitmdump stopped; network capture off, device proxy reset`);
+        if (await this.#device(session, (sig) => network.check(scrub.text, sig), signal)) this.#deps.log(`host session ${session.id}: mitmdump stopped; ${network.stoppedNote}`);
       }
       for (const [i, step] of steps.entries()) {
         try {
@@ -786,7 +967,7 @@ export class HostSessions {
             if (i > 0) {
               // A device action before it (the tap that focuses a field) may have brought another
               // app or a system dialog to the front: judged again on the screen as it is now.
-              const now = await this.#observeNow(session, signal);
+              const now = await this.#observeNow(session, signal, scrub.text);
               const refusal = foregroundRefusal(session, step, now) ?? touchRefusal(session, step, now, scrub.text);
               if (refusal !== undefined) {
                 error = scrub.message(`after ${performed.at(-1) ?? 'the observation'} the screen was observed again: ${refusal}`);
@@ -824,7 +1005,7 @@ export class HostSessions {
    * logs call; the app's lines unless `scope` is `all`, which needs the leave-app or other-apps
    * opt-in. Every line is masked (the call's scrub, then maskTokens).
    */
-  logs(session: HostSession, query: LogQuery, ctx: HostCallContext): Promise<LogResult & { capture: string | null; app: string | null }> {
+  logs(session: HostSession, query: LogQuery, ctx: HostCallContext): Promise<Omit<LogResult, 'crashes'> & { crashes: SymbolicatedCrash[]; capture: string | null; app: string | null }> {
     return this.#call(session, ctx, 'logs', async (signal, scrub) => {
       const capture = session.logs;
       if (!capture || capture.unavailable !== undefined) {
@@ -853,25 +1034,62 @@ export class HostSessions {
       }
       for (const pid of pids) learned.pids.add(pid);
       const filter = query.scope === 'app' && app !== undefined ? { appId: app, pids: learned.pids, processes: learned.processes } : undefined;
-      const result = selectLogLines(read.lines, query, filter, scrub.text, read.cut);
+      const result = selectLogLines(read.lines, query, filter, scrub.text, read.cut, read.offsets);
       capture.marks.logs = read.end;
-      return { ...result, capture: null, app: app ?? null };
+      // Crashes mapped back to source with the build's symbols (host-symbols.ts), else with a note.
+      const root = await ctx.workspace().then((w) => w.root, () => undefined);
+      const crashes = await symbolicateCrashes(session, result.crashes, { signal, scrub: (t) => maskTokens(scrub.text(t)), ...(root !== undefined ? { root } : {}) });
+      return { ...result, crashes, capture: null, app: app ?? null };
     });
   }
 
   /**
-   * The session's captured requests (host-network.ts): the current capture segment is ended and its
-   * requests kept first, then the next one starts. Off unless acquire had captureNetwork.
+   * The session's captured requests (host-network.ts): read from the capture's live flows file, so
+   * nothing restarts and the device proxy stays as it is. Off unless acquire had captureNetwork.
    */
-  network(session: HostSession, query: NetworkQuery, ctx: HostCallContext): Promise<{ capture: string | null; requests: HostRequest[]; matched: number; problems: string[] }> {
+  network(
+    session: HostSession,
+    query: NetworkQuery,
+    ctx: HostCallContext,
+  ): Promise<{ capture: string | null; requests: HostRequest[]; matched: number; problems: string[]; faults: FaultSummary[] }> {
     return this.#call(session, ctx, 'network', async (signal, scrub) => {
       const capture = session.network;
       if (!capture) {
-        return { capture: 'off: network capture was not asked for; release_device, then acquire_device with captureNetwork: true (Android, needs mitmdump)', requests: [], matched: 0, problems: [] };
+        return {
+          capture: 'off: network capture was not asked for; release_device, then acquire_device with captureNetwork: true (Android; iOS with the ios-network-capture opt-in; needs mitmdump)',
+          requests: [],
+          matched: 0,
+          problems: [],
+          faults: [],
+        };
       }
-      await this.#device(session, (s) => capture.collect(scrub.text, s), signal);
-      const { requests, matched } = selectRequests(capture.requests, query, capture.actMs);
-      return { capture: capture.running ? null : 'stopped: see problems', requests, matched, problems: [...capture.problems] };
+      if (await this.#device(session, (s) => capture.check(scrub.text, s), signal)) this.#deps.log(`host session ${session.id}: mitmdump stopped; ${capture.stoppedNote}`);
+      const { requests, matched } = selectRequests(capture.poll(scrub.text), query, capture.actMs);
+      return { capture: capture.running ? null : 'stopped: see problems', requests, matched, problems: [...capture.problems], faults: faultsOf(capture.faults, scrub.text) };
+    });
+  }
+
+  /**
+   * Replace the captured session's fault rules (host-network-fault.ts); an empty list clears them.
+   * Refused without capture, and without the user's network-faults opt-in at acquire; outside an
+   * iOS simulator's local capture, a rule whose match has no host is refused (faultScopeRefusal).
+   */
+  networkFault(session: HostSession, rules: readonly FaultRule[], ctx: HostCallContext): Promise<{ faults: FaultSummary[] }> {
+    return this.#call(session, ctx, 'network_fault', async (_signal, scrub) => {
+      if (!session.faultsAllowed) {
+        throw new HostRefusal('refused by policy: network_fault needs the user\'s opt-in, network-faults in the allow: list of the user-level config (then release_device and acquire_device again)');
+      }
+      const capture = session.network;
+      if (!capture) throw new HostRefusal('network_fault needs a captured session: release_device, then acquire_device with captureNetwork: true');
+      if (!capture.faultsLoaded || !capture.running) throw new HostRefusal('the network capture is not running (see network\'s problems); release_device and acquire again to set faults');
+      try {
+        const scope = faultScopeRefusal(validateFaultRules(rules), capture.setup?.mode === 'simulator');
+        if (scope) throw new HostRefusal(`refused: ${scope}`);
+        return { faults: faultsOf(capture.setFaults(rules), scrub.text) };
+      } catch (err) {
+        if (err instanceof RangeError) throw new HostRefusal(`invalid fault rules: ${err.message}`);
+        throw err;
+      }
     });
   }
 
@@ -883,9 +1101,9 @@ export class HostSessions {
    */
   installApp(
     session: HostSession,
-    req: { file?: string; launch: boolean; clearState: boolean },
+    req: { file?: string; symbols?: string; launch: boolean; clearState: boolean },
     ctx: HostCallContext,
-  ): Promise<{ appId: string; version: string | null; file: string; launched: boolean; observation: HostObservation }> {
+  ): Promise<{ appId: string; version: string | null; file: string; symbols: string | null; launched: boolean; observation: HostObservation }> {
     return this.#call(
       session,
       ctx,
@@ -901,6 +1119,14 @@ export class HostSessions {
         if (req.clearState && !req.launch) throw new HostRefusal('clearState applies to the launch: drop it, or launch');
         if (req.clearState && !session.policy.allowClearState) {
           throw new HostRefusal('refused by policy: clearState needs the clear-state opt-in (in the allow: list of the user-level config)');
+        }
+        // The build's symbols (host-symbols.ts): inside the workspace, checked before anything is installed.
+        let symbols: FoundSymbols | undefined;
+        if (req.symbols !== undefined) {
+          const workspace = await ctx.workspace();
+          symbols = await resolveGivenSymbols(workspace.root, req.symbols).catch((err: unknown) => {
+            throw new HostRefusal(messageOf(err));
+          });
         }
         let file: string;
         let shown: string;
@@ -930,6 +1156,8 @@ export class HostSessions {
           if (signal.aborted) throw err;
           throw new Error(messageOf(err).split(file).join(shown));
         });
+        // Crashes logged from here on are the new build's (host-symbols.ts picks symbols per crash).
+        await rememberInstall(session, file, symbols, await session.logs?.size());
         let launched = false;
         if (req.launch) {
           await this.#device(session, (s) => session.driver.perform({ type: 'launch_app', appId: app, ...(req.clearState ? { clearState: true } : {}) }, s), signal);
@@ -939,10 +1167,29 @@ export class HostSessions {
         const obs = await this.#stable(session, signal);
         const { observation } = this.#record(session, obs, scrub.text);
         const version = [installed.version, installed.build && `(${installed.build})`].filter(Boolean).join(' ');
-        return { appId: installed.appId, version: version || null, file: scrub.text(shown), launched, observation };
+        session.installed = { appId: installed.appId, version: version || null };
+        return { appId: installed.appId, version: version || null, file: scrub.text(shown), symbols: symbols ? scrub.text(symbols.shown) : null, launched, observation };
       },
       HOST_INSTALL_TIMEOUT_MS,
     );
+  }
+
+  /** Read the session app's own data, read-only and masked (host-appstate.ts). */
+  appState(session: HostSession, req: AppStateRequest, ctx: HostCallContext): Promise<AppStateResult> {
+    return this.#call(session, ctx, 'app_state', (signal, scrub) => {
+      const app = session.appIds[0];
+      if (app === undefined) throw new HostRefusal('this session has no app; app_state reads the session app\'s data');
+      return readAppState(session.driver, session.device.platform, app, req, scrub.text, (run) => this.#device(session, run, signal), signal);
+    });
+  }
+
+  /** The session app's frame statistics and memory, `reset` first when asked (host-perf.ts). */
+  perf(session: HostSession, reset: boolean, ctx: HostCallContext): Promise<PerfResult> {
+    return this.#call(session, ctx, 'perf', (signal) => {
+      const app = session.appIds[0];
+      if (app === undefined) throw new HostRefusal('this session has no app; perf measures the session app');
+      return readPerf(session.driver, session.device.platform, app, reset, (run) => this.#device(session, run, signal));
+    });
   }
 
   /**
@@ -1052,6 +1299,21 @@ export class HostSessions {
   }
 
   /**
+   * One call of `session` (#call: one at a time, time-limited, its errors scrubbed) for the
+   * host-<feature>.ts modules: `fn` gets the call's signal and scrub, and `device` to run a driver
+   * call as the session tracks them (#device).
+   */
+  run<T>(session: HostSession, ctx: HostCallContext, what: string, fn: (call: HostCall) => Promise<T>, longMs?: number): Promise<T> {
+    return this.#call(
+      session,
+      ctx,
+      what,
+      (signal, scrub, token) => fn({ signal, scrub, device: (run) => this.#device(session, run, signal), inner: (c) => ({ ...c, signal, within: token }) }),
+      longMs,
+    );
+  }
+
+  /**
    * Run one observe or act call: one at a time per session, the idle timer paused meanwhile, cut
    * short after `callTimeoutMs` (HOST_CALL_TIMEOUT_MS) so a device that stops answering frees the
    * session. A call cut short marks the session interrupted: its device is reset when given back.
@@ -1063,10 +1325,20 @@ export class HostSessions {
     session: HostSession,
     ctx: HostCallContext,
     what: string,
-    fn: (signal: AbortSignal, scrub: CallScrub) => Promise<T>,
+    fn: (signal: AbortSignal, scrub: CallScrub, token: object) => Promise<T>,
     /** This call's time limit, when longer than callTimeoutMs (install_app). */
     longMs?: number,
   ): Promise<T> {
+    if (session.busy && ctx.within !== undefined && ctx.within === session.holder) {
+      // Inside the call that holds the session (HostCall.inner): its signal, time limit and busy state.
+      const text = (value: string): string => session.mask(ctx.redact(value));
+      const scrub: CallScrub = { text, message: (value) => scrubMessage(value, session.packages, text) };
+      try {
+        return await fn(ctx.signal, scrub, ctx.within);
+      } catch (err) {
+        throw scrubError(err, scrub.message);
+      }
+    }
     if (session.busy) throw new HostRefusal(`host session ${session.id} is busy with another observe or act call; wait for it`);
     const base = this.#deps.callTimeoutMs ?? HOST_CALL_TIMEOUT_MS;
     const limitMs = longMs !== undefined ? Math.max(base, longMs) : base;
@@ -1076,8 +1348,10 @@ export class HostSessions {
     session.calling = what;
     const text = (value: string): string => session.mask(ctx.redact(value));
     const scrub: CallScrub = { text, message: (value) => scrubMessage(value, session.packages, text) };
-    const call = this.#settle(session, signal).then(() => fn(signal, scrub));
+    const token = {};
+    const call = this.#settle(session, signal).then(() => fn(signal, scrub, token));
     session.busy = call;
+    session.holder = token;
     try {
       return await call;
     } catch (err) {
@@ -1093,6 +1367,7 @@ export class HostSessions {
     } finally {
       session.busy = undefined;
       session.calling = undefined;
+      session.holder = undefined;
       if (this.#session === session) this.#arm(session);
     }
   }
@@ -1104,6 +1379,8 @@ export class HostSessions {
   async #settle(session: HostSession, signal: AbortSignal): Promise<void> {
     const pending = session.pending;
     if (!pending) return;
+    // A recorder stopping at its length cap: record stop returns that stop, record start is refused as stopping.
+    if (pending.recorderStop && session.calling?.startsWith('record ')) return;
     const stop = new AbortController();
     let settled: boolean;
     try {
@@ -1131,11 +1408,7 @@ export class HostSessions {
     } catch (err) {
       return Promise.reject(err);
     }
-    const pending = { what: session.calling ?? 'a call', settled: call.then(() => undefined, () => undefined) };
-    session.pending = pending;
-    void pending.settled.then(() => {
-      if (session.pending === pending) session.pending = undefined;
-    });
+    trackPending(session, session.calling ?? 'a call', call);
     return untilAborted(call, signal);
   }
 
@@ -1160,7 +1433,19 @@ export class HostSessions {
     if (running) return running;
     if (this.#ended.has(session.id)) return Promise.resolve();
     this.#ended.set(session.id, reason);
-    while (this.#ended.size > MAX_ENDED_SESSIONS) this.#ended.delete(this.#ended.keys().next().value!);
+    // A real iPhone's Wi-Fi proxy was set by the user: nothing resets it, and mitmdump stops now.
+    // Kept for a release_device after the idle timeout or shutdown, and logged.
+    const undo = session.network?.setup?.mode === 'wifi-proxy' ? session.network.setup.undo : undefined;
+    if (undo) {
+      const reminder = `network capture stopped; ${undo.join('; ')}`;
+      this.#reminders.set(session.id, reminder);
+      this.#deps.log(`host session ${session.id}: ${reminder}`);
+    }
+    while (this.#ended.size > MAX_ENDED_SESSIONS) {
+      const oldest = this.#ended.keys().next().value!;
+      this.#ended.delete(oldest);
+      this.#reminders.delete(oldest);
+    }
     const done = this.#giveBack(session, reason).finally(() => this.#ending.delete(session.id));
     this.#ending.set(session.id, done);
     return done;
@@ -1172,11 +1457,15 @@ export class HostSessions {
     const interrupted = session.busy !== undefined || session.interrupted || session.pending !== undefined;
     session.controller.abort(new Error(`host session ended: ${reason}`));
     await session.busy?.catch(() => undefined);
+    // A recording still running is stopped and kept (host-recording.ts).
+    await session.recordings?.stopRunning('release', (line) => this.#deps.log(`host session ${session.id}: ${line}`));
+    // A recorder whose stop did not return in time may still run on the device: reset it too.
+    const reset = interrupted || session.recordings?.unsettled !== undefined;
     await session.logs?.stop(session.driver);
     await session.network?.close(session.mask);
     try {
-      await session.pool.release(session.driver, interrupted ? { reset: true } : undefined);
-      this.#deps.log(`host session ${session.id} released ${session.device.id}${interrupted ? ' (reset)' : ''}: ${reason}`);
+      await session.pool.release(session.driver, reset ? { reset: true } : undefined);
+      this.#deps.log(`host session ${session.id} released ${session.device.id}${reset ? ' (reset)' : ''}: ${reason}`);
     } catch (err) {
       this.#deps.log(`host session ${session.id}: releasing ${session.device.id} failed: ${messageOf(err)}`);
     }
@@ -1186,9 +1475,16 @@ export class HostSessions {
     return this.#device(session, (s) => session.driver.waitForStable({ ...this.#deps.stable, signal: s }), signal).then((obs) => session.saw(obs));
   }
 
-  /** An observation now, without waiting for the screen to settle (act judges the screen on it). */
-  #observeNow(session: HostSession, signal: AbortSignal): Promise<Observation> {
-    return this.#device(session, (s) => session.driver.observe(s), signal).then((obs) => session.saw(obs));
+  /**
+   * An observation now, without waiting for the screen to settle (act judges the screen on it). With
+   * `scrub`, a recording running now is marked when the screen shows a secret value (as #record does).
+   */
+  #observeNow(session: HostSession, signal: AbortSignal, scrub?: (text: string) => string): Promise<Observation> {
+    return this.#device(session, (s) => session.driver.observe(s), signal).then((obs) => {
+      const running = session.recordings?.current;
+      if (scrub && running && !running.secretSeen && hostElements(obs, scrub, session.device.platform).masked) running.secretSeen = true;
+      return session.saw(obs);
+    });
   }
 
   /**
@@ -1199,6 +1495,9 @@ export class HostSessions {
    */
   #record(session: HostSession, obs: Observation, scrub: (text: string) => string): { observation: HostObservation; masked: boolean } {
     const { formatted, masked } = hostElements(obs, scrub, session.device.platform);
+    rememberElements(session, formatted.text);
+    // A recording running now shows that secret value unmasked (host-recording.ts).
+    if (masked && session.recordings?.current) session.recordings.current.secretSeen = true;
     const byIndex = new Map(obs.hierarchy.map((n) => [n.index, n]));
     const listed = new Map([...formatted.listed.keys()].flatMap((i) => (byIndex.has(i) ? [[i, byIndex.get(i)!] as const] : [])));
     const seq = ++session.seq;
@@ -1627,7 +1926,37 @@ function maskWords(text: string, forms: readonly string[]): string {
 }
 
 /** What one observe or act call masks with. */
-interface CallScrub {
+/**
+ * Track `work`, a driver call that may outlive the call that started it (or that runs outside any
+ * call: a recording's length cap stop), in `session.pending`, with what was pending already: the
+ * next call waits for all of it (HOST_PENDING_WAIT_MS) or is refused.
+ */
+export function trackPending(session: HostSession, what: string, work: Promise<unknown>, opts: { recorderStop?: boolean } = {}): void {
+  const before = session.pending;
+  const own = work.then(() => undefined, () => undefined);
+  // Only a recorder's stop (and nothing else) pending: `record` calls handle it themselves.
+  const recorderStop = opts.recorderStop === true && (before === undefined || before.recorderStop === true);
+  const pending = { what, settled: before ? Promise.all([before.settled, own]).then(() => undefined) : own, ...(recorderStop ? { recorderStop } : {}) };
+  session.pending = pending;
+  void pending.settled.then(() => {
+    if (session.pending === pending) session.pending = undefined;
+  });
+}
+
+/** What HostSessions.run gives its function. */
+export interface HostCall {
+  signal: AbortSignal;
+  scrub: CallScrub;
+  /** Run a driver call as the session tracks them (a call cut short leaves it pending). */
+  device<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T>;
+  /**
+   * A context for HostSessions calls (observe, logs, network...) made inside this one: they run as
+   * part of it, so the session stays held for the whole of it (no other call can come between).
+   */
+  inner(ctx: HostCallContext): HostCallContext;
+}
+
+export interface CallScrub {
   /** What a screen shows (a node's text, label, hint or id): the server's redactor, then the session's mask. */
   text: (text: string) => string;
   /** A whole message (an error, a refusal): `text`, but the package names it quotes are kept (scrubMessage). */

@@ -243,6 +243,93 @@
 // Scenario: File outside the workspace
 //   packages/mcp/src/host.test.ts > install_app: installs a workspace build or the env app_file as the session app, then launches it; paths and clearState are guarded
 //
+// The change extend-host-debugging (openspec/changes/extend-host-debugging, until it is archived
+// into the spec) adds the requirements below; its MODIFIED Host network capture keeps the scenarios
+// listed above.
+//
+// Requirement: Host wait for a condition
+// Scenario: Toast after a delay
+//   packages/mcp/src/host-wait.test.ts > wait_for element: a toast that appears after a delay is matched, with the element and the time it took
+// Scenario: Condition never holds
+//   packages/mcp/src/host-wait.test.ts > wait_for: a condition that never holds returns not matched after the timeout, with a fresh observation, and is no error
+// Scenario: Request without capture
+//   packages/mcp/src/host-wait.test.ts > wait_for request: a captured request after a delay is matched; without captureNetwork the wait is refused and says how to turn it on
+//
+// Requirement: Host observation changes
+// Scenario: One element appears
+//   packages/mcp/src/host-wait.test.ts > observe changes: one element that appears is listed as added, nothing removed, and act can name its index
+// Scenario: New screen
+//   packages/mcp/src/host-wait.test.ts > observe changes: a new screen returns the full element list and says so
+//
+// Requirement: Host bug report
+// Scenario: Report after a crash
+//   packages/mcp/src/host-report.test.ts > export_report: after a crash the report holds the device, steps, crash stack, log errors, recordings, screenshot and test YAML, and no secret
+// Scenario: Existing report file
+//   packages/mcp/src/host-report.test.ts > export_report: an existing file is refused and left unchanged; paths outside the reports directory are refused
+//
+// Requirement: Host crash symbolication
+// Scenario: Obfuscated Android crash
+//   packages/mcp/src/host-symbols.test.ts > logs: an obfuscated Android crash is retraced with the env's symbols
+// Scenario: Symbols from install_app
+//   packages/mcp/src/host-symbols.test.ts > install_app symbols: later crashes are retraced with them; a path outside the workspace is refused
+// Scenario: No symbols
+//   packages/mcp/src/host-symbols.test.ts > logs: without symbols the crash is as captured, with a note naming the env symbols: key
+//
+// Requirement: Host screen recording
+// Scenario: Record a reproduction
+//   packages/mcp/src/host-recording.test.ts > record: start, act and stop leave a video under .apollo/recordings and return its path; one at a time; never over a file
+// Scenario: Release while recording
+//   packages/mcp/src/host-recording.test.ts > record: release while recording stops the recording and keeps it
+//
+// Requirement: Host network faults
+// Scenario: Checkout returns 500
+//   packages/mcp/src/host-network-fault.test.ts > network_fault: POST /checkout returns 500, network lists it as faulted with the active rule; rules are replaced, cleared, and gone at release
+// Scenario: No opt-in
+//   packages/mcp/src/host-network-fault.test.ts > network_fault: refused without the network-faults opt-in (naming it), without capture, and for invalid rules
+//
+// Requirement: Host network fault scope
+// Scenario: Rule without a host on a device proxy
+//   packages/mcp/src/host-network-fault.test.ts > network_fault: refused without the network-faults opt-in (naming it), without capture, and for invalid rules
+//   packages/mcp/src/host-network-ios.test.ts > network_fault on a real iPhone (the Wi-Fi proxy carries every app) needs a host in each match; an iOS simulator takes a path
+// Scenario: Path rule on a simulator
+//   packages/mcp/src/host-network-ios.test.ts > network_fault on a real iPhone (the Wi-Fi proxy carries every app) needs a host in each match; an iOS simulator takes a path
+//   packages/mcp/src/host-network-fault.test.ts > network_fault scope: a match names a server when it starts with a host (after an optional scheme, before a port or path)
+//
+// Requirement: Host network fault matching
+// Scenario: Host rule does not match another server
+//   packages/network/src/faults.test.ts > the addon matches a rule naming a server by host (or a subdomain), scheme, port and path prefix, never as URL text (python3)
+//   packages/mcp/src/host-network-fault.test.ts > network_fault scope: a match names a server when it starts with a host (after an optional scheme, before a port or path)
+//
+// Requirement: Host iOS network capture
+// Scenario: iOS without the opt-in
+//   packages/mcp/src/host-network-ios.test.ts > iOS captureNetwork without the ios-network-capture opt-in is refused, names the opt-in and the guide, and gives the device back
+// Scenario: Real iPhone setup
+//   packages/mcp/src/host-network-ios.test.ts > real iPhone capture: mitmdump listens on the LAN with proxy authentication; the result gives the proxy, its one-time password and the steps; release reminds to remove the proxy and the listener is gone
+//
+// Requirement: Host iPhone proxy safety
+// Scenario: Real iPhone reaches for this computer
+//   packages/network/src/faults.test.ts > the host addon in one-client mode never connects to this computer: loopback, unspecified, own addresses, names resolving to them (mitmproxy test utilities)
+//   packages/network/src/faults.test.ts > the host addon refuses servers at loopback, unspecified and this computer's own addresses (python3)
+//
+// Requirement: Host iPhone Wi-Fi proxy undo
+// Scenario: mitmdump crash on a real iPhone
+//   packages/mcp/src/host-network-ios.test.ts > real iPhone capture: when mitmdump dies, network says the Wi-Fi proxy still points at this Mac and how to undo it (no device proxy was reset)
+// Scenario: Release on a real iPhone
+//   packages/mcp/src/host-network-ios.test.ts > real iPhone capture: mitmdump listens on the LAN with proxy authentication; the result gives the proxy, its one-time password and the steps; release reminds to remove the proxy and the listener is gone
+//   packages/mcp/src/host-network-ios.test.ts > real iPhone capture: a session ended by the idle timeout still reminds to remove the Wi-Fi proxy, at release_device and in the server log
+//
+// Requirement: Host app state
+// Scenario: Token saved after login
+//   packages/mcp/src/host-appstate.test.ts > app_state prefs after login: keys listed, the token and secrets masked
+// Scenario: Write query
+//   packages/mcp/src/host-appstate.test.ts > app_state db: one read-only query on a copy, rows capped, secret columns masked; write queries refused
+// Scenario: Release build on Android
+//   packages/mcp/src/host-appstate.test.ts > app_state on a release build says it needs a debuggable build
+//
+// Requirement: Host performance probes
+// Scenario: Measure a scroll
+//   packages/mcp/src/host-perf.test.ts > perf measures a scroll: reset, scroll, read the frames, janky share and memory
+//
 // Requirement text with no scenario of its own: SIGHUP and SIGINT (stdio.test.ts > ${signal} shuts the
 // server down gracefully), no secret value in results (runs.test.ts > secrets: env secret values never
 // appear in results; ...), the output cap (trace.test.ts > output cap: ...) and `uninstall`
@@ -261,6 +348,32 @@ const repo = path.resolve(here, '..', '..', '..');
 const SELF = 'packages/mcp/src/mcp-spec.test.ts';
 /** The spec (the add-mcp-server change is archived into it). */
 const SPECS = ['openspec/specs/mcp-server/spec.md'];
+/**
+ * An unarchived change's delta for the spec: its ADDED requirements follow the spec's, and its
+ * MODIFIED ones replace theirs in place (archiving does the same, so the map holds either way).
+ */
+const DELTA = 'openspec/changes/extend-host-debugging/specs/mcp-server/spec.md';
+
+/** The spec's requirements in order, each with its scenario names. */
+function requirementsOf(text: string): { name: string; scenarios: string[] }[] {
+  const out: { name: string; scenarios: string[] }[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const r = /^### Requirement: (.+)$/.exec(line);
+    const s = /^#### Scenario: (.+)$/.exec(line);
+    if (r) out.push({ name: r[1]!.trim(), scenarios: [] });
+    else if (s && out.length > 0) out[out.length - 1]!.scenarios.push(s[1]!.trim());
+  }
+  return out;
+}
+
+/** The delta's requirements under `## <section> Requirements`. */
+function deltaSection(text: string, section: 'ADDED' | 'MODIFIED'): string {
+  const start = text.search(new RegExp(`^## ${section} Requirements`, 'm'));
+  if (start < 0) return '';
+  const rest = text.slice(start + 1);
+  const end = rest.search(/^## /m);
+  return end < 0 ? rest : rest.slice(0, end);
+}
 
 /** `s` as regular expression source that matches it literally. */
 const literal = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -268,15 +381,21 @@ const literal = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 test('every scenario of the mcp-server spec maps to tests that exist', async () => {
   const specPath = SPECS.find((p) => existsSync(path.join(repo, p)));
   assert.ok(specPath, `no spec at ${SPECS.join(' or ')}`);
-  const spec = await readFile(path.join(repo, specPath), 'utf8');
-  const scenarios: string[] = [];
-  let requirement = '';
-  for (const line of spec.split(/\r?\n/)) {
-    const r = /^### Requirement: (.+)$/.exec(line);
-    const s = /^#### Scenario: (.+)$/.exec(line);
-    if (r) requirement = r[1]!.trim();
-    else if (s) scenarios.push(`${requirement} / ${s[1]!.trim()}`);
+  const requirements = requirementsOf(await readFile(path.join(repo, specPath), 'utf8'));
+  if (existsSync(path.join(repo, DELTA))) {
+    const delta = await readFile(path.join(repo, DELTA), 'utf8');
+    for (const modified of requirementsOf(deltaSection(delta, 'MODIFIED'))) {
+      const at = requirements.findIndex((r) => r.name === modified.name);
+      assert.ok(at >= 0, `MODIFIED requirement ${modified.name} is in the spec`);
+      requirements[at] = modified;
+    }
+    for (const added of requirementsOf(deltaSection(delta, 'ADDED'))) {
+      assert.ok(!requirements.some((r) => r.name === added.name), `ADDED requirement ${added.name} is new`);
+      requirements.push(added);
+    }
   }
+  const scenarios = requirements.flatMap((r) => r.scenarios.map((s) => `${r.name} / ${s}`));
+  let requirement = '';
   assert.ok(scenarios.length >= 50, `${scenarios.length} scenarios`);
 
   const lines = (await readFile(path.join(repo, SELF), 'utf8')).split(/\r?\n/);
@@ -284,7 +403,6 @@ test('every scenario of the mcp-server spec maps to tests that exist', async () 
   const headerEnd = lines.findIndex((line) => !line.startsWith('//'));
   const map = new Map<string, { file: string; name: string }[]>();
   let current: { file: string; name: string }[] | undefined;
-  requirement = '';
   for (const line of lines.slice(0, headerEnd)) {
     const r = /^\/\/ Requirement: (.+)$/.exec(line);
     const s = /^\/\/ Scenario: (.+)$/.exec(line);

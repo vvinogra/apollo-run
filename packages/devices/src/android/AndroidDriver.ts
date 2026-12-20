@@ -19,7 +19,8 @@ import {
   APOLLO_INSTRUMENTATION_CLASS, APOLLO_INSTRUMENTATION_RUNNER, AdbShellPolicy, InstallPolicy,
   EMULATOR_DELAY_PRESETS, EMULATOR_SPEED_PRESETS, assertDeepLink, assertPackageName, assertVirtualSceneImagePath, isEmulatorSerial,
 } from '@apollo-run/security';
-import type { BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState, RecordingStop } from '../types.js';
+import type { AppDataEntry, AppDataRead, AppPerf, BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState, RecordingStop } from '../types.js';
+import { androidAppPerf, androidListAppData, androidReadAppData } from './app-data.js';
 import { validateAndroidApp } from './app-metadata.js';
 import { AppMetadataError } from '../ios/app-metadata.js';
 import { assertPushContent } from '../core/push.js';
@@ -875,6 +876,21 @@ export class AndroidDriver extends GrpcDriverBase {
     const r = await this.adb.shell(this.serial, ['pidof', appId], { signal, timeoutMs: 10_000 });
     if (r.code !== 0) return [];
     return parsePidof(r.stdout);
+  }
+
+  /** `run-as <appId> ls -la <path>`: a debuggable build's own data (see Driver.listAppData). */
+  listAppData(appId: string, path: string, signal?: AbortSignal): Promise<AppDataEntry[]> {
+    return androidListAppData(this.adb, this.serial, appId, path, signal);
+  }
+
+  /** `run-as <appId> cat <path>` over `adb exec-out`, binary-safe, at most `maxBytes`. */
+  readAppData(appId: string, path: string, opts: { maxBytes: number; signal?: AbortSignal }): Promise<AppDataRead> {
+    return androidReadAppData(this.adb, this.spawn, this.serial, appId, path, opts.maxBytes, opts.signal);
+  }
+
+  /** `dumpsys gfxinfo` (after `gfxinfo reset` when asked) and `dumpsys meminfo` of `appId`. */
+  appPerf(appId: string, opts: { reset?: boolean; signal?: AbortSignal } = {}): Promise<AppPerf> {
+    return androidAppPerf(this.adb, this.serial, appId, opts);
   }
 }
 

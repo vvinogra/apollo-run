@@ -166,6 +166,59 @@ export interface RecordingStop {
   stopSentAt?: number;
 }
 
+/** One entry of an app's data directory (`Driver.listAppData`). */
+export interface AppDataEntry {
+  name: string;
+  type: 'file' | 'dir' | 'link' | 'other';
+  /** Bytes; null when the listing does not say (directories on some devices). */
+  size: number | null;
+  /** Last change as the device lists it (`2024-05-01 12:00`), or null. */
+  modified: string | null;
+}
+
+/** Bytes of one file of an app's data (`Driver.readAppData`). */
+export interface AppDataRead {
+  data: Uint8Array;
+  /** The file holds more than `maxBytes`: only the first `maxBytes` were read. */
+  truncated: boolean;
+}
+
+/**
+ * Why an app's data cannot be read: `not_debuggable` (Android `run-as` needs a debuggable build),
+ * `not_found` (no such app or path), `not_a_file` (a directory where a file was asked for).
+ */
+export class AppDataError extends Error {
+  override readonly name = 'AppDataError';
+  constructor(readonly reason: 'not_debuggable' | 'not_found' | 'not_a_file', message: string, options?: { cause?: unknown }) {
+    super(message, options);
+  }
+}
+
+/** Android frame statistics (`dumpsys gfxinfo <pkg>`), since the app started or the last reset. */
+export interface FrameStats {
+  totalFrames: number;
+  jankyFrames: number;
+  /** Share of janky frames, in percent (as gfxinfo prints it). */
+  jankyPercent: number;
+  p50Ms: number | null;
+  p90Ms: number | null;
+  p95Ms: number | null;
+  p99Ms: number | null;
+  /** gfxinfo's `Stats since` (monotonic ns): changes on a reset or a new app process. */
+  statsSince: string | null;
+}
+
+/** What `Driver.appPerf` measured; a part the platform cannot measure is null, and `note` says why. */
+export interface AppPerf {
+  frames: FrameStats | null;
+  /**
+   * Kilobytes: Android total PSS (and RSS when listed); the iOS simulator the app process's RSS
+   * and, when vmmap can read it, its physical footprint.
+   */
+  memory: { totalPssKb: number | null; rssKb: number | null; footprintKb?: number | null } | null;
+  notes: string[];
+}
+
 export interface Driver {
   readonly device: DeviceInfo;
   observe(signal?: AbortSignal): Promise<Observation>;
@@ -195,6 +248,21 @@ export interface Driver {
    * reader can keep the app's lines. Optional; Android implements it.
    */
   appProcessIds?(appId: string, signal?: AbortSignal): Promise<number[]>;
+  /**
+   * List a path of `appId`'s own data directory (`.` for the directory itself; a file lists as one
+   * entry). The path is relative, without `..`; it never leaves the app's data. Android: `run-as`
+   * (a debuggable build only, else AppDataError `not_debuggable`); iOS simulator: the app's data
+   * container. Read-only. Optional; real iOS devices do not implement it.
+   */
+  listAppData?(appId: string, path: string, signal?: AbortSignal): Promise<AppDataEntry[]>;
+  /** The bytes of one file of `appId`'s data (see listAppData), at most `maxBytes`. Read-only. */
+  readAppData?(appId: string, path: string, opts: { maxBytes: number; signal?: AbortSignal }): Promise<AppDataRead>;
+  /**
+   * `appId`'s frame statistics and memory now. With `reset`, the frame statistics are cleared first
+   * and the result is the fresh baseline. Android: dumpsys gfxinfo and meminfo; iOS simulator:
+   * memory only. Optional.
+   */
+  appPerf?(appId: string, opts?: { reset?: boolean; signal?: AbortSignal }): Promise<AppPerf>;
   /**
    * Keep device commands inside one app (the app under test) for the rest of
    * this lease: package operands and deep links outside it are refused.

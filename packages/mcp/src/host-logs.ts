@@ -144,6 +144,8 @@ const CRASH_START = [
 export interface Crash {
   /** The report's lines, masked. */
   text: string;
+  /** The log file offset of the report's first line, when known: which build it came from (host-symbols.ts). */
+  offset?: number;
 }
 
 /**
@@ -187,11 +189,18 @@ const SECRET_KEY = /token|secret|passw(?:or)?d|pwd|api[-_]?key|private[-_]?key|s
 // engine tries it only at `:` and `=`, not at every character of a long run of key characters.
 // Bounded quantifiers only: lines are untrusted.
 const KEY_SEP = /[:=](?<=(?:"([A-Za-z0-9_.-]{1,64})"|'([A-Za-z0-9_.-]{1,64})'|([A-Za-z0-9_.-]{1,64}))[ \t]{0,4}[:=])[ \t]{0,4}/g;
-// The value after a separator: quoted (to the closing quote, at most 512 characters) or bare.
-const VALUE = /"(?:[^"\\\n]|\\.){0,512}"|'(?:[^'\\\n]|\\.){0,512}'|[^\s"'&,;}\]]{1,512}/y;
+// The value after a separator: quoted, to the closing quote (group 1 or 2), or to the end of the
+// line when it has none (a value cut by a read limit); or bare. Tried once, at the separator
+// (sticky), and the quoted runs cannot backtrack into each other, so it is linear in the value.
+const VALUE = /"(?:[^"\\\n]|\\.)*(?:(")|[^\n]*)|'(?:[^'\\\n]|\\.)*(?:(')|[^\n]*)|[^\s"'&,;}\]]+/y;
 
 /** The longest line the patterns run on; the rest is dropped before masking. */
 export const MAX_RAW_LINE_CHARS = 8 * 1024;
+
+/** A key (a preference, a column, a header) that names a secret, whose values are masked whole. */
+export function isSecretKey(key: string): boolean {
+  return SECRET_KEY.test(key);
+}
 
 /** Mask token-like values: auth scheme values, JWTs, and values of keys that name a secret (`password=`, `"access_token": "..."`). */
 export function maskTokens(text: string): string {
@@ -210,10 +219,14 @@ function maskKeyValues(text: string): string {
     const end = m.index + m[0].length;
     if (!SECRET_KEY.test(m[1] ?? m[2] ?? m[3] ?? '')) continue;
     VALUE.lastIndex = end;
-    const value = VALUE.exec(text)?.[0];
-    if (!value || value === REDACTED) continue;
+    const v = VALUE.exec(text);
+    const value = v?.[0];
+    if (!v || !value) continue;
     const quote = value[0] === '"' || value[0] === "'" ? value[0] : '';
-    out += `${text.slice(last, end)}${quote}${REDACTED}${quote}`;
+    // The closing quote, when the value has one (an unclosed value is masked to the end of the line).
+    const closing = v[1] ?? v[2] ?? '';
+    if (value.slice(quote.length, value.length - closing.length) === REDACTED) continue;
+    out += `${text.slice(last, end)}${quote}${REDACTED}${closing}`;
     last = end + value.length;
     KEY_SEP.lastIndex = last;
   }
@@ -287,7 +300,7 @@ export class HostLogCapture {
    * The complete lines between `from` and the end of the file, at most MAX_LOG_READ_BYTES from the
    * end back (`cut`: earlier lines of the window were left out). Also returns the end offset.
    */
-  async read(from: number): Promise<{ lines: string[]; end: number; cut: boolean }> {
+  async read(from: number): Promise<{ lines: string[]; offsets: number[]; end: number; cut: boolean }> {
     const size = await this.size();
     const start = Math.max(Math.min(from, size), size - MAX_LOG_READ_BYTES);
     const r = await this.readRange(start, size);
@@ -297,10 +310,11 @@ export class HostLogCapture {
   /**
    * The complete lines that start in [from, to): a line `from` falls inside (an offset taken while it
    * was being written, or a cut window) is left out, and so is a last line without its newline yet.
-   * `end` is the offset after the last line returned (`from` when there is none).
+   * `end` is the offset after the last line returned (`from` when there is none); `offsets` holds
+   * the file offset of each line.
    */
-  async readRange(from: number, to: number): Promise<{ lines: string[]; end: number }> {
-    if (to <= from) return { lines: [], end: from };
+  async readRange(from: number, to: number): Promise<{ lines: string[]; offsets: number[]; end: number }> {
+    if (to <= from) return { lines: [], offsets: [], end: from };
     const at = from > 0 ? from - 1 : 0; // one byte back: does `from` start a line?
     const fh = await open(this.file, 'r');
     let buf: Buffer;
@@ -313,10 +327,21 @@ export class HostLogCapture {
     }
     const first = from > 0 ? buf.indexOf(0x0a) + 1 : 0; // after the newline that ends the line before (or the partial one)
     const nl = buf.lastIndexOf(0x0a);
-    if (first <= 0 && from > 0) return { lines: [], end: from };
-    if (nl < first) return { lines: [], end: at + first };
-    const lines = buf.subarray(first, nl).toString('utf8').split(/\r?\n/);
-    return { lines: lines.filter((l) => l.length > 0), end: at + nl + 1 };
+    if (first <= 0 && from > 0) return { lines: [], offsets: [], end: from };
+    if (nl < first) return { lines: [], offsets: [], end: at + first };
+    const lines: string[] = [];
+    const offsets: number[] = [];
+    for (let pos = first; pos < nl;) {
+      let e = buf.indexOf(0x0a, pos);
+      if (e < 0 || e > nl) e = nl;
+      const stop = e > pos && buf[e - 1] === 0x0d ? e - 1 : e;
+      if (stop > pos) {
+        lines.push(buf.subarray(pos, stop).toString('utf8'));
+        offsets.push(at + pos);
+      }
+      pos = e + 1;
+    }
+    return { lines, offsets, end: at + nl + 1 };
   }
 
   /**
@@ -376,9 +401,17 @@ const levelRank = (l: LogLevel | undefined): number => (l === undefined ? -1 : L
 /**
  * Filter and mask `raw` lines. `filter` is the app filter (undefined: every line). A continuation
  * line (no header) goes with the line before it. `scrub` masks a line (redactor and session mask);
- * maskTokens runs after it.
+ * maskTokens runs after it. `offsets` (the file offset of each line, when read from the capture)
+ * give each crash its `offset`.
  */
-export function selectLogLines(raw: readonly string[], query: LogQuery, filter: AppFilter | undefined, scrub: (text: string) => string, cut: boolean): LogResult {
+export function selectLogLines(
+  raw: readonly string[],
+  query: LogQuery,
+  filter: AppFilter | undefined,
+  scrub: (text: string) => string,
+  cut: boolean,
+  offsets?: readonly number[],
+): LogResult {
   const parsed = raw.map(parseLogLine);
   const pids = new Set(filter?.pids ?? []);
   const processes = new Set(filter?.processes ?? []);
@@ -408,7 +441,11 @@ export function selectLogLines(raw: readonly string[], query: LogQuery, filter: 
     kept.push(text);
   }
   const reports = findCrashes(parsed, (report) => !app || report.some((l) => isAppLine(l, app)));
-  const crashes = reports.slice(-MAX_CRASHES).map((r) => ({ text: r.map((l) => clean(l.raw)).join('\n') }));
+  const index = offsets ? new Map(parsed.map((l, i) => [l, i])) : undefined;
+  const crashes = reports.slice(-MAX_CRASHES).map((r): Crash => {
+    const offset = index ? offsets![index.get(r[0]!)!] : undefined;
+    return { text: r.map((l) => clean(l.raw)).join('\n'), ...(offset !== undefined ? { offset } : {}) };
+  });
   const tail = kept.slice(-query.maxLines);
   return { lines: tail, matched: kept.length, truncated: cut || tail.length < kept.length, crashes };
 }

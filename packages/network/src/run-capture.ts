@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { CleanupStack, sharedSignalCleanup, type DeviceInfo, type SignalCleanup } from '@apollo-run/devices';
@@ -60,7 +60,13 @@ export interface RunNetworkCaptureOptions extends MitmdumpCommand {
   signalCleanup?: SignalCleanup | null;
   /** Where the exit hook is installed (default `process`). */
   exitTarget?: Pick<NodeJS.Process, 'on' | 'off'>;
-  /** Extra NetworkCapture options (tests: spawner, clock, timeouts). */
+  /**
+   * A mitmproxy directory to keep (its CA reused across runs, e.g. `~/.mitmproxy` for an iPhone
+   * that trusts that CA): created 0700 when missing, its CA made by the warm-up when missing, and
+   * never deleted. Without it, the run makes a private directory and deletes it at the end.
+   */
+  confdir?: string;
+  /** Extra NetworkCapture options (tests: spawner, clock, timeouts; listenHost, extraArgs). */
   capture?: Omit<NetworkCaptureOptions, 'confdir' | 'command' | 'commandArgs' | 'env' | 'tmpRoot' | 'signalCleanup'>;
 }
 
@@ -112,11 +118,18 @@ export class RunNetworkCapture {
     const unregister = sc ? sc.register(cleanup) : (): void => undefined;
     let confdir: string | undefined;
     // Registered before the directory exists: a signal at any point removes it.
-    cleanup.add('confdir', () => { if (confdir) rmSync(confdir, { recursive: true, force: true }); });
+    const kept = opts.confdir !== undefined;
+    cleanup.add('confdir', () => { if (confdir && !kept) rmSync(confdir, { recursive: true, force: true }); });
     let run: RunNetworkCapture;
     try {
-      confdir = mkdtempSync(path.join(opts.tmpRoot ?? tmpdir(), 'apollo-mitmproxy-run-'));
-      chmodSync(confdir, 0o700);
+      if (kept) {
+        confdir = opts.confdir!;
+        mkdirSync(confdir, { recursive: true, mode: 0o700 });
+        secureConfdir(confdir);
+      } else {
+        confdir = mkdtempSync(path.join(opts.tmpRoot ?? tmpdir(), 'apollo-mitmproxy-run-'));
+        chmodSync(confdir, 0o700);
+      }
       run = new RunNetworkCapture(confdir, opts, cleanup, unregister);
     } catch (err) {
       await cleanup.runAll();
@@ -169,14 +182,21 @@ export class RunNetworkCapture {
       await this.release(capture);
     }
     if (!existsSync(this.caCertPath)) throw new Error(`mitmdump did not write its CA certificate to ${this.caCertPath}`);
+    // The warm-up may have made the CA (its key) in a kept directory.
+    if (this.opts.confdir !== undefined) secureConfdir(this.confdir);
   }
 
-  /** The capture of one test attempt whose artifacts dir is `dir` (the runner's `networkCapture(test, dir)`). */
-  hook(dir: string): CaptureHook {
+  /**
+   * The capture of one test attempt whose artifacts dir is `dir` (the runner's `networkCapture(test, dir)`).
+   * `routing: 'external'`: the device's traffic reaches mitmdump without the driver's proxy (mitmdump's
+   * local capture mode on a simulator, or a Wi-Fi proxy the user set on a real device), so no proxy is
+   * set or reset and any platform is accepted; `port` keeps mitmdump on one port across sessions.
+   */
+  hook(dir: string, opts: { routing?: 'device-proxy' | 'external'; port?: number } = {}): CaptureHook {
     return {
       start: async (driver, signal) => {
         if (this.disposed) throw new Error('network capture is closed');
-        return startSession(this.newCapture(), (c) => this.release(c), driver, dir, this.caCertPath, signal);
+        return startSession(this.newCapture(), (c) => this.release(c), driver, dir, this.caCertPath, signal, opts);
       },
     };
   }
@@ -191,7 +211,7 @@ export class RunNetworkCapture {
     try {
       await Promise.allSettled([this.cleanup.runAll(), ...[...this.live].map((c) => this.release(c))]);
       // Again: a capture that was still starting may have made mitmproxy recreate it.
-      rmSync(this.confdir, { recursive: true, force: true });
+      if (this.opts.confdir === undefined) rmSync(this.confdir, { recursive: true, force: true });
     } finally {
       this.unregisterSignal();
       (this.opts.exitTarget ?? process).off('exit', this.onExit);
@@ -210,12 +230,36 @@ export class RunNetworkCapture {
     }
     this.live.clear();
     try {
-      rmSync(this.confdir, { recursive: true, force: true });
+      if (this.opts.confdir === undefined) rmSync(this.confdir, { recursive: true, force: true });
     } catch {
       // A throw in an exit listener would skip the others and change the exit code.
     }
     this.unregisterSignal();
     (this.opts.exitTarget ?? process).off('exit', this.onExit);
+  }
+}
+
+/** The files of a mitmproxy directory that hold the CA's private key. */
+export const CA_KEY_FILES = ['mitmproxy-ca.pem', 'mitmproxy-ca.p12'] as const;
+
+/**
+ * Make a kept mitmproxy directory private: the directory 0700, its CA key files 0600 (a
+ * directory made by mitmproxy itself, or by hand, may be readable by other users of the Mac).
+ * Throws when it cannot (another user owns it), so a capture never signs with a key others read.
+ */
+export function secureConfdir(dir: string): void {
+  const st = statSync(dir);
+  if (!st.isDirectory()) throw new Error(`the mitmproxy directory ${dir} is not a directory`);
+  if ((st.mode & 0o077) !== 0) chmodSync(dir, 0o700);
+  for (const name of CA_KEY_FILES) {
+    const file = path.join(dir, name);
+    let mode: number;
+    try {
+      mode = lstatSync(file).mode;
+    } catch {
+      continue;
+    }
+    if ((mode & 0o077) !== 0) chmodSync(file, 0o600);
   }
 }
 
@@ -226,20 +270,22 @@ async function startSession(
   dir: string,
   caCertPath: string,
   signal: AbortSignal,
+  route: { routing?: 'device-proxy' | 'external'; port?: number } = {},
 ): Promise<CaptureSession> {
   const { platform, id } = driver.device;
-  const attach = driver.attachProxy?.bind(driver);
-  const detach = driver.detachProxy?.bind(driver);
-  if (platform !== 'android' || !attach || !detach) {
+  const external = route.routing === 'external';
+  const attach = external ? async (): Promise<void> => undefined : driver.attachProxy?.bind(driver);
+  const detach = external ? async (): Promise<void> => undefined : driver.detachProxy?.bind(driver);
+  if (!external && (platform !== 'android' || !attach || !detach)) {
     await release(capture);
     throw new Error(platform === 'ios'
       ? 'network capture routes device traffic on Android only: an iOS simulator shares the host\'s network, so its requests would not reach the proxy'
       : `the driver for ${id} cannot set a capture proxy`);
   }
   try {
-    const { port } = await capture.start({ signal });
+    const { port } = await capture.start({ signal, ...(route.port !== undefined ? { port: route.port } : {}) });
     // AndroidDriver rolls a failed attach back itself.
-    await attach({ port, caCertPath }, signal);
+    await attach!({ port, caCertPath }, signal);
   } catch (err) {
     await release(capture).catch(() => undefined);
     if (signal.aborted) throw err;
@@ -264,7 +310,7 @@ async function startSession(
         let timer: NodeJS.Timeout | undefined;
         try {
           const detached = await Promise.race([
-            detach().then(() => true),
+            detach!().then(() => true),
             new Promise<false>((r) => { timer = setTimeout(() => r(false), DETACH_TIMEOUT_MS); }),
           ]);
           if (!detached) {

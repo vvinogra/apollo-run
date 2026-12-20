@@ -12,6 +12,7 @@ This page is the user guide. The reference for every tool, argument and limit is
 - [The tools](#the-tools)
 - [Skills](#skills)
 - [Example: from a bug report to a tested fix](#example-from-a-bug-report-to-a-tested-fix)
+- [Crash symbols](#crash-symbols)
 - [Why not let the agent run adb or simctl itself?](#why-not-let-the-agent-run-adb-or-simctl-itself)
 - [What you control](#what-you-control)
 
@@ -78,13 +79,19 @@ then run the test.
 | --- | --- |
 | `list_devices` | Devices and simulators, whether they are ready, and who is using them |
 | `acquire_device` | Lease a device for this session and start its log capture (and, with `captureNetwork`, its network capture) |
-| `observe` | The screen as a numbered element list, plus the screenshot |
+| `observe` | The screen as a numbered element list, plus the screenshot. With `changes: true`, only the elements added, moved or removed since the last look |
 | `act` | One action: tap, type, swipe, back, launch, and, with your opt-in, deep links, rotation, locale, dark mode, location, network conditions and biometrics. Returns the new element list (and the screenshot with `includeScreenshot`) |
-| `logs` | The app's own log lines since the last action, with crashes and ANRs pulled out, secrets masked |
+| `wait_for` | Wait up to 60 s for one thing: a log line, a request, an element that appears or one that goes away. Use it for anything asynchronous instead of observing again and again |
+| `logs` | The app's own log lines since the last action, with crashes and ANRs pulled out, secrets masked. Crashes are mapped back to source when the build's symbols are known (see [Crash symbols](#crash-symbols)) |
 | `ui_tree` | The whole view hierarchy: ids, roles, texts, bounds, hidden nodes and other windows |
-| `network` | The app's HTTP(S) requests: method, URL, status, time, sizes (Android, needs `mitmdump`) |
-| `install_app` | Install a new build of the app (checked to be the same app), then relaunch it |
+| `network` | The app's HTTP(S) requests: method, URL, status, time, sizes (needs `mitmdump`; Android, or iOS with an opt-in) |
+| `network_fault` | Make matching requests fail: an error status, a delay, a dropped connection or a replaced body. Needs the `network-faults` opt-in |
+| `app_state` | Read what the app stored: its files, preferences, a text file, or one read-only SQLite query. Never writes; secret-looking values are masked. Android needs a debuggable build; iOS works on simulators |
+| `perf` | Frame statistics (Android: janky frames, percentile frame times) and memory, to measure jank or a leak around an action |
+| `install_app` | Install a new build of the app (checked to be the same app), then relaunch it. `symbols` names the build's mapping file or dSYM |
+| `record` | Start and stop a screen recording of the device, saved under `.apollo/recordings/` |
 | `save_as_test` | Write what this session did as a YAML test, with `assert:` checks you name |
+| `export_report` | Write the session as one Markdown bug report under `.apollo/reports/`: device and build, steps, crashes, errors, failed requests, recordings, a final screenshot and the test YAML, all masked |
 | `release_device` | Give the device back |
 
 **Both:** `diagnose` (what's missing on this machine and how to fix it) and `version`.
@@ -96,8 +103,8 @@ adds them to Claude Code; ask for the task and the agent picks the skill.
 
 | Skill | Use it for |
 | --- | --- |
-| `apollo-reproduce-bug` | "Reproduce this bug report." The agent drives the device, reads the screen, logs, requests and view tree, finds the cause, and saves the steps as a failing regression test. |
-| `apollo-fix-app` | "Fix it and check on the emulator." The agent changes the code, rebuilds, installs the build with `install_app`, checks the screen, logs and requests again, and finishes with a passing test run. |
+| `apollo-reproduce-bug` | "Reproduce this bug report." The agent drives the device, reads the screen, logs, requests, stored data and view tree, can make backend calls fail on purpose, finds the cause, saves the steps as a failing regression test, and can leave a recording and a Markdown bug report. |
+| `apollo-fix-app` | "Fix it and check on the emulator." The agent changes the code, rebuilds, installs the build with `install_app`, checks the screen, logs, requests, stored data and performance again, and finishes with a passing test run. |
 | `apollo-generate-test` | Writing YAML tests from a description of the feature. |
 | `apollo-test-and-fix` | Running tests and fixing what fails, in the test or in the app. |
 | `apollo-use-cli` | Running apollo from the command line: flags, envs, suites, reports. |
@@ -118,6 +125,7 @@ observe { session }
 act { session, action: { type: "tap", target: { index: 3 } } }
 act { session, action: { type: "tap", target: { index: 9 } } }
 act { session, action: { type: "input_text", target: { index: 5 }, text: "SAVE10" } }
+record { session, action: "start" }
 act { session, action: { type: "tap", target: { index: 6 } } }      # "Apply"
   → leftApp: the app is gone from the foreground
 logs { session }
@@ -127,6 +135,10 @@ network { session }
 save_as_test { session, name: "Apply a promo code", file: "checkout/promo-code.yaml",
                visible: ["Discount"] }
   → .apollo/tests/checkout/promo-code.yaml written (5 steps, 1 check)
+record { session, action: "stop" }
+  → .apollo/recordings/hs-7f3a91c2-1.mp4
+export_report { session, title: "Crash applying a promo code" }
+  → .apollo/reports/2026-12-20-crash-applying-a-promo-code.md
 ```
 
 The agent now knows the server sends `"10%"` and the parser expects a number. It fixes
@@ -135,8 +147,8 @@ The agent now knows the server sends `"10%"` and the parser expects a number. It
 ```text
 install_app { session }                       # the env's app_file, checked to be com.acme.shop
 ... the same acts ...
-observe { session }  → [11] Text "Discount -10%"
-logs { session }     → no crashes
+wait_for { session, element: "Discount" }  → matched after 0.8 s: [11] Text "Discount -10%"
+logs { session }                           → no crashes
 release_device { session }
 run_test { tests: ["checkout/promo-code.yaml"], waitS: 300 }
   → passed
@@ -144,6 +156,31 @@ run_test { tests: ["checkout/promo-code.yaml"], waitS: 300 }
 
 You get the code change, the cause with its evidence (the stack trace and the request), and a test
 in `.apollo/tests/` that runs in CI from now on.
+
+## Crash symbols
+
+A release build's crash trace is obfuscated (Android, R8 / ProGuard) or shows only addresses (iOS).
+`logs` and `export_report` map crashes back to class, method, file and line when they know the
+build's symbols, so the agent can jump straight to the source. They look, in this order:
+
+1. `install_app { file, symbols }`: the symbols of the build the agent just installed, a path
+   inside the workspace.
+2. The env file's `symbols:` key, per platform, for the env's `app_file` (paths are relative to
+   the env file, as `app_file` is):
+
+   ```yaml
+   app_file:
+     android: ../../app/build/outputs/apk/release/app-release.apk
+   symbols:
+     android: ../../app/build/outputs/mapping/release/mapping.txt
+     ios: ../../build/Shop.app.dSYM
+   ```
+
+3. Next to the build: `mapping.txt` in the same directory or Gradle's
+   `build/outputs/mapping/<variant>/`, or `<App>.app.dSYM` next to the `.app` or `.ipa`.
+
+iOS symbolication runs `atos`, so it works on macOS only. Without symbols the crash comes back as
+captured, with a note naming the `symbols:` key.
 
 ## Why not let the agent run adb or simctl itself?
 
@@ -160,7 +197,7 @@ time, money or a device:
 | Two agents, or an agent and a CI job, use the same emulator and break each other's state. | A device is leased with a lock file that other apollo processes respect. A run and the host session never share a device, and the session gives it back on release, after 10 idle minutes, or at shutdown. |
 | `adb logcat` is every app's noise, and it may hold tokens and passwords. | `logs` keeps your app's lines, pulls crashes and ANRs out with their stack traces, and masks your env secrets, bearer tokens and JWTs. |
 | Seeing the app's requests means setting up a proxy and a certificate by hand, and cleaning up after. | `acquire_device { captureNetwork: true }` sets up `mitmdump` with a private certificate. `network` lists the requests with tokens redacted. Release resets the proxy and deletes the certificate. |
-| Android and iOS need different commands and different tools. | The same tools and the same actions work on Android emulators and phones, iOS simulators and real iPhones. A few things differ by platform: network capture is Android only, biometrics need an emulator or simulator, and real iPhones can't set permissions. |
+| Android and iOS need different commands and different tools. | The same tools and the same actions work on Android emulators and phones, iOS simulators and real iPhones. A few things differ by platform: network capture on iOS needs an opt-in and some setup, biometrics need an emulator or simulator, real iPhones can't set permissions or be recorded, and frame statistics are Android only. |
 | When the bug is found, the steps live only in the chat. | `save_as_test` turns the session into a YAML test that runs in CI, and `run_test` proves the fix. |
 | Output is unbounded: one dump can fill the agent's context. | Every result has a size limit, and the screenshot is left out when a secret is on screen. |
 
@@ -183,9 +220,19 @@ mcp:
 ```
 
 The opt-in names are `clear-state`, `device-settings`, `biometrics`, `deep-links`,
-`set-permissions`, `leave-app` and `other-apps`. Runs read the file when each run starts. Host mode
-reads `allow:` when a device is acquired, so after you change it, the agent has to release the
-device and acquire it again.
+`set-permissions`, `leave-app` and `other-apps`. Two more are for host mode only:
+
+| Opt-in | Lets the agent | Mind |
+| --- | --- | --- |
+| `network-faults` | Use `network_fault` to make matching requests fail, in a session acquired with `captureNetwork` | On Android and real iPhones the proxy carries every app's traffic, so each rule must start with the server's host (`api.example.com/checkout`). A path alone (`/checkout`) is accepted only on an iOS simulator. Release clears the rules. |
+| `ios-network-capture` | Use `captureNetwork` on iOS simulators and real iPhones | A real iPhone needs its Wi-Fi proxy set and a certificate trusted by hand, and you undo that yourself afterwards. Follow [ios-network-capture.md](ios-network-capture.md). |
+
+Runs read the file when each run starts. Host mode reads `allow:` when a device is acquired, so
+after you change it, the agent has to release the device and acquire it again.
+
+Some host tools need nothing from `allow:` but have limits of their own. `app_state` only reads,
+masks secret-looking values, needs a debuggable build on Android, and works on iOS simulators, not
+real iPhones. Screen recordings are not masked: whatever the screen shows is in the video.
 
 Host mode never types secrets: an action with `${secrets.*}` is refused. Tests that log in with
 secrets run through `run_test`, which keeps the values away from the model.

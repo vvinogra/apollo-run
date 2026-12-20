@@ -326,14 +326,20 @@ apollo model, provider key or budget:
 | --- | --- |
 | `list_devices` | Devices and simulators, their state, and whether a run or a session uses them. |
 | `acquire_device` | Lease a device for the app named in an env file; returns a session id. |
-| `observe` | The screen as the agent's element list plus a screenshot. |
+| `observe` | The screen as the agent's element list plus a screenshot; `changes: true` returns only what was added, moved or removed since the last observation. |
 | `act` | One action from the planner's schema, on an element `[index]` or a point. It is judged on a fresh observation under the same policy as a run, then returns a new observation. |
 | `release_device` | End the session and give the device back. |
-| `logs` | The device log since the last act (or the session), only the app's lines, with crashes pulled out and secrets masked. |
+| `wait_for` | Wait up to 60 s for a log line, a request, or an element to appear or go, instead of observing again and again. |
+| `logs` | The device log since the last act (or the session), only the app's lines, with crashes pulled out and secrets masked. Crashes are mapped back to source when the build's symbols are known (Android `mapping.txt`, iOS dSYM: the env's `symbols:` or `install_app`'s `symbols`). |
 | `save_as_test` | What the session did, as a YAML test in the tests directory, to keep a reproduced bug fixed. |
 | `ui_tree` | Every node on screen with its id, to find the code that renders it. |
-| `network` | The app's HTTP(S) requests since the last act (Android, when `acquire_device` had `captureNetwork`), redacted. |
-| `install_app` | Install a fresh build of the session's app and relaunch it, to check a fix. |
+| `network` | The app's HTTP(S) requests since the last act (Android, when `acquire_device` had `captureNetwork`), redacted. iOS simulators and iPhones need an opt-in and some setup: [ios-network-capture.md](ios-network-capture.md). |
+| `install_app` | Install a fresh build of the session's app and relaunch it, to check a fix; `symbols` names its mapping file or dSYM. |
+| `network_fault` | Make matching requests fail (a status, a delay, a dropped connection, a replaced body), with the user's `network-faults` opt-in. Rules affect every app on the device, so each must name the server's host (a path alone only on an iOS simulator). |
+| `app_state` | Read, never write, the app's own data: files, preferences, a text file, or one read-only SQLite query. Secret-looking values are masked. Android needs a debuggable build; iOS works on simulators. |
+| `perf` | Frame statistics (Android) and memory, to measure jank or a leak around an action. |
+| `record` | Start and stop a screen recording into `.apollo/recordings/`. |
+| `export_report` | Write the session as one Markdown bug report in `.apollo/reports/`: device and build, steps, crashes, errors, failed requests, recordings, a final screenshot and the test YAML. |
 
 `version` and `diagnose` (checks for Node, adb, Xcode, devices, driver builds, consent and model
 keys, each with a fix) work in both modes. Agent opt-ins come only from the user-level config's

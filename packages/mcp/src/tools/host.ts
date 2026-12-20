@@ -7,6 +7,7 @@
  */
 import { z } from 'zod';
 import { HOST_SESSION_ID, HostAction, HostObservation, HostScreenshot, type HostCallContext } from '../host.js';
+import { ObservationChanges } from '../host-wait.js';
 import { defineTool, type ToolContext } from '../registry.js';
 import { EnvName, PlatformArg } from './args.js';
 
@@ -98,7 +99,16 @@ export const acquireDeviceTool = defineTool({
       .optional()
       .describe('The app under test, one of the workspace envs\' app: ids (default: the env\'s app): launch_app, kill_app and set_permissions may name only it'),
     env: EnvName.optional().describe('Env whose app: is the session\'s default app (default: dev, or the only env)'),
-    captureNetwork: z.boolean().optional().describe('Capture the device\'s HTTP(S) traffic for the network tool (Android; needs mitmdump; the device proxy is reset at release)'),
+    captureNetwork: z
+      .boolean()
+      .optional()
+      .describe(
+        'Capture the device\'s HTTP(S) traffic for the network tool (needs mitmdump). Android: the device proxy is set, and reset at release. ' +
+          'iOS only with the user\'s ios-network-capture opt-in: a simulator is captured on this Mac; a real iPhone needs its Wi-Fi proxy set by ' +
+          'hand, following networkSetup in the result (docs/ios-network-capture.md). A real iPhone\'s proxy requires authentication: ' +
+          'networkSetup.proxyPassword (new each session) is shown once, in this result only (masked in every other result); give it to the user ' +
+          'with the steps',
+      ),
   }),
   output: z.object({
     session: z.string(),
@@ -120,6 +130,20 @@ export const acquireDeviceTool = defineTool({
     idleTimeoutS: z.number(),
     /** The session captures network traffic (captureNetwork). */
     networkCapture: z.boolean(),
+    /** iOS capture: how the traffic reaches it, and for a real iPhone the proxy to set and the steps; else null. */
+    networkSetup: z
+      .object({
+        mode: z.enum(['simulator', 'wifi-proxy']),
+        proxyHost: z.string().nullable(),
+        proxyPort: z.number().nullable(),
+        /** The proxy's Authentication user and password, to type on the iPhone (wifi-proxy), else null. */
+        proxyUser: z.string().nullable(),
+        proxyPassword: z.string().nullable(),
+        steps: z.array(z.string()),
+        undo: z.array(z.string()),
+        guide: z.string(),
+      })
+      .nullable(),
     next: z.string(),
   }),
   hints: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -151,9 +175,14 @@ export const acquireDeviceTool = defineTool({
       },
       idleTimeoutS: Math.round(ctx.runs.host.idleMs / 1000),
       networkCapture: s.network !== undefined,
-      next: s.appIds.length
-        ? `Call observe with session "${s.id}"; act {type: "launch_app", appId: "${s.appIds[0]}"} starts the app.`
-        : `Call observe with session "${s.id}". No app id (the user's opt-in allows a session without one): launch_app is refused.`,
+      networkSetup: s.network?.setup ?? null,
+      next:
+        (s.network?.setup?.mode === 'wifi-proxy'
+          ? 'Ask the user to set the iPhone\'s Wi-Fi proxy and trust the certificate (networkSetup.steps) before the app\'s requests can be listed; after the session, to turn the proxy off (networkSetup.undo). '
+          : '') +
+        (s.appIds.length
+          ? `Call observe with session "${s.id}"; act {type: "launch_app", appId: "${s.appIds[0]}"} starts the app.`
+          : `Call observe with session "${s.id}". No app id (the user's opt-in allows a session without one): launch_app is refused.`),
     };
   },
 });
@@ -169,11 +198,13 @@ export const releaseDeviceTool = defineTool({
     deviceId: z.string().nullable(),
     /** Why the session had already ended (idle, server shutdown, an earlier release), else null. */
     alreadyEnded: z.string().nullable(),
+    /** What the user must undo by hand (a real iPhone's Wi-Fi proxy); absent when nothing. */
+    reminder: z.string().optional(),
   }),
   hints: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async run(input, ctx) {
-    const { deviceId, alreadyEnded } = await ctx.runs.host.release(input.session);
-    return { session: input.session, deviceId, alreadyEnded };
+    const { deviceId, alreadyEnded, reminder } = await ctx.runs.host.release(input.session);
+    return { session: input.session, deviceId, alreadyEnded, ...(reminder ? { reminder } : {}) };
   },
 });
 
@@ -185,18 +216,25 @@ export const observeTool = defineTool({
     'element: `[index] Role "text" id="..." @(x,y,width,height)` and flags), plus the screenshot as an image unless includeScreenshot ' +
     'is false. Name an element in act by its [index] in the latest observation. Known secret values are masked, and then no ' +
     'screenshot is sent (screenshot.note says why). observation.leftApp says when the screen is outside the session\'s app, and ' +
-    'observation.systemDialog when a system dialog is in front (an iOS SpringBoard alert: com.apple.springboard). Needs no ' +
-    'model or API key.',
+    'observation.systemDialog when a system dialog is in front (an iOS SpringBoard alert: com.apple.springboard). With changes: ' +
+    'true, compared with the session\'s previous observation (observe, act or wait_for): elements lists only the added elements ' +
+    '(changes.added) and the unchanged ones whose [index] changed (changes.moved: use their new index), with its header and notes, ' +
+    'and changes.removed the gone ones; every other element keeps its index. The whole list with changes.full when there was none ' +
+    'or most of the screen changed. Needs no model or API key.',
   input: z.object({
     session: SessionArg,
     includeScreenshot: z.boolean().optional().describe('Send the screenshot as an image (default true)'),
+    changes: z
+      .boolean()
+      .optional()
+      .describe('Only what changed since the previous observation: elements lists the added and re-indexed elements, changes.removed the gone ones (the whole list on a new screen: changes.full)'),
   }),
-  output: z.object({ session: z.string(), observation: HostObservation, screenshot: HostScreenshot }),
+  output: z.object({ session: z.string(), observation: HostObservation, screenshot: HostScreenshot, changes: ObservationChanges.optional() }),
   hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async run(input, ctx) {
     const host = ctx.runs.host;
     const session = host.get(input.session);
-    const result = await host.observe(session, input.includeScreenshot ?? true, hostContext(ctx));
+    const result = await host.observe(session, input.includeScreenshot ?? true, hostContext(ctx), input.changes ?? false);
     return { session: session.id, ...result };
   },
 });

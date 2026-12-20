@@ -73,6 +73,29 @@ enforced by lint and tests:
   Host and Origin, refuse requests from other origins including other
   localhost ports (`Sec-Fetch-Site`), and require a matching Origin for
   cookie-authenticated writes.
+- **Host network capture on a real iPhone.** The one listener that binds
+  `0.0.0.0` without `allowRemote`: mitmdump for a real iPhone's Wi-Fi proxy,
+  which exists only with the user's `ios-network-capture` opt-in and
+  `captureNetwork: true`, and only until the session ends; the server logs a
+  warning while it listens. It requires proxy authentication (user `apollo`,
+  a random password per session in a 0600 htpasswd file, never on a command
+  line, shown once to the agent and masked in every other result), serves only
+  the first client address that authenticates, and dies with the server (a
+  stdin pipe). It refuses to connect to this machine itself: loopback
+  (`127.0.0.0/8`, `::1`), unspecified (`0.0.0.0`, `::`) and this machine's
+  own interface addresses, and host names resolving to them (checked before
+  connecting, and again on the address actually connected to, against DNS
+  rebinding; such a connection is aborted before anything is sent). So
+  neither the iPhone nor a page it loads reaches services that listen only on
+  this machine. An authenticated client can still reach other addresses this
+  machine can (its LAN, a VPN): that is what a proxy is. Use a trusted
+  network. Fault rules (`network_fault`) apply to every app on a device whose
+  whole traffic goes through the proxy (Android, a real iPhone), so there
+  each rule must name the server's host (a dotted name or IP address; a file
+  name such as `config.json` is refused), and the addon compares it with the
+  request's host (exactly or as a subdomain), port and path prefix, never as
+  text of the URL. Its CA key stays in `~/.mitmproxy`
+  (made 0700, key files 0600).
 - **Helper installs.** Driver helpers are installed only with consent
   (`APOLLO_ALLOW_HELPER_INSTALL=1` in the environment) and only after their
   SHA-256 matches the pinned value (artemis #119). Hashes compiled into the

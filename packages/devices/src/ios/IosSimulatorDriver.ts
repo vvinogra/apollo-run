@@ -15,8 +15,9 @@ import { isAbsolute, join } from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
 import { driverRoot } from '../core/driver-root.js';
 import { InstallPolicy, assertDeepLink } from '@apollo-run/security';
-import type { BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState, RecordingStop } from '../types.js';
-import { DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
+import type { AppDataEntry, AppDataRead, AppPerf, BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState, RecordingStop } from '../types.js';
+import { iosListAppData, iosReadAppData } from './app-data.js';
+import { AppDataError, DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
 import { CaptureProcess, RecordingSlot, ScreenRecording } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
@@ -373,6 +374,49 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     } catch (e) {
       throw new DriverActionError(name, (e as Error).message, { cause: e });
     }
+  }
+
+  /** The app's data container, or AppDataError not_found (not installed). */
+  private async dataContainer(bundleId: string, signal?: AbortSignal): Promise<string> {
+    assertAppId(bundleId);
+    signal?.throwIfAborted();
+    try {
+      return await this.simctl.appDataContainer(this.udid, bundleId);
+    } catch (e) {
+      throw new AppDataError('not_found', `${bundleId} has no data container on ${this.udid} (is it installed?)`, { cause: e });
+    }
+  }
+
+  /** A path of the app's data container on this Mac (see Driver.listAppData). */
+  async listAppData(appId: string, path: string, signal?: AbortSignal): Promise<AppDataEntry[]> {
+    return iosListAppData(await this.dataContainer(appId, signal), path);
+  }
+
+  async readAppData(appId: string, path: string, opts: { maxBytes: number; signal?: AbortSignal }): Promise<AppDataRead> {
+    return iosReadAppData(await this.dataContainer(appId, opts.signal), path, opts.maxBytes);
+  }
+
+  /** Memory only (the app process's RSS); the simulator has no frame statistics. */
+  async appPerf(appId: string, opts: { reset?: boolean; signal?: AbortSignal } = {}): Promise<AppPerf> {
+    assertAppId(appId);
+    const notes = ['frame statistics are not available on iOS'];
+    const rss = await this.simctl.appRssKb(this.udid, appId, opts.signal).catch((e: unknown) => {
+      if (opts.signal?.aborted) throw e;
+      notes.push(`memory could not be read: ${(e as Error).message.split('\n')[0]}`);
+      return undefined;
+    });
+    if (rss === null) notes.push(`${appId} is not running`);
+    let footprintKb: number | null = null;
+    if (rss) {
+      footprintKb = await this.simctl.footprintKb(rss.pid, opts.signal).catch((e: unknown) => {
+        if (opts.signal?.aborted) throw e;
+        return null;
+      });
+      notes.push(footprintKb !== null
+        ? 'memory: footprintKb is the physical footprint (vmmap, as Xcode shows it); rssKb is the resident size, which overstates it (shared pages count)'
+        : 'memory is the app process\'s resident size (RSS), which overstates its own use (shared pages count); vmmap could not read its footprint');
+    }
+    return { frames: null, memory: rss ? { totalPssKb: null, rssKb: rss.rssKb, footprintKb } : null, notes };
   }
 
   /** Empty the app's data container (Documents, Library, tmp) without reinstalling it. */

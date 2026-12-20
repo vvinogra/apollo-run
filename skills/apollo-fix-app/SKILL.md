@@ -1,6 +1,6 @@
 ---
 name: apollo-fix-app
-description: Fix a mobile app bug and prove the fix on a device through the apollo MCP server's host-mode tools - change the code, rebuild, install_app, re-check the screen, logs and network, then run the regression test. Use for "fix this crash and check it on the emulator", "the login button does nothing, fix it", or after apollo-reproduce-bug found the cause.
+description: Fix a mobile app bug and prove the fix on a device through the apollo MCP server's host-mode tools - change the code, rebuild, install_app, re-check the screen, logs, network, stored data and performance (wait_for, network_fault, app_state, perf), then run the regression test. Use for "fix this crash and check it on the emulator", "the login button does nothing, fix it", or after apollo-reproduce-bug found the cause.
 license: Apache-2.0
 ---
 
@@ -48,8 +48,9 @@ and stop: a fix in the app that hides a server error is not a fix.
    minutes without a host tool call, so `release_device` before a long build (or expect
    that release) and acquire the device again afterwards.
 2. In the host session (`acquire_device` again if you released it, with `captureNetwork: true` again
-   if you will need `network`), `install_app { file }` with the
-   build's path relative to the workspace root. Without `file` it installs the env's `app_file`.
+   if you will need `network` or `network_fault`), `install_app { file }` with the
+   build's path relative to the workspace root. For a release or minified build, add `symbols`
+   (its `mapping.txt` or `.app.dSYM`) so any crash comes back with source names and lines. Without `file` it installs the env's `app_file`.
    It launches the app after installing (`launch: false` to only install); `clearState: true`
    starts fresh and needs the user's clear-state opt-in.
 3. A refusal names the reason: another app's id, a build for another platform or for the
@@ -59,11 +60,23 @@ and stop: a fix in the app that hides a server error is not a fix.
 
 ### 4. Check on the device
 
-Repeat the reproduction steps with `observe` and `act`, then:
+Repeat the reproduction steps with `observe` and `act`. Where the app answers later, use
+`wait_for` (`{ element: "Order placed" }`, `{ gone: "Loading" }`) rather than observing in a loop.
+Then:
 
-- `logs { since: "session" }`: no crash in `crashes`, no error lines for the path you fixed.
+- `logs { since: "session" }`: no crash in `crashes`, no error lines for the path you fixed. A
+  crash's stack names the source file and line when symbols are known; go there.
 - `network { failedOnly: true }` (with `captureNetwork`): the request that failed now succeeds, or
   the app handles its failure.
+- When the fix is about handling a backend failure, make that failure happen again with
+  `network_fault` (the user's `network-faults` opt-in; each `match` starts with the server's host,
+  for example `api.example.com/checkout`) and check the app now shows an error or retries instead
+  of crashing or hanging. Clear the rules with `rules: []` afterwards.
+- `app_state` when the fix changes what the app stores: read the preference, file or table
+  (`{ kind: "db", path: "app.db", query: "SELECT ..." }`) and confirm the value. It only reads, and
+  needs a debuggable build on Android.
+- `perf` when the fix is about jank or memory: `perf { reset: true }`, repeat the action, `perf`,
+  and compare janky frames, frame-time percentiles and memory with the numbers from before.
 - `observe` (it sends the screenshot by default) or `ui_tree`: the screen shows the expected state.
 
 If the bug is still there, go back to step 2 with the new evidence. Two or three rounds without
@@ -74,20 +87,25 @@ progress means the cause is elsewhere: re-read the evidence rather than piling o
 1. If there is no regression test yet, save one now: `save_as_test { name, file, steps, visible,
    notVisible }` from this session's steps, with the expected end state as `visible` /
    `notVisible` texts (see **apollo-reproduce-bug** step 4).
-2. `release_device`, so the test run can lease the device.
-3. Ask the user before running: unlike host mode, a test run calls a model (API key, spend). Then
+2. If the user wants proof to attach to the issue or pull request, `export_report { session,
+   title }` before releasing: a Markdown report of the fixed build with its steps, logs and a final
+   screenshot. For a video too, wrap the check in step 4 with `record { action: "start" }` and
+   `record { action: "stop" }`; the report lists the recording.
+3. `release_device`, so the test run can lease the device.
+4. Ask the user before running: unlike host mode, a test run calls a model (API key, spend). Then
    run the regression test, and the tests around the changed code: `run_test { tests: [...] }`, and
    `get_run { runId, waitS: 45 }` until it is done (see **apollo-use-cli**). A run installs the env's
    `app_file` first. To test the new build, either keep it installed from step 3 and run with
    `install: false, device: <the deviceId you installed it on>` and the same `env` (a run otherwise
    leases any free device, which may not have the build), or ask the user before pointing the env's `app_file` at it.
-4. If it fails, read the trace (`inspect_trace`) and follow **apollo-test-and-fix**: fix the app,
+5. If it fails, read the trace (`inspect_trace`) and follow **apollo-test-and-fix**: fix the app,
    or the test only when the evidence says the test is wrong.
 
 ### 6. Report
 
 Tell the user, briefly: the cause, the change (files), the build you installed, what you checked on
-the device, and the test run's result with its report path. Name anything left unchecked (the other
+the device (including any fault you injected and the perf numbers before and after), and the test
+run's result with its report path, plus the `export_report` path if you wrote one. Name anything left unchecked (the other
 platform, a real device, a backend change that is still needed).
 
 ## What this skill does not do

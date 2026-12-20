@@ -39,7 +39,7 @@ test('the npm package installs without @apollo-run/* and its CLI finds its asset
 
   assert.equal(existsSync(path.join(project, 'node_modules/@apollo-run')), false, 'no @apollo-run/* package may be installed');
   const pkg = path.join(project, 'node_modules/apollo-run');
-  for (const asset of ['dist/bin.js', 'dist/app/main.js', 'static/index.html', 'prompts/planner.md', 'proto/apollo/driver.proto', 'NOTICE', 'LICENSE']) {
+  for (const asset of ['dist/bin.js', 'dist/app/main.js', 'static/index.html', 'prompts/planner.md', 'proto/apollo/driver.proto', 'addons/apollo_host.py', 'NOTICE', 'LICENSE']) {
     assert.ok(existsSync(path.join(pkg, asset)), `${asset} is in the package`);
   }
 

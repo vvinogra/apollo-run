@@ -87,7 +87,7 @@ test('maskTokens masks a quoted value whole and stays fast on hostile lines', ()
 });
 
 test('selectLogLines on a 4 MiB window of hostile lines returns in well under a second per MiB', () => {
-  const lines = Array.from({ length: 512 }, (_, i) => `12-15 21:00:00.1  5  5 I Shop: ${(i % 2 ? '-eyJ' : 'a.token.').repeat(2000)}`);
+  const lines = Array.from({ length: 512 }, (_, i) => `12-15 21:00:00.1  5  5 I Shop: ${(i % 3 === 2 ? 'token="\\' : i % 2 ? '-eyJ' : 'a.token.').repeat(2000)}`);
   const filter = { appId: 'com.example.shop', pids: new Set([5]), processes: new Set<string>() };
   const t0 = performance.now();
   selectLogLines(lines, { since: 'session', scope: 'app', maxLines: 200 }, filter, (t) => t, false);
@@ -122,6 +122,7 @@ test('HostLogCapture.readRange leaves out a line the offset falls inside and one
   assert.deepEqual(r.lines, []);
   const all = await capture.readRange(0, await capture.size());
   assert.equal(all.lines.length, 2);
+  assert.deepEqual(all.offsets, [0, 78]);
   await capture.learn('com.example.shop');
   assert.deepEqual([...capture.learned.pids], [77]);
   await capture.stop(driver);
@@ -168,4 +169,25 @@ test('learning stays linear on long lines, forgets a reused pid, and skips a lin
   assert.equal(capture.learned.scanned, await capture.size());
   await capture.stop(driver);
   assert.ok(file);
+});
+
+test('maskTokens masks a long quoted secret to its closing quote, and an unclosed one to the end of the line', () => {
+  const long = 'q'.repeat(2000);
+  assert.equal(maskTokens(`{"refresh_token":"${long}","user":"ada"}`), '{"refresh_token":"***","user":"ada"}');
+  assert.equal(maskTokens(`{"refresh_token":"${long}`), '{"refresh_token":"***');
+  assert.equal(maskTokens(`token='${long}\nnext line`), "token='***\nnext line");
+  assert.equal(maskTokens(`password=${'x'.repeat(3000)} done`), 'password=*** done');
+  assert.equal(maskTokens('{"password":"***"}'), '{"password":"***"}');
+  const t0 = performance.now();
+  maskTokens(`${'token="\\'.repeat(1000)}${'"a'.repeat(2000)}`);
+  maskTokens(`token="${'\\'.repeat(8000)}`);
+  assert.ok(performance.now() - t0 < 200, `took ${performance.now() - t0} ms`);
+});
+
+test('selectLogLines gives each crash the log offset of its first line', () => {
+  const P = '12-15 21:00:00.123  4242  4242 E AndroidRuntime: ';
+  const lines = ['12-15 21:00:00.1  5  5 I Shop: hello', `${P}FATAL EXCEPTION: main`, `${P}Process: com.example.shop, PID: 4242`];
+  const r = selectLogLines(lines, { since: 'session', scope: 'all', maxLines: 10 }, undefined, (t) => t, false, [0, 40, 90]);
+  assert.equal(r.crashes[0]!.offset, 40);
+  assert.equal(selectLogLines(lines, { since: 'session', scope: 'all', maxLines: 10 }, undefined, (t) => t, false).crashes[0]!.offset, undefined);
 });

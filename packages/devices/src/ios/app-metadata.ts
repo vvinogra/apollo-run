@@ -20,6 +20,8 @@ export interface IosAppMetadata {
   version?: string;
   /** CFBundleVersion. */
   build?: string;
+  /** CFBundleExecutable: the app's process name (mitmdump's local capture mode targets it). */
+  executable?: string;
   displayName?: string;
   /** MinimumOSVersion, e.g. `17.0`. */
   minimumOsVersion?: string;
@@ -100,6 +102,7 @@ export function readIosAppMetadata(path: string): IosAppMetadata {
     bundleId,
     version: str('CFBundleShortVersionString'),
     build: str('CFBundleVersion'),
+    ...(str('CFBundleExecutable') !== undefined ? { executable: str('CFBundleExecutable') } : {}),
     displayName: str('CFBundleDisplayName') ?? str('CFBundleName'),
     minimumOsVersion: str('MinimumOSVersion'),
     supportedPlatforms: platforms,

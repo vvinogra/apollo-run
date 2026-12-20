@@ -36,7 +36,6 @@ steps:
 | **Works inside your coding agent** | One command adds it to Claude Code, Codex, Cursor, VS Code, Windsurf or Gemini CLI. Your agent can run tests, or drive the phone itself with no API key. ([MCP](#use-it-from-your-coding-agent-mcp)) |
 | **Reports you can debug from** | A local report viewer with step timelines, screenshots, video in step with the steps (`--record-video`) and Android network capture (HAR, `--capture-network`). ([reports](docs/how-it-works.md#8-reports)) |
 | **Secrets stay secret** | The model only ever sees `${secrets.email}`, never the value. Values are masked in every report, and a test that uses secrets is not recorded on video. Processes start without a shell, and device commands go through an allowlist. ([security](SECURITY.md)) |
-| **Measured in public** | 69.4% of Google's AndroidWorld benchmark (116 tasks) with one off-the-shelf model and no benchmark tuning, about $0.29 a task. The harness and every kind of failure are in the repo. ([results](benchmarks/androidworld/RESULTS.md)) |
 
 ## Quickstart
 

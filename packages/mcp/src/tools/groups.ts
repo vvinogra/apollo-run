@@ -23,7 +23,10 @@ export const TOOL_GROUP_TOOLS: Readonly<Record<ToolGroup, readonly string[]>> = 
   debug: ['get_app_logs', 'get_network_requests', 'set_network_faults', 'get_app_state', 'get_app_performance', 'record_screen', 'export_bug_report'],
 };
 
-/** What each group is for, in a few words (help pages, docs, the usage error). */
+/**
+ * What each group is for, in a few words. The CLI's help pages are static text (they load no
+ * server code) and say the same; packages/cli/src/mcp-command.test.ts keeps the two alike.
+ */
 export const TOOL_GROUP_SUMMARIES: Readonly<Record<ToolGroup, string>> = {
   tests: 'list and run YAML tests, follow a run, read its trace',
   device: 'drive a device yourself: observe, act, wait, install a build, save the session as a test',

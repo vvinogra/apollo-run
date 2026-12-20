@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { ALWAYS_ON_TOOLS, TOOL_GROUP_TOOLS, TOOL_GROUPS } from '@apollo-run/mcp';
+import { ALWAYS_ON_TOOLS, TOOL_GROUP_SUMMARIES, TOOL_GROUP_TOOLS, TOOL_GROUPS } from '@apollo-run/mcp';
 import { USAGE, main, type CliDeps } from './main.js';
 import { CLI_BIN, EXIT_MCP_FAILED, MCP_USAGE, serverCommand } from './mcp-command.js';
 
@@ -334,10 +334,13 @@ test('the help of mcp serve and mcp install documents --tools: every group, what
     const page = b.stdout.text;
     assert.match(page, /^ {2}--tools <groups>/m, sub);
     for (const group of [...ALL_GROUPS, 'all']) assert.match(page, new RegExp(`^ {2}${group} +[A-Z]`, 'm'), `${sub}: the ${group} group is listed`);
-    // The page is static text (the help loads no server code): its tool counts are the server's.
+    // The page is static text (the help loads no server code): what it says of each group, and
+    // how many tools the group has, are the server's.
     for (const group of TOOL_GROUPS) {
-      const said = new RegExp(`^ {2}${group} +(.*(?:\\n {6,}.*)*)`, 'm').exec(page)?.[1] ?? '';
-      assert.ok(said.includes(`(${TOOL_GROUP_TOOLS[group].length} tools`), `${sub}: the ${group} group has ${TOOL_GROUP_TOOLS[group].length} tools: ${said}`);
+      const said = (new RegExp(`^ {2}${group} +(.*(?:\\n {6,}.*)*)`, 'm').exec(page)?.[1] ?? '').replace(/\s+/g, ' ');
+      const summary = TOOL_GROUP_SUMMARIES[group];
+      const expected = `${summary.charAt(0).toUpperCase()}${summary.slice(1)} (${TOOL_GROUP_TOOLS[group].length} tools`;
+      assert.ok(said.startsWith(expected), `${sub}: the ${group} group is "${expected}...", the page says "${said}"`);
     }
     assert.ok(page.includes(`${ALWAYS_ON_TOOLS.join(' and ')} are always exposed`), sub);
     assert.match(page, new RegExp(`of\\s+${[...TOOL_GROUPS].join(', ')}; default all`), sub);

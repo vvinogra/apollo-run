@@ -176,6 +176,12 @@ models:
     grounder: { model: google/gemini-2.5-flash }
 ```
 
+`speed: fast` (or `APOLLO_SPEED=fast`) trades some accuracy for quicker model calls. Every role
+that sets no `reasoning_effort` gets `low`. With an Anthropic default model, the grounder also gets
+`anthropic/claude-haiku-5-5` when it names no model. Whatever a role sets for itself wins. The
+default, `speed: default`, leaves the models' own defaults alone. Each run's summary shows time per
+action phase, so you can compare both settings on your own tests.
+
 Every call has a timeout and the test's abort signal, its output is schema-checked (with one repair
 retry), and its tokens and dollar cost are charged to the test and the run. The workspace config
 arrives through pull requests, so it cannot point a built-in key at another host or grant agent
@@ -304,6 +310,7 @@ may change without notice.
 | Variable | What it does |
 | --- | --- |
 | `APOLLO_MODEL`, `APOLLO_MODEL_<ROLE>` | The default model, or one role's (`PLANNER`, `GROUNDER`, `VERIFIER`, `SUMMARIZER`), over the models config |
+| `APOLLO_SPEED` | `fast` or `default`, over the models config's `speed` |
 | `APOLLO_LLM_TIMEOUT_MS` | The default timeout of one model request |
 | `APOLLO_TRUSTED_CREDENTIAL_ENVS` | Env var names the workspace config may name as credentials (comma-separated) |
 | `APOLLO_ANDROID_DRIVER_APK`, `APOLLO_ANDROID_TEST_APK` (+ `_SHA256`) | Your own Android driver build and its checksums |

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@apollo-run/devices';
-import { aboveKeyboard, flashPolicy, intentToAction, regionAround, runFlashStep, selectorOf, swipePoints, EDGE_INSET, type FlashEvent } from '../flash.js';
+import { aboveKeyboard, actionsCost, flashPolicy, intentToAction, regionAround, runFlashStep, selectorOf, swipePoints, EDGE_INSET, type FlashEvent } from '../flash.js';
 import { keyboardTop } from '../keyboard.js';
 import { ActionIntent } from '../intents.js';
 import { GroundingError } from '../grounding-converter.js';
@@ -539,30 +539,72 @@ test('a swipe through a visual point near the top or bottom edge does not start 
   assert.deepEqual(r, { x: 0, y: 1200, width: 540, height: 1200 });
 });
 
-test('max actions counts device actions: the tap before typing and repeated taps count', async () => {
+test('max actions: tapping a field and typing into it is one action; each tap of a repeat counts', async () => {
   {
     const { llm, calls } = fakeLlm({
       planner: [
         act({ type: 'input_text', text: 'ana', target: { description: 'Email', index: 7 } }),
-        act({ type: 'tap', target: { description: 'Sign in', index: 4 }, repeat: 2 }),
+        act({ type: 'tap', target: { description: 'Sign in', index: 4 }, repeat: 3 }),
       ],
     });
     const driver = new FakeDriver([login(), typed()]);
     const res = await runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 3 });
     assert.equal(res.status, 'failed');
-    assert.match(res.reason, /max actions \(3\) reached: tap needs 2 device action\(s\) and 1 are left/);
+    assert.match(res.reason, /max actions \(3\) reached: tap needs 3 action\(s\) and 2 are left/);
     assert.equal(res.cause, 'max-actions');
-    assert.equal(driver.performed.length, 2);
+    assert.equal(res.actionsUsed, 1);
+    assert.equal(driver.performed.length, 2, 'the tap and the typing reached the device');
     assert.equal(calls.length, 2);
   }
   {
-    const { llm } = fakeLlm({ planner: [act({ type: 'input_text', text: 'ana', target: { description: 'Email', index: 7 } })] });
-    const driver = new FakeDriver([login()]);
-    const res = await runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 1 });
-    assert.equal(res.status, 'failed');
-    assert.match(res.reason, /input_text needs 2/);
-    assert.deepEqual(driver.performed, []);
+    // Tapping the field and typing costs one of the two actions.
+    const { llm } = fakeLlm({ planner: [act({ type: 'input_text', text: 'ana', target: { description: 'Email', index: 7 } }), done('typed')] });
+    const driver = new FakeDriver([login(), typed()]);
+    const res = await runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 2 });
+    assert.equal(res.status, 'passed', res.reason);
+    assert.equal(res.actionsUsed, 1);
+    assert.deepEqual(driver.performed.map((a) => a.type), ['tap', 'input_text']);
   }
+  {
+    // A tap intent, then typing into the field it focused: one action, as with a target.
+    const { llm } = fakeLlm({
+      planner: [act({ type: 'tap', target: { description: 'Email', index: 7 } }), act({ type: 'input_text', text: 'ana', target: null }), done('typed')],
+    });
+    const driver = new FakeDriver([login(), login(), typed()]);
+    const res = await runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 2 });
+    assert.equal(res.status, 'passed', res.reason);
+    assert.equal(res.actionsUsed, 1);
+  }
+  {
+    // The tap used the step's only action: typing into the field it focused may still follow.
+    const { llm } = fakeLlm({
+      planner: [act({ type: 'tap', target: { description: 'Email', index: 7 } }), act({ type: 'input_text', text: 'ana', target: null }), done('typed')],
+    });
+    const driver = new FakeDriver([login(), login(), typed()]);
+    const res = await runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 1 });
+    assert.equal(res.status, 'passed', res.reason);
+    assert.equal(res.actionsUsed, 1);
+    assert.deepEqual(driver.performed.map((a) => a.type), ['tap', 'input_text'], 'the typing ran');
+  }
+  {
+    // Anything but typing after the last action is refused.
+    const { llm } = fakeLlm({ planner: [act({ type: 'tap', target: { description: 'Email', index: 7 } }), act({ type: 'back' })] });
+    const driver = new FakeDriver([login(), login()]);
+    const res = await runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 1 });
+    assert.equal(res.cause, 'max-actions');
+    assert.deepEqual(driver.performed.map((a) => a.type), ['tap']);
+  }
+});
+
+test('actionCost: typing right after a single tap counts with it', () => {
+  const tap = { type: 'tap', target: { x: 1, y: 1 } } as const;
+  const type = { type: 'input_text', text: 'a' } as const;
+  assert.equal(actionsCost([tap, type]), 1);
+  assert.equal(actionsCost([type]), 1);
+  assert.equal(actionsCost([type], tap), 0);
+  assert.equal(actionsCost([{ ...tap, repeat: 2 }, type]), 3);
+  assert.equal(actionsCost([tap, type, type]), 2);
+  assert.equal(actionsCost([{ type: 'back' }, type]), 2);
 });
 
 test('a driver that ignores the abort signal does not hold the step', async () => {

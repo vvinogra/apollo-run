@@ -325,7 +325,7 @@ test('replayed actions count toward max-actions; an entry needing more than is l
     cache: { store: store2, appVersion: '1' }, budgetConfig: { caps: { maxActionsPerTest: 2 } },
   });
   assert.equal(r2.res.steps[0]!.replay!.status, 'miss');
-  assert.match(r2.res.steps[0]!.replay!.reason!, /needs 3 device action\(s\) and 2 are left/);
+  assert.match(r2.res.steps[0]!.replay!.reason!, /needs 3 action\(s\) and 2 are left/);
   assert.equal(r2.res.status, 'passed', r2.res.message);
   assert.equal(r2.res.actionsUsed, 1);
 });
@@ -646,6 +646,16 @@ test('an empty field with no id replays by its hint after the indices shifted, t
   assert.equal(second.calls, 0, 'no model call');
   assert.deepEqual(second.res.steps.map((s) => s.replay?.status), ['hit']);
   assert.deepEqual(shifted.fields, { last: 'Lovelace' });
+});
+
+test('a replayed tap on a field and the typing after it cost one action, as live', async () => {
+  const { cache, tc } = await recordSignUp();
+  const app = new FakeApp(signUpApp());
+  const second = await run(tc, [], { cache, budgetConfig: { caps: { maxActionsPerTest: 1 } } }, app);
+  assert.equal(second.res.status, 'passed', second.res.message);
+  assert.deepEqual(second.res.steps.map((s) => s.replay?.status), ['hit']);
+  assert.deepEqual(app.performed.map((a) => a.type), ['tap', 'input_text']);
+  assert.equal(second.res.actionsUsed, 1);
 });
 
 test('an empty field with no id that the layout moved is a miss, run live: its hint alone does not tell it from another field of its template', async () => {

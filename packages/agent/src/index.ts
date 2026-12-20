@@ -18,8 +18,9 @@ export interface StepResult {
   cause?: 'stuck' | 'verifier' | 'max-actions';
   actions: ResolvedAction[];
   /**
-   * Device actions the step used, counted as for `maxActions` (each tap of a repeat, waits, and
-   * attempts whose target could not be located). Optional so other Agent implementations need not set it.
+   * Actions the step used, counted as for `maxActions` (actionCost: each tap of a repeat, waits,
+   * typing only when it does not directly follow a single tap, and attempts whose target could not
+   * be located). Optional so other Agent implementations need not set it.
    */
   actionsUsed?: number;
   reason: string;
@@ -89,6 +90,8 @@ export {
 export { ground, grounderMessage, grounderReplyFor, grounderSystemPrompt, toGrounding, GrounderReply, type GroundInput, type GroundResult, type Grounding, type GroundingIntent } from './grounder.js';
 export { centerOf, normalizedToPoint, resolveIndex, GroundingError, NORMALIZED_MAX, type ScreenSize } from './grounding-converter.js';
 export {
+  actionCost,
+  actionsCost,
   deviceActionCount,
   flashPolicy,
   intentToAction,

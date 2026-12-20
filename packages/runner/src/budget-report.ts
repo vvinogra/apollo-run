@@ -52,7 +52,7 @@ export interface TestBudgetReport {
   time: BudgetUsage;
   /** The test's metered spend (teardown excluded) against `maxCostUsd`. For a retried test, the last attempt's. */
   cost: BudgetUsage;
-  /** The test's device actions (teardown excluded) against `maxActionsPerTest`. For a retried test, the last attempt's. */
+  /** The test's actions (teardown excluded; tapping a field and typing into it is one) against `maxActionsPerTest`. For a retried test, the last attempt's. */
   actions: BudgetUsage;
   /** Why the test ended without a verdict, when it did. */
   stop?: { reason: TestResultReason; scope?: TestBudgetScope };

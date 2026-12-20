@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  deviceActionCount,
+  actionCost,
+  actionsCost,
   flashPolicy,
   policyViolation,
   screenSize,
@@ -187,8 +188,9 @@ export async function replayStep(input: ReplayStepInput): Promise<ReplayStepOutc
   };
   const outside = (obs: Observation): boolean => allowed.length > 0 && !allowed.includes(obs.foregroundApp);
   try {
-    const needed = entry.actions.reduce((n, a) => n + deviceActionCount(a.action), 0);
-    if (needed > input.maxActions) throw new Miss(`the cached step needs ${needed} device action(s) and ${input.maxActions} are left`);
+    const needed = actionsCost(entry.actions.map((a) => a.action));
+    if (needed > input.maxActions) throw new Miss(`the cached step needs ${needed} action(s) and ${input.maxActions} are left`);
+    let prev: StepAction | undefined;
     let obs = input.first ?? await stable();
     input.onEvent({ type: 'observe', observation: obs, hash: screenshotHash(obs) });
     for (const [i, cached] of entry.actions.entries()) {
@@ -236,7 +238,8 @@ export async function replayStep(input: ReplayStepInput): Promise<ReplayStepOutc
         }
       }
       input.onEvent({ type: 'act', action });
-      used += deviceActionCount(action);
+      used += actionCost(action, prev);
+      prev = action;
       try {
         signal.throwIfAborted();
         if (action.type === 'wait') await sleep(action.ms, undefined, { signal });

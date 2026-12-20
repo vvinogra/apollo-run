@@ -128,7 +128,7 @@ Run options:
   --max-cost-usd <usd>     Cap on each test's cost
   --max-run-cost-usd <usd> Cost limit for the whole run (default 20); reaching it stops the run (exit 4)
   --timeout-s <s>          Cap on each test's time limit
-  --max-actions <n>        Cap on each test's device actions
+  --max-actions <n>        Cap on each test's actions (tapping a field and typing into it is one)
   --platform android|ios   Only use devices of this platform; tests for the other one are skipped
   --device <serial>        Use only this device (repeat to allow several: shards and multi-device tests
                            lease among them); without --platform, the run is planned for their platform

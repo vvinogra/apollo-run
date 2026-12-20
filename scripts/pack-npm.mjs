@@ -15,6 +15,8 @@
 //   proto/apollo/      driver.proto (gRPC to the on-device drivers)
 //   skills/            the agent skills `apollo-run mcp install --skills` copies
 //   addons/            mitmdump addons (packages/network: the host capture addon, apollo_host.py)
+//   schemas/           the JSON Schema of summary.json, summary.v<N>.schema.json (packages/runner/schemas;
+//                      nothing in the bundle reads it: it is there for whoever reads the reports)
 //   drivers/android/   the driver APKs and apollo-checksums.json, with --android-dir
 //   drivers/ios/       the simulator runner app and apollo-checksums.json, with --ios-dir
 //
@@ -109,6 +111,7 @@ copy('packages/agent/prompts', 'prompts');
 copy('proto/apollo/driver.proto', 'proto/apollo/driver.proto');
 copy('skills', 'skills');
 copy('packages/network/addons', 'addons', (f) => statSync(f).isDirectory() || f.endsWith('.py'));
+copy('packages/runner/schemas', 'schemas', (f) => statSync(f).isDirectory() || f.endsWith('.schema.json'));
 for (const f of ['LICENSE', 'SECURITY.md']) copy(f, f);
 
 if (args['android-dir']) {
@@ -165,14 +168,16 @@ const pkg = {
   homepage: 'https://github.com/vvinogra/apollo-run#readme',
   bugs: { url: 'https://github.com/vvinogra/apollo-run/issues' },
   keywords: ['mobile', 'qa', 'testing', 'e2e', 'android', 'ios', 'llm', 'agent', 'mcp'],
-  files: ['dist', 'static', 'prompts', 'proto', 'skills', 'addons', 'drivers', 'NOTICE', 'SECURITY.md'],
+  files: ['dist', 'static', 'prompts', 'proto', 'skills', 'addons', 'schemas', 'drivers', 'NOTICE', 'SECURITY.md'],
   dependencies,
   publishConfig: { access: 'public' },
 };
 writeFileSync(path.join(out, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`);
 
 const listing = execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd: out, encoding: 'utf8' });
-const [{ entryCount, unpackedSize, files: packed }] = JSON.parse(listing);
+// npm 10 prints a list with one entry; npm 12 an object keyed by the package name.
+const listed = JSON.parse(listing);
+const { entryCount, unpackedSize, files: packed } = Array.isArray(listed) ? listed[0] : Object.values(listed)[0];
 // The driver checksums cover every regular file: one that npm would leave out of the tarball
 // (npm skips some names) would make the installed helper fail its check on the user's machine.
 const inTarball = new Set(packed.map((f) => f.path));
@@ -191,3 +196,4 @@ function walk(dir) {
 }
 console.log(`apollo-run@${version} in ${path.relative(process.cwd(), out) || '.'}: ${entryCount} files, ${(unpackedSize / 1024 / 1024).toFixed(1)} MB unpacked, ${Object.keys(dependencies).length} dependencies${args['android-dir'] ? ', Android driver' : ', no Android driver (--android-dir)'}${args['ios-dir'] ? ', iOS simulator runner' : ', no iOS runner (--ios-dir)'}`);
 if (!readdirSync(path.join(out, 'skills')).length) fail('no skills copied');
+if (!inTarball.has('schemas/summary.v2.schema.json')) fail('the summary.json schema (schemas/summary.v2.schema.json) is not in the package');

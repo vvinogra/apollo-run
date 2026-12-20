@@ -10,7 +10,7 @@ CI reporting makes a run usable as a CI gate: `apollo-run run` writes JUnit XML 
 The CLI SHALL exit 0 when every test passed, 1 if any test failed, 2 on a usage or config error, 3 when a test errored outside its verdict (infrastructure), and 4 when the run was stopped by its cost limit or cancelled. A test stopped by its own limits counts as failed, and a test skipped for the platform does not count. When several apply, the first of 2, 4, 3, 1 wins.
 
 #### Scenario: Outcome in summary.json
-- **WHEN** the run ends
+- **WHEN** a run that got past configuration ends
 - **THEN** `summary.json` (`schemaVersion` 2) has the code as `exitCode` and its name as `outcome`: `passed`, `failed`, `config_error`, `infra_error` or `stopped`
 
 #### Scenario: One failure
@@ -70,10 +70,10 @@ The CLI SHALL exit 0 when every test passed, 1 if any test failed, 2 on a usage 
 - **THEN** exit code is 1
 
 ### Requirement: JUnit
-Each run SHALL write JUnit XML with one testcase per test (and per params row), including failure reason and artifact paths. A test that did not start or was skipped for the run's platform (or for a platform no usable device is connected for) SHALL be a skipped testcase with its reason, and `summary.json` and `summary.md` SHALL list and count it too.
+Each run that got past configuration SHALL write JUnit XML with one testcase per test (and per params row), including failure reason and artifact paths. A test that did not start or was skipped for the run's platform (or for a platform no usable device is connected for) SHALL be a skipped testcase with its reason, and `summary.json` and `summary.md` SHALL list and count it too.
 
 #### Scenario: CI upload
-- **WHEN** the run ends
+- **WHEN** a run that got past configuration ends
 - **THEN** `artifacts/junit.xml` exists and parses
 
 #### Scenario: Platform skip in the reports
@@ -204,3 +204,72 @@ The `limits:` section of the user-level config (`max_run_cost_usd`, `max_cost_us
 #### Scenario: Two devices for a two-role test
 - **WHEN** a test declares two device roles and the run passes two `--device` flags
 - **THEN** each role leases one of the named devices
+
+### Requirement: No files on a configuration error
+A run whose configuration fails SHALL write nothing: it SHALL NOT create the artifacts directory, write or replace a report file, or delete any file. Configuration is everything the run checks before its first test asks for a device. The run's problems SHALL still go to stderr and its exit code SHALL be 2. A run that got past configuration SHALL write its reports whatever its outcome.
+
+#### Scenario: What configuration covers
+- **WHEN** the workspace, the test selection or compilation (paths, suite, tags, env), the models config, the user-level `limits:` or `allow:`, the run's own settings (shards, cost limits) or a `--capture-network` precondition is wrong, or the selection leaves no test because of the command or the files
+- **THEN** the run is a configuration error: no test starts, nothing is written and exit code is 2
+
+#### Scenario: Earlier reports are kept
+- **WHEN** `apollo-run run` names a test path that does not exist and the artifacts directory holds an earlier run's reports and per-test files
+- **THEN** stderr names the problem, exit code is 2, and every file in the artifacts directory is byte for byte what it was
+
+#### Scenario: No artifacts directory is created
+- **WHEN** the run's env, suite or models file does not load and the `--artifacts` directory does not exist
+- **THEN** exit code is 2 and the directory still does not exist
+
+#### Scenario: Capture precondition
+- **WHEN** `--capture-network` is given and mitmdump is missing, or the run's platform is iOS
+- **THEN** no device is leased, no earlier `network.har` is removed, nothing is written and exit code is 2
+
+#### Scenario: No usable device is not a configuration error
+- **WHEN** every selected test is for a platform with no usable device connected
+- **THEN** the reports are written, listing those tests as skipped, and exit code is 3
+
+#### Scenario: Cancelled before the first test
+- **WHEN** a run with a valid configuration is cancelled before its first test starts
+- **THEN** the reports are written, listing its tests as not started, and exit code is 4
+
+#### Scenario: Configuration problem after tests started
+- **WHEN** a run has leased a device for a test and a later problem of kind `config` makes its exit code 2
+- **THEN** the reports are written, and `summary.json` has `outcome: config_error`
+
+#### Scenario: MCP run
+- **WHEN** `run_tests` names a test that does not exist
+- **THEN** `get_run` reports outcome `config_error`, exit code 2 and the problem, its `reports` is null, and no directory for the run is left under `artifacts/mcp/`
+
+### Requirement: summary.json schema
+`summary.json` SHALL conform to a published JSON Schema (draft 2020-12) for its `schemaVersion`, with a description for every field, checked into the repository and shipped in the npm package. A change that only adds to the format SHALL keep `schemaVersion`; a change that breaks a reader SHALL increase it and publish a new schema file beside the old one. `summary.json` SHALL NOT carry a `$schema` key: `schemaVersion` names its schema.
+
+#### Scenario: Where the schema is
+- **WHEN** a consumer looks for the schema of `schemaVersion` 2
+- **THEN** it is `packages/runner/schemas/summary.v2.schema.json` in the repository and `schemas/summary.v2.schema.json` in the npm package
+
+#### Scenario: What keeps the version
+- **WHEN** a release adds a field, or a value to a field the schema types as a plain string
+- **THEN** `schemaVersion` stays the same, and the published schema, which does not forbid unknown fields, still accepts the document
+
+#### Scenario: What increases the version
+- **WHEN** a release removes or renames a field, changes its type or meaning, or changes a set the schema lists as an `enum`
+- **THEN** `schemaVersion` increases and a new schema file is published beside the old one
+
+#### Scenario: Every summary validates
+- **WHEN** a run writes `summary.json`, with passed, flaky, failed, errored, not-started and skipped tests and run problems
+- **THEN** the document validates against the schema for its `schemaVersion`
+
+#### Scenario: The schema file matches the code
+- **WHEN** the model the runner's summary types come from changes
+- **THEN** a test fails until the checked-in schema file is regenerated from it
+
+### Requirement: Doctor report version
+The doctor report, as `apollo-run doctor --json` prints it and as the MCP `diagnose` tool returns it, SHALL carry `schemaVersion` as its first key, `1` for the current shape, under the same compatibility rule as `summary.json`.
+
+#### Scenario: doctor --json
+- **WHEN** `apollo-run doctor --json` runs
+- **THEN** the first key of the JSON it prints is `schemaVersion`, with value 1
+
+#### Scenario: diagnose
+- **WHEN** an agent calls `diagnose`
+- **THEN** the result has `schemaVersion: 1`, and the tool's output schema requires it

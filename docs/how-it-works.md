@@ -250,15 +250,17 @@ Details: [packages/replay/README.md](../packages/replay/README.md).
 | File | What |
 | --- | --- |
 | `junit.xml` | One testcase per test, with skips, failures, flaky reruns and warnings. |
-| `summary.json` | Totals, each test's status, verdict source, reason, cost and artifacts, and run problems. |
+| `summary.json` | Totals, each test's status, verdict source, reason, cost and artifacts, and run problems. Its fields, JSON Schema and compatibility rule: [summary-json.md](summary-json.md). |
 | `summary.md` | The same as a Markdown table, for a CI job summary. |
 | `tests/<id>/events.jsonl` | Every step, action, grounding, verdict and model call of an attempt, plus its screenshots. A retried test's attempts are in `attempts/<n>/<id>/`. |
 | `video.mp4` | With `--record-video`, next to the attempt's `events.jsonl`: its screen, in step with the events (`video-<role>.mp4` per role of a multi-device test). |
 | `network.har` | With `--capture-network` (Android), next to the attempt's `events.jsonl`: its HTTP(S) traffic through mitmdump, redacted. |
 
-Exit codes: `0` passed, `1` a test failed, `2` a config or infrastructure error (also a cancelled
-run, or a run where every test was skipped), `130` a second Ctrl-C. A test that passes on a retry
-is reported as flaky; `--strict` counts it as failed.
+The reports are written once, when the run ends, whatever its outcome. The exception is a run
+whose configuration fails (exit `2`: no workspace, a test, env, suite or models file that does not
+load, no test matched): it writes nothing. No artifacts directory is created and an earlier run's
+reports stay as they were; the problem is on stderr. A test that passes on a retry is reported as
+flaky; `--strict` counts it as failed.
 
 **Report viewer.** `@apollo-run/report-web` serves an artifacts directory on 127.0.0.1 with a random
 token: the runs, each test's step timeline with screenshots, the video in step with the steps, the

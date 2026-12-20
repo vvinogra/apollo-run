@@ -59,6 +59,7 @@ export {
   type RunSummaryJsonProblem,
   type RunSummaryJsonTest,
 } from './reports.js';
+export { RunSummary, SUMMARY_SCHEMA_FILE, SUMMARY_SCHEMA_ID, SUMMARY_SCHEMA_VERSION, summaryJsonSchema, summaryJsonSchemaText } from './summary-schema.js';
 export {
   DEFAULT_GRACE_MS,
   DEFAULT_TEARDOWN_TIMEOUT_MS,
@@ -183,6 +184,7 @@ export { EVENTS_FILE, jsonlSink, type JsonlSinkOptions } from './sink.js';
 export {
   DOCTOR_COMMAND_TIMEOUT_MS,
   DOCTOR_DEADLINE_MS,
+  DOCTOR_SCHEMA_VERSION,
   MIN_NODE_VERSION,
   MIN_XCODE_MAJOR,
   runDoctor,

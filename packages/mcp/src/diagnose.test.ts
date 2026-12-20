@@ -22,6 +22,7 @@ interface Check {
   fix: string | null;
 }
 interface Diagnosis {
+  schemaVersion: number;
   ok: boolean;
   counts: Record<Check['status'], number>;
   checks: Check[];
@@ -119,6 +120,20 @@ test('diagnose: adb missing fails and says how to install it (scenario)', async 
   assert.equal(out.counts.fail, out.checks.filter((c) => c.status === 'fail').length);
   assert.ok(calls.includes('adb version'));
   assert.ok(!calls.some((c) => c.startsWith('adb devices')), 'devices are not listed without adb');
+});
+
+test('diagnose: the result carries the doctor report\'s schemaVersion as its first key, and the output schema requires it', async (t) => {
+  const { client } = await connect(t, { table: { 'mitmdump --version': 'Mitmproxy: 11.0.2\n' } });
+  const { out, text } = await diagnose(client, { platform: 'android' });
+  assert.equal(out.schemaVersion, 1);
+  assert.equal(Object.keys(out)[0], 'schemaVersion');
+  assert.deepEqual(Object.keys(out), ['schemaVersion', 'ok', 'counts', 'checks', 'next']);
+  assert.equal(Object.keys(JSON.parse(text) as object)[0], 'schemaVersion', 'in the text content too');
+  const { tools } = await client.listTools();
+  const schema = tools.find((x) => x.name === 'diagnose')!.outputSchema as { properties: Record<string, { const?: unknown }>; required: string[] };
+  assert.equal(schema.properties.schemaVersion!.const, 1);
+  assert.equal(Object.keys(schema.properties)[0], 'schemaVersion');
+  assert.ok(schema.required.includes('schemaVersion'));
 });
 
 test('diagnose: a ready emulator on linux is ready to test; iOS is skipped, a failure only when asked for', async (t) => {

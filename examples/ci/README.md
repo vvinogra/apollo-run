@@ -66,6 +66,12 @@ failure it was.
 - `summary.json`: the same run as data;
 - `tests/<id>/`: per-test `events.jsonl` and screenshots; `attempts/<n>/<id>/` for retries.
 
+A run that exits 2 because its configuration failed (a test, env, suite or models file that does
+not load, no test matched) writes none of these and does not create the directory: the error is in
+the step's log. The example's job summary step runs only when `summary.md` exists, and its upload
+step warns instead of failing when there is nothing to upload. `summary.json` is described field
+by field, with its JSON Schema, in [docs/summary-json.md](../../docs/summary-json.md).
+
 Known secret values are replaced with `***` in these files, and screenshots taken after a secret
 was used are not written. The example uploads the directory with `if: always()`, so failed and
 cancelled runs keep their reports.

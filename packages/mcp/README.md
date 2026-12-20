@@ -190,7 +190,9 @@ schemas with bounds. As from the CLI, a run leases one device per role for a mul
 installs the env's `app_file` on each leased device whose driver can, once per device per run. Two CLI options are not
 tool arguments: `--artifacts` (each run writes to `artifacts/mcp/<run id>/` in the workspace,
 created before the run starts and never reused: an id whose directory exists, from an earlier
-server say, is replaced by a new one, so runs never overwrite each other) and `--models` (a models file outside the workspace is trusted
+server say, is replaced by a new one, so runs never overwrite each other; a run whose configuration
+failed writes nothing, so its directory is removed again and `get_run` reports it from memory, with
+`reports: null`) and `--models` (a models file outside the workspace is trusted
 with the user's credentials, so only the user chooses it; runs use the user-level or workspace
 models config, as `apollo-run run` does without the flag). Envs and suites are taken by name only,
 tests by paths that stay inside the tests directory.
@@ -666,7 +668,8 @@ it; `release_device { session }` gives it back.
 ### Diagnose
 
 `diagnose { platform? }` checks the machine as this server's runs and host sessions see it (its
-working directory, HOME, environment and user config) and returns `checks` in a fixed order, each
+working directory, HOME, environment and user config) and returns `schemaVersion` (1, the doctor
+report's version: `apollo-run doctor --json` has the same) and `checks` in a fixed order, each
 `{ id, title, platform, status, summary, fix }`, plus `ok` (no check failed), `counts` and `next`.
 `platform` keeps that platform's checks and the common ones. The checks are `runDoctor` from
 `@apollo-run/runner` (`src/doctor.ts`); this tool adds `mcp-config`. The CLI has no `doctor` command

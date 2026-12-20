@@ -6,6 +6,7 @@
  */
 import { z } from 'zod';
 import { MAX_ATTEMPTS } from '@apollo-run/report-web';
+import { ToolError } from '../errors.js';
 import { defineTool } from '../registry.js';
 import { CLI_ARTIFACTS_DIR, CLI_RUN_ID, MAX_INLINE_SCREENSHOT_BYTES, readTrace, TraceResult } from '../trace.js';
 import { TestIdArg, TraceRunIdArg } from './args.js';
@@ -48,6 +49,9 @@ export const inspectTraceTool = defineTool({
   async run(input, ctx) {
     const ws = await ctx.workspace();
     const known = input.runId === CLI_RUN_ID ? undefined : ctx.runs.get(input.runId);
+    if (known?.configFailed) {
+      throw new ToolError('not_found', `run ${input.runId} has no trace: its configuration failed before any test started, so it wrote nothing; get_run lists its problems`);
+    }
     const runState = known ? (known.ended ? 'done' : known.controller.signal.aborted ? 'stopping' : 'running') : undefined;
     const { result, image } = await readTrace(input, { root: ws.root, runState, signal: ctx.signal, redact: ctx.redact });
     if (image) ctx.attachImage(image);

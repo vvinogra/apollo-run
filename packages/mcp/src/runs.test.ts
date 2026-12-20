@@ -916,6 +916,53 @@ test('a spec problem is a finished run with exit code 2 and the problem, not a t
   assert.equal(w.acquired, 0);
 });
 
+test('a run whose configuration failed wrote nothing: get_run still reports it from memory, and its reserved directory is gone', async (t) => {
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
+  // An earlier server's run left its reports in artifacts/mcp/.
+  const earlier = path.join(w.root, 'artifacts', 'mcp', '20261214-093000-aaaaaa');
+  await mkdir(earlier, { recursive: true });
+  await writeFile(path.join(earlier, 'summary.json'), '{"earlier": true}');
+
+  const started = await call(w, 'run_tests', { tests: ['nope'], waitS: 30 });
+  assert.deepEqual([started.state, started.outcome, started.exitCode], ['done', 'config_error', 2]);
+  assert.equal(started.reports, null, 'no report was written');
+  assert.equal(started.artifactsDir, `artifacts/mcp/${started.runId}`);
+  assert.ok(!existsSync(path.join(w.root, started.artifactsDir)), 'the directory reserved for the run is removed again');
+  assert.deepEqual(await readdir(path.join(w.root, 'artifacts', 'mcp')), ['20261214-093000-aaaaaa'], 'nothing else was left');
+  assert.equal(await readFile(path.join(earlier, 'summary.json'), 'utf8'), '{"earlier": true}');
+  assert.match(started.next, /^Done: the run's configuration failed before any test started, so it wrote no reports\. Fix what problems says, then start it again with run_tests\.$/);
+  assert.doesNotMatch(started.next, /summary\.md|events\.jsonl/);
+  assert.ok(started.log.some((line) => line === 'reports: none (the run did not start, so nothing was written)'), started.log.join('\n'));
+
+  // Later calls answer from memory: by id, and as the latest run.
+  for (const args of [{ runId: started.runId }, {}]) {
+    const again = await call(w, 'get_run', args);
+    assert.deepEqual([again.runId, again.state, again.outcome, again.exitCode, again.reports], [started.runId, 'done', 'config_error', 2, null]);
+    assert.deepEqual(again.problems.map((p) => [p.kind, p.testId, p.warning]), [['spec', null, false]]);
+    assert.match(again.problems[0]!.message, /test not found: nope/);
+    assert.deepEqual(again.totals, { tests: 0, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 0, platformSkipped: 0 });
+    assert.deepEqual(again.cost, { usedUsd: 0, limitUsd: started.cost.limitUsd });
+  }
+  // It has no trace: inspect_trace says why instead of "no such run".
+  const trace = await w.client.callTool({ name: 'inspect_trace', arguments: { runId: started.runId, testId: 'nope' } });
+  assert.equal(trace.isError, true);
+  assert.match(text(trace), /^not_found: run \S+ has no trace: its configuration failed before any test started, so it wrote nothing; get_run lists its problems$/);
+
+  // A run that gets past configuration writes its reports as before, in its own directory.
+  const ok = await call(w, 'run_tests', { tests: ['a'], waitS: 30 });
+  assert.deepEqual([ok.outcome, ok.exitCode], ['passed', 0]);
+  assert.ok(existsSync(path.join(w.root, ok.reports!.json)));
+  assert.match(ok.next, /^Done\. Read artifacts\/mcp\/\S+\/summary\.md/);
+});
+
+test('a run whose runner threw has no reports, and its next step does not point at report files', async (t) => {
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { runs: { runner: async () => { throw new Error('boom'); } } });
+  const status = await call(w, 'run_tests', { tests: ['a'], waitS: 30 });
+  assert.deepEqual([status.outcome, status.exitCode, status.reports], ['infra_error', 3, null]);
+  assert.equal(status.next, 'Done, with no reports: problems says why.');
+  assert.ok(existsSync(path.join(w.root, status.artifactsDir)), 'only a configuration error removes the reserved directory');
+});
+
 test('app install: a run installs the env\'s app_file on each leased device, once per device per run; install: false skips it', async (t) => {
   const installs: { path: string; expectedAppId: string | undefined; signal: boolean }[] = [];
   const device = new FakeApp(counterApp());

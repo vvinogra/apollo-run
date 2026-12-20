@@ -11,19 +11,32 @@ import type { ScreenSize } from './grounding-converter.js';
  */
 export const IME_PACKAGE = /inputmethod|honeyboard|swiftkey|keyboard|(^|\.)ime($|\.)|^com\.baidu\.input|^jp\.co\.omronsoft\.openwnn($|\.)/i;
 
-/** A node of the on-screen keyboard: in a keyboard's window on Android, the keyboard role on iOS. */
-export const isKeyboardNode = (n: UiNode): boolean => (n.package !== undefined && IME_PACKAGE.test(n.package)) || n.role === 'keyboard';
+/**
+ * A node of the on-screen keyboard: in a keyboard's window on Android, the keyboard role on iOS.
+ * The role is trusted only without a package (iOS): Android names a role after the view's class,
+ * and an app's own keypad class may be called Keyboard.
+ */
+export const isKeyboardNode = (n: UiNode): boolean =>
+  n.package !== undefined ? IME_PACKAGE.test(n.package) : n.role === 'keyboard';
 
 /**
- * The top edge of the on-screen keyboard, or undefined when none is shown. Only a keyboard docked
- * in the lower part of the screen counts: one whose top is below a quarter of the screen's height.
+ * The top edge of the on-screen keyboard, or undefined when none is docked. A docked keyboard spans
+ * at least half the screen's width, reaches the bottom tenth of the screen, and starts below its top
+ * quarter. Nodes hidden from the user and nodes taller than three quarters of the screen (a
+ * keyboard window that is mostly transparent) do not set the edge; a floating keyboard does not count.
  */
 export function keyboardTop(hierarchy: readonly UiNode[], screen: ScreenSize): number | undefined {
   let top: number | undefined;
+  let bottom = 0;
+  let wide = false;
   for (const n of hierarchy) {
     const b = n.bounds;
-    if (!isKeyboardNode(n) || b.width <= 0 || b.height <= 0 || b.y >= screen.height || b.y + b.height <= 0) continue;
+    if (!isKeyboardNode(n) || n.visibleToUser === false || b.width <= 0 || b.height <= 0) continue;
+    if (b.y >= screen.height || b.y + b.height <= 0 || b.height > (screen.height * 3) / 4) continue;
     top = top === undefined ? b.y : Math.min(top, b.y);
+    bottom = Math.max(bottom, b.y + b.height);
+    wide ||= b.width >= screen.width / 2;
   }
-  return top !== undefined && top > screen.height / 4 ? top : undefined;
+  if (top === undefined || !wide || bottom < screen.height * 0.9 || top <= screen.height / 4) return undefined;
+  return top;
 }

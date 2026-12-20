@@ -68,11 +68,15 @@ On each later turn of a step, the planner SHALL be shown the plan it wrote on it
 - **THEN** the next prompt shows the earlier notes again
 
 ### Requirement: Swipes stay above the keyboard
-When the hierarchy shows an on-screen keyboard docked in the lower part of the screen, a swipe SHALL start and end above the keyboard's top edge: its region SHALL be the part of the target's region, or of the whole screen when it names no target, above that edge. Without a keyboard, swipes SHALL be unchanged.
+When the hierarchy shows a docked on-screen keyboard, a swipe SHALL start and end above its top edge: its region SHALL be the part of the target's region, or of the screen below the top tenth when it names no target, above that edge. When less than an eighth of the screen's height (at least 150 px) of the target is above it, the swipe SHALL NOT be performed and the error SHALL ask to hide the keyboard. Without a keyboard, swipes SHALL be unchanged.
 
 #### Scenario: Form under the keyboard
 - **WHEN** the planner swipes up on a form whose lower part the keyboard covers
 - **THEN** the swipe runs in the part of the form above the keyboard
+
+#### Scenario: Target mostly under the keyboard
+- **WHEN** the planner swipes on a list of which only 100 px is above the keyboard
+- **THEN** nothing is swiped and the error asks to hide the keyboard first
 
 #### Scenario: No keyboard
 - **WHEN** no keyboard is shown

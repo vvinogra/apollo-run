@@ -92,3 +92,88 @@ test('Android is_clickable / is_long_clickable become clickable; iOS reports non
   // camelCase keys, as some driver builds send them.
   assert.equal(parseHierarchy(JSON.stringify([{ uuid: 'd', class: 'android.view.View', isClickable: true }]), 'android')[0]!.clickable, true);
 });
+
+// Shapes captured from the Flutter sample (examples/flutter) on an API 34 emulator and an iOS 18
+// simulator: `Semantics(identifier: 'remember', child: CheckboxListTile(...))`.
+test('Flutter: an id on a bare wrapper moves to the control it wraps (Android child, iOS sibling)', () => {
+  const b = [42, 431, 1038, 578];
+  const android = parseHierarchy(JSON.stringify([
+    { uuid: 'p', class: 'android.view.View', bounds: b, children: ['w'] },
+    { uuid: 'w', class: 'android.view.View', id: 'remember', bounds: b, children: ['c'] },
+    { uuid: 'c', class: 'android.widget.CheckBox', content_desc: 'Remember me', is_checkable: true, is_checked: true, is_clickable: true, bounds: b, children: [] },
+  ]), 'android');
+  assert.equal(android[1]!.id, undefined);
+  assert.equal(android[2]!.id, 'remember');
+  assert.equal(android[2]!.checked, true);
+
+  const ib = { left: 16, top: 199, right: 377, bottom: 255 };
+  const ios = parseHierarchy(JSON.stringify([
+    { uuid: 'p', elementType: 1, bounds: { left: 0, top: 0, right: 393, bottom: 852 }, children: ['w', 'c'] },
+    { uuid: 'w', elementType: 1, identifier: 'remember', bounds: ib, children: [] },
+    { uuid: 'c', elementType: 40, label: 'Remember me', value: '1', bounds: ib, children: [] },
+  ]), 'ios');
+  assert.equal(ios[1]!.id, undefined);
+  assert.equal(ios[2]!.id, 'remember');
+  assert.equal(ios[2]!.checked, true);
+});
+
+test('wrapper ids stay put: other bounds, an own id, a named or non-view wrapper, another branch, a hidden node', () => {
+  const b = [0, 0, 100, 50];
+  const nodes = parseHierarchy(JSON.stringify([
+    { uuid: 'root', class: 'android.widget.FrameLayout', bounds: [0, 0, 1080, 2400], children: ['a', 'c', 'e', 'g', 'i', 'k', 'm'] },
+    { uuid: 'a', class: 'android.view.View', id: 'w1', bounds: b, children: ['b'] },
+    { uuid: 'b', class: 'android.widget.Button', text: 'Smaller', bounds: [0, 0, 100, 40], children: [] },
+    { uuid: 'c', class: 'android.view.View', id: 'w2', bounds: b, children: ['d'] },
+    { uuid: 'd', class: 'android.widget.Button', id: 'own', text: 'Own id', bounds: b, children: [] },
+    { uuid: 'e', class: 'android.view.View', id: 'w3', text: 'Named', bounds: b, children: ['f'] },
+    { uuid: 'f', class: 'android.widget.Button', text: 'Inner', bounds: b, children: [] },
+    // A native layout or image with an id keeps it, whatever its children: only Flutter's views are wrappers.
+    { uuid: 'g', class: 'android.widget.FrameLayout', id: 'w4', bounds: b, children: ['h'] },
+    { uuid: 'h', class: 'android.widget.TextView', text: 'Child', bounds: b, children: [] },
+    { uuid: 'i', class: 'android.widget.ImageView', id: 'poster', bounds: b, children: [] },
+    // Same bounds, but a sibling, not inside the wrapper: Android lifts only to descendants.
+    { uuid: 'j', class: 'android.widget.TextView', text: 'Overlay', bounds: b, children: [] },
+    { uuid: 'k', class: 'android.view.View', id: 'w5', bounds: b, children: ['l'] },
+    { uuid: 'l', class: 'android.widget.TextView', text: 'Hidden', is_visible_to_user: false, bounds: b, children: [] },
+    { uuid: 'm', class: 'android.view.View', id: 'w6', bounds: b, children: [] },
+    { uuid: 'n', class: 'android.widget.TextView', text: 'Next to w6', bounds: b, children: [] },
+  ]), 'android');
+  assert.deepEqual(nodes.map((n) => n.id),
+    [undefined, 'w1', undefined, 'w2', 'own', 'w3', undefined, 'w4', undefined, 'poster', undefined, 'w5', undefined, 'w6', undefined]);
+});
+
+test('iOS: an unlabeled button with an id keeps it over a labeled image with its bounds', () => {
+  const b = { left: 0, top: 0, right: 44, bottom: 44 };
+  const nodes = parseHierarchy(JSON.stringify([
+    { uuid: 'p', elementType: 1, bounds: { left: 0, top: 0, right: 393, bottom: 852 }, children: ['btn'] },
+    { uuid: 'btn', elementType: 9, identifier: 'close', bounds: b, children: ['img'] },
+    { uuid: 'img', elementType: 43, label: 'xmark', bounds: b, children: [] },
+  ]), 'ios');
+  assert.equal(nodes[1]!.id, 'close');
+  assert.equal(nodes[2]!.id, undefined);
+});
+
+// React Native 0.89 (new architecture) on an iOS 18 simulator: each <Text> is a text element
+// with a text child exactly like it (examples/react-native).
+test('a child that repeats its parent exactly loses its names; one that differs keeps them', () => {
+  const b = { left: 16, top: 169, right: 377, bottom: 186 };
+  const nodes = parseHierarchy(JSON.stringify([
+    { uuid: 'a', elementType: 48, label: 'Rating: 3', bounds: b, children: ['b'] },
+    { uuid: 'b', elementType: 48, label: 'Rating: 3', bounds: b, children: [] },
+    { uuid: 'c', elementType: 48, label: 'Not signed in', identifier: 'status', bounds: b, children: ['d'] },
+    { uuid: 'd', elementType: 48, label: 'Not signed in', identifier: 'status', bounds: b, children: [] },
+    { uuid: 'e', elementType: 9, label: 'Message 1', bounds: b, children: ['f', 'g', 'h'] },
+    { uuid: 'f', elementType: 48, label: 'Message 1', bounds: b, children: [] },
+    { uuid: 'g', elementType: 9, label: 'Message 1', bounds: { ...b, bottom: 180 }, children: [] },
+    { uuid: 'h', elementType: 9, label: 'Message 1', identifier: 'own', bounds: b, children: [] },
+  ]), 'ios');
+  // b repeats a; d repeats c (same id); f has another role, g other bounds, h its own id.
+  assert.deepEqual(nodes.map((n) => n.label), ['Rating: 3', undefined, 'Not signed in', undefined, 'Message 1', 'Message 1', 'Message 1', 'Message 1']);
+  assert.deepEqual(nodes.map((n) => n.id), [undefined, undefined, 'status', undefined, undefined, undefined, undefined, 'own']);
+  // A clickable child of a plain parent is not an echo (Android).
+  const android = parseHierarchy(JSON.stringify([
+    { uuid: 'x', class: 'android.widget.TextView', text: 'Go', bounds: [0, 0, 10, 10], children: ['y'] },
+    { uuid: 'y', class: 'android.widget.TextView', text: 'Go', is_clickable: true, bounds: [0, 0, 10, 10], children: [] },
+  ]), 'android');
+  assert.equal(android[1]!.text, 'Go');
+});

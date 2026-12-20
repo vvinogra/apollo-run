@@ -24,6 +24,7 @@ import {
   secretMask,
   systemBars,
   type HostCallContext,
+  uiTreeText,
 } from './host.js';
 import { secretRedactor } from './redaction.js';
 import { InflightCalls } from './registry.js';
@@ -1577,6 +1578,20 @@ test('ui_tree: every node as an indented tree with ids and flags, secrets masked
   assert.equal(few.shown, 2);
   assert.match(few.tree, /more nodes not shown\)$/);
   await call(w, 'release_device', { session });
+});
+
+test('ui_tree: a checkable node shows checked or unchecked, other nodes neither', () => {
+  const hierarchy = parseHierarchy(JSON.stringify([
+    { uuid: 'a', class: 'android.widget.CheckBox', text: 'Remember me', is_checkable: true, is_checked: false, bounds: [0, 0, 10, 10] },
+    { uuid: 'b', class: 'android.widget.Switch', text: 'Notifications', is_checkable: true, is_checked: true, bounds: [0, 10, 10, 20] },
+    { uuid: 'c', class: 'android.widget.TextView', text: 'Title', is_checkable: false, bounds: [0, 20, 10, 30] },
+  ]), 'android');
+  const obs: Observation = { screenshot: new Uint8Array(), hierarchy, foregroundApp: SHOP_APP, takenAt: 0 };
+  const lines = uiTreeText(obs, 10, (s) => s).text.split('\n');
+  assert.match(lines[0]!, /"Remember me" .* unchecked/);
+  assert.match(lines[1]!, /"Notifications" .* checked/);
+  assert.doesNotMatch(lines[1]!, /unchecked/);
+  assert.doesNotMatch(lines[2]!, /checked/);
 });
 
 // ---- network (appolo-q7y.4) ----

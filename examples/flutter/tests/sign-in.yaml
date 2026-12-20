@@ -1,0 +1,11 @@
+name: Sign in on the Flutter sample
+tags: [flutter, smoke]
+timeout_s: 240
+max_cost_usd: 0.20
+steps:
+  - Type qa@example.com in the Email field
+  - Turn on "Remember me"
+  # Semantics(identifier: 'remember') wraps the checkbox; the id reaches the checkbox itself.
+  - assert: { checked: "id:remember" }
+  - Tap the "Sign in" button
+  - assert: { visible: "Welcome, qa@example.com" }

@@ -73,3 +73,10 @@ Without `--platform` and `--device`, a test whose `platforms` lists one platform
 #### Scenario: Booting simulator
 - **WHEN** the only iOS device is a simulator that is still booting when the run is planned
 - **THEN** the iOS-only test waits for it and runs there
+
+### Requirement: App id from the build
+When an env file names a build (`app_file.<platform>`) but no app id (`app.<platform>`), `apollo-run run` and the MCP host session SHALL use the id the build holds: an APK's package name, an `.app` or `.ipa`'s bundle id. A build that cannot be read SHALL leave the id unset with a warning that says why.
+
+#### Scenario: Flutter build without app id
+- **WHEN** an env file sets `app_file.ios` to a Flutter `Runner.app` and no `app.ios`
+- **THEN** the run and a host session use the bundle id in its `Info.plist`

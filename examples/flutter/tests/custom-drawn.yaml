@@ -1,0 +1,16 @@
+name: Custom-drawn widgets on the Flutter sample
+description: >
+  The stars are painted with CustomPaint but carry Semantics, so they are elements.
+  The orange circle has no semantics at all: only the screenshot shows it.
+tags: [flutter]
+timeout_s: 300
+max_cost_usd: 0.30
+steps:
+  - Type qa@example.com in the Email field and tap the "Sign in" button
+  - assert: { visible: "Welcome, qa@example.com" }
+  - Tap the third star
+  - assert: { visible: "Rating: 3" }
+  - Tap the orange circle once
+  - assert: { visible: "Circle taps: 1" }
+  - Scroll down and tap "Message 12"
+  - assert: { visible: "Opened message 12" }

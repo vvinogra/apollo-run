@@ -146,8 +146,10 @@ function sameBounds(a: UiNode['bounds'], b: UiNode['bounds']): boolean {
 }
 
 /**
- * Roles a wrapper may have: Flutter's semantics nodes are `android.view.View` on Android (a native
- * View never has children) and `other` on iOS. Images, buttons and layouts keep their ids.
+ * Roles a wrapper may have: Flutter's semantics nodes are `android.view.View` on Android and
+ * `other` on iOS. Images, buttons and layouts keep their ids. Jetpack Compose nodes are
+ * `android.view.View` too, so a bare `Modifier.testTag` box whose only content has exactly its
+ * bounds also hands its id to that content: taps on `id:` land on the same spot either way.
  */
 const WRAPPER_ROLES: Record<Platform, string> = { android: 'view', ios: 'other' };
 
@@ -205,8 +207,8 @@ function liftWrapperIds(nodes: UiNode[], platform: Platform): void {
  * label, hint, bounds and state, and no id of its own. React Native's new architecture on iOS
  * reports every `<Text>` as a text element with a text child exactly like it, so each line of
  * text would be listed twice and match every selector twice. With its names gone the echo is an
- * unnamed node: selectors, the element list, the validator and the replay cache see the text once,
- * on the parent.
+ * unnamed node marked `echo`: selectors, the element list, the validator and the replay cache see
+ * the text once, on the parent.
  */
 function silenceEchoes(nodes: UiNode[]): void {
   const byIndex = new Map(nodes.map((n) => [n.index, n]));
@@ -224,7 +226,7 @@ function silenceEchoes(nodes: UiNode[]): void {
     }
   }
   // Emptied after the scan, so a chain of three repeats empties both children against their names.
-  for (const c of echoes) { delete c.text; delete c.label; delete c.hint; delete c.id; }
+  for (const c of echoes) { delete c.text; delete c.label; delete c.hint; delete c.id; c.echo = true; }
 }
 
 function flattenTree(node: Json, parentUuid: string | undefined, out: Json[]): string {

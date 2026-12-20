@@ -54,6 +54,12 @@ export interface UiNode {
    * iOS snapshots carry none.
    */
   package?: string;
+  /**
+   * The node only repeats its parent (same role, names, bounds and state); parsing empties its
+   * names, and element lists leave it out. React Native's new architecture on iOS does this for
+   * every `<Text>`.
+   */
+  echo?: true;
   children: number[];
 }
 

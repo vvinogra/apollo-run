@@ -170,6 +170,7 @@ test('a child that repeats its parent exactly loses its names; one that differs 
   // b repeats a; d repeats c (same id); f has another role, g other bounds, h its own id.
   assert.deepEqual(nodes.map((n) => n.label), ['Rating: 3', undefined, 'Not signed in', undefined, 'Message 1', 'Message 1', 'Message 1', 'Message 1']);
   assert.deepEqual(nodes.map((n) => n.id), [undefined, undefined, 'status', undefined, undefined, undefined, undefined, 'own']);
+  assert.deepEqual(nodes.map((n) => n.echo), [undefined, true, undefined, true, undefined, undefined, undefined, undefined]);
   // A clickable child of a plain parent is not an echo (Android).
   const android = parseHierarchy(JSON.stringify([
     { uuid: 'x', class: 'android.widget.TextView', text: 'Go', bounds: [0, 0, 10, 10], children: ['y'] },

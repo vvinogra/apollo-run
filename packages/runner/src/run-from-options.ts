@@ -351,8 +351,9 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       cwd,
       processEnv: env,
     });
-    // An env file that names a build but no app id takes the id from the build.
-    const built = withBuildAppIds(plan.env);
+    // An env file that names a build but no app id takes the id from the build (only the run's
+    // platform's build when the run has one).
+    const built = withBuildAppIds(plan.env, platform ? [platform] : undefined);
     buildNotes = built.notes;
     plan = { ...plan, env: built.env };
   } catch (err) {

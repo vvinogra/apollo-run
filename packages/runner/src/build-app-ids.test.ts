@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -38,4 +39,23 @@ test('withBuildAppIds: an unreadable build leaves the id unset and says why', as
   assert.equal(out.notes.length, 2);
   assert.match(out.notes[0]!, /^app\.android is not set and could not be read from app_file\.android: /);
   assert.match(out.notes[1]!, /^app\.ios is not set and could not be read from app_file\.ios: .*not found/);
+});
+
+test('withBuildAppIds: only the platforms asked for are read; a FIFO is refused, not opened', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-build-ids-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const app = path.join(dir, 'Runner.app');
+  await mkdir(app);
+  await writeFile(path.join(app, 'Info.plist'), plist('com.example.ios'));
+  const fifo = path.join(dir, 'app.apk');
+  execFileSync('mkfifo', [fifo]);
+  const env = { ...emptyEnv(), appFile: { android: fifo, ios: app } };
+
+  const iosOnly = withBuildAppIds(env, ['ios']);
+  assert.deepEqual(iosOnly.env.app, { ios: 'com.example.ios' });
+  assert.deepEqual(iosOnly.notes, [], 'the APK of a run on iOS is not read');
+
+  const both = withBuildAppIds(env);
+  assert.equal(both.notes.length, 1);
+  assert.match(both.notes[0]!, /app\.android .*is not a build file/);
 });

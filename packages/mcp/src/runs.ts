@@ -27,6 +27,7 @@ import {
   type SuiteTestOptions,
   type TestEvent,
   type TestResult,
+  withBuildAppIds,
 } from '@apollo-run/runner';
 import { findWorkspace, isWithin, planRun, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@apollo-run/spec';
 import { z } from 'zod';
@@ -650,7 +651,9 @@ export class RunService {
     } catch {
       return; // The run reports what is wrong with the devices or the tests.
     }
-    const appPlatforms = (['android', 'ios'] as const).filter((p) => !!plan.env.app[p]);
+    // As the run will see it: an app id missing from the env file is read from its build.
+    const app = withBuildAppIds(plan.env, request.platform ? [request.platform] : undefined).env.app;
+    const appPlatforms = (['android', 'ios'] as const).filter((p) => !!app[p]);
     for (const test of plan.selected) {
       for (const need of deviceNeeds(test, request.platform)) {
         const platforms: readonly string[] | undefined = need.platform ? [need.platform] : appPlatforms.length ? appPlatforms : undefined;

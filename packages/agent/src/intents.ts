@@ -13,6 +13,13 @@ const positive = (what: string) => z.number().refine((v) => Number.isFinite(v) &
 const nonEmpty = (what: string) => z.string().refine((v) => v.trim().length > 0, `${what} must not be empty`);
 
 /**
+ * An optional field that also takes `null` (read as left out). Models fill an optional field with `null`
+ * often, above all next to nullable fields, and refusing it costs a repair retry or the step. The JSON
+ * schema keeps the field optional and non-nullable, so the property counts stay as they were.
+ */
+const opt = <T extends z.ZodType>(schema: T) => z.preprocess((v) => (v === null ? undefined : v), schema.optional());
+
+/**
  * A field the model may leave empty. It is required-and-nullable in the JSON schema (Anthropic native
  * structured output allows at most 10 optional properties in the whole schema), while validation
  * still accepts an omitted key and turns it into `null`, so prompt-only providers are not penalised.
@@ -39,16 +46,16 @@ const v = <T extends string, S extends z.ZodRawShape>(type: T, description: stri
 export const ACTION_VARIANTS = [
   v('tap', 'Tap a visible element. `repeat` (1-10) only when the goal asks for several taps.', {
     target: TargetRef,
-    repeat: inRange('repeat', 1, 10, { integer: true }).optional(),
+    repeat: opt(inRange('repeat', 1, 10, { integer: true })),
   }),
-  v('long_press', 'Long-press a visible element for up to 10 000 ms.', { target: TargetRef, durationMs: inRange('durationMs', 0, 10_000, { exclusiveMin: true }).optional() }),
+  v('long_press', 'Long-press a visible element for up to 10 000 ms.', { target: TargetRef, durationMs: opt(inRange('durationMs', 0, 10_000, { exclusiveMin: true })) }),
   v('input_text', 'Type text, the only way to enter text (never tap keyboard keys). `target` is the field to focus first; null when the field is already focused. `clear` empties the field first. Copy ${secrets.*} placeholders verbatim.', {
     text: z.string(),
     target: orNull(TargetRef),
-    clear: z.boolean().optional(),
+    clear: opt(z.boolean()),
   }),
   v('erase_text', 'Delete characters before the cursor of the focused field (all when `count` is omitted; at most 500).', {
-    count: inRange('count', 1, 500, { integer: true }).optional(),
+    count: opt(inRange('count', 1, 500, { integer: true })),
   }),
   v('swipe', 'Scroll. `direction` is the finger movement: to see content below, swipe up. `target` is the scrollable container; null to swipe the whole screen.', {
     direction: z.enum(['up', 'down', 'left', 'right']),
@@ -64,7 +71,7 @@ export const ACTION_VARIANTS = [
   v('deep_link', 'Open a URL or deep link. Copy ${secrets.*} placeholders verbatim.', { url: nonEmpty('url') }),
   v('launch_app', 'Launch or restart an app by id. `clearState` only when the goal asks for a fresh start.', {
     appId: nonEmpty('appId'),
-    clearState: z.boolean().optional(),
+    clearState: opt(z.boolean()),
   }),
   v('kill_app', 'Force-stop an app.', { appId: nonEmpty('appId') }),
   v('set_location', 'Set the device GPS location.', { lat: inRange('lat', -90, 90), lon: inRange('lon', -180, 180) }),
@@ -92,6 +99,30 @@ export const ACTION_VARIANTS = [
 export const ActionIntent = z.union(ACTION_VARIANTS);
 export type ActionIntent = z.infer<typeof ActionIntent>;
 export type ActionIntentType = ActionIntent['type'];
+
+/**
+ * The actions a planner turn may add after its first one when batching (PlannerBatchDecision `then`):
+ * actions on elements of the current screen, which every target names by its index (a number, not
+ * nullable), and keys that finish a form. Kept small on purpose: the planner's reply schema must stay
+ * within Anthropic's structured-output limits (union-typed and optional properties), and an action
+ * that needs the screen it leads to (a swipe, a launch, a wait) has no place in the middle of a batch.
+ */
+const BatchedTarget = z
+  .object({
+    description: nonEmpty('target.description').describe('Grounding-ready description, as for any target.'),
+    index: z.number().describe('The [index] of the element in the current Elements list (required here).'),
+  })
+  .describe('An element of the current screen.');
+export const BatchedAction = z.union([
+  v('tap', 'Tap an element of the current screen.', { target: BatchedTarget }),
+  v('input_text', 'Focus a field of the current screen and type into it; `clear` empties it first.', { text: z.string(), target: BatchedTarget, clear: z.boolean() }),
+  v('press_key', 'Press a key, e.g. "enter".', { key: nonEmpty('key') }),
+  v('hide_keyboard', 'Close the on-screen keyboard.', {}),
+  v('back', 'Go back one screen (Android system back).', {}),
+]);
+export type BatchedAction = z.infer<typeof BatchedAction>;
+// Every batched action is an ActionIntent as it is: the loop performs it like any other.
+export type _BatchedIsIntent = AssertNever<Exclude<BatchedAction, ActionIntent>>;
 
 // Compile-time link to @apollo-run/devices: every DriverAction kind has an intent, and every intent
 // except `wait` is a DriverAction kind. Adding a driver action without an intent fails the build.

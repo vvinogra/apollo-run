@@ -492,3 +492,36 @@ test('repair retry: the echoed reply and the error text are capped, within REPAI
   const longest = repairTurn('r'.repeat(1e6), 'e'.repeat(1e6), true).map((m) => (m.content as string).length).reduce((a, b) => a + b, 0);
   assert.ok(longest <= REPAIR_MAX_CHARS, `${longest} > ${REPAIR_MAX_CHARS}`);
 });
+
+test('json tool: the reply is asked for as a `reply` tool call and read from its input; the schema text stays out of the prompt', async () => {
+  const fake = fakeFactory({ 'anthropic/m': [{ text: '', toolCall: { name: 'reply', input: { act: 'tap', x: 1, y: 2 } } }] }, { structuredOutputs: false, jsonTool: true });
+  const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, modelFactory: fake.factory });
+  const r = await client.generateStructured({ role: 'planner', schema: Action, messages: [{ role: 'user', content: 'x' }], signal: signal() });
+  assert.deepEqual(r.value, { act: 'tap', x: 1, y: 2 });
+  assert.equal(r.attempts, 1);
+  const opts = fake.calls[0]!.options;
+  assert.equal(opts.responseFormat, undefined, 'no output spec sent');
+  assert.deepEqual(opts.tools?.map((t) => t.name), ['reply']);
+  assert.deepEqual(opts.toolChoice, { type: 'auto' });
+  const sys = opts.prompt.find((m) => m.role === 'system');
+  assert.ok(sys && typeof sys.content === 'string' && sys.content.includes('calling the `reply` tool') && !sys.content.includes('"enum":["tap","type"]'));
+});
+
+test('json tool: a plain JSON text reply is still accepted; an invalid tool input gets a repair turn that asks for the tool again', async () => {
+  const fake = fakeFactory({
+    'anthropic/m': [
+      { text: '{"act":"tap","x":1,"y":2}' },
+      { text: '', toolCall: { name: 'reply', input: { act: 'jump' } } },
+      { text: '', toolCall: { name: 'reply', input: { act: 'type', x: 3, y: 4 } } },
+    ],
+  }, { structuredOutputs: false, jsonTool: true });
+  const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, modelFactory: fake.factory });
+  const first = await client.generateStructured({ role: 'planner', schema: Action, messages: [{ role: 'user', content: 'x' }], signal: signal() });
+  assert.equal(first.value.act, 'tap');
+  const second = await client.generateStructured({ role: 'planner', schema: Action, messages: [{ role: 'user', content: 'x' }], signal: signal() });
+  assert.equal(second.value.act, 'type');
+  assert.equal(second.attempts, 2);
+  const repair = promptText(fake.calls[2]!);
+  assert.match(repair, /\{\\"act\\":\\"jump\\"\}/, 'the rejected tool input is shown back');
+  assert.match(repair, /Call the reply tool again/);
+});

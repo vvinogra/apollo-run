@@ -103,6 +103,12 @@ _AGENT = flags.DEFINE_enum(
 )
 _CLAUDE_BIN = flags.DEFINE_string('claude_bin', shutil.which('claude') or 'claude', 'Claude Code CLI (claude_mcp).')
 _CLAUDE_MODEL = flags.DEFINE_string('claude_model', 'sonnet', 'Claude Code --model (claude_mcp).')
+_CLAUDE_ACTIONS = flags.DEFINE_enum(
+    'claude_actions', 'any', ['any', 'one', 'batch'],
+    'claude_mcp: how many actions per act_on_device call the prompt asks for. any: say nothing (the tool '
+    'allows a list); one: exactly one action per call; batch: a list of the actions that act on the current '
+    'screen (such as every field of a form), one per call otherwise. For comparing model calls per task.',
+)
 _TIME_BUDGET_S = flags.DEFINE_integer(
     'time_budget_s', 0, 'Stop starting tasks after this many seconds (0: no limit); CI jobs have a 6 h cap.'
 )
@@ -376,6 +382,15 @@ nobody will answer. When you are finished, reply with a short summary.
 Task: {goal}
 """
 
+_CLAUDE_ACTIONS_NOTE = {
+    'any': '',
+    'one': 'Pass exactly one action per act_on_device call (`action`), never a list.\n',
+    'batch': ('Save calls: when several actions act on elements of the screen you just observed (such as '
+              'typing into each field of a form, then tapping Save), pass them together as `actions` in one '
+              'act_on_device call, the action that changes the screen last. Use one action per call when the '
+              'next action depends on what this one shows.\n'),
+}
+
 _MCP_TOOLS = ('list_devices', 'acquire_device', 'observe_device', 'act_on_device', 'release_device')
 
 
@@ -404,13 +419,14 @@ def _run_claude_mcp(ws: pathlib.Path, artifacts: pathlib.Path, serial: str, goal
   mcp_path.write_text(json.dumps(mcp_config), encoding='utf-8')
   tools = ','.join(f'mcp__apollo__{t}' for t in _MCP_TOOLS)
   cmd = [
-      _CLAUDE_BIN.value, '-p', _CLAUDE_PROMPT.format(serial=serial, goal=goal, max_actions=max_actions),
+      _CLAUDE_BIN.value, '-p',
+      _CLAUDE_ACTIONS_NOTE[_CLAUDE_ACTIONS.value] + _CLAUDE_PROMPT.format(serial=serial, goal=goal, max_actions=max_actions),
       '--model', _CLAUDE_MODEL.value,
       '--mcp-config', str(mcp_path), '--strict-mcp-config',
       '--allowedTools', tools,
       '--tools', '',  # No built-in tools (Bash, files, web): only the device.
       '--max-turns', str(max_actions + 10),
-      '--output-format', 'json',
+      '--output-format', 'stream-json', '--verbose',
   ]
   env = dict(os.environ, XDG_CONFIG_HOME=str(config_home))
   started = time.monotonic()
@@ -421,12 +437,21 @@ def _run_claude_mcp(ws: pathlib.Path, artifacts: pathlib.Path, serial: str, goal
   except subprocess.TimeoutExpired as e:
     stdout = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or '')
     stderr, code = 'timeout', -1
-  (artifacts / 'claude.json').write_text(stdout, encoding='utf-8')
+  (artifacts / 'claude.jsonl').write_text(stdout, encoding='utf-8')
   (artifacts.parent / 'claude.stderr.log').write_text(stderr or '', encoding='utf-8')
-  try:
-    out = json.loads(stdout)
-  except ValueError:
-    out = {}
+  out, act_calls, act_actions = {}, 0, 0
+  for line in (stdout or '').splitlines():
+    try:
+      event = json.loads(line)
+    except ValueError:
+      continue
+    if event.get('type') == 'result':
+      out = event
+    for block in (event.get('message') or {}).get('content') or []:
+      if isinstance(block, dict) and block.get('type') == 'tool_use' and block.get('name') == 'mcp__apollo__act_on_device':
+        act_calls += 1
+        listed = (block.get('input') or {}).get('actions')
+        act_actions += len(listed) if isinstance(listed, list) else 1
   return {
       'claude_exit': code,
       'seconds': round(time.monotonic() - started, 1),
@@ -434,6 +459,9 @@ def _run_claude_mcp(ws: pathlib.Path, artifacts: pathlib.Path, serial: str, goal
       'apollo_message': str(out.get('result') or '')[:500],
       'cost_usd': out.get('total_cost_usd') or 0.0,
       'turns': out.get('num_turns'),
+      'act_calls': act_calls,
+      'act_actions': act_actions,
+      'claude_actions': _CLAUDE_ACTIONS.value,
   }
 
 

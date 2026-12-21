@@ -202,7 +202,7 @@ export interface DriverLease {
 /** The runTest options that apply to every test of the suite. */
 export type SuiteTestOptions = Pick<
   RunTestInput,
-  'profile' | 'appIds' | 'vault' | 'inboxes' | 'inboxFetch' | 'assertions' | 'assertionTimeoutMs' | 'graceMs' | 'teardownTimeoutMs' | 'teardownMaxCostUsd' | 'cache' | 'stable' | 'allow'
+  'profile' | 'appIds' | 'vault' | 'inboxes' | 'inboxFetch' | 'assertions' | 'assertionTimeoutMs' | 'graceMs' | 'teardownTimeoutMs' | 'teardownMaxCostUsd' | 'cache' | 'stable' | 'allow' | 'maxBatch'
   | 'recordVideo' | 'recordingTimeoutMs'
 >;
 

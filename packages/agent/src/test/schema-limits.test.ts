@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { toProviderJsonSchema } from '@apollo-run/providers';
-import { PlannerDecision } from '../planner.js';
+import { PlannerBatchDecision, PlannerDecision } from '../planner.js';
 import { GrounderReply, grounderReplyFor } from '../grounder.js';
 import { VerifierVerdict } from '../verifier.js';
 
@@ -50,6 +50,7 @@ function stats(node: unknown, root: Node): { optional: number; open: number; uni
 
 for (const [name, schema] of [
   ['PlannerDecision', PlannerDecision],
+  ['PlannerBatchDecision', PlannerBatchDecision],
   ['GrounderReply', GrounderReply],
   ['grounderReplyFor', grounderReplyFor(new Map())],
   ['VerifierVerdict', VerifierVerdict],

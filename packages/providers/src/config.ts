@@ -65,6 +65,12 @@ export const ProviderSettings = z.object({
   promptCache: z.boolean().optional(),
   /** Whether the endpoint supports JSON-schema constrained output. Defaults per provider. */
   structuredOutputs: z.boolean().optional(),
+  /**
+   * Anthropic without native structured output: ask for a structured reply as the input of one tool
+   * (`reply`), which the API returns as parsed JSON, instead of JSON text in the reply. Default true.
+   * Plain text replies are still accepted. false: the schema in the prompt only.
+   */
+  jsonTool: z.boolean().optional(),
 }).strict();
 export type ProviderSettings = z.infer<typeof ProviderSettings>;
 
@@ -98,6 +104,9 @@ export type RetryConfig = z.infer<typeof RetryConfig>;
 export const SPEEDS = ['default', 'fast'] as const;
 export type Speed = (typeof SPEEDS)[number];
 
+/** `models.batch_actions` (and APOLLO_BATCH_ACTIONS): most actions one planner turn may give. */
+export const MAX_BATCH_ACTIONS = 4;
+
 /** What `speed: fast` fills in for a role that sets nothing itself (see withSpeed). */
 export const SPEED_PRESETS = {
   fast: { reasoningEffort: 'low', anthropicGrounder: 'anthropic/claude-haiku-5-5' },
@@ -124,6 +133,12 @@ export const ProvidersConfig = z.object({
    * Settings a role gives itself always win. Default `default`: the models' own defaults.
    */
   speed: z.enum(SPEEDS).default('default'),
+  /**
+   * Experimental: most actions the planner may give in one turn (1 to MAX_BATCH_ACTIONS), such as the
+   * fields of one form; each later one runs only while its element is still where the planner saw it.
+   * Default 1: one action per planner turn.
+   */
+  batchActions: z.number().int().min(1).max(MAX_BATCH_ACTIONS).default(1),
   /** Default per-call timeout, including retries. */
   timeoutMs: timeoutMs.default(60_000),
   roles: z.object(Object.fromEntries(ROLES.map((r) => [r, RoleConfig.optional()])) as Record<Role, z.ZodOptional<typeof RoleConfig>>).strict().default({}),
@@ -205,6 +220,13 @@ export function loadProvidersConfig(raw: unknown, env: Env = process.env, trust:
   if (env.APOLLO_SPEED) {
     if (!(SPEEDS as readonly string[]).includes(env.APOLLO_SPEED)) throw new ConfigError(`APOLLO_SPEED must be one of ${SPEEDS.join(', ')}, got "${env.APOLLO_SPEED}"`);
     cfg.speed = env.APOLLO_SPEED as Speed;
+  }
+  if (env.APOLLO_BATCH_ACTIONS) {
+    const n = Number(env.APOLLO_BATCH_ACTIONS);
+    if (!Number.isInteger(n) || n < 1 || n > MAX_BATCH_ACTIONS) {
+      throw new ConfigError(`APOLLO_BATCH_ACTIONS must be a whole number from 1 to ${MAX_BATCH_ACTIONS}, got "${env.APOLLO_BATCH_ACTIONS}"`);
+    }
+    cfg.batchActions = n;
   }
   if (env.APOLLO_LLM_TIMEOUT_MS) {
     const n = Number(env.APOLLO_LLM_TIMEOUT_MS);
@@ -381,9 +403,9 @@ function resolveHeaders(provider: string, settings: ProviderSettings, env: Env):
 
 /** The keys of a models config file, in their file (snake_case) spelling, per level. */
 const FILE_KEYS = {
-  top: ['default', 'speed', 'timeout_ms', 'roles', 'providers', 'pricing', 'retry'],
+  top: ['default', 'speed', 'batch_actions', 'timeout_ms', 'roles', 'providers', 'pricing', 'retry'],
   role: ['model', 'reasoning_effort', 'timeout_ms', 'max_output_tokens', 'temperature'],
-  provider: ['type', 'base_url', 'headers', 'headers_env', 'api_key_env', 'api', 'project', 'location', 'region', 'prompt_cache', 'structured_outputs'],
+  provider: ['type', 'base_url', 'headers', 'headers_env', 'api_key_env', 'api', 'project', 'location', 'region', 'prompt_cache', 'structured_outputs', 'json_tool'],
   price: ['input', 'output', 'cached_input', 'cache_write', 'long_context'],
   longContext: ['above_input_tokens', 'input', 'output', 'cached_input', 'cache_write'],
   retry: ['max_attempts', 'base_delay_ms', 'max_delay_ms'],
@@ -423,5 +445,5 @@ export function modelsConfigFromFile(raw: unknown): unknown {
 
 /** An error text from the models config schema with its key names in the file's snake_case spelling. */
 export function fileSpelling(text: string): string {
-  return text.replace(/\b(timeoutMs|reasoningEffort|maxOutputTokens|baseUrl|headersEnv|apiKeyEnv|promptCache|structuredOutputs|cachedInput|cacheWrite|longContext|aboveInputTokens|maxAttempts|baseDelayMs|maxDelayMs)\b/g, snake);
+  return text.replace(/\b(timeoutMs|reasoningEffort|maxOutputTokens|baseUrl|headersEnv|apiKeyEnv|promptCache|structuredOutputs|jsonTool|cachedInput|cacheWrite|longContext|aboveInputTokens|maxAttempts|baseDelayMs|maxDelayMs)\b/g, snake);
 }

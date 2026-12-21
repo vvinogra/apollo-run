@@ -1,0 +1,9 @@
+name: Add an expense with amount, category and note
+tags: [expense]
+timeout_s: 420
+max_cost_usd: 1.0
+max_actions: 25
+steps:
+  - Add a new expense named Team lunch with amount 42.50, category Food and the note Client visit, and save it
+  - assert:
+      visible: "contains:Team lunch"

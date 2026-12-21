@@ -1,0 +1,5 @@
+# Form-heavy tests on the apps of Google's AndroidWorld emulator image (see README.md), for comparing
+# one action per planner turn with batched actions (models config batch_actions / APOLLO_BATCH_ACTIONS).
+paths:
+  tests: tests
+  env: env

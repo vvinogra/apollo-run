@@ -1,0 +1,9 @@
+name: Add a recipe with all its fields
+tags: [recipes]
+timeout_s: 480
+max_cost_usd: 1.2
+max_actions: 30
+steps:
+  - "Add a new recipe titled Lemon pasta with the description Quick dinner, 2 servings, preparation time 20 min, the ingredients 'pasta, lemon, butter' and the directions 'Boil the pasta. Stir in lemon and butter.', and save it"
+  - assert:
+      visible: "contains:Lemon pasta"

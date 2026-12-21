@@ -21,6 +21,11 @@ export type CacheStyle = 'anthropic' | 'bedrock' | 'none';
 export interface ProviderCapabilities {
   /** Provider enforces a JSON schema natively. When false we also put the schema in the instructions. */
   structuredOutputs: boolean;
+  /**
+   * Without native structured output: ask for the reply as the input of a single tool (Anthropic), so it
+   * arrives as parsed JSON rather than text the model may wrap in prose or tool-call markup.
+   */
+  jsonTool?: boolean;
   cacheStyle: CacheStyle;
 }
 
@@ -79,7 +84,11 @@ export function capabilitiesFor(kind: ProviderKind, ref: ModelRef, settings: Pro
   // Anthropic compiles the JSON schema into a grammar and rejects the agent's planner schema with
   // HTTP 400 "The compiled grammar is too large": put the schema in the prompt there by default.
   const nativeDefault = kind !== 'openai-compatible' && kind !== 'ollama' && kind !== 'anthropic';
-  return { structuredOutputs: settings.structuredOutputs ?? nativeDefault, cacheStyle };
+  const structuredOutputs = settings.structuredOutputs ?? nativeDefault;
+  // Measured on the planner (Sonnet, schema in the prompt): 26% to 41% of first replies were tool-call
+  // markup or prose instead of JSON, each costing a repair call. A tool's input comes back as JSON.
+  const jsonTool = kind === 'anthropic' && !structuredOutputs && settings.jsonTool !== false;
+  return { structuredOutputs, ...(jsonTool ? { jsonTool } : {}), cacheStyle };
 }
 
 /** Default factory: real vendor clients from the AI SDK. */

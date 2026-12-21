@@ -5,7 +5,7 @@ import type { z } from 'zod';
 import { estimateTokens, jsonInstruction, toProviderJsonSchema, CHARS_PER_TOKEN, IMAGE_TOKENS, REPAIR_MAX_CHARS, type MessagePart } from '@apollo-run/providers';
 import { GrounderReply, grounderMessage, grounderSystemPrompt, type GroundInput } from './grounder.js';
 import type { ObservationLimits, Scrub } from './observation.js';
-import { NOTES_MAX_CHARS, PLAN_MAX_CHARS, PlannerDecision, plannerMessage, plannerSystemPrompt, type PlanInput } from './planner.js';
+import { NOTES_MAX_CHARS, PLAN_MAX_CHARS, plannerMessage, plannerSchema, plannerSystemPrompt, type PlanInput } from './planner.js';
 import { VerifierVerdict, verifierMessage, verifierSystemPrompt, type VerifyInput } from './verifier.js';
 
 /**
@@ -231,8 +231,9 @@ export type PlannerFitted = Pick<PlanInput, 'history' | 'historyStart' | 'histor
  */
 export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly HistoryTurn[], ctx?: ContextOptions): Fit<PlannerFitted> {
   const budget = budgetOf(ctx);
-  const system = plannerSystemPrompt(input.platform);
-  const goalOnly = estimatePrompt(system, [{ type: 'text', text: input.goal }], PlannerDecision, ctx?.imageTokens);
+  const system = plannerSystemPrompt(input.platform, input.maxBatch);
+  const schema = plannerSchema(input.maxBatch);
+  const goalOnly = estimatePrompt(system, [{ type: 'text', text: input.goal }], schema, ctx?.imageTokens);
   if (goalOnly > budget) {
     return { ok: false, tokens: goalOnly, budget, reason: `planner prompt is over the context budget: the system prompt and the goal alone are about ${goalOnly} tokens (the goal is never cut), ${budgetNote(budget)}` };
   }
@@ -281,7 +282,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
     if (!value.previousObservation) delete message.previousObservation;
     if (!value.lastPlan) delete message.lastPlan;
     if (!value.notes) delete message.notes;
-    tokens = estimatePrompt(system, plannerMessage(message), PlannerDecision, ctx?.imageTokens);
+    tokens = estimatePrompt(system, plannerMessage(message), schema, ctx?.imageTokens);
     if (tokens <= budget) {
       if (i === 0) return { ok: true, value, tokens };
       const reduced: ContextReduction = {

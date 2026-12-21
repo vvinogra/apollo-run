@@ -22,7 +22,7 @@ A test SHALL stop when its spend reaches `max_cost_usd`, and when the run's spen
 
 #### Scenario: Run limit from the CLI
 - **WHEN** `apollo-run run --max-run-cost-usd 0.05` runs three tests and the second test's spend takes the run past $0.05
-- **THEN** the second test stops with reason budget and scope run, the third is not started, and the run exits 2
+- **THEN** the second test stops with reason budget and scope run, the third is not started, and the run exits 4
 
 #### Scenario: Run limit reached mid-test
 - **WHEN** the run's spend reaches its limit while tests are still running

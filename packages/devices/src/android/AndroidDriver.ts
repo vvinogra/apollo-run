@@ -79,7 +79,7 @@ export interface AndroidDriverOptions extends Omit<BaseDriverOptions, 'rpc'> {
 
 export function resolveAndroidArtifacts(env: NodeJS.ProcessEnv = process.env): AndroidDriverArtifacts {
   const here = dirname(fileURLToPath(import.meta.url));
-  // The npm package `apollo-run` ships the APKs in drivers/android/, next to its bundled dist/bin.js.
+  // The npm package `apollo-run` ships the APKs in drivers/android/, next to dist/ (bin.js and its chunks).
   const packaged = resolve(here, '../drivers/android');
   const shipped = existsSync(join(packaged, 'app-debug.apk'));
   const out = join(driverRoot(import.meta.url), 'drivers/android/app/build/outputs/apk');

@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileSpelling, loadProvidersConfig, modelsConfigFromFile, type Env, type ProvidersConfig } from '@apollo-run/providers';
 import { APOLLO_DIR, YamlSource, findWorkspaceRoot, isWithin, realpathOr, type Workspace } from '@apollo-run/spec';
+import { defaultUserConfigPath } from './user-config-path.js';
 
 /**
  * Where `apollo-run run` takes its `models:` config from, and how far it trusts it (SECURITY.md,
@@ -52,17 +53,7 @@ export interface LoadModelsConfigOptions {
   home?: string;
 }
 
-/**
- * `$XDG_CONFIG_HOME/apollo/config.yaml` when XDG_CONFIG_HOME is an absolute path, else
- * `<home>/.config/apollo/config.yaml` when `home` is an absolute path, else undefined: an empty or
- * relative home would resolve against the cwd, which is usually the workspace.
- */
-export function defaultUserConfigPath(env: Env, home: string | undefined): string | undefined {
-  const xdg = env.XDG_CONFIG_HOME;
-  if (xdg && path.isAbsolute(xdg)) return path.join(xdg, 'apollo', 'config.yaml');
-  if (home && path.isAbsolute(home)) return path.join(home, '.config', 'apollo', 'config.yaml');
-  return undefined;
-}
+export { defaultUserConfigPath };
 
 /**
  * The nearest directory at or above `dir` that holds a `.git` (a directory, or the file of a

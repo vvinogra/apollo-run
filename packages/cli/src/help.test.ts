@@ -1,13 +1,14 @@
 // The CLI's help pages, its usage errors and what the entry loads: `apollo-run --help` is short,
 // every command has its own page, a mistyped command or flag is one clean line with a suggestion,
 // and none of that loads the runner, the device drivers or the MCP server.
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import * as nodeModule from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { CLIENT_IDS } from '@apollo-run/mcp';
 import { ALLOW_NAMES, MAX_SHARDS } from '@apollo-run/runner';
@@ -444,6 +445,60 @@ test('the entry statically imports nothing but node\'s own modules', () => {
   for (const file of ['doctor-command.js', 'list-command.js', 'init-command.js', 'report-command.js', 'mcp-command.js']) {
     assert.deepEqual([...staticImports(path.join(DIST, file))].filter((name) => !name.startsWith('node:')), [], file);
   }
+});
+
+/**
+ * The modules a command loads, as `<package>/<file under dist>` for the workspace's own and `npm:<name>`
+ * for a third-party package, from a child that records every module it resolves. Undefined where
+ * Node has no `module.registerHooks` (before 22.15). The test below is openspec/specs/cli-setup,
+ * "Setup commands load only what they use".
+ */
+async function loadedBy(t: TestContext, args: string[]): Promise<Set<string> | undefined> {
+  if (typeof (nodeModule as { registerHooks?: unknown }).registerHooks !== 'function') return undefined;
+  const dir = mkdtempSync(path.join(tmpdir(), 'apollo-loads-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const home = path.join(dir, 'home');
+  const cwd = path.join(dir, 'project');
+  mkdirSync(home);
+  mkdirSync(cwd);
+  const hook = path.join(dir, 'hook.mjs');
+  const loads = path.join(dir, 'loads.txt');
+  writeFileSync(hook, [
+    "import { registerHooks } from 'node:module';",
+    "import { appendFileSync } from 'node:fs';",
+    `registerHooks({ resolve(specifier, context, next) { const r = next(specifier, context); appendFileSync(${JSON.stringify(loads)}, r.url + '\\n'); return r; } });`,
+  ].join('\n'));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: path.join(home, '.config'), APOLLO_DEBUG: '' };
+  const child = run(process.execPath, ['--import', pathToFileURL(hook).href, path.join(DIST, 'bin.js'), ...args], { cwd, env, timeout: 60_000 });
+  child.child.stdin?.end(); // mcp serve ends when its stdin does
+  await child;
+  const names = new Set<string>();
+  for (const url of readFileSync(loads, 'utf8').split('\n')) {
+    const own = /\/packages\/([^/]+)\/dist\/(.+)$/.exec(url);
+    const npm = /\/node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(url);
+    if (own) names.add(`${own[1]}/${own[2]}`);
+    else if (npm) names.add(`npm:${npm[1]}`);
+  }
+  return names;
+}
+
+test('init loads the workspace code and the config path, not the runner; mcp install and uninstall load the installer, not the server', async (t) => {
+  const init = await loadedBy(t, ['init']);
+  if (!init) return t.skip('this Node has no module.registerHooks');
+  const packageOf = (name: string): string => name.split('/')[0]!;
+  assert.deepEqual([...new Set([...init].map(packageOf))].sort(), ['cli', 'npm:yaml', 'npm:zod', 'runner', 'spec'], [...init].join(' '));
+  assert.deepEqual([...init].filter((name) => packageOf(name) === 'runner'), ['runner/user-config-path.js']);
+
+  for (const args of [['mcp', 'install', '--client', 'claude-code', '--tools', 'tests', '--dry-run'], ['mcp', 'uninstall', '--client', 'cursor', '--dry-run']]) {
+    const loaded = (await loadedBy(t, args))!;
+    assert.deepEqual([...new Set([...loaded].map(packageOf))].sort(), ['cli', 'mcp'], `${args.join(' ')}: ${[...loaded].join(' ')}`);
+    const mcp = [...loaded].filter((name) => packageOf(name) === 'mcp');
+    assert.deepEqual(mcp.filter((name) => !name.startsWith('mcp/install/') && name !== 'mcp/tools/groups.js'), [], args.join(' '));
+  }
+
+  // serve is the server: it loads it, with its SDK.
+  const serve = (await loadedBy(t, ['mcp', 'serve']))!;
+  for (const name of ['mcp/server.js', 'npm:@modelcontextprotocol/server']) assert.ok(serve.has(name), name);
 });
 
 test('--version, --help and usage errors work with no other package installed', async (t) => {

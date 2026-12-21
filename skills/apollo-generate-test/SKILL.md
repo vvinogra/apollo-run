@@ -153,9 +153,11 @@ new variables or secrets.
   variable shows up only when a run starts.
 - Without it: `apollo-run list <your test files>` compiles them without running anything and reads
   no secret; a file that does not compile is listed with the same `file:line:column: field: message`
-  errors, and the command exits 2. A missing environment variable shows up only when a run starts:
-  `apollo-run run` checks the referenced secrets before it touches a device and exits 2. That
-  command does start the run when everything is valid, so ask first (see apollo-use-cli).
+  errors, and the command exits 2. `apollo-run run <your test files> --dry-run` also checks the
+  secrets they reference (and the models config and the devices) and runs nothing: no device is
+  leased, no model is called, nothing is written. A missing variable is an error that names it
+  (code `secret_not_set` with `--json`), exit 2. Without `--dry-run` the command starts the run, so
+  ask first (see apollo-use-cli).
 - Then hand over to **apollo-use-cli** to run the tests, or to **apollo-test-and-fix** for the full
   run-and-fix loop.
 - To turn a bug you reproduced by driving the device yourself into a test, `save_as_test` writes

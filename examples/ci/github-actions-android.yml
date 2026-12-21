@@ -121,7 +121,7 @@ jobs:
       # and exits 4). The result says why, as annotations: each test that did not pass, and each
       # problem with its code and hint. A usage error or `--last-failed` with no summary prints the
       # error document (`.error`) instead of a result. docs/machine-readable-output.md has both.
-      - name: Fail the job on the apollo exit code
+      - name: Fail the job on the apollo-run exit code
         if: ${{ always() }}
         env:
           EXIT_CODE: ${{ steps.apollo.outputs.exit-code }}
@@ -129,17 +129,17 @@ jobs:
           if [ -s apollo-result.json ]; then
             jq -r '
               def line: gsub("\r?\n"; "%0A");
-              (.error // empty | "::error::apollo (\(.code)): \(.message) \(.hint // "")" | line),
+              (.error // empty | "::error::apollo-run (\(.code)): \(.message) \(.hint // "")" | line),
               (.notPassed[]? | "::error file=\(.file)::\(.id) \(.status): \(.message)" | line),
-              (.problems[]? | "::\(if .warning then "warning" else "error" end)::apollo (\(.code)): \(.message) \(.hint // "")" | line)
+              (.problems[]? | "::\(if .warning then "warning" else "error" end)::apollo-run (\(.code)): \(.message) \(.hint // "")" | line)
             ' apollo-result.json
           fi
           case "$EXIT_CODE" in
-            0) echo "apollo: all tests passed" ;;
-            1) echo "::error::apollo: a test failed (exit code 1)"; exit 1 ;;
-            2) echo "::error::apollo: usage or config error (exit code 2)"; exit 2 ;;
-            3) echo "::error::apollo: a test errored: device, driver or install problem (exit code 3)"; exit 3 ;;
-            4) echo "::error::apollo: run stopped by its cost limit or cancelled (exit code 4)"; exit 4 ;;
-            130) echo "::error::apollo: interrupted or cancelled (exit code 130)"; exit 130 ;;
-            *) echo "::error::apollo did not report an exit code (the emulator step failed before it ran)"; exit 3 ;;
+            0) echo "apollo-run: all tests passed" ;;
+            1) echo "::error::apollo-run: a test failed (exit code 1)"; exit 1 ;;
+            2) echo "::error::apollo-run: usage or config error (exit code 2)"; exit 2 ;;
+            3) echo "::error::apollo-run: a test errored: device, driver or install problem (exit code 3)"; exit 3 ;;
+            4) echo "::error::apollo-run: run stopped by its cost limit or cancelled (exit code 4)"; exit 4 ;;
+            130) echo "::error::apollo-run: interrupted or cancelled (exit code 130)"; exit 130 ;;
+            *) echo "::error::apollo-run did not report an exit code (the emulator step failed before it ran)"; exit 3 ;;
           esac

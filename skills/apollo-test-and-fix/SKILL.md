@@ -109,7 +109,9 @@ When nothing fits cleanly, assume **app code**.
 ### 6. Re-run
 
 Validate again (`list_tests`). If app code changed, ask whether to rebuild before running; then
-re-run the same tests that failed (not the whole suite unless asked). Go back to step 3 until green.
+re-run the same tests that failed (not the whole suite unless asked): `run_tests { tests: [...] }`,
+or after a CLI run `apollo-run run --last-failed`, which reads them from the last `summary.json`. Go
+back to step 3 until green.
 
 ### 7. Stop
 

@@ -175,7 +175,7 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** the next observe_device or act_on_device waits briefly for it, else is refused, and nothing else reaches the device meanwhile
 
 #### Scenario: Idle session
-- **WHEN** a host session has no observe_device or act_on_device call for 10 minutes
+- **WHEN** 10 minutes pass after a host session's last call ended, with no new call on it (every call that uses the session's device, observe_device, act_on_device, get_app_logs or another, starts the 10 minutes again)
 - **THEN** its device is released and later calls on it say the session ended
 
 ### Requirement: Host session app

@@ -952,6 +952,10 @@ device, a model key or the network.
 
 ## Design notes
 
+- The installer and the tool groups have subpaths of their own, `@apollo-run/mcp/install` and
+  `@apollo-run/mcp/tool-groups`, whose modules import only Node's: `apollo-run mcp install` and
+  `uninstall` load them and not the server, its SDK or the runner (`packages/cli/src/help.test.ts`
+  checks what each command loads). `mcp serve` loads the package itself.
 - SDK: `@modelcontextprotocol/server` v2, the stable line that replaces `@modelcontextprotocol/sdk`
   (v1 is in maintenance and does not implement the 2026-07-28 spec). `serveStdio` picks the protocol
   era per connection and builds the server with `createServer`. `@modelcontextprotocol/client` is a

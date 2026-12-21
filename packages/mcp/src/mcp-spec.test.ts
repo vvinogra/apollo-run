@@ -129,6 +129,7 @@
 //   packages/mcp/src/host.test.ts > host-agent: a call that does not finish in time is cancelled; the next waits for its device action or is refused; the device is reset when given back
 // Scenario: Idle session
 //   packages/mcp/src/host.test.ts > host-agent: one session at a time; it is released after the idle timeout
+//   packages/mcp/src/host.test.ts > host-agent: every call that uses the session's device starts the idle time again, whatever its tool
 // Requirement: Host session app
 // Scenario: Another app
 //   packages/mcp/src/host.test.ts > host-agent: a session is for a workspace env's app only; another app needs the user's other-apps opt-in

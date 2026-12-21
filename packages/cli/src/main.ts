@@ -97,7 +97,8 @@ function defaultDeps(): CliDeps {
 
 /**
  * This CLI's version: `../package.json` from `dist/` is packages/cli/package.json in a checkout and
- * the `apollo-run` package's own package.json once published (one bundled `dist/bin.js`).
+ * the `apollo-run` package's own package.json once published (`dist/bin.js` and its chunks, all in
+ * `dist/`).
  */
 export function cliVersion(): string {
   try {

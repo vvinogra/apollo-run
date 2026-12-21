@@ -32,6 +32,15 @@ apollo-run run --suite smoke --platform ios
 
 `apollo-run` writes `junit.xml`, `summary.md`, `summary.json` and per-test screenshots and videos to `./artifacts`, and exits 0 (passed), 1 (a test failed), 2 (usage or config error), 3 (a test errored: no device, or a device, driver or install failure), 4 (stopped: the run cost limit, or Ctrl-C) or 130 (a second Ctrl-C). `apollo-run run --help` lists every flag with examples; `apollo-run --help` lists the commands and the help topics.
 
+```bash
+apollo-run run --suite smoke --dry-run         # what would run, on which devices; leases, calls and writes nothing
+apollo-run run --tag smoke --quiet --json      # one JSON document on stdout: outcome, what did not pass, error codes
+apollo-run run --last-failed                   # only the tests that did not pass last time
+apollo-run run --debug                         # diagnostic lines on stderr (APOLLO_DEBUG=1 on any command)
+```
+
+[docs/machine-readable-output.md](https://github.com/vvinogra/apollo-run/blob/main/docs/machine-readable-output.md) describes the JSON documents, the error codes and their schemas (`apollo-run help json` prints the codes).
+
 ## Coding agents
 
 ```bash

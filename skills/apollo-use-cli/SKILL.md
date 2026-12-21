@@ -47,8 +47,10 @@ assume they are.
    `apollo-run --help`.
 2. Validate: `list_tests` lists the tests and every file that does not compile, with
    `file:line:column: field: message` errors. Without MCP, `apollo-run list` does the same (it runs
-   nothing, reads no secret, and exits 2 when a file does not compile); `apollo-run run` also checks
-   the selected tests' secrets before it touches a device and exits 2 on an error.
+   nothing, reads no secret, and exits 2 when a file does not compile). Then check the run itself:
+   `apollo-run run <same selection> --dry-run --json` resolves what a run would (the tests, the env
+   and its secrets, the models, the limits, a usable device per test) and leases, installs, calls
+   and writes nothing. `ready: false` and its `problems` are what a run would stop on.
 3. Say exactly what you will run: the tests or suite, `env`, `platform`, `device`, and any cost or
    retry options.
 4. **Ask before running.** A run drives a real device or simulator (it launches the app under test,
@@ -83,6 +85,9 @@ apollo-run run auth/login.yaml checkout/          # files, ids, directories or g
 apollo-run run auth --env staging --platform ios
 apollo-run run --suite smoke --tag fast --exclude-tag slow
 apollo-run run --retries 2 --shards 2 --strict
+apollo-run run --last-failed                      # only the tests that did not pass in the previous run
+apollo-run run --suite smoke --dry-run --json     # what would run, and whether it could start; runs nothing
+apollo-run run --suite smoke --quiet --json       # stdout: one JSON document, the result
 apollo-run list --json                            # the tests and suites, without running anything
 apollo-run devices --json                         # the devices this machine can test on
 apollo-run report                                 # open the last run's reports in the local viewer
@@ -106,6 +111,11 @@ apollo-run report                                 # open the last run's reports 
 | `--models <file>` | Models config (trusted unless it is inside the workspace or its git checkout) |
 | `--cache replay\|update\|off` | Replay cache mode: `off` skips it, `update` runs every step live and rewrites it |
 | `--no-install` | Do not install the env's `app_file` (the app is already installed) |
+| `--last-failed` | Only the tests that did not pass in the previous run (read from `summary.json` in the artifacts dir); paths, `--suite` and tags narrow it |
+| `--dry-run` | Resolve and print the plan; lease, install, call and write nothing |
+| `--json` | stdout is one JSON document when the command ends; everything else goes to stderr |
+| `-q`, `--quiet` | No progress or informational lines on stderr |
+| `--debug` | Diagnostic lines on stderr (any command; also `APOLLO_DEBUG=1`) |
 
 Exit codes: **0** passed, **1** a test failed, **2** usage or config error (a bad flag, test, env,
 suite or models file, or no test matched: fix the command or the files), **3** a test errored
@@ -114,13 +124,24 @@ stopped (the run cost limit, or a cancel), **130** interrupted by a second Ctrl-
 carries the same as `outcome` and `exitCode`. The first Ctrl-C cancels the run: the devices stop at
 once, so the step in progress is cut short, and the reports are still written (exit 4).
 
+**Read the JSON, not the text.** With `--json`, stdout is one document (`apollo-run help json` and
+docs/machine-readable-output.md in the apollo-run repository describe them). An `error` key means
+the command could not run (`error.code`, `.message`, `.hint`, `.retryable`); otherwise it is the
+result: `outcome`, `exitCode`, `totals`, `notPassed` (each test's `id`, `message`, `artifactsDir`),
+`problems` (each with `code`, `message`, `hint`, `retryable`) and `next`. Branch on `code`, never on
+the message's wording. Run the same command again only when every problem that is not a `warning`
+is `retryable: true` (a device that dropped, a cancelled run); otherwise do what `hint` says. A test
+in `notPassed` is a verdict, not a problem: read why it failed (below) before running it again. Text
+errors are `apollo-run <command>: <message>` with the hint on the next line; the exit code is not
+printed.
+
 Without `--platform` or `--device`, a test whose `platforms:` lists one platform runs on a device
 of it; when no usable device of that platform is connected (ready, booting or offline count; a
 shut-down simulator or an unauthorized phone does not), it is skipped with why and what to do
 (`skipped <id>: ...; no usable ios device (sim-1 is shut down: boot it first); connect or boot
 one, ...`), not failed. A run where nothing is left to run (every test skipped, or left out by the tag
-filters) exits with a problem line that says why: 2 when the filters or files leave nothing, 3
-when no device can run what is left.
+filters) stops with an error that says why: `no_test_matched` (exit 2) when the filters or files
+leave nothing, `no_usable_device` (exit 3) when no device can run what is left.
 
 ## Models and API keys
 
@@ -157,7 +178,8 @@ suggest more runs.
 Read before you summarize:
 
 1. The run's verdicts: `get_run` (per-test status, failure type, message, cost) or, after a CLI
-   run, `summary.md` / `summary.json` in the artifacts directory.
+   run, its `--json` result (`notPassed`) or `summary.json` / `summary.md` in the artifacts
+   directory.
 2. The trace of each failed test: `inspect_trace { runId, testId }` (for the last CLI run from the
    workspace root with the default artifacts dir, `runId: "cli"`). It shows every step's status,
    **verdict source**, actions, cache use, cost and failure reason, and the first step that did not
@@ -186,11 +208,11 @@ find artifact files: the paths are in the results.
 ## Safety
 
 Safe without asking: `apollo-run --help`, `apollo-run list`, `apollo-run devices`, `apollo-run doctor`,
-`get_server_info`, `list_tests`, `list_devices`, `diagnose_setup`, `get_run`, `inspect_trace`, reading artifacts,
-`stop_run` on a run you started.
+`apollo-run run --dry-run`, `get_server_info`, `list_tests`, `list_devices`, `diagnose_setup`, `get_run`,
+`inspect_trace`, reading artifacts, `stop_run` on a run you started.
 
-Ask first: `apollo-run run`, `run_tests` (a real device and model spend), and anything
-that installs the app or changes the user's config.
+Ask first: `apollo-run run` (`--last-failed` included), `run_tests` (a real device and model spend),
+and anything that installs the app or changes the user's config.
 
 Never: print or write secret values, change the user-level config's limits, or work around a cost
 limit.
@@ -199,7 +221,10 @@ limit.
 
 Diagnose from the actual output first. For a setup problem (no device, adb or Xcode missing, a key
 unset), `diagnose_setup` or `apollo-run doctor` checks the machine and says how to fix each problem; both
-change nothing.
+change nothing. To see what a command did, add `--debug` (or set `APOLLO_DEBUG=1`): stderr gets what it
+loaded and from where (workspace, env, models config and its trust, the model of each role), devices
+and leases, each step and model call, and an unexpected error's stack trace. It never shows a
+prompt, a screenshot or a secret.
 
 - **No workspace** (`get_server_info` shows none, or the CLI says so): tests live under `.apollo/` (or where
   `apollo.config.yaml` points). `apollo-run init`, run in the app's repository, starts one: an env

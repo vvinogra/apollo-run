@@ -338,6 +338,25 @@ test('host-agent: one session at a time; it is released after the idle timeout',
   await acquire(w);
 });
 
+test('host-agent: every call that uses the session\'s device starts the idle time again, whatever its tool', async (t) => {
+  const w = await world(t, {}, { host: { idleMs: 300 } });
+  const session = await acquire(w);
+  // Neither is observe_device or act_on_device. Three idle times in all, never one between two calls.
+  const calls: [string, Record<string, unknown>][] = [
+    ['get_app_logs', { session }],
+    ['get_ui_tree', { session }],
+  ];
+  const started = Date.now();
+  for (let i = 0; Date.now() - started < 900; i++) {
+    const [tool, args] = calls[i % calls.length]!;
+    await call(w, tool, args);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.deepEqual(w.releases, [], 'the session is still held');
+  await until('the idle release', () => w.releases.length === 1);
+  await refused(w, 'get_ui_tree', { session }, /has ended \(idle for 300 ms\)/);
+});
+
 test('host-agent: shutdown releases the session\'s device before the pool, and refuses new sessions', async (t) => {
   const w = await world(t);
   const session = await acquire(w);

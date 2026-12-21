@@ -101,6 +101,15 @@ apollo-run report              # opens the results in the report viewer
 
 `assert:` steps don't use a model, and a failed one fails the test no matter what the model says. Steps that passed before replay from a cache without calling the model. Runs produce JUnit, retry flaky tests, spread across devices and stop at a cost limit. To see a run without your own app, try [examples/try-it](examples/try-it).
 
+For CI jobs, scripts and agents, `apollo-run run` also takes:
+
+- `--dry-run`: shows what the run would do (the tests, env, models, limits, and a usable device for each test) without leasing a device, calling a model or writing a file.
+- `--json`: prints one JSON document on stdout when the run ends, with the outcome, the tests that did not pass and each problem with a stable error code.
+- `--last-failed`: reruns only the tests that did not pass in the previous run.
+- `--debug` (or `APOLLO_DEBUG=1`, on any command): diagnostic lines on stderr about what was loaded, leased and called.
+
+[docs/machine-readable-output.md](docs/machine-readable-output.md) describes the JSON documents, the error codes and their schemas.
+
 [docs/testing.md](docs/testing.md) covers writing tests, running them, CI and models.
 
 ## Learn more

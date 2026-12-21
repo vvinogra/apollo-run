@@ -81,6 +81,14 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **WHEN** the agent asks for the screenshot and it is at most 1.5 MiB
 - **THEN** it is sent as an image; a larger one is given by path only
 
+#### Scenario: CLI run with a running summary
+- **WHEN** the agent calls inspect_trace with runId `cli` while `apollo-run run` is still writing a summary.json that says `running`
+- **THEN** a finished test shows its verdict, a test the summary lists as not finished shows `running` with its trace so far, the run is marked running, and the result does not point to get_run
+
+#### Scenario: CLI run that never finished
+- **WHEN** summary.json says `running` and nothing in the run has changed for 10 minutes
+- **THEN** the run and its not-finished tests are marked unfinished and the result says the run never finished
+
 ### Requirement: Trace masking
 `inspect_trace` SHALL mask every secret value the server knows and every remembered value of 3 or more characters it finds in the trace before any text is cut. It SHALL NOT send a screenshot of a step whose records hold a secret or remembered value (masked, or as a placeholder), nor of a later step on that device, nor of an attempt with a remembered value it could not confirm, whose key it SHALL list; any attempt's key the shown attempt's `memoryMasked` does not name counts as not confirmed.
 

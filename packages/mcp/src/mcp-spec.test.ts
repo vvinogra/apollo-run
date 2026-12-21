@@ -62,6 +62,10 @@
 // Scenario: Screenshot inline
 //   packages/mcp/src/trace.test.ts > screenshots: inline up to the cap, with the image's pixel size and its scale to the recorded screen; over it, not a PNG, refused or left out by the run: path and a note only
 //   packages/mcp/src/e2e.test.ts > stdio e2e: run_tests returns a run id at once, get_run polls it to done, inspect_trace picks the failing step and sends its screenshot inline
+// Scenario: CLI run with a running summary
+//   packages/mcp/src/trace.test.ts > runId "cli" while apollo-run run is still writing summary.json (state running): finished tests keep their verdict, the others are running, and a run that stopped writing is unfinished
+// Scenario: CLI run that never finished
+//   packages/mcp/src/trace.test.ts > runId "cli" while apollo-run run is still writing summary.json (state running): finished tests keep their verdict, the others are running, and a run that stopped writing is unfinished
 // Requirement: Trace masking
 // Scenario: Secret on the screen
 //   packages/mcp/src/trace.test.ts > secrets: a value the server knows is masked everywhere in the trace

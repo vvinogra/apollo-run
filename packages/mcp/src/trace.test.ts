@@ -906,6 +906,76 @@ test('runId "cli" while a newer apollo-run run writes artifacts/: the older summ
   assert.equal(own.attempt?.complete, false);
 });
 
+test('runId "cli" while apollo-run run is still writing summary.json (state running): finished tests keep their verdict, the others are running, and a run that stopped writing is unfinished', async (t) => {
+  const w = await world(t);
+  const dir = path.join(w.root, 'artifacts');
+  const ago = (s: number): Date => new Date(Date.now() - s * 1000);
+  const login = path.join(dir, 'tests', 'login', 'events.jsonl');
+  const signup = path.join(dir, 'tests', 'signup', 'events.jsonl');
+  // What apollo-run run leaves mid-run: login finished, signup running (step 1 under way), cart not started.
+  await mkdir(path.dirname(login), { recursive: true });
+  await mkdir(path.dirname(signup), { recursive: true });
+  await writeFile(login, jsonl(LOGIN_EVENTS));
+  const live: ReportRun = {
+    suiteName: 'smoke',
+    startedAt: '2026-12-14T09:30:00.000Z',
+    durationMs: 5000,
+    state: 'running',
+    tests: [{
+      testId: 'login', status: 'failed', message: 'step 2 (Sign in as Ada): the screen shows Wrong password', durationMs: 4000, file: 'login.yaml',
+      artifacts: ['artifacts/tests/login/events.jsonl'],
+    }],
+    notFinished: [{ testId: 'signup', running: true, file: 'signup.yaml' }, { testId: 'cart', running: false, file: 'cart.yaml' }],
+  };
+  await writeFile(path.join(dir, 'summary.json'), JSON.stringify(runSummaryJson(live)));
+  await writeFile(signup, jsonl(LOGIN_EVENTS.slice(0, 7)));
+  await utimes(login, ago(60), ago(60));
+  await utimes(path.join(dir, 'summary.json'), ago(30), ago(30));
+
+  const finished = (await inspect(w, { runId: 'cli', testId: 'login' })).out;
+  assert.equal(finished.runState, 'running');
+  assert.equal(finished.test.status, 'failed');
+  assert.match(finished.test.message ?? '', /Wrong password/);
+  assert.equal(finished.attempt?.n, 1);
+  assert.equal(finished.attempt?.complete, true);
+  assert.doesNotMatch(finished.next, /does not match this test's events/, 'the summary is the running run\'s own, not an earlier one');
+  assert.match(finished.next, /still running/);
+  assert.doesNotMatch(finished.next, /get_run/, 'an apollo-run run is not a run of this server');
+
+  const running = (await inspect(w, { runId: 'cli', testId: 'signup' })).out;
+  assert.equal(running.runState, 'running');
+  assert.equal(running.test.status, 'running', 'a test without a result yet is running, not skipped');
+  assert.equal(running.test.verdict, null);
+  assert.equal(running.test.message, null);
+  assert.equal(running.test.file, 'signup.yaml');
+  assert.equal(running.attempt?.n, 1);
+  assert.equal(running.attempt?.complete, false);
+  assert.deepEqual(running.steps.map((s) => [s.index, s.status]), [[0, 'passed'], [1, 'unfinished']]);
+  assert.match(running.next, /still running/);
+  await refused(w, { runId: 'cli', testId: 'cart' }, /still running and test "cart" has no trace yet/);
+  await refused(w, { runId: 'cli', testId: 'nope' }, /has no test "nope"/);
+
+  // The run was killed: its summary.json still says running, and nothing has changed for longer than the viewer waits.
+  const stale = ago(11 * 60);
+  for (const p of [login, signup, path.join(dir, 'summary.json'), path.dirname(login), path.dirname(signup), path.join(dir, 'tests'), dir]) await utimes(p, stale, stale);
+  const killed = (await inspect(w, { runId: 'cli', testId: 'signup' })).out;
+  assert.equal(killed.runState, 'unfinished');
+  assert.equal(killed.test.status, 'unfinished');
+  assert.match(killed.next, /never finished/);
+  assert.doesNotMatch(killed.next, /still running/);
+  const killedLogin = (await inspect(w, { runId: 'cli', testId: 'login' })).out;
+  assert.equal(killedLogin.runState, 'unfinished');
+  assert.equal(killedLogin.test.status, 'failed');
+
+  // A summary.json from before the state field (an older apollo-run): a finished run.
+  const old = JSON.parse(JSON.stringify(runSummaryJson({ ...live, state: 'done', notFinished: [] }))) as Record<string, unknown>;
+  delete old.state;
+  await writeFile(path.join(dir, 'summary.json'), JSON.stringify(old));
+  const done = (await inspect(w, { runId: 'cli', testId: 'login' })).out;
+  assert.equal(done.runState, 'done');
+  assert.equal(done.test.status, 'failed');
+});
+
 test('the default attempt is the one the summary reports, as the viewer picks it, not always the last', async (t) => {
   const w = await world(t);
   // A retry that ended in an error (the run was cancelled): runSuite keeps the failed attempt before it.

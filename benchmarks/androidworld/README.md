@@ -122,6 +122,7 @@ checkout, because apollo does not trust a models config inside its own checkout)
 | `--max_cost_usd_per_task` | `--cost_per_action_usd` per allowed action, at least $1 | apollo cost cap per task (a 60-action task gets $3) |
 | `--max_total_cost_usd` | 50 | Stop starting tasks past this total, counting what earlier runs into the same `--output_dir` spent |
 | `--agent` | `apollo` | `claude_mcp`: headless Claude Code drives the device through apollo's MCP host tools instead (needs the `claude` CLI signed in) |
+| `--claude_actions` | `any` | `claude_mcp` only: `one` asks for one action per `act_on_device` call, `batch` for a list of the actions on the current screen (a form's fields); results add `act_calls` and `act_actions` |
 | `--num_shards`, `--shard_index` | 1, 0 | Split the task list over several emulators (`AW_SERIAL=emulator-5556 ... --grpc_port=8556`, each started with its own `-grpc` port) |
 
 ### A different planner model

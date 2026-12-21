@@ -10,3 +10,8 @@
 - [x] 3.1 `benchmarks/batch-actions` workspace and `ab.mjs` (A/B through the MCP server's run_tests)
 - [x] 3.2 Run the A/B on an AndroidWorld emulator and record the results (PR 136: rounds 1-4 via run_tests, plus Claude Code via device MCP)
 - [ ] 3.3 Decide: keep as opt-in, make default, or drop
+
+## 4. Host batch: check points in later actions
+
+- [x] 4.1 `act` refuses a point of a later batched action when the element it named before the call is no longer in place (pointRefusal), with tests
+- [x] 4.2 Mention it in the `act_on_device` description

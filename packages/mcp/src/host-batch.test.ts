@@ -66,3 +66,53 @@ test('act actions: refused as a whole when one breaks the policy or holds a secr
   await refused(w, 'act_on_device', { session, action: { type: 'back' }, actions: [{ type: 'back' }] }, /either action or actions/);
   await refused(w, 'act_on_device', { session }, /either action or actions/);
 });
+
+/** The centre of the first element whose line in get_ui_tree holds `needle`. */
+async function centreOf(w: Awaited<ReturnType<typeof world>>, session: string, needle: string): Promise<{ x: number; y: number }> {
+  const { out } = await call<{ tree: string }>(w, 'get_ui_tree', { session });
+  const line = out.tree.split('\n').find((l) => l.includes(needle));
+  const m = /@\((\d+),(\d+),(\d+),(\d+)\)/.exec(line ?? '');
+  assert.ok(m, `no element ${needle} in ${out.tree}`);
+  const [x, y, width, height] = m.slice(1).map(Number) as [number, number, number, number];
+  return { x: x + Math.floor(width / 2), y: y + Math.floor(height / 2) };
+}
+
+test('act actions: a point of a later action runs while the element it named is still there', async (t) => {
+  const w = await world(t, {}, { env: { APP_PASSWORD: PASSWORD } });
+  const session = await acquire(w);
+  const { out: obs } = await call<Observed>(w, 'observe_device', { session, includeScreenshot: false });
+  const el = obs.observation.elements;
+  const login = await centreOf(w, session, '"Log in"');
+  const { out } = await call<Acted>(w, 'act_on_device', {
+    session,
+    actions: [
+      { type: 'input_text', text: EMAIL, target: { index: indexOf(el, 'Email') } },
+      { type: 'input_text', text: PASSWORD, target: { index: indexOf(el, 'Password') } },
+      { type: 'tap', target: login },
+    ],
+  });
+  assert.equal(out.error, null);
+  assert.equal(out.completed, 3);
+  assert.match(out.observation.elements, /Welcome/);
+});
+
+test('act actions: a point of a later action is refused once the screen changed under it', async (t) => {
+  const w = await world(t, {}, { env: { APP_PASSWORD: PASSWORD } });
+  const session = await acquire(w);
+  const { out: obs } = await call<Observed>(w, 'observe_device', { session, includeScreenshot: false });
+  const el = obs.observation.elements;
+  const email = await centreOf(w, session, '"Email"');
+  const { out } = await call<Acted>(w, 'act_on_device', {
+    session,
+    actions: [
+      { type: 'input_text', text: EMAIL, target: { index: indexOf(el, 'Email') } },
+      { type: 'input_text', text: PASSWORD, target: { index: indexOf(el, 'Password') } },
+      { type: 'tap', target: { index: indexOf(el, 'Log in') } },
+      // Picked on the sign-in form; Home shows something else there (or nothing).
+      { type: 'tap', target: email },
+    ],
+  });
+  assert.equal(out.completed, 3);
+  assert.match(out.error ?? '', /^action 4 \(tap\) was not performed: point \(\d+, \d+\) (named|showed no element).*the screen changed; nothing was done/);
+  assert.equal(w.drivers[0]!.performed.filter((a) => a.type === 'tap').length, 3, 'the tap at the point was not performed');
+});

@@ -263,7 +263,7 @@ export const actOnDeviceTool = defineTool({
     `type uses may be given. A target is an element, {index} from the latest observation, or a point, {x, y}. ${SCREEN_UNITS} A ` +
     'refused call performs nothing and says why and what to do instead. Returns what was performed, any device error and a fresh ' +
     `observation (its screenshot only with includeScreenshot). actions runs up to ${MAX_ACT_BATCH} in one call, each on the screen the ` +
-    'one before left; it stops at the first error or refusal. ' +
+    'one before left; stops at the first error or refusal (later points must hit the same element). ' +
     `${appContent('the observation it returns')}`,
   input: z.object({
     session: SessionArg,

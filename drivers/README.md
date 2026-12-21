@@ -27,6 +27,10 @@ scripts/build-drivers-ios.sh
 export APOLLO_IOS_RUNNER_APP=$PWD/resources/ios/apollo-ios-test-Runner.app
 ```
 
+With Xcode 27 or newer, the iOS script builds one dependency (swift-async-algorithms) in Swift 5
+mode and has Xcode copy XCTest into the runner, which Xcode 27 no longer does by itself. Xcode 16
+needs neither.
+
 Without the variables, the host looks in the default build output folders
 (`drivers/android/app/build/outputs/apk/...`, `drivers/ios/.derived-data/...`).
 

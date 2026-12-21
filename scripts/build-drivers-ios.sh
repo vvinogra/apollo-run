@@ -129,6 +129,25 @@ protoc \
 test -f "$GENERATED/apollo/driver.pb.swift"
 test -f "$GENERATED/apollo/driver.grpc.swift"
 
+# Xcode 27 and later, on top of the project's settings (Xcode 16, as in CI, gets none of these):
+# - swift-async-algorithms 1.1.1 (pinned by the gRPC packages) fails Swift 6 region isolation
+#   checks there ("returning 'result' as a 'sending' result risks causing data races"). The fixed
+#   releases need swift-tools-version 6.2, which Xcode 16 cannot read, so that one package builds in
+#   Swift 5 mode instead. SWIFT_VERSION keyed on PROJECT_NAME keeps every other target, apollo's
+#   included, at its own language mode ($(inherited)).
+# - build-for-testing no longer copies XCTest and its frameworks into the UI test runner (xcodebuild
+#   test adds them with DYLD_FRAMEWORK_PATH instead). apollo-run launches the runner itself, so it
+#   needs them inside: SKIP_COPYING_TEST_FRAMEWORKS=NO.
+XCODE_MAJOR="$(xcodebuild -version | awk 'NR == 1 { split($2, v, "."); print v[1] }')"
+XCODE_SETTINGS=()
+if [[ "$XCODE_MAJOR" =~ ^[0-9]+$ ]] && (( XCODE_MAJOR >= 27 )); then
+  XCODE_SETTINGS=(
+    'SWIFT_VERSION=$(__APOLLO_SWIFT_VERSION_$(PROJECT_NAME:c99extidentifier):default=$(inherited))'
+    __APOLLO_SWIFT_VERSION_swift_async_algorithms=5
+    SKIP_COPYING_TEST_FRAMEWORKS=NO
+  )
+fi
+
 if [[ "$MODE" == device ]]; then
   # Unsigned builds go elsewhere: the host picks up .derived-data-device, and an
   # unsigned runner there would pass its checks and fail late on the device.
@@ -153,6 +172,7 @@ if [[ "$MODE" == device ]]; then
     ${PROVISIONING[@]+"${PROVISIONING[@]}"} \
     APOLLO_BUNDLE_ID_PREFIX="$BUNDLE_PREFIX" \
     "${SIGNING[@]}" \
+    ${XCODE_SETTINGS[@]+"${XCODE_SETTINGS[@]}"} \
     build-for-testing
   RUNNER_PATH="$DEVICE_PRODUCTS/Debug-iphoneos/apollo-ios-test-Runner.app"
   [[ -d "$RUNNER_PATH" ]] || { printf 'Expected bundle not found: %s\n' "$RUNNER_PATH" >&2; exit 1; }
@@ -190,6 +210,7 @@ xcodebuild \
   -sdk iphonesimulator \
   -derivedDataPath "$DERIVED_DATA_PATH" \
   ${ARCH_SETTINGS[@]+"${ARCH_SETTINGS[@]}"} \
+  ${XCODE_SETTINGS[@]+"${XCODE_SETTINGS[@]}"} \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY="" \
@@ -200,6 +221,9 @@ RUNNER_PATH="$PRODUCTS_PATH/apollo-ios-test-Runner.app"
 for p in "$APP_PATH" "$RUNNER_PATH"; do
   [[ -d "$p" ]] || { printf 'Expected bundle not found: %s\n' "$p" >&2; exit 1; }
 done
+# The runner is launched without xcodebuild, so XCTest must be inside it (see XCODE_SETTINGS).
+[[ -d "$RUNNER_PATH/Frameworks/XCTest.framework" ]] || {
+  printf 'XCTest.framework is missing from %s/Frameworks: the runner would not launch\n' "$RUNNER_PATH" >&2; exit 1; }
 
 mkdir -p "$OUTPUT_ROOT"
 rm -rf "$OUTPUT_ROOT/apollo-ios-test-Runner.app"

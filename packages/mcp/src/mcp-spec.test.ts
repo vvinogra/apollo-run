@@ -62,6 +62,10 @@
 // Scenario: Screenshot inline
 //   packages/mcp/src/trace.test.ts > screenshots: inline up to the cap, with the image's pixel size and its scale to the recorded screen; over it, not a PNG, refused or left out by the run: path and a note only
 //   packages/mcp/src/e2e.test.ts > stdio e2e: run_tests returns a run id at once, get_run polls it to done, inspect_trace picks the failing step and sends its screenshot inline
+// Scenario: CLI run with a running summary
+//   packages/mcp/src/trace.test.ts > runId "cli" while apollo-run run is still writing summary.json (state running): finished tests keep their verdict, the others are running, and a run that stopped writing is unfinished
+// Scenario: CLI run that never finished
+//   packages/mcp/src/trace.test.ts > runId "cli" while apollo-run run is still writing summary.json (state running): finished tests keep their verdict, the others are running, and a run that stopped writing is unfinished
 // Requirement: Trace masking
 // Scenario: Secret on the screen
 //   packages/mcp/src/trace.test.ts > secrets: a value the server knows is masked everywhere in the trace
@@ -129,6 +133,7 @@
 //   packages/mcp/src/host.test.ts > host-agent: a call that does not finish in time is cancelled; the next waits for its device action or is refused; the device is reset when given back
 // Scenario: Idle session
 //   packages/mcp/src/host.test.ts > host-agent: one session at a time; it is released after the idle timeout
+//   packages/mcp/src/host.test.ts > host-agent: every call that uses the session's device starts the idle time again, whatever its tool
 // Requirement: Host session app
 // Scenario: Another app
 //   packages/mcp/src/host.test.ts > host-agent: a session is for a workspace env's app only; another app needs the user's other-apps opt-in

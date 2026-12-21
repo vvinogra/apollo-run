@@ -17,7 +17,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 export function resolveProtoPath(): string {
   const candidates = [
     process.env['APOLLO_DRIVER_PROTO_PATH'],
-    // The npm package `apollo-run`: dist/bin.js next to proto/.
+    // The npm package `apollo-run`: dist/ (bin.js and its chunks) next to proto/.
     resolve(here, '../proto/apollo/driver.proto'),
     resolve(here, '../../proto/apollo/driver.proto'),
     resolve(here, '../../../../proto/apollo/driver.proto'),

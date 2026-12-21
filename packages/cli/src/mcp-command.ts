@@ -1,12 +1,16 @@
 /**
  * `apollo-run mcp serve | install | uninstall`. `serve` hands the process to the MCP server (stdio);
  * `install` and `uninstall` edit a coding agent's MCP config through @apollo-run/mcp's installer.
+ * They load only the installer (`@apollo-run/mcp/install`) and the tool groups
+ * (`@apollo-run/mcp/tool-groups`), which import nothing but Node's own modules: not the server,
+ * its SDK or the runner (help.test.ts checks it).
  */
 import { statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ParseArgsConfig } from 'node:util';
-import type { ClientId, InstallReport, InstallScope, ServerCommand, ToolGroup } from '@apollo-run/mcp';
+import type { ClientId, InstallReport, InstallScope, ServerCommand } from '@apollo-run/mcp/install';
+import type { ToolGroup } from '@apollo-run/mcp/tool-groups';
 import { EXIT_USAGE, UsageError, closest, didYouMean, parseFlags, usageError, wantsHelp } from './args.js';
 import { MCP_SUBCOMMANDS, MCP_USAGE, commandHelp } from './help.js';
 
@@ -53,7 +57,7 @@ export function serverCommand(nodePath: string, cliBin: string, toolGroups?: rea
  * that lists the groups.
  */
 async function toolGroupsOf(raw: unknown): Promise<{ groups: ToolGroup[]; every: boolean }> {
-  const { ToolGroupsError, isEveryToolGroup, parseToolGroups } = await import('@apollo-run/mcp');
+  const { ToolGroupsError, isEveryToolGroup, parseToolGroups } = await import('@apollo-run/mcp/tool-groups');
   try {
     const groups = parseToolGroups((raw as string[] | undefined) ?? [], closest);
     return { groups, every: isEveryToolGroup(groups) };
@@ -155,8 +159,8 @@ export async function mcpCommand(args: readonly string[], deps: McpCommandDeps):
       'dry-run': { type: 'boolean' },
       'with-skills': { type: 'boolean' },
     });
-    // Loaded here, after the flags are checked: a mistyped flag does not wait for the MCP server's code.
-    const { CLIENT_IDS, INSTALL_SCOPES, MCP_CLIENTS, installMcpServer, uninstallMcpServer } = await import('@apollo-run/mcp');
+    // Loaded here, after the flags are checked: a mistyped flag does not wait for the installer.
+    const { CLIENT_IDS, INSTALL_SCOPES, MCP_CLIENTS, installMcpServer, uninstallMcpServer } = await import('@apollo-run/mcp/install');
     const client = oneOf<ClientId>('client', values.client as string | undefined, CLIENT_IDS);
     if (!client) throw new UsageError(`--client is required (${CLIENT_IDS.join(', ')})`);
     const scope = oneOf<InstallScope>('scope', values.scope as string | undefined, INSTALL_SCOPES);
@@ -182,7 +186,7 @@ export async function mcpCommand(args: readonly string[], deps: McpCommandDeps):
     if (err instanceof UsageError) {
       return usageError(deps.stderr, (MCP_SUBCOMMANDS as readonly string[]).includes(sub) ? `mcp ${sub}` : 'mcp', err.message);
     }
-    const { ConfigFileError, InstallError } = await import('@apollo-run/mcp');
+    const { ConfigFileError, InstallError } = await import('@apollo-run/mcp/install');
     if (err instanceof InstallError || err instanceof ConfigFileError) {
       const nothing = err instanceof ConfigFileError || err.written.length === 0;
       deps.stderr.write(`apollo-run mcp ${sub}: ${err.message}\n${nothing ? 'Nothing was written.\n' : ''}`);

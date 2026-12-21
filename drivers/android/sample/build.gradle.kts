@@ -1,6 +1,6 @@
 // Tiny app under test for the on-device CI jobs (.github/workflows/devices.yml).
 // Plain framework views, no dependencies: it exists so the driver and the
-// `apollo run` end-to-end test have a screen with known text fields, a
+// `apollo-run run` end-to-end test have a screen with known text fields, a
 // checkbox, a switch and buttons.
 plugins {
     id("com.android.application")

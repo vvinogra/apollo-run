@@ -6,6 +6,21 @@
   "description": "MCP server: run tests, inspect traces, diagnose, plus host-agent observe/act mode that needs no API key.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./install": {
+      "types": "./dist/install/index.d.ts",
+      "default": "./dist/install/index.js"
+    },
+    "./tool-groups": {
+      "types": "./dist/tools/groups.d.ts",
+      "default": "./dist/tools/groups.js"
+    },
+    "./package.json": "./package.json"
+  },
   "bin": {
     "apollo-mcp": "dist/bin.js"
   },

@@ -1,4 +1,8 @@
-/** `apollo-run mcp install` / `uninstall`: the MCP server in a coding agent's config, plus the bundled skills. */
+/**
+ * `apollo-run mcp install` / `uninstall`: the MCP server in a coding agent's config, plus the
+ * skills this package ships. Its modules import only Node's own, so the CLI loads them
+ * (`@apollo-run/mcp/install`) without the server and its SDK.
+ */
 export {
   CLIENT_IDS,
   INSTALL_SCOPES,

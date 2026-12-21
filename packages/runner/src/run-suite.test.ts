@@ -140,7 +140,7 @@ test('acquireDriver fails: that test is an infra error, the rest still run, repo
   assert.match(md, /^b .*ERROR: infra$/m, 'the budget block names the infra error');
 });
 
-test('the run cost limit leaves later tests not started: exit 2, listed as skipped', async (t) => {
+test('the run cost limit leaves later tests not started: exit 4, listed as skipped', async (t) => {
   // The first test spends $0.03 of a $0.02 run limit; nothing else may start.
   const h = await harness(['a', 'b', 'c'], { a: [tap(0.01), done(0.02)] }, { budget: { maxCostUsdPerRun: 0.02 } });
   t.after(() => rm(h.dir, { recursive: true, force: true }));
@@ -324,7 +324,7 @@ test('an invalid run budget config or shards: nothing runs, every test is an inf
   }
 });
 
-test('a release that fails is a device problem: exit 2', async (t) => {
+test('a release that fails is a device problem: exit 3', async (t) => {
   const h = await harness(['a']);
   t.after(() => rm(h.dir, { recursive: true, force: true }));
   h.input.acquireDriver = async () => ({ driver: new FakeApp(counterApp()), release: () => { throw new Error('adb gone'); } });
@@ -1083,7 +1083,7 @@ test('release: reset after an action limit or a teardown that stopped part-way; 
   assert.deepEqual(h.released.map((r) => [r.testId, r.reset]), [['actions', true], ['tderror', true], ['tdfailed', false], ['tdpassed', false]]);
 });
 
-test('a retry that ends in an error keeps the failed result and its earlier rerun failures, and adds a retry problem: exit 2', async (t) => {
+test('a retry that ends in an error keeps the failed result and its earlier rerun failures, and adds a retry problem: exit 3', async (t) => {
   const sinks = sinkLog((test, dir) => ({ artifacts: () => [`${path.relative(h.input.artifactsDir, dir).split(path.sep).join('/')}/log.txt`] }));
   const h = await harness([], {}, { sink: sinks.factory });
   h.input = { ...h.input, tests: [withRetries('a', 3)] };

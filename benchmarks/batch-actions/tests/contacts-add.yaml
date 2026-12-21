@@ -1,0 +1,9 @@
+name: Add a contact with phone and email
+tags: [contacts]
+timeout_s: 420
+max_cost_usd: 1.0
+max_actions: 25
+steps:
+  - Create a new contact with first name Ada, last name Lovelace, phone 5550101 and email ada@example.com, and save it
+  - assert:
+      visible: "contains:Ada Lovelace"

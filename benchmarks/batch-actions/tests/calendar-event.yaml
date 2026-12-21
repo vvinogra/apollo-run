@@ -1,0 +1,9 @@
+name: Create a calendar event with location and description
+tags: [calendar]
+timeout_s: 420
+max_cost_usd: 1.0
+max_actions: 25
+steps:
+  - Create a new event for today titled Dentist with the location Main Street 5 and the description Yearly checkup, and save it
+  - assert:
+      visible: "contains:Dentist"

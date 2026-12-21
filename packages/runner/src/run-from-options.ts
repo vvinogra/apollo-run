@@ -706,6 +706,7 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
     modelsSource = loaded.source;
     const { source } = loaded;
     info(`models: ${source.file ? `${source.file} (${source.kind}, ${source.trusted ? 'trusted' : 'untrusted'})` : 'no config file'}\n`);
+    if (models.batchActions > 1) info(`batch actions: up to ${models.batchActions} per planner turn (experimental)\n`);
     if (debug) {
       debug(`models config: ${source.file ? `${source.file} (${source.kind}, ${source.trusted ? 'trusted' : 'untrusted'})` : 'no config file'}; user-level config ${userConfigPath ?? 'none'}`);
       for (const role of ROLES) {
@@ -1132,6 +1133,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       ...(ids.length ? { appIds: ids } : {}),
       ...(cache ? { cache } : {}),
       ...(allow.length ? { allow: allowPolicy(allow) } : {}),
+      ...(models && models.batchActions > 1 ? { maxBatch: models.batchActions } : {}),
       ...(opts.recordVideo ? { recordVideo: true } : {}),
       ...deps.testOptions,
     },

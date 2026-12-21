@@ -1,0 +1,9 @@
+name: Create a note with a title and a body
+tags: [markor]
+timeout_s: 420
+max_cost_usd: 1.0
+max_actions: 25
+steps:
+  - Create a new note named groceries with the text "eggs, bread, apples" and go back to the list of files
+  - assert:
+      visible: "contains:groceries"

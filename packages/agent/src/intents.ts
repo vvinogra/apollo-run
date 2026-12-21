@@ -93,6 +93,30 @@ export const ActionIntent = z.union(ACTION_VARIANTS);
 export type ActionIntent = z.infer<typeof ActionIntent>;
 export type ActionIntentType = ActionIntent['type'];
 
+/**
+ * The actions a planner turn may add after its first one when batching (PlannerBatchDecision `then`):
+ * actions on elements of the current screen, which every target names by its index (a number, not
+ * nullable), and keys that finish a form. Kept small on purpose: the planner's reply schema must stay
+ * within Anthropic's structured-output limits (union-typed and optional properties), and an action
+ * that needs the screen it leads to (a swipe, a launch, a wait) has no place in the middle of a batch.
+ */
+const BatchedTarget = z
+  .object({
+    description: nonEmpty('target.description').describe('Grounding-ready description, as for any target.'),
+    index: z.number().describe('The [index] of the element in the current Elements list (required here).'),
+  })
+  .describe('An element of the current screen.');
+export const BatchedAction = z.union([
+  v('tap', 'Tap an element of the current screen.', { target: BatchedTarget }),
+  v('input_text', 'Focus a field of the current screen and type into it; `clear` empties it first.', { text: z.string(), target: BatchedTarget, clear: z.boolean() }),
+  v('press_key', 'Press a key, e.g. "enter".', { key: nonEmpty('key') }),
+  v('hide_keyboard', 'Close the on-screen keyboard.', {}),
+  v('back', 'Go back one screen (Android system back).', {}),
+]);
+export type BatchedAction = z.infer<typeof BatchedAction>;
+// Every batched action is an ActionIntent as it is: the loop performs it like any other.
+export type _BatchedIsIntent = AssertNever<Exclude<BatchedAction, ActionIntent>>;
+
 // Compile-time link to @apollo-run/devices: every DriverAction kind has an intent, and every intent
 // except `wait` is a DriverAction kind. Adding a driver action without an intent fails the build.
 type AssertNever<T extends never> = T;

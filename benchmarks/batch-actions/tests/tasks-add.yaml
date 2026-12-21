@@ -1,0 +1,9 @@
+name: Add a task with a description
+tags: [tasks]
+timeout_s: 420
+max_cost_usd: 1.0
+max_actions: 25
+steps:
+  - Add a new task titled Buy milk with the description Two liters, oat, and save it
+  - assert:
+      visible: "contains:Buy milk"

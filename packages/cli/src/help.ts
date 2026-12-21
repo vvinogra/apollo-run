@@ -107,6 +107,8 @@ export const ENVIRONMENT_HELP = `Environment:
                                    APOLLO_MODEL_<ROLE> sets one role's (PLANNER, GROUNDER, VERIFIER,
                                    SUMMARIZER)
   APOLLO_SPEED                     fast or default, over the models config's speed
+  APOLLO_BATCH_ACTIONS             Experimental: most actions per planner turn (1 to 6), over the
+                                   models config's batch_actions
   APOLLO_LLM_TIMEOUT_MS            The default timeout of one model request, in milliseconds
   APOLLO_TRUSTED_CREDENTIAL_ENVS   Env var names the workspace config may name as credentials
                                    (comma-separated)

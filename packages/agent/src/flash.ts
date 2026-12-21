@@ -14,7 +14,7 @@ import { DriverNotReadyError, type Driver, type DriverAction, type Observation, 
 import type { Profile, ResolvedAction, Selector, StepResult, StepAction } from './index.js';
 import { targetsOf, type ActionIntent, type TargetRef } from './intents.js';
 import { formatObservation, screenSize, type ObservationLimits, type Scrub } from './observation.js';
-import { keepsNotes, plan, PolicyViolationError, type ActionPolicy, type PlannerDecision, type PlanResult, type StructuredLlm } from './planner.js';
+import { checkMaxBatch, decisionActions, keepsNotes, plan, PolicyViolationError, type ActionPolicy, type PlannerDecision, type PlanResult, type StructuredLlm } from './planner.js';
 import { ground, toGrounding, type Grounding } from './grounder.js';
 import { GroundingError, type ScreenSize } from './grounding-converter.js';
 import { keyboardTop } from './keyboard.js';
@@ -269,7 +269,13 @@ export type FlashEvent =
   /** A prompt was made smaller to fit the context budget (see FlashStepInput.context) before it was sent. */
   | ({ type: 'context'; role: 'planner' | 'grounder' | 'verifier' } & ContextReduction)
   /** How long a phase took, in wall-clock ms (see TimingPhase); after the phase, also when it failed. */
-  | { type: 'timing'; phase: TimingPhase; ms: number; settle?: SettleTiming };
+  | { type: 'timing'; phase: TimingPhase; ms: number; settle?: SettleTiming }
+  /**
+   * Batching (FlashStepInput.maxBatch): the planner gave `size` actions in one turn (sent once per such
+   * turn, after its `plan` event), or the rest of a batch was dropped before `dropped` actions ran.
+   */
+  | { type: 'batch'; size: number }
+  | { type: 'batch-dropped'; dropped: number; reason: string };
 
 export interface FlashStepInput {
   goal: string;
@@ -364,6 +370,16 @@ export interface FlashStepInput {
    * RangeError before the step starts.
    */
   context?: ContextOptions;
+  /**
+   * Most actions one planner turn may give (1 to MAX_BATCH; default 1, one action per turn). Above 1 the
+   * planner may add actions in `then` (PlannerBatchDecision). Each is performed only after the one
+   * before it went through, changed the screen and left the app under test in front, and only while
+   * each of its targets, named by the index the planner gave, is still on the screen as the planning
+   * turn's Elements showed it (validateTarget: in place, or moved when unique) and above the keyboard;
+   * otherwise the rest of the batch is dropped (a `batch-dropped` event and a history line, no action
+   * counted) and the planner gets a turn. Every action counts against `maxActions` as usual.
+   */
+  maxBatch?: number;
 }
 
 /**
@@ -578,6 +594,53 @@ function historyLine(intent: ActionIntent, result: string): string {
   const target = targetsOf(intent).map((t) => t.description).join(' -> ');
   const detail = intent.type === 'swipe' ? ` ${intent.direction}` : intent.type === 'input_text' ? ` ${JSON.stringify(intent.text)}` : '';
   return `${intent.type}${detail}${target ? ` on ${target}` : ''} -> ${result}`;
+}
+
+/** The elements the planner was shown on `observation`, by index (the list groundTargets resolves a planner index in). */
+function plannerListedOf(observation: Observation, input: FlashStepInput, scrub: Scrub, limits: ObservationLimits | undefined): ReadonlyMap<number, UiNode> {
+  return formatObservation(observation, {
+    mode: 'planner',
+    scrub,
+    ...(limits ? { limits } : {}),
+    ...(input.platform ? { platform: input.platform } : {}),
+  }).listed;
+}
+
+/**
+ * Batching: takes the next queued action off `queue` and locates its targets on `current` with no model
+ * call. Every target must name an index the planning turn listed, and that element must still be on
+ * `current` as the planning screen showed it (validateTarget: in place, or moved when it was unique), with
+ * its point above the keyboard. Otherwise `ok: false` with the reason, and nothing is taken.
+ */
+export function nextQueued(
+  queue: { intents: ActionIntent[]; planned: Observation; listed: ReadonlyMap<number, UiNode> },
+  current: Observation,
+  input: Pick<FlashStepInput, 'platform'>,
+  scrub: Scrub,
+): { ok: true; intent: ActionIntent; groundings: TargetGrounding[] } | { ok: false; reason: string } {
+  const intent = queue.intents[0];
+  if (!intent) return { ok: false, reason: 'nothing queued' };
+  const screen = screenSize(current);
+  const kb = screen ? keyboardTop(current.hierarchy, screen, current.foregroundApp) : undefined;
+  const groundings: TargetGrounding[] = [];
+  for (const target of targetsOf(intent)) {
+    const was = target.index != null ? queue.listed.get(target.index) : undefined;
+    if (!was) return { ok: false, reason: `${intent.type} names no element of the planning turn's Elements by index` };
+    const v = validateTarget(was, queue.planned, current);
+    if (v.status === 'missing') return { ok: false, reason: `the target of ${intent.type} [${target.index}] is no longer on the screen as planned (${v.reason})` };
+    const listed = new Map([[v.node.index, v.node]]);
+    let g: Grounding;
+    try {
+      g = toGrounding({ reason: 'batched index', result: { status: 'index', index: v.node.index } }, current, listed);
+    } catch (err) {
+      return { ok: false, reason: `the target of ${intent.type} [${target.index}] cannot be acted on: ${scrub(message(err))}` };
+    }
+    if (g.kind !== 'element') return { ok: false, reason: `the target of ${intent.type} [${target.index}] could not be resolved` };
+    if (kb !== undefined && g.point.y >= kb) return { ok: false, reason: `the target of ${intent.type} [${target.index}] is behind the keyboard` };
+    groundings.push({ kind: 'planner-index', point: g.point, index: g.index, node: g.node });
+  }
+  queue.intents.shift();
+  return { ok: true, intent, groundings };
 }
 
 /**
@@ -831,6 +894,12 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   };
   const guard = input.progress === false ? undefined : new NoProgressGuard(input.progress);
   checkContextOptions(input.context);
+  const maxBatch = checkMaxBatch(input.maxBatch);
+  /**
+   * Batching: the actions of the planner's last turn not performed yet, with the observation it planned
+   * on and the elements it was shown there (a later action's index is looked up in them).
+   */
+  let queue: { intents: ActionIntent[]; planned: Observation; listed: ReadonlyMap<number, UiNode> } | undefined;
   let used = 0;
   /** The step's last device action, for actionCost: typing right after a tap counts with the tap. */
   let lastAction: StepAction | undefined;
@@ -858,100 +927,137 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
     const note = (line: string, outcome: HistoryTurn['outcome'], hint?: string): void => {
       history.push({ line, outcome, ...(hint ? { hint } : {}), screen: fingerprint, app: current.foregroundApp });
     };
+    /** Batching: drops the rest of the planner's last turn (an action of it did not go through). */
+    const dropQueue = (why: string): string | undefined => {
+      if (!queue) return undefined;
+      const dropped = queue.intents.length;
+      queue = undefined;
+      input.onEvent?.({ type: 'batch-dropped', dropped, reason: why });
+      return `the ${dropped} remaining action(s) of your last turn were not performed: ${why}`;
+    };
     /** Set while the foreground app is outside the app ids: only launch_app of one of them may follow. */
     let outside = outsideApp(current, 'at the start of the step');
     if (outside) note(outside, 'note', `the next action must be launch_app of ${allowedApps.join(' or ')}`);
     for (;;) {
       let before = screenshotHash(current);
       input.onEvent?.({ type: 'observe', observation: current, hash: before });
-      // Fit the prompt to the context budget before it is built for the call; an over-budget prompt is never sent.
-      const fit = fitPlannerPrompt({
-        goal, observation: current, policy, scrub,
-        ...(previous ? { previousObservation: previous } : {}),
-        ...(lastPlan ? { lastPlan } : {}),
-        ...(notes ? { notes } : {}),
-        ...(input.platform ? { platform: input.platform } : {}),
-        ...(input.limits ? { limits: input.limits } : {}),
-      }, history, input.context);
-      if (!fit.ok) return result('error', fit.reason);
-      if (fit.reduced) input.onEvent?.({ type: 'context', role: 'planner', ...fit.reduced });
+      let intent: ActionIntent | undefined;
+      /** The groundings of a queued action, found on `current` without a model call. */
+      let queued: TargetGrounding[] | undefined;
       /** The element limits the planner is shown this turn: a planner index is resolved against the same list. */
-      const shownLimits = fit.value.limits;
-      let planned: PlanResult;
-      try {
-        planned = await timed('plan', () => plan({
-          llm, goal, observation: current, signal, policy,
-          ...fit.value,
-          ...(input.platform ? { platform: input.platform } : {}),
-          scrub,
-          ...(input.testId !== undefined ? { testId: input.testId } : {}),
-          ...(input.step !== undefined ? { step: input.step } : {}),
-        }));
-      } catch (err) {
-        if (!(err instanceof PolicyViolationError)) throw err;
-        // The call was made and charged to the client's meter; the step reports its usage too.
-        add(usage, err.result.usage);
-        input.onEvent?.({ type: 'policy-violation', decision: err.decision, violation: err.violation });
-        return result('error', err.message);
+      let shownLimits: ObservationLimits | undefined;
+      if (queue) {
+        const next = nextQueued(queue, current, input, scrub);
+        if (next.ok) {
+          intent = next.intent;
+          queued = next.groundings;
+          for (const [i, g] of queued.entries()) {
+            const target = targetsOf(intent)[i];
+            if (target) input.onEvent?.({ type: 'ground', target, grounding: g });
+          }
+          queue = queue.intents.length ? queue : undefined;
+        } else {
+          note(`(${dropQueue(next.reason)})`, 'note');
+        }
       }
-      add(usage, planned.usage);
-      input.onEvent?.({ type: 'plan', decision: planned.decision, modelId: planned.modelId });
-      lastPlan = planned.decision.plan.trim() ? planned.decision.plan : undefined;
-      if (!keepsNotes(planned.decision.notes)) notes = planned.decision.notes;
-      const d = planned.decision.decision;
-      if (d.status === 'done') {
-        if (outside) return result('failed', `cannot pass while ${outside} (planner said: ${d.reason})`);
-        if (!pro) return result('passed', d.reason);
-        // Pro: the planner's done is a claim. The final screen is observed again after stabilisation
-        // and judged by a verifier call that did not choose any action and never sees the planner's
-        // reasoning or verdict. The outside-app rule applies to that screen too.
-        // The verifier gets the screen now and, when the step's last device action changed the screen,
-        // the screen that action produced (a success toast may have gone since) and, as text, the screen
-        // before it, so a message already on screen before the action (the start screen, a toast left
-        // from an earlier action) is not taken as its result. With no action in the step, only the
-        // screen now: whatever the planner saw then is the start screen, no evidence of this step.
-        const final = await stable();
-        input.onEvent?.({ type: 'observe', observation: final, hash: screenshotHash(final) });
-        const away = outsideApp(final, 'when verifying');
-        if (away) return result('failed', `cannot pass while ${away} (planner said: ${d.reason})`);
-        const verifierInput = {
-          goal, history: verified, observation: final, scrub,
-          ...(lastAct ? { before: lastAct.before } : {}),
-          ...(lastAct?.changed && differs(lastAct.after, final) ? { finished: lastAct.after } : {}),
-          ...(input.expected !== undefined ? { expected: input.expected } : {}),
+      if (!intent) {
+        // Fit the prompt to the context budget before it is built for the call; an over-budget prompt is never sent.
+        const fit = fitPlannerPrompt({
+          goal, observation: current, policy, scrub,
+          ...(previous ? { previousObservation: previous } : {}),
+          ...(lastPlan ? { lastPlan } : {}),
+          ...(notes ? { notes } : {}),
           ...(input.platform ? { platform: input.platform } : {}),
           ...(input.limits ? { limits: input.limits } : {}),
-        };
-        const fitted = fitVerifierPrompt(verifierInput, input.context);
-        if (!fitted.ok) return result('error', fitted.reason);
-        if (fitted.reduced) input.onEvent?.({ type: 'context', role: 'verifier', ...fitted.reduced });
-        let verdict: Awaited<ReturnType<typeof verify>>;
+          ...(maxBatch > 1 ? { maxBatch } : {}),
+        }, history, input.context);
+        if (!fit.ok) return result('error', fit.reason);
+        if (fit.reduced) input.onEvent?.({ type: 'context', role: 'planner', ...fit.reduced });
+        shownLimits = fit.value.limits;
+        let planned: PlanResult;
         try {
-          verdict = await timed('verify', () => verify({
-            llm, signal, ...verifierInput, ...fitted.value,
+          planned = await timed('plan', () => plan({
+            llm, goal, observation: current, signal, policy,
+            ...fit.value,
+            ...(maxBatch > 1 ? { maxBatch } : {}),
+            ...(input.platform ? { platform: input.platform } : {}),
+            scrub,
             ...(input.testId !== undefined ? { testId: input.testId } : {}),
             ...(input.step !== undefined ? { step: input.step } : {}),
           }));
         } catch (err) {
-          if (signal.aborted) throw err;
-          // A verifier that cannot answer is no verdict: the step ends as error, with what was charged.
-          const charged = usageOfError(err);
-          if (charged) add(usage, charged);
-          return result('error', `verifier failed: ${scrub(message(err))}`);
+          if (!(err instanceof PolicyViolationError)) throw err;
+          // The call was made and charged to the client's meter; the step reports its usage too.
+          add(usage, err.result.usage);
+          input.onEvent?.({ type: 'policy-violation', decision: err.decision, violation: err.violation });
+          return result('error', err.message);
         }
-        add(usage, verdict.usage);
-        // verify() already scrubbed reason and evidence with this step's scrub.
-        const { reason, evidence } = verdict;
-        input.onEvent?.({ type: 'verify', verdict: verdict.verdict, reason, evidence, modelId: verdict.modelId });
-        return verdict.verdict === 'pass' ? result('passed', reason) : result('failed', `verifier: ${reason}`, 'verifier');
+        add(usage, planned.usage);
+        input.onEvent?.({ type: 'plan', decision: planned.decision, modelId: planned.modelId });
+        lastPlan = planned.decision.plan.trim() ? planned.decision.plan : undefined;
+        if (!keepsNotes(planned.decision.notes)) notes = planned.decision.notes;
+        const d = planned.decision.decision;
+        if (d.status === 'done') {
+          if (outside) return result('failed', `cannot pass while ${outside} (planner said: ${d.reason})`);
+          if (!pro) return result('passed', d.reason);
+          // Pro: the planner's done is a claim. The final screen is observed again after stabilisation
+          // and judged by a verifier call that did not choose any action and never sees the planner's
+          // reasoning or verdict. The outside-app rule applies to that screen too.
+          // The verifier gets the screen now and, when the step's last device action changed the screen,
+          // the screen that action produced (a success toast may have gone since) and, as text, the screen
+          // before it, so a message already on screen before the action (the start screen, a toast left
+          // from an earlier action) is not taken as its result. With no action in the step, only the
+          // screen now: whatever the planner saw then is the start screen, no evidence of this step.
+          const final = await stable();
+          input.onEvent?.({ type: 'observe', observation: final, hash: screenshotHash(final) });
+          const away = outsideApp(final, 'when verifying');
+          if (away) return result('failed', `cannot pass while ${away} (planner said: ${d.reason})`);
+          const verifierInput = {
+            goal, history: verified, observation: final, scrub,
+            ...(lastAct ? { before: lastAct.before } : {}),
+            ...(lastAct?.changed && differs(lastAct.after, final) ? { finished: lastAct.after } : {}),
+            ...(input.expected !== undefined ? { expected: input.expected } : {}),
+            ...(input.platform ? { platform: input.platform } : {}),
+            ...(input.limits ? { limits: input.limits } : {}),
+          };
+          const fitted = fitVerifierPrompt(verifierInput, input.context);
+          if (!fitted.ok) return result('error', fitted.reason);
+          if (fitted.reduced) input.onEvent?.({ type: 'context', role: 'verifier', ...fitted.reduced });
+          let verdict: Awaited<ReturnType<typeof verify>>;
+          try {
+            verdict = await timed('verify', () => verify({
+              llm, signal, ...verifierInput, ...fitted.value,
+              ...(input.testId !== undefined ? { testId: input.testId } : {}),
+              ...(input.step !== undefined ? { step: input.step } : {}),
+            }));
+          } catch (err) {
+            if (signal.aborted) throw err;
+            // A verifier that cannot answer is no verdict: the step ends as error, with what was charged.
+            const charged = usageOfError(err);
+            if (charged) add(usage, charged);
+            return result('error', `verifier failed: ${scrub(message(err))}`);
+          }
+          add(usage, verdict.usage);
+          // verify() already scrubbed reason and evidence with this step's scrub.
+          const { reason, evidence } = verdict;
+          input.onEvent?.({ type: 'verify', verdict: verdict.verdict, reason, evidence, modelId: verdict.modelId });
+          return verdict.verdict === 'pass' ? result('passed', reason) : result('failed', `verifier: ${reason}`, 'verifier');
+        }
+        // A planner `failed` stays failed and is not verified, in both profiles. The verifier guards
+        // against false passes; it judges only the final screen, so it cannot see a failure the planner
+        // saw along the way (an error toast that went away, an action that could not be done), and
+        // overruling a failed verdict from one screenshot would turn real bugs into passes.
+        if (d.status === 'failed') return result('failed', d.reason);
+        if (stuck) return result('failed', stuck.reason, 'stuck');
+        const [first, ...rest] = decisionActions(d);
+        intent = first!;
+        // More than maxBatch actions (a model that ignored the limit): the extra ones are never performed.
+        const more = rest.slice(0, maxBatch - 1);
+        if (more.length) {
+          input.onEvent?.({ type: 'batch', size: more.length + 1 });
+          queue = { intents: more, planned: current, listed: plannerListedOf(current, input, scrub, shownLimits) };
+        }
       }
-      // A planner `failed` stays failed and is not verified, in both profiles. The verifier guards
-      // against false passes; it judges only the final screen, so it cannot see a failure the planner
-      // saw along the way (an error toast that went away, an action that could not be done), and
-      // overruling a failed verdict from one screenshot would turn real bugs into passes.
-      if (d.status === 'failed') return result('failed', d.reason);
-      if (stuck) return result('failed', stuck.reason, 'stuck');
-      const intent = d.action;
       // Typing right after a tap counts with the tap (actionCost), so it may follow a tap that used the last action.
       const free = intent.type === 'input_text' && !intent.target && actionCost({ type: 'input_text', text: intent.text }, lastAction) === 0;
       if (used >= maxActions && !free) return result('failed', `max actions (${maxActions}) reached without completing the goal`, 'max-actions');
@@ -967,7 +1073,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       /** The fresh observation pro validation took, once taken: the screen the planner sees next. */
       let fresh: Observation | undefined;
       try {
-        groundings = await groundTargets(intent, current, input, scrub, usage, shownLimits);
+        groundings = queued ?? await groundTargets(intent, current, input, scrub, usage, shownLimits);
         const groundedAt = Date.now();
         const validateStarted = Date.now();
         if (pro && needsValidation(groundings)) try {
@@ -984,7 +1090,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
               // A hung driver or a grounding this old: acting blind could hit anything. Count it as failed.
               const error = `could not verify target ${targetsOf(intent).map((t) => t.description).join(', ')}: fresh observation failed (${why}); not performed`;
               used++;
-              note(historyLine(intent, `FAILED: ${error}`), 'failed');
+              note(historyLine(intent, `FAILED: ${error}`), 'failed', dropQueue(`${intent.type} was not performed`));
               verified.push(verifierAction(intent, groundings, 'FAILED'));
               input.onEvent?.({ type: 'action-failed', intent, error, cause: 'validation' });
               continue;
@@ -1006,6 +1112,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
               previous = current;
               current = fresh;
               fingerprint = screenFingerprint(current);
+              dropQueue('the app under test is not in front');
               note(historyLine(intent, `FAILED: not performed, ${away}`), 'failed', `the next action must be launch_app of ${allowedApps.join(' or ')}`);
               verified.push(verifierAction(intent, groundings, 'FAILED'));
               input.onEvent?.({ type: 'action-failed', intent, error: away, cause: 'foreground' });
@@ -1035,7 +1142,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
           fingerprint = screenFingerprint(current);
         }
         // After the swap: the entry records the screen the planner sees next.
-        note(historyLine(intent, `FAILED: ${err.message}`), 'failed');
+        note(historyLine(intent, `FAILED: ${err.message}`), 'failed', dropQueue(`${intent.type} could not be located`));
         verified.push(verifierAction(intent, groundings, 'FAILED'));
         input.onEvent?.({ type: 'action-failed', intent, error: err.message, cause: 'grounding' });
         continue; // plan again, on the latest screen
@@ -1110,6 +1217,11 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         hints.push(stuck
           ? `${outside}; a done verdict cannot pass outside the app under test`
           : `${outside}; the next action must be launch_app of ${allowedApps.join(' or ')}`);
+      }
+      // The rest of a batch runs only after an action that went through and changed the screen, inside the app.
+      if (failure || !changed || stuck || outside) {
+        const dropped = dropQueue(failure ? `${intent.type} failed` : !changed ? `${intent.type} did not change the screen` : stuck ? 'no progress' : 'the app under test is not in front');
+        if (dropped) hints.push(dropped);
       }
       note(historyLine(intent, outcome), failure ? 'failed' : changed ? 'ok' : 'unchanged', hints.join('; ') || undefined);
       verified.push(verifierAction(intent, groundings, failure ? 'FAILED' : changed ? 'ok' : 'screen unchanged'));

@@ -71,8 +71,11 @@ export {
   type Scrub,
 } from './observation.js';
 export {
+  checkMaxBatch,
+  decisionActions,
   keepsNotes,
   plan,
+  plannerSchema,
   plannerMessage,
   plannerSystemPrompt,
   policyViolation,
@@ -80,6 +83,8 @@ export {
   LEAVE_APP_KEYS,
   NOTES_MAX_CHARS,
   PLAN_MAX_CHARS,
+  MAX_BATCH,
+  PlannerBatchDecision,
   PlannerDecision,
   PolicyViolationError,
   type ActionPolicy,

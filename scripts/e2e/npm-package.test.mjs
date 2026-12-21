@@ -43,6 +43,8 @@ test('the npm package installs without @apollo-run/* and its CLI finds its asset
   assert.equal(manifest.name, 'apollo-run');
   assert.equal(manifest.private, undefined);
   assert.deepEqual(Object.keys(manifest.dependencies).filter((d) => d.startsWith('@apollo-run/')), []);
+  // The MCP registry lists the package only when its mcpName names server.json's server.
+  assert.equal(manifest.mcpName, JSON.parse(await readFile(path.join(root, 'server.json'), 'utf8')).name);
 
   const { stdout: packed } = await run('npm', ['pack', '--json', '--pack-destination', work], { cwd: out });
   // npm 10 prints a list with one entry; npm 12 an object keyed by the package name.

@@ -27,7 +27,10 @@ name: release
 # (workflow_dispatch) `build` stops there with `npm publish --dry-run`.
 # `publish` runs in the `npm` environment (allow `main` in its deployment
 # rules) with `id-token: write` and only uploads the tarball `build` made;
-# `github-release` then tags the commit and creates the GitHub release.
+# `github-release` then tags the commit and creates the GitHub release, and
+# `mcp-registry` publishes server.json (with this version) to the official MCP
+# registry as io.github.vvinogra/apollo-run, signed in with GitHub OIDC: no
+# secret. The registry checks that the npm package's `mcpName` names it.
 on:
   push:
     branches: [main]
@@ -280,3 +283,45 @@ jobs:
           gh release create "v$VERSION" ./tarball/apollo-run-*.tgz \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "v$VERSION" --generate-notes ${prerelease[@]+"${prerelease[@]}"}
+
+  mcp-registry:
+    needs: [version, publish]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # mcp-publisher from github.com/modelcontextprotocol/registry, pinned with its SHA-256.
+      MCP_PUBLISHER_VERSION: 1.8.24
+      MCP_PUBLISHER_SHA256: 6755b59d59dd0504b130b5d77bbbd7f21ba00f403d6cad035d478b64548a5bad
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install mcp-publisher
+        run: |
+          curl -fsSL -o mcp-publisher.tar.gz \
+            "https://github.com/modelcontextprotocol/registry/releases/download/v${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz"
+          echo "${MCP_PUBLISHER_SHA256}  mcp-publisher.tar.gz" | sha256sum -c -
+          tar xzf mcp-publisher.tar.gz mcp-publisher
+      - name: Set the version in server.json
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          jq --arg v "$VERSION" '.version = $v | .packages[0].version = $v' server.json > server.tmp
+          mv server.tmp server.json
+          ./mcp-publisher validate server.json
+      - name: Publish to the MCP registry
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        # npm can take a few minutes to serve a new version, and the registry reads its mcpName from npm.
+        run: |
+          ./mcp-publisher login github-oidc
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if ./mcp-publisher publish server.json; then exit 0; fi
+            echo "publish attempt $attempt failed; waiting for npm to serve apollo-run@$VERSION"
+            sleep 60
+          done
+          exit 1

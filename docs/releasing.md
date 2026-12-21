@@ -84,3 +84,8 @@ Listing it (once, by the repository owner):
 - **Claude**: at [claude.ai/directory/manage](https://claude.ai/directory/manage), Submit new, Plugin bundle, repository `vvinogra/apollo-run`, plugin path `plugins/apollo-run`, branch `main`. It needs a paid Claude plan and GitHub connected on claude.ai.
 - **Cursor**: at [cursor.com/marketplace/publish](https://cursor.com/marketplace/publish), with the repository URL. Cursor reviews every plugin and every update by hand.
 
+## MCP registry
+
+Each release is also listed in the [official MCP registry](https://registry.modelcontextprotocol.io) as `io.github.vvinogra/apollo-run`, from [server.json](../server.json). After the npm publish, the `mcp-registry` job sets the release's version in `server.json`, signs in with GitHub OIDC (no secret: a workflow token from a vvinogra repository may publish under `io.github.vvinogra/`) and runs `mcp-publisher publish`. The registry only accepts the listing when the npm package's `package.json` has `mcpName` equal to `server.json`'s `name`; `scripts/pack-npm.mjs` copies it there. npm can take a few minutes to serve a new version, so the job retries for up to 10 minutes.
+
+To change the listing (description, environment variables), edit `server.json` and check it with `mcp-publisher validate server.json`. The change goes out with the next release. If the job fails, re-run it: publishing a version that is already listed fails, and the rest of the release is not affected.

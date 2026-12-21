@@ -1,0 +1,37 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.vvinogra/apollo-run",
+  "title": "apollo-run",
+  "description": "Give your coding agent a phone: drive Android and iOS apps on devices, then save tests for CI",
+  "websiteUrl": "https://github.com/vvinogra/apollo-run#readme",
+  "repository": {
+    "url": "https://github.com/vvinogra/apollo-run",
+    "source": "github",
+    "id": "1494948568"
+  },
+  "version": "0.2.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "apollo-run",
+      "version": "0.2.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        { "type": "positional", "value": "mcp" },
+        { "type": "positional", "value": "serve" }
+      ],
+      "environmentVariables": [
+        {
+          "name": "ANTHROPIC_API_KEY",
+          "description": "Only to run YAML tests with apollo's own agent (or set another provider's key). Driving the device with your agent's own model needs no key.",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}

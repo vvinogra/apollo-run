@@ -248,9 +248,15 @@ ${ported.map((p) => `\n--- ${p.file}\n${p.header.join('\n')}`).join('\n')}
 
 // 5. README and package.json.
 cpSync(path.join(root, 'packages/cli/NPM_README.md'), path.join(out, 'README.md'));
+// The official MCP registry (server.json, published by release.yml) accepts the package only when
+// its package.json names the server: `mcpName` must equal server.json's `name`.
+const server = JSON.parse(readFileSync(path.join(root, 'server.json'), 'utf8'));
+if (!/^io\.github\.vvinogra\/[A-Za-z0-9._-]+$/.test(server.name ?? '')) fail(`server.json name is not io.github.vvinogra/<name>: ${server.name}`);
+if (server.packages?.[0]?.identifier !== 'apollo-run') fail('server.json packages[0].identifier must be apollo-run');
 const pkg = {
   name: 'apollo-run',
   version,
+  mcpName: server.name,
   description: rootPkg.description,
   license: rootPkg.license,
   type: 'module',

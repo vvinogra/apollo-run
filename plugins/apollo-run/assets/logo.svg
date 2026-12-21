@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="apollo-run">
+  <rect width="128" height="128" rx="28" fill="#111827"/>
+  <rect x="40" y="18" width="48" height="92" rx="10" fill="none" stroke="#f9fafb" stroke-width="6"/>
+  <circle cx="64" cy="98" r="4" fill="#f9fafb"/>
+  <path d="M54 50 L78 64 L54 78 Z" fill="#22c55e"/>
+</svg>

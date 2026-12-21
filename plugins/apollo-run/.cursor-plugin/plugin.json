@@ -1,0 +1,25 @@
+{
+  "name": "apollo-run",
+  "displayName": "apollo-run",
+  "version": "0.2.0",
+  "description": "Give your coding agent a phone: open your Android or iOS app on an emulator, simulator or device, tap through it, read logs and network traffic, check fixes and save the steps as YAML tests.",
+  "author": {
+    "name": "vvinogra",
+    "url": "https://github.com/vvinogra"
+  },
+  "homepage": "https://github.com/vvinogra/apollo-run#readme",
+  "repository": "https://github.com/vvinogra/apollo-run",
+  "license": "Apache-2.0",
+  "keywords": [
+    "mobile",
+    "android",
+    "ios",
+    "qa",
+    "testing",
+    "emulator",
+    "flutter",
+    "react-native",
+    "mcp"
+  ],
+  "logo": "assets/logo.svg"
+}

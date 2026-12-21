@@ -114,3 +114,34 @@ test('a config file is snake_case: its keys become the loaded form, and a camelC
   assert.throws(() => modelsConfigFromFile({ providers: { gw: { baseUrl: 'x' } } }), /models\.providers\.gw\.baseUrl: .*write base_url/);
   assert.equal(fileSpelling('roles.grounder.maxOutputTokens: bad'), 'roles.grounder.max_output_tokens: bad');
 });
+
+test('speed: fast fills low effort and the small Anthropic grounder only where a role sets nothing', () => {
+  const cfg = loadProvidersConfig({
+    default: 'anthropic/claude-sonnet-5-5',
+    speed: 'fast',
+    roles: { verifier: { reasoningEffort: 'high' }, summarizer: { model: 'openai/gpt-5' } },
+  }, {});
+  assert.equal(resolveRoleModel('planner', cfg, {}).reasoningEffort, 'low');
+  assert.equal(resolveRoleModel('planner', cfg, {}).id, 'anthropic/claude-sonnet-5-5');
+  const grounder = resolveRoleModel('grounder', cfg, {});
+  assert.equal(grounder.id, 'anthropic/claude-haiku-5-5');
+  assert.equal(grounder.reasoningEffort, 'low');
+  assert.equal(resolveRoleModel('verifier', cfg, {}).reasoningEffort, 'high', 'a role\'s own setting wins');
+  assert.equal(resolveRoleModel('summarizer', cfg, {}).id, 'openai/gpt-5');
+  // Not Anthropic: only the effort changes.
+  const openai = loadProvidersConfig({ default: 'openai/gpt-5', speed: 'fast' }, {});
+  assert.equal(resolveRoleModel('grounder', openai, {}).id, 'openai/gpt-5');
+  assert.equal(resolveRoleModel('grounder', openai, {}).reasoningEffort, 'low');
+  // Default speed: nothing filled in.
+  const plain = loadProvidersConfig({ default: 'anthropic/claude-sonnet-5-5' }, {});
+  assert.equal(resolveRoleModel('grounder', plain, {}).id, 'anthropic/claude-sonnet-5-5');
+  assert.equal(resolveRoleModel('planner', plain, {}).reasoningEffort, undefined);
+});
+
+test('speed: APOLLO_SPEED over the config; the file key is speed; a wrong value is a config error', () => {
+  const cfg = loadProvidersConfig({ default: 'anthropic/claude-sonnet-5-5' }, { APOLLO_SPEED: 'fast' });
+  assert.equal(cfg.speed, 'fast');
+  assert.throws(() => loadProvidersConfig({ default: 'anthropic/claude-sonnet-5-5' }, { APOLLO_SPEED: 'turbo' }), /APOLLO_SPEED must be one of default, fast/);
+  assert.throws(() => loadProvidersConfig({ speed: 'turbo' }, {}), ConfigError);
+  assert.equal(loadProvidersConfig(modelsConfigFromFile({ default: 'anthropic/claude-sonnet-5-5', speed: 'fast' }), {}).speed, 'fast');
+});

@@ -94,6 +94,15 @@ export const RetryConfig = z.object({
 }).strict();
 export type RetryConfig = z.infer<typeof RetryConfig>;
 
+/** `models.speed` (and APOLLO_SPEED). */
+export const SPEEDS = ['default', 'fast'] as const;
+export type Speed = (typeof SPEEDS)[number];
+
+/** What `speed: fast` fills in for a role that sets nothing itself (see withSpeed). */
+export const SPEED_PRESETS = {
+  fast: { reasoningEffort: 'low', anthropicGrounder: 'anthropic/claude-haiku-5-5' },
+} as const;
+
 /**
  * The `models:` section of `apollo.config.yaml`.
  *
@@ -109,6 +118,12 @@ export type RetryConfig = z.infer<typeof RetryConfig>;
 export const ProvidersConfig = z.object({
   /** Fallback model for any role without its own. */
   default: ModelId.optional(),
+  /**
+   * `fast`: quicker model calls at some cost in accuracy (SPEED_PRESETS): low reasoning effort for
+   * every role that sets none, and on Anthropic a small model for the grounder when it names none.
+   * Settings a role gives itself always win. Default `default`: the models' own defaults.
+   */
+  speed: z.enum(SPEEDS).default('default'),
   /** Default per-call timeout, including retries. */
   timeoutMs: timeoutMs.default(60_000),
   roles: z.object(Object.fromEntries(ROLES.map((r) => [r, RoleConfig.optional()])) as Record<Role, z.ZodOptional<typeof RoleConfig>>).strict().default({}),
@@ -187,6 +202,10 @@ export function loadProvidersConfig(raw: unknown, env: Env = process.env, trust:
   // Fail early for credential names an untrusted config may not use.
   for (const [name, settings] of Object.entries(cfg.providers)) checkCredentialNames(name, settings, t);
   if (env.APOLLO_MODEL) cfg.default = checkId(env.APOLLO_MODEL, 'APOLLO_MODEL');
+  if (env.APOLLO_SPEED) {
+    if (!(SPEEDS as readonly string[]).includes(env.APOLLO_SPEED)) throw new ConfigError(`APOLLO_SPEED must be one of ${SPEEDS.join(', ')}, got "${env.APOLLO_SPEED}"`);
+    cfg.speed = env.APOLLO_SPEED as Speed;
+  }
   if (env.APOLLO_LLM_TIMEOUT_MS) {
     const n = Number(env.APOLLO_LLM_TIMEOUT_MS);
     if (!Number.isInteger(n) || n <= 0 || n > MAX_TIMEOUT_MS) {
@@ -313,7 +332,7 @@ function envBaseUrl(kind: ProviderKind, name: string, env: Env): string | undefi
 
 /** Resolve the model for a role: role config, then the default model. */
 export function resolveRoleModel(role: Role, cfg: ProvidersConfig, env: Env = process.env): ModelRef {
-  const rc = cfg.roles[role] ?? {};
+  const rc = withSpeed(role, cfg.roles[role] ?? {}, cfg);
   const id = rc.model ?? cfg.default;
   if (!id) throw new ConfigError(`No model for role "${role}": set models.roles.${role}.model or models.default (or APOLLO_MODEL).`);
   const { provider, model } = parseModelId(id);
@@ -334,6 +353,20 @@ export function resolveRoleModel(role: Role, cfg: ProvidersConfig, env: Env = pr
   };
 }
 
+/**
+ * A role's settings with the speed preset's defaults filled in where the role sets nothing
+ * (SPEED_PRESETS): `fast` gives every role low reasoning effort and, when the default model is an
+ * Anthropic one and the grounder names no model, the grounder the small Anthropic model.
+ */
+function withSpeed(role: Role, rc: RoleConfig, cfg: ProvidersConfig): RoleConfig {
+  if (cfg.speed !== 'fast') return rc;
+  const preset = SPEED_PRESETS.fast;
+  const out: RoleConfig = { ...rc };
+  out.reasoningEffort ??= preset.reasoningEffort;
+  if (role === 'grounder' && out.model === undefined && cfg.default && parseModelId(cfg.default).provider === 'anthropic') out.model = preset.anthropicGrounder;
+  return out;
+}
+
 /** Literal headers plus `headersEnv` values read from the environment. A missing env var is a config error. */
 function resolveHeaders(provider: string, settings: ProviderSettings, env: Env): Record<string, string> | undefined {
   if (!settings.headers && !settings.headersEnv) return undefined;
@@ -348,7 +381,7 @@ function resolveHeaders(provider: string, settings: ProviderSettings, env: Env):
 
 /** The keys of a models config file, in their file (snake_case) spelling, per level. */
 const FILE_KEYS = {
-  top: ['default', 'timeout_ms', 'roles', 'providers', 'pricing', 'retry'],
+  top: ['default', 'speed', 'timeout_ms', 'roles', 'providers', 'pricing', 'retry'],
   role: ['model', 'reasoning_effort', 'timeout_ms', 'max_output_tokens', 'temperature'],
   provider: ['type', 'base_url', 'headers', 'headers_env', 'api_key_env', 'api', 'project', 'location', 'region', 'prompt_cache', 'structured_outputs'],
   price: ['input', 'output', 'cached_input', 'cache_write', 'long_context'],

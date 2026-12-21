@@ -138,8 +138,34 @@ test('Android: the driver implements every DriverService RPC (Swipe was missing:
 
 test('Android: screenshots retry a null UiAutomation.takeScreenshot() ("Failed to capture screenshot")', () => {
   const actions = read(android, 'action/DeviceActions.kt');
-  assert.match(actions, /private fun takeScreenshotWithRetry\(\): Bitmap\?/);
+  assert.match(actions, /(?:private|internal) fun takeScreenshotWithRetry\(\): Bitmap\?/);
   assert.doesNotMatch(actions, /uiAutomation\.takeScreenshot\(\) \?: return null/);
+});
+
+test('Android: typing and erasing inject keys, never one shell `input` process per call (a few hundred ms each)', () => {
+  const actions = read(android, 'action/DeviceActions.kt');
+  assert.doesNotMatch(actions, /executeShellCommand\("input (text|keyevent)/);
+  assert.match(actions, /uiAutomation\.injectInputEvent\(timed, i == events\.lastIndex\)/, 'only the last key waits for dispatch');
+  assert.match(actions, /injectKeys\(keyPress\(KeyEvent\.KEYCODE_PASTE\)\)/);
+  assert.doesNotMatch(actions, /pressKeyCode\(KeyEvent\.KEYCODE_(DEL|PASTE)\)/, 'pressKeyCode waits for idle after every key');
+});
+
+test('Android: ObserveWhenStable settles on the device with a tolerant frame compare and is advertised', () => {
+  const observer = read(android, 'action/StableObserver.kt');
+  assert.match(observer, /uiAutomation\.waitForIdle\(A11Y_IDLE_MS, capMs\)/);
+  assert.match(observer, /abs\(a\[i\] - b\[i\]\) > CELL_THRESHOLD/);
+  assert.match(observer, /waitForIdle = false/, 'the hierarchy read skips the second idle wait');
+  assert.match(read(android, 'grpc/DriverState.kt'), /"observe_when_stable"/);
+});
+
+test('iOS: ObserveWhenStable settles on the device (tolerant thumbnails) and is advertised; overlays probed in one query', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  assert.match(server, /func observeWhenStable[\s\S]{0,2500}StableScreen\.same\(p, t\)/);
+  assert.match(server, /"observe_when_stable"\]/);
+  assert.doesNotMatch(server, /RPCError\(code: \.unimplemented, message: "ObserveWhenStable/);
+  assert.match(read(ios, 'Utils.swift'), /abs\(Int\(a\[i\]\) - Int\(b\[i\]\)\) > cellThreshold/);
+  const manager = read(ios, 'Managers/XCViewHierarchyManager.swift');
+  assert.match(manager, /if springboardHasOverlay\(\) \{/);
 });
 
 test('Android: injected touches are a finger (TOOL_TYPE_FINGER), not an unknown tool (long press in Files)', () => {

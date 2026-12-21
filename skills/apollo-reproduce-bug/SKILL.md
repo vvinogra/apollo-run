@@ -20,8 +20,10 @@ run them, **apollo-use-cli**.
 - **The device is the truth.** Read the screen (`observe_device`), the log (`get_app_logs`) and the requests
   (`get_network_requests`) before you say what the bug is. A guess from the source code is a hypothesis until
   the device shows it.
-- **One action, then look.** Every `act_on_device` returns a fresh observation. Check it before the next
-  action; element indices are only valid for the latest observation.
+- **Look when it matters.** Every `act_on_device` returns a fresh observation. Check it before
+  the next action when you need to see the result. Steps you would not look at in between (fill a
+  form, then submit) go in one `act_on_device` as `actions: [...]`, with indices from the
+  observation you named them from. The batch stops at the first error.
 - **Wait, don't poll.** When the app answers later (a spinner, a toast, a request, a log line), use
   `wait_for_condition` once instead of calling `observe_device` again and again. On a busy screen,
   `observe_device { changes: true }` shows only what changed since the last look.

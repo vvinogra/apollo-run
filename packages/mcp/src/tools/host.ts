@@ -7,8 +7,9 @@
  * and `release_device` gives the device back. See `../host.ts`.
  */
 import { z } from 'zod';
-import { HOST_SESSION_ID, HostObservation, HostScreenshot, type HostCallContext } from '../host.js';
+import { HOST_SESSION_ID, HostObservation, HostScreenshot, MAX_ACT_BATCH, type HostCallContext } from '../host.js';
 import { HostActionArg, hostAction } from '../host-action.js';
+import { ToolError } from '../errors.js';
 import { ObservationChanges } from '../host-wait.js';
 import { defineTool, type ToolContext } from '../registry.js';
 import { appContent } from './app-content.js';
@@ -256,15 +257,24 @@ export const observeDeviceTool = defineTool({
 
 export const actOnDeviceTool = defineTool({
   name: 'act_on_device',
-  title: 'Perform one action on the device',
+  title: 'Perform actions on the device',
   description:
     'Perform one action on the session\'s device. `action` is one flat object: its `type` picks the action, and only the fields that ' +
     `type uses may be given. A target is an element, {index} from the latest observation, or a point, {x, y}. ${SCREEN_UNITS} A ` +
     'refused call performs nothing and says why and what to do instead. Returns what was performed, any device error and a fresh ' +
-    `observation (its screenshot only with includeScreenshot). ${appContent('the observation it returns')}`,
+    `observation (its screenshot only with includeScreenshot). actions runs up to ${MAX_ACT_BATCH} in one call, each on the screen the ` +
+    'one before left; it stops at the first error or refusal. ' +
+    `${appContent('the observation it returns')}`,
   input: z.object({
     session: SessionArg,
-    action: HostActionArg,
+    action: HostActionArg.optional(),
+    // Items are checked by hostAction like action: repeating action's schema here would double act's size.
+    actions: z
+      .array(z.record(z.string(), z.unknown()))
+      .min(1)
+      .max(MAX_ACT_BATCH)
+      .optional()
+      .describe('Instead of action: action objects to perform in order'),
     includeScreenshot: z.boolean().optional().describe('Also send the screenshot after the action (default false)'),
   }),
   output: z.object({
@@ -274,13 +284,20 @@ export const actOnDeviceTool = defineTool({
     performed: z.array(z.string()),
     /** The device's error, or why a device action after the first was refused on the screen observed again; the rest of the action was not performed. */
     error: z.string().nullable(),
+    /** With actions: how many ran without an error. */
+    completed: z.number().int().optional(),
+    /** Where the call's time went, in ms: observing before acting, the device actions, the stable observation after each action. */
+    timings: z.object({ observeMs: z.number(), performMs: z.number(), settleMs: z.number() }),
     observation: HostObservation,
     screenshot: HostScreenshot,
   }),
   hints: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   async run(input, ctx) {
-    // The action is checked against its type's rule before the session is looked at: an invalid call is the caller's to fix either way.
-    const action = hostAction(input.action, input.session);
+    // The actions are checked against their types' rules before the session is looked at: an invalid call is the caller's to fix either way.
+    if ((input.action === undefined) === (input.actions === undefined)) {
+      throw new ToolError('invalid', `act_on_device: pass either action or actions (a list of up to ${MAX_ACT_BATCH}), not both and not neither`);
+    }
+    const action = input.action !== undefined ? hostAction(input.action, input.session) : input.actions!.map((a) => hostAction(a));
     const host = ctx.runs.host;
     const session = host.get(input.session);
     const result = await host.act(session, action, input.includeScreenshot === true, hostContext(ctx));

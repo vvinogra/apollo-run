@@ -221,6 +221,17 @@ export const screenshotHash = (obs: Observation): string => createHash('sha256')
  * in `act` events still hold `${secrets.*}` placeholders, never the resolved values. Wrap a log or
  * report sink with scrubEvents (or pass FlashStepInput.secrets) to get every event deep-scrubbed.
  */
+/**
+ * Where an action's time went (the `timing` FlashEvent): `plan`, `ground` and `verify` are model
+ * calls (`ground` only when the grounder was called), `validate` is pro's fresh observation and
+ * check before acting, `perform` the device actions, `settle` the wait for a still screen and the
+ * observation after it.
+ */
+export type TimingPhase = 'plan' | 'ground' | 'validate' | 'perform' | 'settle' | 'verify';
+
+/** `settle` detail: how long the screen took to stop changing, and the observation after it. */
+export interface SettleTiming { waitedMs: number; observeMs?: number; polls: number; stable: boolean }
+
 /** Why an action failed (see the `action-failed` FlashEvent). */
 export type ActionFailureCause = 'grounding' | 'validation' | 'policy' | 'foreground' | 'driver';
 
@@ -256,7 +267,9 @@ export type FlashEvent =
    */
   | ({ type: 'secret-too-short' } & ShortSecretInfo)
   /** A prompt was made smaller to fit the context budget (see FlashStepInput.context) before it was sent. */
-  | ({ type: 'context'; role: 'planner' | 'grounder' | 'verifier' } & ContextReduction);
+  | ({ type: 'context'; role: 'planner' | 'grounder' | 'verifier' } & ContextReduction)
+  /** How long a phase took, in wall-clock ms (see TimingPhase); after the phase, also when it failed. */
+  | { type: 'timing'; phase: TimingPhase; ms: number; settle?: SettleTiming };
 
 export interface FlashStepInput {
   goal: string;
@@ -616,14 +629,20 @@ async function groundWithModel(target: TargetRef, intent: ActionIntent, observat
   const fit = fitGrounderPrompt(prompt, input.context);
   if (!fit.ok) throw new Error(fit.reason);
   if (fit.reduced) input.onEvent?.({ type: 'context', role: 'grounder', ...fit.reduced });
-  const res = await ground({
-    llm: input.llm,
-    signal: input.signal,
-    ...prompt,
-    ...fit.value,
-    ...(input.testId !== undefined ? { testId: input.testId } : {}),
-    ...(input.step !== undefined ? { step: input.step } : {}),
-  });
+  const started = Date.now();
+  let res: Awaited<ReturnType<typeof ground>>;
+  try {
+    res = await ground({
+      llm: input.llm,
+      signal: input.signal,
+      ...prompt,
+      ...fit.value,
+      ...(input.testId !== undefined ? { testId: input.testId } : {}),
+      ...(input.step !== undefined ? { step: input.step } : {}),
+    });
+  } finally {
+    input.onEvent?.({ type: 'timing', phase: 'ground', ms: Date.now() - started });
+  }
   add(usage, res.usage);
   return res;
 }
@@ -791,9 +810,24 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   const relaunches = (intent: ActionIntent): boolean => intent.type === 'launch_app' && allowedApps.includes(intent.appId);
   // Every driver call checks the signal first: after an abort no new call reaches the device, even
   // when the abort fired during a model call whose reply the loop is still acting on.
+  /** Runs `phase` and emits its `timing` event, also when it throws. */
+  const timed = async <T>(phase: TimingPhase, run: () => Promise<T>): Promise<T> => {
+    const started = Date.now();
+    try {
+      return await run();
+    } finally {
+      input.onEvent?.({ type: 'timing', phase, ms: Date.now() - started });
+    }
+  };
   const stable = async (): Promise<Observation> => {
     signal.throwIfAborted();
-    return untilAborted(driver.waitForStable({ ...input.stable, signal }), signal);
+    const started = Date.now();
+    const obs = await untilAborted(driver.waitForStable({ ...input.stable, signal }), signal);
+    input.onEvent?.({
+      type: 'timing', phase: 'settle', ms: Date.now() - started,
+      settle: { waitedMs: obs.waitedMs, polls: obs.polls, stable: obs.stable, ...(obs.observeMs !== undefined ? { observeMs: obs.observeMs } : {}) },
+    });
+    return obs;
   };
   const guard = input.progress === false ? undefined : new NoProgressGuard(input.progress);
   checkContextOptions(input.context);
@@ -845,14 +879,14 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       const shownLimits = fit.value.limits;
       let planned: PlanResult;
       try {
-        planned = await plan({
+        planned = await timed('plan', () => plan({
           llm, goal, observation: current, signal, policy,
           ...fit.value,
           ...(input.platform ? { platform: input.platform } : {}),
           scrub,
           ...(input.testId !== undefined ? { testId: input.testId } : {}),
           ...(input.step !== undefined ? { step: input.step } : {}),
-        });
+        }));
       } catch (err) {
         if (!(err instanceof PolicyViolationError)) throw err;
         // The call was made and charged to the client's meter; the step reports its usage too.
@@ -893,11 +927,11 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         if (fitted.reduced) input.onEvent?.({ type: 'context', role: 'verifier', ...fitted.reduced });
         let verdict: Awaited<ReturnType<typeof verify>>;
         try {
-          verdict = await verify({
+          verdict = await timed('verify', () => verify({
             llm, signal, ...verifierInput, ...fitted.value,
             ...(input.testId !== undefined ? { testId: input.testId } : {}),
             ...(input.step !== undefined ? { step: input.step } : {}),
-          });
+          }));
         } catch (err) {
           if (signal.aborted) throw err;
           // A verifier that cannot answer is no verdict: the step ends as error, with what was charged.
@@ -935,7 +969,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       try {
         groundings = await groundTargets(intent, current, input, scrub, usage, shownLimits);
         const groundedAt = Date.now();
-        if (pro && needsValidation(groundings)) {
+        const validateStarted = Date.now();
+        if (pro && needsValidation(groundings)) try {
           // One full observe (the Driver has no hierarchy-only call), no stability polling, shared by every target.
           try {
             signal.throwIfAborted();
@@ -980,6 +1015,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
             groundings = await validateTargets(intent, groundings, current, fresh, input, scrub, usage);
             actOn = fresh;
           }
+        } finally {
+          input.onEvent?.({ type: 'timing', phase: 'validate', ms: Date.now() - validateStarted });
         }
         steps = intentToAction(intent, groundings, actOn);
         if (actOn !== current) {
@@ -1012,6 +1049,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       let failure: string | undefined;
       /** The action the driver refused: attempted on the device, so it counts for the guard as for `maxActions`. */
       let failed: StepAction | undefined;
+      const performStarted = Date.now();
       for (const action of steps) {
         input.onEvent?.({ type: 'act', action });
         used += actionCost(action, lastAction);
@@ -1040,6 +1078,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
           break;
         }
       }
+      input.onEvent?.({ type: 'timing', phase: 'perform', ms: Date.now() - performStarted });
       previous = actOn;
       current = await stable();
       const after = screenshotHash(current);

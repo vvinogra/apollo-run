@@ -243,3 +243,45 @@ let identifierToDevice: [String: String] = [
     "Watch7,4": "Apple Watch Series 9 45mm case (GPS+Cellular)",
     "Watch7,5": "Apple Watch Ultra 2"
 ]
+
+/// apollo-run: the on-device settle check of ObserveWhenStable (see the Android driver's StableObserver):
+/// frames compared as small greyscale thumbnails, a cell counting as changed when its brightness moved
+/// by more than `cellThreshold`, and up to 0.1% of cells (at least 4) allowed to change, so a blinking
+/// text caret settles and a spinner or a transition does not.
+enum StableScreen {
+    static let defaultPollMs = 100
+    static let defaultCapMs = 5_000
+    static let thumbLongEdge = 160
+    static let cellThreshold = 24
+
+    /// Greyscale thumbnail of `image`, long edge `thumbLongEdge`; nil when it cannot be drawn.
+    static func thumbnail(_ image: UIImage) -> [UInt8]? {
+        guard let cg = image.cgImage else { return nil }
+        let f = Double(thumbLongEdge) / Double(max(1, max(cg.width, cg.height)))
+        let w = max(1, Int((Double(cg.width) * f).rounded()))
+        let h = max(1, Int((Double(cg.height) * f).rounded()))
+        var px = [UInt8](repeating: 0, count: w * h)
+        let drawn = px.withUnsafeMutableBytes { buf -> Bool in
+            guard let ctx = CGContext(
+                data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) else { return false }
+            ctx.interpolationQuality = .medium
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        return drawn ? px : nil
+    }
+
+    /// Whether two thumbnails show the same screen. Different sizes never match.
+    static func same(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+        guard a.count == b.count else { return false }
+        let allowed = max(4, a.count / 1000)
+        var changed = 0
+        for i in 0..<a.count where abs(Int(a[i]) - Int(b[i])) > cellThreshold {
+            changed += 1
+            if changed > allowed { return false }
+        }
+        return true
+    }
+}

@@ -160,7 +160,7 @@ test('pro: the planner says done but the screen shows an error: the verifier fai
   const seen = promptOf(verifier[0]!);
   assert.ok(seen.includes(BANNER));
   for (const mark of ['PLAN-MARK', 'THINK-MARK', 'VERDICT-MARK']) assert.ok(!seen.includes(mark), `the verifier saw the planner's ${mark}`);
-  assert.deepEqual(events.slice(-3).map((e) => e.type), ['plan', 'observe', 'verify']);
+  assert.deepEqual(events.filter((e) => e.type !== 'timing').slice(-3).map((e) => e.type), ['plan', 'observe', 'verify']);
 });
 
 test('pro: element moved: a list scrolled between observe and act is tapped at the element\'s new position', async () => {

@@ -19,6 +19,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.Surface
 import android.view.WindowManager
@@ -125,7 +126,7 @@ object DeviceActions {
      * UiAutomation.takeScreenshot() returns null now and then (seen on API 33 emulators while the
      * screen is changing): a step then failed with "Failed to capture screenshot". Retry briefly.
      */
-    private fun takeScreenshotWithRetry(): Bitmap? {
+    internal fun takeScreenshotWithRetry(): Bitmap? {
         for (delayMs in longArrayOf(0, 100, 250, 500)) {
             if (delayMs > 0) Thread.sleep(delayMs)
             val bitmap = try { uiAutomation.takeScreenshot() } catch (e: Exception) { null }
@@ -168,6 +169,19 @@ object DeviceActions {
             return result
         } catch (e: Exception) {
             return null
+        }
+    }
+
+    /**
+     * apollo-run: [bitmap] scaled like every observation screenshot and encoded as base64 JPEG. The
+     * caller keeps (and recycles) [bitmap]; used by StableObserver to return the settled frame itself.
+     */
+    fun encodeScreenshot(bitmap: Bitmap, quality: Int, scale: Float = SCREENSHOT_SCALE): String {
+        val scaled = scaleDownBitmap(bitmap, scale)
+        try {
+            return encodeImage(scaled, quality)
+        } finally {
+            if (scaled !== bitmap) scaled.recycle()
         }
     }
 
@@ -250,26 +264,48 @@ object DeviceActions {
 
         if (text.isEmpty()) return
 
-        // Command-injection guard: the fast path below puts the text on a device
-        // command line ("input text ..."), so it is taken only for printable ASCII
-        // (codes 32..126) with no shell metacharacter, no leading '-' (which
-        // `input` may read as an option) and no '%' (`input text` decodes "%s" as
-        // a space). Everything else, including control characters and non-ASCII,
-        // takes the clipboard-paste path, whose only shell call is the fixed
-        // string "input keyevent 279".
-        // apollo-run: long text is pasted too (an empty field gets it with ACTION_SET_TEXT before
-        // this). `input text` sends it key by key, and on a loaded device the end of a long text was
-        // lost. KEYCODE_PASTE needs API 24; below that, `input text` it is.
-        val shellMetachars = setOf('&', '|', ';', '<', '>', '$', '`', '\\', '"', '\'', '(', ')', '{', '}', '!', '#', '~', '*', '?', '[', ']')
+        // apollo-run: short printable ASCII is typed key by key, injected through UiAutomation (the
+        // same key events `input text` sent, without starting a shell `input` process per call,
+        // which cost a few hundred ms, and with no command line to escape). Anything else, and long
+        // text, is pasted: `input text` lost the end of long text on a loaded device. KEYCODE_PASTE
+        // needs API 24; below that, long text is typed too.
         val pasteLong = text.length > INPUT_TEXT_MAX_CHARS && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
-        val isSafeForShell = !pasteLong && !text.startsWith("-") && '%' !in text &&
-            text.all { it.code in 32..126 && it !in shellMetachars }
-        if (isSafeForShell) {
-            val escaped = text.replace(" ", "%s")
-            uiDevice.executeShellCommand("input text $escaped")
-        } else {
-            pasteText(text)
+        val typeable = !pasteLong && text.all { it.code in 32..126 }
+        if (!(typeable && injectText(text))) pasteText(text)
+    }
+
+    private val virtualKeyboard: KeyCharacterMap by lazy { KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD) }
+
+    /**
+     * apollo-run: types [text] as key events injected through UiAutomation. False, with nothing
+     * typed, when a character has no key on the virtual keyboard map; a failure part way throws,
+     * since part of the text may already be in the field.
+     */
+    private fun injectText(text: String): Boolean {
+        val events = virtualKeyboard.getEvents(text.toCharArray()) ?: return false
+        injectKeys(events.asList())
+        return true
+    }
+
+    /**
+     * apollo-run: injects [events] in order. Input dispatch keeps their order, so only the last one
+     * waits until it is dispatched: waiting for every event (or for idle after every key, as
+     * UiDevice.pressKeyCode does) made a 14-character input slower than one `input text` process.
+     */
+    private fun injectKeys(events: List<KeyEvent>) {
+        events.forEachIndexed { i, event ->
+            val timed = KeyEvent.changeTimeRepeat(event, SystemClock.uptimeMillis(), 0)
+            check(uiAutomation.injectInputEvent(timed, i == events.lastIndex)) { "key injection was refused" }
         }
+    }
+
+    /** apollo-run: a key press (down and up) of [keyCode], as events for [injectKeys]. */
+    private fun keyPress(keyCode: Int): List<KeyEvent> {
+        val now = SystemClock.uptimeMillis()
+        return listOf(
+            KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0),
+            KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0),
+        )
     }
 
     /**
@@ -304,7 +340,8 @@ object DeviceActions {
             throw IllegalStateException("pasteText: timed out waiting for clipboard to be set")
         }
         try {
-            uiDevice.executeShellCommand("input keyevent 279")
+            // apollo-run: injected, not `input keyevent 279` (a shell process per call).
+            injectKeys(keyPress(KeyEvent.KEYCODE_PASTE))
         } finally {
             restoreClipboard(previousClip)
         }
@@ -354,8 +391,8 @@ object DeviceActions {
     }
 
     fun clearTextFromFocusNode(eraseCount: Int) = runBlocking {
-        for (i in 0..<eraseCount)
-            uiDevice.executeShellCommand("input keyevent 67")
+        // apollo-run: injected in one go, not one `input keyevent 67` shell process per character.
+        if (eraseCount > 0) injectKeys((0..<eraseCount).flatMap { keyPress(KeyEvent.KEYCODE_DEL) })
     }
 
     enum class ScrollDirection {

@@ -107,8 +107,10 @@ export {
   type ActionFailureCause,
   type FlashEvent,
   type FlashStepInput,
+  type SettleTiming,
   type ShortSecretInfo,
   type TargetGrounding,
+  type TimingPhase,
   type ValidateOutcome,
 } from './flash.js';
 export { IME_PACKAGE, isKeyboardNode, keyboardTop } from './keyboard.js';

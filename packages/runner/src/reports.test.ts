@@ -537,7 +537,7 @@ test('summary.json: deterministic run data from the same input, no step text', (
   assert.deepEqual({ ...json, tests: undefined }, {
     schemaVersion: 2, state: 'done', outcome: 'stopped', exitCode: 4, suiteName: 'apollo', startedAt: '2026-12-13T10:00:00Z', durationMs: 5000,
     totals: { tests: 4, passed: 1, flaky: 1, failed: 1, errors: 1, skipped: 1, platformSkipped: 0, notFinished: 0 },
-    costUsd: 0.36, cache: null, tests: undefined, problems: [], budget: { costUsd: budget.cost.used, limitUsd: null, exceeded: false, actionsUsed: budget.actionsUsed },
+    costUsd: 0.36, cache: null, timings: null, tests: undefined, problems: [], budget: { costUsd: budget.cost.used, limitUsd: null, exceeded: false, actionsUsed: budget.actionsUsed },
   });
   assert.deepEqual(json.tests[0], {
     id: 'auth/login[0]', name: 'auth/login[0] [user=a]', file: 'e2e/auth/login.yaml', params: { user: 'a' }, status: 'flaky',

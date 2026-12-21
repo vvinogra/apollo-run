@@ -81,6 +81,11 @@ as not started).
   "totals": { "tests": 3, "passed": 1, "flaky": 0, "failed": 1, "errors": 0, "skipped": 1, "platformSkipped": 1, "notFinished": 0 },
   "costUsd": 0.1588,
   "cache": { "hits": 3, "misses": 1, "healQueued": 0, "healed": 0 },
+  "timings": {
+    "plan": { "count": 1, "totalMs": 2400, "maxMs": 2400 },
+    "perform": { "count": 4, "totalMs": 1900, "maxMs": 700 },
+    "settle": { "count": 4, "totalMs": 2600, "maxMs": 900, "capped": 0, "waitedMs": 1500 }
+  },
   "tests": [
     {
       "id": "auth/login",
@@ -210,6 +215,7 @@ Every field is always present unless the table says otherwise; a value that does
 | `totals` | object | How many tests ended how; see below. |
 | `costUsd` | number | The tests' model spend in USD: the sum of their `costUsd` (of the tests that have finished, while `state` is `running`). |
 | `cache` | object or null | The tests' replay-cache counts, summed; null when no test read the cache. |
+| `timings` | object or null | Where the run's time went per action phase, summed over its tests; see below. Null when no test reported any. |
 | `tests` | array | The tests that have a result in suite order, then the tests the run did not start, then (while `state` is `running`) the tests not finished yet, then the tests skipped for their platform. Every test of the run is in every file. |
 | `problems` | array | The run's problems: its own first, then each test's in suite order. Empty when there were none. |
 | `budget` | object | The run's spend against its cost limit. In every file `apollo-run run` writes; the schema marks it optional for other writers. |
@@ -270,6 +276,18 @@ Replay-cache counts of action steps; whole numbers, 0 or more.
 | `misses` | Action steps that ran live. |
 | `healQueued` | Of the misses, steps queued to self-heal: to be stored in the cache again. |
 | `healed` | Of the queued steps, those the write after the test stored. |
+
+### `timings`
+
+Time per action phase, keyed by phase: `plan`, `ground` (model grounding), `validate`, `perform`, `settle` (waiting for a still screen, then observing it) and `verify`. A phase that never ran is left out.
+
+| Field | What |
+| --- | --- |
+| `count` | How many times the phase ran. |
+| `totalMs` | Its wall-clock time in ms, summed. |
+| `maxMs` | Its longest run in ms. |
+| `capped` | `settle` only: settles that hit their cap with the screen still changing. |
+| `waitedMs` | `settle` only: of `totalMs`, the time spent waiting for a still screen (the rest is the observation). |
 
 ### `problems[]`
 

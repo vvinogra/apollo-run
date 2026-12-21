@@ -47,6 +47,27 @@ const Cache = z
   })
   .meta({ id: 'cache', description: 'Replay-cache counts of action steps.' });
 
+const PhaseTiming = z
+  .strictObject({
+    count: count().describe('How many times the phase ran.'),
+    totalMs: z.number().min(0).describe('Its wall-clock time in ms, summed.'),
+    maxMs: z.number().min(0).describe('Its longest run in ms.'),
+    capped: count().optional().describe('`settle` only: settles that hit their cap with the screen still changing.'),
+    waitedMs: z.number().min(0).optional().describe('`settle` only: of `totalMs`, the time spent waiting for a still screen (the rest is the observation).'),
+  })
+  .meta({ id: 'phaseTiming', description: 'Where the time of one action phase went.' });
+
+const Timings = z
+  .strictObject({
+    plan: PhaseTiming.optional(),
+    ground: PhaseTiming.optional(),
+    validate: PhaseTiming.optional(),
+    perform: PhaseTiming.optional(),
+    settle: PhaseTiming.optional(),
+    verify: PhaseTiming.optional(),
+  })
+  .describe('Time per action phase: plan, ground (model grounding), validate, perform, settle (waiting for a still screen) and verify. A phase that never ran is left out.');
+
 const Test = z
   .strictObject({
     id: z.string().describe('The test id: the test file\'s path under the tests dir without its extension, with `[n]` appended for row n of a test with `params`.'),
@@ -169,6 +190,7 @@ export const RunSummary = z
       .describe('How many tests ended how.'),
     costUsd: z.number().describe('The tests\' model spend in USD: the sum of their `costUsd` (of the tests that have finished, while `state` is `running`).'),
     cache: Cache.nullable().describe('The tests\' replay-cache counts, summed. Null when no test read the cache.'),
+    timings: Timings.nullable().describe('Where the run\'s time went per action phase, summed over its tests. Null when no test reported any.'),
     tests: z
       .array(Test)
       .describe(

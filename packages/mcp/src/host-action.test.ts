@@ -60,8 +60,8 @@ test('act_on_device schema: the action is one flat object with no oneOf, anyOf, 
   assert.deepEqual(banned, [], 'no union, constant or reference keyword anywhere in act\'s input schema');
   assert.equal(schema.type, 'object');
   assert.equal(schema.additionalProperties, false, 'unknown arguments are still refused');
-  assert.deepEqual(Object.keys(schema.properties as Json), ['session', 'action', 'includeScreenshot'], 'the action stays one argument, so a tool can take several of the same object');
-  assert.deepEqual(schema.required, ['session', 'action']);
+  assert.deepEqual(Object.keys(schema.properties as Json), ['session', 'action', 'actions', 'includeScreenshot'], 'the action stays one argument, so a tool can take several of the same object');
+  assert.deepEqual(schema.required, ['session'], 'action or actions: the tool refuses both and neither');
   assert.equal(action.type, 'object');
   assert.equal(action.additionalProperties, false, 'a field no action has is still refused');
   assert.deepEqual(action.required, ['type'], 'of an action only its type is always needed');

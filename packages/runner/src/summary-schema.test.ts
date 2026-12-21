@@ -157,7 +157,7 @@ test('every field of the schema has a description', async () => {
   for (const [name, def] of Object.entries((schema.$defs ?? {}) as Record<string, Schema>)) walk(def, `$defs.${name}`);
   assert.deepEqual(missing, []);
   // The parts of a test, a problem and the cache counts are described once, as definitions.
-  assert.deepEqual(Object.keys((schema.$defs ?? {}) as object).sort(), ['cache', 'problem', 'test']);
+  assert.deepEqual(Object.keys((schema.$defs ?? {}) as object).sort(), ['cache', 'phaseTiming', 'problem', 'test']);
 });
 
 test('summaries from runSummaryJson validate against the schema: passed, failed, flaky, errored, skipped, not started, run problems', async () => {

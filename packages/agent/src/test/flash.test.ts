@@ -60,7 +60,7 @@ test('completes a goal in two actions, with selectors, hashes, history and summe
   });
   const driver = new FakeDriver([login(), typed(), typed(), home()]);
   const events: FlashEvent['type'][] = [];
-  const res = await runFlashStep({ goal: 'Sign in as Ana', driver, llm, signal: new AbortController().signal, maxActions: 5, onEvent: (e) => events.push(e.type) });
+  const res = await runFlashStep({ goal: 'Sign in as Ana', driver, llm, signal: new AbortController().signal, maxActions: 5, onEvent: (e) => { if (e.type !== 'timing') events.push(e.type); } });
 
   assert.equal(res.status, 'passed', res.reason);
   assert.equal(res.reason, 'Home screen visible');
@@ -85,6 +85,20 @@ test('completes a goal in two actions, with selectors, hashes, history and summe
   assert.match(lastPlan, /1\. input_text \\"ana@example.com\\" on the Email field -> done/);
   assert.match(lastPlan, /2\. tap on the Sign in button -> done/);
   assert.deepEqual(events.filter((e) => e !== 'observe'), ['plan', 'ground', 'act', 'act', 'plan', 'ground', 'act', 'plan']);
+});
+
+test('timing events: each phase of an action after it ran, settle with its wait and polls', async () => {
+  const { llm } = fakeLlm({
+    planner: [act({ type: 'tap', target: { description: 'the Sign in button', index: 4 } }), done()],
+  });
+  const driver = new FakeDriver([login(), home()]);
+  const timings: Extract<FlashEvent, { type: 'timing' }>[] = [];
+  const res = await runFlashStep({ goal: 'Sign in', driver, llm, signal: new AbortController().signal, maxActions: 3, onEvent: (e) => { if (e.type === 'timing') timings.push(e); } });
+  assert.equal(res.status, 'passed', res.reason);
+  // First settle, plan, (planner index: no grounder call), perform, settle after it, the final plan.
+  assert.deepEqual(timings.map((t) => t.phase), ['settle', 'plan', 'perform', 'settle', 'plan']);
+  assert.ok(timings.every((t) => Number.isFinite(t.ms) && t.ms >= 0));
+  assert.deepEqual(timings[0]!.settle, { waitedMs: 0, polls: 1, stable: true });
 });
 
 test('a failed verdict from the planner fails the step with its reason', async () => {

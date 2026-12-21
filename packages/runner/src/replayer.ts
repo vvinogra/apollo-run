@@ -184,7 +184,13 @@ export async function replayStep(input: ReplayStepInput): Promise<ReplayStepOutc
   let used = 0;
   const stable = async (): Promise<Observation> => {
     signal.throwIfAborted();
-    return untilAborted(driver.waitForStable({ ...input.stable, signal }), signal);
+    const started = Date.now();
+    const obs = await untilAborted(driver.waitForStable({ ...input.stable, signal }), signal);
+    input.onEvent({
+      type: 'timing', phase: 'settle', ms: Date.now() - started,
+      settle: { waitedMs: obs.waitedMs, polls: obs.polls, stable: obs.stable, ...(obs.observeMs !== undefined ? { observeMs: obs.observeMs } : {}) },
+    });
+    return obs;
   };
   const outside = (obs: Observation): boolean => allowed.length > 0 && !allowed.includes(obs.foregroundApp);
   try {
@@ -240,10 +246,12 @@ export async function replayStep(input: ReplayStepInput): Promise<ReplayStepOutc
       input.onEvent({ type: 'act', action });
       used += actionCost(action, prev);
       prev = action;
+      const performStarted = Date.now();
       try {
         signal.throwIfAborted();
         if (action.type === 'wait') await sleep(action.ms, undefined, { signal });
         else await untilAborted(driver.perform(sent ?? action, signal), signal);
+        input.onEvent({ type: 'timing', phase: 'perform', ms: Date.now() - performStarted });
       } catch (err) {
         if (signal.aborted) throw err;
         // Part of the action may have reached the device: the step's path is in doubt.

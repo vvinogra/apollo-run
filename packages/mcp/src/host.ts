@@ -148,6 +148,22 @@ export const MAX_ENDED_SESSIONS = 20;
 export const APP_ID = /^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)+$/;
 /** Longest one observe_device or act_on_device call may run (60 s); then it is cancelled and the session is free again. */
 export const HOST_CALL_TIMEOUT_MS = 60_000;
+/** Most actions one `act_on_device` call may take. */
+export const MAX_ACT_BATCH = 10;
+/** Time added to an `act_on_device` call's limit for each action of a batch after the first. */
+const ACT_BATCH_EXTRA_MS = 20_000;
+
+/** What `act_on_device` returns. `completed` (a batch only): how many of its actions ran through without an error. */
+export interface HostActResult {
+  action: string;
+  performed: string[];
+  error: string | null;
+  completed?: number;
+  /** Where the call's time went: observing before acting, the device actions, and the stable observation after each action. */
+  timings: { observeMs: number; performMs: number; settleMs: number };
+  observation: HostObservation;
+  screenshot: HostScreenshot;
+}
 /** install_app's time limit: a large build takes a while to push and install. */
 export const HOST_INSTALL_TIMEOUT_MS = 300_000;
 /**
@@ -953,39 +969,110 @@ export class HostSessions {
    * for a device error. Either way a fresh observation follows. Errors and refusals go through the
    * session's mask (they may quote the screen; the package names they quote are kept: scrubMessage),
    * and an element a refusal quotes is masked before it is cut, as in the element list.
+   *
+   * A batch (up to MAX_ACT_BATCH actions) runs in one call: the placeholder and policy checks run on
+   * every action first (one refused there refuses the call); each later action is judged on the
+   * stable observation after the one before it, with its indices looked up in the observation the
+   * agent named them from. A later action refused there, or a device error, stops the batch with
+   * `error`; `completed` counts the actions that ran through. Only the last observation is recorded.
    */
   act(
     session: HostSession,
-    action: HostAction,
+    action: HostAction | readonly HostAction[],
     includeScreenshot: boolean,
     ctx: HostCallContext,
-  ): Promise<{ action: string; performed: string[]; error: string | null; observation: HostObservation; screenshot: HostScreenshot }> {
-    return this.#call(session, ctx, `act_on_device ${action.type}`, async (signal, scrub) => {
-      const placeholder = placeholderRefusal(action, 'action', ctx.toolNames?.includes('run_tests') ?? true);
-      if (placeholder !== undefined) throw new HostRefusal(placeholder, 'not_allowed');
-      const { intent, targets } = toIntent(action);
-      const platform = session.device.platform;
-      const violation = policyViolation(intent, session.policy);
-      if (violation !== undefined) {
-        const optIn = optInFor(intent, session.policy, violation);
-        throw new HostRefusal(
-          `refused by policy: ${violation}; nothing was performed. ` +
-            (optIn !== undefined
-              ? `${intent.type}${intent.type === 'launch_app' ? ' with clearState' : ''} needs the ${optIn} opt-in: ${optInHint(optIn)}`
-              : `This session's app is ${session.appIds.join(', ') || 'none'}: to drive another app, release_device and acquire_device with its app id ` +
-                "(an app no workspace env names needs the user's other-apps opt-in)"),
-        );
+  ): Promise<HostActResult> {
+    const batch = Array.isArray(action) ? (action as readonly HostAction[]) : [action as HostAction];
+    if (batch.length === 0 || batch.length > MAX_ACT_BATCH) throw new HostRefusal(`actions must hold 1 to ${MAX_ACT_BATCH} actions`, 'invalid');
+    const label = batch.map((a) => a.type).join(', ');
+    // A batch gets time for each action after the first, on top of one call's limit.
+    const longMs = batch.length > 1 ? HOST_CALL_TIMEOUT_MS + (batch.length - 1) * ACT_BATCH_EXTRA_MS : undefined;
+    return this.#call(session, ctx, `act_on_device ${label}`, async (signal, scrub) => {
+      // Checked for every action before anything is performed: the whole call is refused.
+      const intents = batch.map((a) => {
+        const placeholder = placeholderRefusal(a, batch.length > 1 ? `actions[${batch.indexOf(a)}]` : 'action', ctx.toolNames?.includes('run_tests') ?? true);
+        if (placeholder !== undefined) throw new HostRefusal(placeholder, 'not_allowed');
+        const { intent, targets } = toIntent(a);
+        const violation = policyViolation(intent, session.policy);
+        if (violation !== undefined) {
+          const optIn = optInFor(intent, session.policy, violation);
+          throw new HostRefusal(
+            `refused by policy${batch.length > 1 ? ` (action ${batch.indexOf(a) + 1}, ${intent.type})` : ''}: ${violation}; nothing was performed. ` +
+              (optIn !== undefined
+                ? `${intent.type}${intent.type === 'launch_app' ? ' with clearState' : ''} needs the ${optIn} opt-in: ${optInHint(optIn)}`
+                : `This session's app is ${session.appIds.join(', ') || 'none'}: to drive another app, release_device and acquire_device with its app id ` +
+                  "(an app no workspace env names needs the user's other-apps opt-in)"),
+          );
+        }
+        return { intent, targets };
+      });
+      // Every index names an element of the observation the agent saw before this call.
+      const last = listedIn(session, intents.flatMap((i) => i.targets));
+      const timings = { observeMs: 0, performMs: 0, settleMs: 0 };
+      const clock = <T>(key: keyof typeof timings, run: () => Promise<T>): Promise<T> => {
+        const started = Date.now();
+        return run().finally(() => { timings[key] += Date.now() - started; });
+      };
+      const performed: string[] = [];
+      let error: string | null = null;
+      let completed = 0;
+      // The screen the first action is judged on is observed now (the last observation may be stale);
+      // each later one is judged on the stable observation that followed the action before it.
+      let actOn = await clock('observeMs', () => this.#observeNow(session, signal, scrub.text));
+      let obs: Observation | undefined;
+      for (const [n, { intent, targets }] of intents.entries()) {
+        const one = await this.#actOne(session, intent, targets, last, actOn, signal, scrub, clock);
+        if (one.refusal !== undefined) {
+          // The first action refused: nothing was performed, the call is refused as for a single action.
+          if (n === 0) throw new HostRefusal(one.refusal);
+          error = scrub.message(`action ${n + 1} (${intent.type}) was not performed: ${one.refusal}`);
+          break;
+        }
+        performed.push(...one.performed);
+        obs = await clock('settleMs', () => this.#stable(session, signal));
+        if (one.error !== null) {
+          error = batch.length > 1 ? scrub.message(`action ${n + 1} (${intent.type}): ${one.error}`) : one.error;
+          break;
+        }
+        completed++;
+        actOn = obs;
       }
-      const last = listedIn(session, targets);
-      // Everything from here is judged on the screen as it is now, before anything is performed:
-      // the last observation may be stale, or there may be none yet.
-      const actOn = await this.#observeNow(session, signal, scrub.text);
+      obs ??= await clock('settleMs', () => this.#stable(session, signal));
+      const { observation, masked, listed } = this.#record(session, obs, scrub.text);
+      return {
+        action: label, performed, error,
+        ...(batch.length > 1 ? { completed } : {}),
+        timings,
+        observation,
+        screenshot: includeScreenshot ? await this.#screenshot(session, obs, { masked, listed }, 'asked', ctx, signal, scrub) : null,
+      };
+    }, longMs);
+  }
+
+  /**
+   * One action of `act_on_device`, judged on `actOn`: `refusal` when it may not run there (foreground,
+   * grounding, system bars, touches; nothing performed), else what was performed and the device's
+   * error, or why a device action after the first was refused on the screen observed again.
+   */
+  async #actOne(
+    session: HostSession,
+    intent: ActionIntent,
+    targets: readonly HostTarget[],
+    last: LastObservation | undefined,
+    actOn: Observation,
+    signal: AbortSignal,
+    scrub: CallScrub,
+    clock: <T>(key: 'observeMs' | 'performMs', run: () => Promise<T>) => Promise<T>,
+  ): Promise<{ refusal?: string; performed: string[]; error: string | null }> {
+    const platform = session.device.platform;
+    let steps: StepAction[];
+    let groundings: TargetGrounding[];
+    try {
       session.leftApp = outsideApp(session, actOn);
       const front = foregroundRefusal(session, intent, actOn);
       if (front !== undefined) throw new HostRefusal(front);
       const bars = session.policy.allowLeaveApp ? undefined : systemBars(actOn, platform);
-      const groundings = groundTargets(targets, last, actOn, bars, scrub.text);
-      let steps: StepAction[];
+      groundings = groundTargets(targets, last, actOn, bars, scrub.text);
       try {
         steps = intentToAction(intent, groundings, actOn);
       } catch (err) {
@@ -996,60 +1083,55 @@ export class HostSessions {
         const touch = touchRefusal(session, step, actOn, scrub.text);
         if (touch !== undefined) throw new HostRefusal(touch);
       }
-      const performed: string[] = [];
-      let error: string | null = null;
-      // `get_app_logs` since the last act reads from here.
-      if (session.logs) session.logs.marks.act = await session.logs.size();
-      if (session.network) {
-        session.network.actMs = Date.now();
-        const network = session.network;
-        if (await this.#device(session, (sig) => network.check(scrub.text, sig), signal)) this.#deps.log(`host session ${session.id}: mitmdump stopped; ${network.stoppedNote}`);
-      }
-      for (const [i, step] of steps.entries()) {
-        try {
-          signal.throwIfAborted();
-          if (step.type === 'wait') await sleep(step.ms, undefined, { signal });
-          else {
-            if (i > 0) {
-              // A device action before it (the tap that focuses a field) may have brought another
-              // app or a system dialog to the front: judged again on the screen as it is now.
-              const now = await this.#observeNow(session, signal, scrub.text);
-              const refusal = foregroundRefusal(session, step, now) ?? touchRefusal(session, step, now, scrub.text);
-              if (refusal !== undefined) {
-                error = scrub.message(`after ${performed.at(-1) ?? 'the observation'} the screen was observed again: ${refusal}`);
-                break;
-              }
+    } catch (err) {
+      if (err instanceof HostRefusal) return { refusal: err.message, performed: [], error: null };
+      throw err;
+    }
+    const performed: string[] = [];
+    let error: string | null = null;
+    // `get_app_logs` since the last act reads from here.
+    if (session.logs) session.logs.marks.act = await session.logs.size();
+    if (session.network) {
+      session.network.actMs = Date.now();
+      const network = session.network;
+      if (await this.#device(session, (sig) => network.check(scrub.text, sig), signal)) this.#deps.log(`host session ${session.id}: mitmdump stopped; ${network.stoppedNote}`);
+    }
+    for (const [i, step] of steps.entries()) {
+      try {
+        signal.throwIfAborted();
+        if (step.type === 'wait') await sleep(step.ms, undefined, { signal });
+        else {
+          if (i > 0) {
+            // A device action before it (the tap that focuses a field) may have brought another
+            // app or a system dialog to the front: judged again on the screen as it is now.
+            const now = await clock('observeMs', () => this.#observeNow(session, signal, scrub.text));
+            const refusal = foregroundRefusal(session, step, now) ?? touchRefusal(session, step, now, scrub.text);
+            if (refusal !== undefined) {
+              error = scrub.message(`after ${performed.at(-1) ?? 'the observation'} the screen was observed again: ${refusal}`);
+              break;
             }
-            if (step.type === 'deep_link') admitScheme(session, step.url);
-            await this.#device(session, (s) => session.driver.perform(step, s), signal);
           }
-          performed.push(describeAction(step));
-        } catch (err) {
-          if (signal.aborted) throw err;
-          // A driver error may echo what it was sent or what the screen shows: masked.
-          error = scrub.message(messageOf(err));
-          break;
+          if (step.type === 'deep_link') admitScheme(session, step.url);
+          await clock('performMs', () => this.#device(session, (s) => session.driver.perform(step, s), signal));
         }
+        performed.push(describeAction(step));
+      } catch (err) {
+        if (signal.aborted) throw err;
+        // A driver error may echo what it was sent or what the screen shows: masked.
+        error = scrub.message(messageOf(err));
+        break;
       }
-      if (error === null && performed.length > 0) {
-        // Kept for save_as_test: each target as the screen the action was judged on showed it.
-        const targetsOf = groundings.map((g) =>
-          describeTarget(g.kind === 'planner-index' || g.kind === 'element' ? g.node : 'point' in g ? namedAt(g.point, actOn) : undefined, 'point' in g ? g.point : undefined, scrub.text),
-        );
-        const kept = recordIntent(intent, scrub.text, session.packages);
-        session.recorded.push({ n: ++session.recordedCount, intent: kept.intent, targets: targetsOf, maskedFields: kept.maskedFields, sessionApps: session.appIds });
-        if (session.recorded.length > MAX_RECORDED_ACTS) session.recorded.shift();
-      }
-      const obs = await this.#stable(session, signal);
-      const { observation, masked, listed } = this.#record(session, obs, scrub.text);
-      return {
-        action: intent.type,
-        performed,
-        error,
-        observation,
-        screenshot: includeScreenshot ? await this.#screenshot(session, obs, { masked, listed }, 'asked', ctx, signal, scrub) : null,
-      };
-    });
+    }
+    if (error === null && performed.length > 0) {
+      // Kept for save_as_test: each target as the screen the action was judged on showed it.
+      const targetsOf = groundings.map((g) =>
+        describeTarget(g.kind === 'planner-index' || g.kind === 'element' ? g.node : 'point' in g ? namedAt(g.point, actOn) : undefined, 'point' in g ? g.point : undefined, scrub.text),
+      );
+      const kept = recordIntent(intent, scrub.text, session.packages);
+      session.recorded.push({ n: ++session.recordedCount, intent: kept.intent, targets: targetsOf, maskedFields: kept.maskedFields, sessionApps: session.appIds });
+      if (session.recorded.length > MAX_RECORDED_ACTS) session.recorded.shift();
+    }
+    return { performed, error };
   }
 
   /**

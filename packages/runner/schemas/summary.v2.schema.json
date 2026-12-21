@@ -147,6 +147,38 @@
       ],
       "description": "The tests' replay-cache counts, summed. Null when no test read the cache."
     },
+    "timings": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "plan": {
+              "$ref": "#/$defs/phaseTiming"
+            },
+            "ground": {
+              "$ref": "#/$defs/phaseTiming"
+            },
+            "validate": {
+              "$ref": "#/$defs/phaseTiming"
+            },
+            "perform": {
+              "$ref": "#/$defs/phaseTiming"
+            },
+            "settle": {
+              "$ref": "#/$defs/phaseTiming"
+            },
+            "verify": {
+              "$ref": "#/$defs/phaseTiming"
+            }
+          },
+          "description": "Time per action phase: plan, ground (model grounding), validate, perform, settle (waiting for a still screen) and verify. A phase that never ran is left out."
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Where the run's time went per action phase, summed over its tests. Null when no test reported any."
+    },
     "tests": {
       "type": "array",
       "items": {
@@ -204,6 +236,7 @@
     "totals",
     "costUsd",
     "cache",
+    "timings",
     "tests",
     "problems"
   ],
@@ -239,6 +272,42 @@
         "healed"
       ],
       "description": "Replay-cache counts of action steps."
+    },
+    "phaseTiming": {
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many times the phase ran."
+        },
+        "totalMs": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Its wall-clock time in ms, summed."
+        },
+        "maxMs": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Its longest run in ms."
+        },
+        "capped": {
+          "description": "`settle` only: settles that hit their cap with the screen still changing.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "waitedMs": {
+          "description": "`settle` only: of `totalMs`, the time spent waiting for a still screen (the rest is the observation).",
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "count",
+        "totalMs",
+        "maxMs"
+      ],
+      "description": "Where the time of one action phase went."
     },
     "test": {
       "type": "object",

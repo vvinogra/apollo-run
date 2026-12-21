@@ -18,5 +18,7 @@ object DriverState {
         "tap", "tap_percent", "long_press", "enter_text", "erase_text", "swipe", "drag", "pinch",
         "back", "home", "hide_keyboard", "press_key", "set_orientation", "open_deep_link",
         "launch_app", "kill_app", "set_location", "set_appearance", "set_locale", "set_permissions",
+        // apollo-run: ObserveWhenStable (settle and observe in one call).
+        "observe_when_stable",
     )
 }

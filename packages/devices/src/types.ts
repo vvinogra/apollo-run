@@ -80,10 +80,15 @@ export interface Observation {
 
 /** Result of `waitForStable`: the last observation plus which way the wait ended. */
 export interface StableObservation extends Observation {
-  /** true when two consecutive screenshot hashes matched; false when the cap was hit. */
+  /** true when two consecutive frames matched (exact hashes, or the driver's tolerant compare); false when the cap was hit. */
   stable: boolean;
+  /** Time spent waiting for the screen to settle. */
   waitedMs: number;
   polls: number;
+  /** Time spent on the observation after the screen settled (screenshot and hierarchy). Drivers that report timings set it. */
+  observeMs?: number;
+  /** The whole waitForStable call, settle and observation. Drivers that report timings set it. */
+  totalMs?: number;
 }
 
 /**

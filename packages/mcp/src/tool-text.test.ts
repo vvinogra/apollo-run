@@ -193,12 +193,12 @@ test('list_tests: a cut list says how to narrow it; a whole one has no warning',
  * schema, as tools/list sends them. A server started with `--tools` loads the two always-on tools
  * and the groups it names, so each part has its own ceiling, just above what it takes now (1,179
  * bytes for the always-on tools, 8,443 for tests, 17,240 for device, 9,644 for debug: 36,506 in
- * all, 6,244 of them act_on_device; 49,397 and 13,157 before the tool text was shortened). The
+ * all, 6,244 of them act_on_device; act_on_device's `actions` batch then added 316; 49,397 and 13,157 before the tool text was shortened). The
  * numbers of each selection are in docs/mcp.md, "Fewer tools".
  */
 const MAX_ALWAYS_ON_TEXT_BYTES = 1_200;
-const MAX_GROUP_TEXT_BYTES: Readonly<Record<ToolGroup, number>> = { tests: 8_550, device: 17_450, debug: 9_750 };
-const MAX_ACT_TEXT_BYTES = 6_300;
+const MAX_GROUP_TEXT_BYTES: Readonly<Record<ToolGroup, number>> = { tests: 8_550, device: 17_600, debug: 9_750 };
+const MAX_ACT_TEXT_BYTES = 6_600;
 
 const textBytes = (value: unknown): number => Buffer.byteLength(typeof value === 'string' ? value : JSON.stringify(value), 'utf8');
 /** What one tool takes to load. */

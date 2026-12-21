@@ -76,7 +76,7 @@ test('spec: the planner says done but the screen still shows an error: the verif
   const v = events.find((e) => e.type === 'verify');
   assert.equal(v?.type === 'verify' && v.verdict, 'fail');
   // The verify event comes after the planner's done and after the final screen was observed.
-  const types = events.map((e) => e.type);
+  const types = events.filter((e) => e.type !== 'timing').map((e) => e.type);
   assert.deepEqual(types.slice(-3), ['plan', 'observe', 'verify']);
 });
 

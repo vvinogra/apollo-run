@@ -6,11 +6,11 @@ import type {
   DeviceInfo, DisposeOptions, Driver, DriverAction, Observation, PermissionState, RecordingStop, StableObservation, WaitForStableOptions,
 } from '../types.js';
 import { DeviceResetError, DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
-import type { Ack, DriverRpc, RpcMap, RpcMethod } from '../grpc/messages.js';
+import type { Ack, DriverRpc, ObserveWhenStableResponse, RpcMap, RpcMethod, ScreenshotResponse } from '../grpc/messages.js';
 import { CleanupStack, sharedSignalCleanup, type SignalCleanup } from './cleanup.js';
 import { parseHierarchy } from './hierarchy.js';
 import { assertCoordinates, assertFinite } from './quote.js';
-import { pollUntilStable } from './stable.js';
+import { DEFAULT_STABLE_CAP_MS, pollUntilStable } from './stable.js';
 import { abortError } from './process.js';
 import { systemClock, type Clock } from './clock.js';
 
@@ -43,6 +43,10 @@ const DRIVER_GONE = new Set([14 /* UNAVAILABLE */, 1 /* CANCELLED by server shut
  */
 /** How long a reset (stopping the session's apps, going home) may take. */
 const RESET_TIMEOUT_MS = 30_000;
+/** How long one screenshot-and-hierarchy read may take. */
+const OBSERVE_TIMEOUT_MS = 60_000;
+/** Driver capability: ObserveWhenStable (settle and observe in one call). */
+const OBSERVE_WHEN_STABLE = 'observe_when_stable';
 
 export abstract class GrpcDriverBase implements Driver {
   readonly device: DeviceInfo;
@@ -66,6 +70,8 @@ export abstract class GrpcDriverBase implements Driver {
    * old driver and must not restart the new one.
    */
   private generation = 0;
+  /** What the connected driver reported in GetDriverInfo (see verifyDriverIdentity). */
+  private capabilities = new Set<string>();
   /** Apps launched through this driver; a reset (`dispose({ reset: true })`) stops them. */
   private readonly launchedApps = new Set<string>();
   /**
@@ -207,13 +213,18 @@ export abstract class GrpcDriverBase implements Driver {
 
   private async observeWith(quality: number, signal?: AbortSignal): Promise<Observation> {
     signal = this.withLease(signal);
-    const res = await this.read('getScreenshotAndHierarchy', { quality }, { timeoutMs: 60_000, signal });
-    if (!res.success) throw new DriverActionError('observe', res.message ?? 'driver reported failure');
+    const res = await this.read('getScreenshotAndHierarchy', { quality }, { timeoutMs: OBSERVE_TIMEOUT_MS, signal });
+    return this.toObservation(res, 'observe');
+  }
+
+  /** An observation from a driver's screenshot-and-hierarchy reply; a missing image or hierarchy is an error. */
+  private toObservation(res: ScreenshotResponse | undefined, action: string): Observation {
+    if (!res?.success) throw new DriverActionError(action, res?.message ?? 'driver reported failure');
     // Never substitute a placeholder image (artemis returns a 1x1 PNG): no screenshot is an error.
-    if (!res.screenshot) throw new DriverActionError('observe', 'driver returned no screenshot');
+    if (!res.screenshot) throw new DriverActionError(action, 'driver returned no screenshot');
     const screenshot = Buffer.from(res.screenshot, 'base64');
-    if (screenshot.length === 0) throw new DriverActionError('observe', 'driver returned an empty screenshot');
-    if (!res.hierarchy) throw new DriverActionError('observe', 'driver returned no hierarchy');
+    if (screenshot.length === 0) throw new DriverActionError(action, 'driver returned an empty screenshot');
+    if (!res.hierarchy) throw new DriverActionError(action, 'driver returned no hierarchy');
     const hierarchy = parseHierarchy(res.hierarchy, this.device.platform);
     return {
       screenshot: new Uint8Array(screenshot),
@@ -227,6 +238,11 @@ export abstract class GrpcDriverBase implements Driver {
   async waitForStable(opts: WaitForStableOptions = {}): Promise<StableObservation> {
     const leased = this.withLease(opts.signal);
     opts = { ...opts, ...(leased ? { signal: leased } : {}) };
+    if (this.capabilities.has(OBSERVE_WHEN_STABLE)) {
+      const settled = await this.observeWhenStable(opts);
+      if (settled) return settled;
+    }
+    const started = this.clock.now();
     // No restart from inside the wait: a restart takes up to the readiness
     // timeout and would blow the cap. A dead driver fails the wait instead.
     const result = await pollUntilStable(async (signal, timeoutMs) => {
@@ -236,8 +252,37 @@ export abstract class GrpcDriverBase implements Driver {
       }
       return raw.screenshot;
     }, opts, this.clock);
+    const observeStarted = this.clock.now();
     const obs = await this.observe(opts.signal);
-    return { ...obs, ...result };
+    const now = this.clock.now();
+    return { ...obs, ...result, observeMs: now - observeStarted, totalMs: now - started };
+  }
+
+  /**
+   * Settle and observe in one driver call (capability `observe_when_stable`): the driver waits on
+   * the device (accessibility idle, then two matching frames compared with a tolerance) and returns
+   * the settled frame with the hierarchy. Undefined when the driver turns out not to implement it:
+   * the capability is dropped and the caller polls as before.
+   */
+  private async observeWhenStable(opts: WaitForStableOptions): Promise<StableObservation | undefined> {
+    const capMs = Math.max(0, opts.capMs ?? DEFAULT_STABLE_CAP_MS);
+    const started = this.clock.now();
+    let res: ObserveWhenStableResponse;
+    try {
+      // The cap, plus time for the frame's encoding and the hierarchy (as long as a plain observe may take).
+      res = await this.read('observeWhenStable', { pollMs: Math.max(0, opts.pollMs ?? 0), capMs: Math.max(1, capMs), quality: this.quality }, {
+        timeoutMs: capMs + OBSERVE_TIMEOUT_MS, ...(opts.signal ? { signal: opts.signal } : {}), restart: false,
+      });
+    } catch (e) {
+      if ((e as { code?: unknown }).code === 12 /* UNIMPLEMENTED */ && !opts.signal?.aborted) {
+        this.capabilities.delete(OBSERVE_WHEN_STABLE);
+        return undefined;
+      }
+      throw e;
+    }
+    const obs = this.toObservation(res.observation, 'waitForStable');
+    const totalMs = this.clock.now() - started;
+    return { ...obs, stable: res.stable, waitedMs: res.waitedMs, polls: res.polls, observeMs: Math.max(0, totalMs - res.waitedMs), totalMs };
   }
 
   async perform(action: DriverAction, signal?: AbortSignal): Promise<void> {
@@ -401,6 +446,7 @@ export abstract class GrpcDriverBase implements Driver {
     if (info.deviceId !== this.device.id) {
       throw new DriverNotReadyError('identity_mismatch', `the driver on this port serves device ${JSON.stringify(info.deviceId ?? '')}, expected ${JSON.stringify(this.device.id)}`);
     }
+    this.capabilities = new Set(info.capabilities ?? []);
   }
 
   /**

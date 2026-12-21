@@ -800,7 +800,7 @@ test('replay events: attempt before the replayed actions, one result after; no e
   const cache = { store, appVersion: '1' };
   const tc = compiled([step('Tap Next')]);
   const first = await run(tc, [tapNext(), done()], { cache });
-  const kinds = (events: TestEvent[]) => events.filter((e) => e.type === 'replay' || e.type === 'agent' || e.type === 'step-end')
+  const kinds = (events: TestEvent[]) => events.filter((e) => e.type === 'replay' || (e.type === 'agent' && e.event.type !== 'timing') || e.type === 'step-end')
     .map((e) => (e.type === 'replay' ? `replay:${e.status}` : e.type === 'agent' ? `${e.source ?? 'live'}:${e.event.type}` : e.type));
   const firstKinds = kinds(first.events);
   assert.equal(firstKinds[0], 'replay:miss', 'no entry: the result comes before the live events');

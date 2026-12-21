@@ -101,7 +101,7 @@ in three groups, which is also how you [expose fewer of them](#fewer-tools).
 | `list_devices` | Devices and simulators, whether they are ready, and who is using them |
 | `acquire_device` | Lease a device for this session and start its log capture (and, with `captureNetwork`, its network capture) |
 | `observe_device` | The screen as a numbered element list, and the screenshot when it helps: on the first look, when another app comes to the front, or when the list says little (`includeScreenshot: true` always sends it, `false` never). With `changes: true`, only the elements added, moved or removed since the last look |
-| `act_on_device` | One action: tap, type, swipe, back, launch, and, with your opt-in, deep links, rotation, locale, dark mode, location, network conditions and biometrics. Returns the new element list (and the screenshot with `includeScreenshot`) |
+| `act_on_device` | One action: tap, type, swipe, back, launch, and, with your opt-in, deep links, rotation, locale, dark mode, location, network conditions and biometrics. Returns the new element list (and the screenshot with `includeScreenshot`). Pass `actions` (up to 10) to run several in one call, such as filling a form and submitting it. The batch stops at the first error, and `timings` says where the time went |
 | `wait_for_condition` | Wait up to 60 s for one thing: a log line, a request, an element that appears or one that goes away. Use it for anything asynchronous instead of observing again and again |
 | `get_ui_tree` | The whole view hierarchy: ids, roles, texts, bounds, hidden nodes and other windows |
 | `install_app` | Install a new build of the app (checked to be the same app), then relaunch it. `symbols` names the build's mapping file or dSYM |
@@ -148,16 +148,16 @@ session that only `acquire_device` opens: `--tools debug` alone is refused.
 
 | `--tools` | Tools | What the agent loads | Whole `tools/list` reply | Use it for |
 | --- | --- | --- | --- | --- |
-| `all` (default) | 23 | 36.5 KB, about 9,100 tokens | 80.5 KB, about 20,100 tokens | The agent that works on the app: reproduce, fix, test |
-| `tests,device` | 16 | 26.9 KB, about 6,700 tokens | 63.1 KB, about 15,800 tokens | Running tests and driving the device, without looking inside the app |
-| `device,debug` | 18 | 28.0 KB, about 7,000 tokens | 50.6 KB, about 12,600 tokens | Host mode only: no provider key, no YAML runs |
-| `device` | 11 | 18.4 KB, about 4,600 tokens | 33.2 KB, about 8,300 tokens | Exploring an app or checking a screen by hand |
+| `all` (default) | 23 | 36.8 KB, about 9,200 tokens | 80.5 KB, about 20,100 tokens | The agent that works on the app: reproduce, fix, test |
+| `tests,device` | 16 | 27.2 KB, about 6,800 tokens | 63.1 KB, about 15,800 tokens | Running tests and driving the device, without looking inside the app |
+| `device,debug` | 18 | 28.3 KB, about 7,100 tokens | 50.6 KB, about 12,600 tokens | Host mode only: no provider key, no YAML runs |
+| `device` | 11 | 18.7 KB, about 4,700 tokens | 33.2 KB, about 8,300 tokens | Exploring an app or checking a screen by hand |
 | `tests` | 7 | 9.6 KB, about 2,400 tokens | 33.4 KB, about 8,300 tokens | An agent that only runs the suite and reads why a test failed (CI triage) |
 
 "What the agent loads" is each tool's name, description and input schema, at four bytes per token;
 every host sends that to its model. The whole reply adds titles, annotations and output schemas,
 which only some hosts pass on. By group: the two always-on tools take 1.2 KB, `tests` 8.4 KB,
-`device` 17.2 KB (6.2 KB of it `act_on_device`) and `debug` 9.6 KB. A test keeps each of these
+`device` 17.5 KB (6.6 KB of it `act_on_device`) and `debug` 9.6 KB. A test keeps each of these
 under a ceiling, so the numbers stay close to this table.
 
 A tool of a group that is off does not exist for the agent: it is not listed, and calling it is an
@@ -191,8 +191,7 @@ acquire_device { platform: "android", captureNetwork: true }
 act_on_device { session, action: { type: "launch_app", appId: "com.acme.shop" } }
 observe_device { session }
   → [3] Button "Add to cart" ... [9] Button "Cart"
-act_on_device { session, action: { type: "tap", target: { index: 3 } } }
-act_on_device { session, action: { type: "tap", target: { index: 9 } } }
+act_on_device { session, actions: [{ type: "tap", target: { index: 3 } }, { type: "tap", target: { index: 9 } }] }
 act_on_device { session, action: { type: "input_text", target: { index: 5 }, text: "SAVE10" } }
 record_screen { session, command: "start" }
 act_on_device { session, action: { type: "tap", target: { index: 6 } } }      # "Apply"

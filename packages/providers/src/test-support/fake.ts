@@ -11,6 +11,8 @@ export interface FakeReply {
   finish?: 'stop' | 'length';
   /** Provider-selected structured output text, when it differs from the text content. */
   structuredText?: string;
+  /** A tool call to return after the text: the tool's name and its input (sent as JSON text). */
+  toolCall?: { name: string; input: unknown };
 }
 
 export type FakeStep = FakeReply | Error | 'hang' | 'hang-ignoring-signal';
@@ -24,9 +26,12 @@ function result(r: FakeReply) {
   const input = r.inputTokens ?? 100;
   const output = r.outputTokens ?? 20;
   return {
-    content: [{ type: 'text' as const, text: r.text }],
+    content: [
+      ...(r.text ? [{ type: 'text' as const, text: r.text }] : []),
+      ...(r.toolCall ? [{ type: 'tool-call' as const, toolCallId: 'call-1', toolName: r.toolCall.name, input: JSON.stringify(r.toolCall.input) }] : []),
+    ],
     ...(r.structuredText !== undefined ? { structuredOutputText: r.structuredText } : {}),
-    finishReason: { unified: r.finish ?? 'stop', raw: r.finish ?? 'stop' },
+    finishReason: { unified: r.finish ?? (r.toolCall ? ('tool-calls' as const) : ('stop' as const)), raw: r.finish ?? 'stop' },
     usage: {
       inputTokens: { total: input, noCache: input - (r.cacheRead ?? 0) - (r.cacheWrite ?? 0), cacheRead: r.cacheRead ?? 0, cacheWrite: r.cacheWrite ?? 0 },
       outputTokens: { total: output, text: output, reasoning: 0 },

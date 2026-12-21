@@ -65,6 +65,12 @@ export const ProviderSettings = z.object({
   promptCache: z.boolean().optional(),
   /** Whether the endpoint supports JSON-schema constrained output. Defaults per provider. */
   structuredOutputs: z.boolean().optional(),
+  /**
+   * Anthropic without native structured output: ask for a structured reply as the input of one tool
+   * (`reply`), which the API returns as parsed JSON, instead of JSON text in the reply. Default true.
+   * Plain text replies are still accepted. false: the schema in the prompt only.
+   */
+  jsonTool: z.boolean().optional(),
 }).strict();
 export type ProviderSettings = z.infer<typeof ProviderSettings>;
 
@@ -399,7 +405,7 @@ function resolveHeaders(provider: string, settings: ProviderSettings, env: Env):
 const FILE_KEYS = {
   top: ['default', 'speed', 'batch_actions', 'timeout_ms', 'roles', 'providers', 'pricing', 'retry'],
   role: ['model', 'reasoning_effort', 'timeout_ms', 'max_output_tokens', 'temperature'],
-  provider: ['type', 'base_url', 'headers', 'headers_env', 'api_key_env', 'api', 'project', 'location', 'region', 'prompt_cache', 'structured_outputs'],
+  provider: ['type', 'base_url', 'headers', 'headers_env', 'api_key_env', 'api', 'project', 'location', 'region', 'prompt_cache', 'structured_outputs', 'json_tool'],
   price: ['input', 'output', 'cached_input', 'cache_write', 'long_context'],
   longContext: ['above_input_tokens', 'input', 'output', 'cached_input', 'cache_write'],
   retry: ['max_attempts', 'base_delay_ms', 'max_delay_ms'],
@@ -439,5 +445,5 @@ export function modelsConfigFromFile(raw: unknown): unknown {
 
 /** An error text from the models config schema with its key names in the file's snake_case spelling. */
 export function fileSpelling(text: string): string {
-  return text.replace(/\b(timeoutMs|reasoningEffort|maxOutputTokens|baseUrl|headersEnv|apiKeyEnv|promptCache|structuredOutputs|cachedInput|cacheWrite|longContext|aboveInputTokens|maxAttempts|baseDelayMs|maxDelayMs)\b/g, snake);
+  return text.replace(/\b(timeoutMs|reasoningEffort|maxOutputTokens|baseUrl|headersEnv|apiKeyEnv|promptCache|structuredOutputs|jsonTool|cachedInput|cacheWrite|longContext|aboveInputTokens|maxAttempts|baseDelayMs|maxDelayMs)\b/g, snake);
 }

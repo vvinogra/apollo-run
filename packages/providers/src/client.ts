@@ -1,6 +1,7 @@
 import {
   generateText as sdkGenerateText,
   jsonSchema,
+  tool,
   NoObjectGeneratedError,
   Output,
   type LanguageModelUsage,
@@ -128,14 +129,21 @@ const TRUNCATED_NOTE = '\nThe reply was cut off at the output token limit; answe
  * runaway reply cannot blow the context) and the validation error (capped at REPAIR_ERROR_MAX_CHARS,
  * the truncation note included). Together at most REPAIR_MAX_CHARS characters.
  */
-export function repairTurn(reply: string, error: string, truncated: boolean): ChatMessage[] {
+export function repairTurn(reply: string, error: string, truncated: boolean, viaTool = false): ChatMessage[] {
   const note = truncated ? TRUNCATED_NOTE : '';
   const shown = capText(error, REPAIR_ERROR_MAX_CHARS - note.length) + note;
+  const again = viaTool ? `Call the ${REPLY_TOOL} tool again with the corrected reply as its input.` : 'Reply again with only the corrected JSON.';
   return [
     { role: 'assistant', content: reply ? capText(reply, REPAIR_REPLY_MAX_CHARS) : '(empty reply)' },
-    { role: 'user', content: `Your previous reply was rejected.\n${shown}\nReply again with only the corrected JSON.` },
+    { role: 'user', content: `Your previous reply was rejected.\n${shown}\n${again}` },
   ];
 }
+
+/** The tool a structured reply is asked for as, when the provider has no native structured output (ProviderCapabilities.jsonTool). */
+export const REPLY_TOOL = 'reply';
+/** The system prompt line that goes with REPLY_TOOL, in place of the schema text. */
+export const REPLY_TOOL_INSTRUCTION =
+  `Give your answer only by calling the \`${REPLY_TOOL}\` tool once, with the whole answer as its input (it must match the tool's input schema). Write no other text.`;
 
 function cacheOptions(style: CacheStyle): Record<string, Record<string, unknown>> | undefined {
   if (style === 'anthropic') return { anthropic: { cacheControl: { type: 'ephemeral' } } };
@@ -290,7 +298,7 @@ export class LlmClient implements ModelRouter {
       const error = truncated ? `${result.error}${TRUNCATED_NOTE}` : result.error;
       errors.push(error);
       if (attempt === 2) throw new StructuredOutputError(errors, out.text, sum(calls));
-      messages = [...opts.messages, ...repairTurn(out.text, result.error, truncated)];
+      messages = [...opts.messages, ...repairTurn(jsonText, result.error, truncated, this.resolve(opts.role).model.capabilities.jsonTool === true)];
     }
     throw new LlmError('invalid-output', 'unreachable');
   }
@@ -312,9 +320,16 @@ export class LlmClient implements ModelRouter {
     const maxOutputTokens = opts.maxOutputTokens ?? ref.maxOutputTokens;
 
     let system = opts.system ?? '';
+    const viaTool = structured !== undefined && capabilities.jsonTool === true;
     if (structured && !capabilities.structuredOutputs) {
-      system = [system, jsonInstruction(structured.providerSchema as never)].filter(Boolean).join('\n\n');
+      system = [system, viaTool ? REPLY_TOOL_INSTRUCTION : jsonInstruction(structured.providerSchema as never)].filter(Boolean).join('\n\n');
     }
+    // The one tool, with `auto` choice and the instruction to call it. Not forced: a forced choice the reply
+    // does not follow makes the SDK throw without the call's usage (and the model's thinking setting may
+    // not allow forcing at all), while a plain text reply is still validated below like any other.
+    const replyTool = viaTool
+      ? { tools: { [REPLY_TOOL]: tool({ description: 'Your answer, as the input of this tool.', inputSchema: jsonSchema(structured.providerSchema as never) }) }, toolChoice: 'auto' as const }
+      : {};
     const sysCache = opts.cacheSystem !== false ? cacheOptions(capabilities.cacheStyle) : undefined;
     const instructions: SystemModelMessage[] | undefined = system
       ? [{ role: 'system', content: system, ...(sysCache ? { providerOptions: sysCache as never } : {}) }]
@@ -362,8 +377,14 @@ export class LlmClient implements ModelRouter {
                 // API rejects for large schemas. With structuredOutputs off, leave it out there: the
                 // schema is in the system prompt (above) and the reply is validated with Zod.
                 ...(sendOutput ? { output: structured.output } : {}),
+                // The tools' types depend on the literal tool name; this call reads only toolCalls' names and inputs.
+                ...(replyTool as Record<string, never>),
               });
               let structuredText: string | undefined;
+              if (viaTool) {
+                const call = res.toolCalls.find((c) => c.toolName === REPLY_TOOL);
+                if (call) structuredText = JSON.stringify(call.input);
+              }
               // Without an output spec, res.output is the reply text itself: validate res.text instead.
               if (sendOutput) {
                 // ai@7 parses `output` from the provider's structured output text when there is one,

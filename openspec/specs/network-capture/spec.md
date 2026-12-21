@@ -31,7 +31,7 @@ With network capture on, each test SHALL produce a `network.har` artifact holdin
 
 #### Scenario: Capture incomplete
 - **WHEN** mitmdump exits during a test
-- **THEN** the test keeps its status, its result says the capture is incomplete, and the run reports a `network` problem (exit code 2)
+- **THEN** the test keeps its status, its result says the capture is incomplete, and the run reports a `network` problem (exit code 3)
 
 ### Requirement: Redacted capture
 The HAR SHALL NOT contain credentials or vault secret values: auth and cookie headers SHALL be masked and secret values replaced with their placeholders before the file is written.

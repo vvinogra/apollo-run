@@ -20,8 +20,9 @@ import { removeTomlServer, upsertTomlServer } from './toml-config.js';
 export const BUNDLED_SKILLS = ['apollo-generate-test', 'apollo-test-and-fix', 'apollo-use-cli', 'apollo-reproduce-bug', 'apollo-fix-app'] as const;
 
 /**
- * `skills/` shipped with this code: next to `dist/` in the npm package `apollo-run` (one bundled
- * `dist/bin.js`), else at the root of the checkout this module runs from (dist/install/ -> root).
+ * `skills/` shipped with this code: next to `dist/` in the npm package `apollo-run` (`dist/bin.js`
+ * and its chunks, all in `dist/`), else at the root of the checkout this module runs from
+ * (dist/install/ -> root).
  */
 export function bundledSkillsDir(): string {
   const packaged = fileURLToPath(new URL('../skills/', import.meta.url));

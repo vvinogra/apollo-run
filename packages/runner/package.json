@@ -15,6 +15,10 @@
       "types": "./dist/error-codes.d.ts",
       "default": "./dist/error-codes.js"
     },
+    "./user-config-path": {
+      "types": "./dist/user-config-path.d.ts",
+      "default": "./dist/user-config-path.js"
+    },
     "./testing": {
       "types": "./dist/testing/index.d.ts",
       "default": "./dist/testing/index.js"

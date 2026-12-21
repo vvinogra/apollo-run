@@ -10,7 +10,7 @@
  * the child that kills the process once its resident size passes a limit (SQLite's native code
  * cannot be interrupted from its own thread). The
  * child's source is a string passed with `-e` (argument array, no shell), so it also works from
- * the single-file npm bundle; its input arrives on stdin and its result leaves on stdout as JSON.
+ * the npm bundle, where this module is part of a chunk and has no file of its own; its input arrives on stdin and its result leaves on stdout as JSON.
  *
  * The child returns at most `maxRows` rows as arrays (duplicate column names stay apart), each
  * cell a number, a string cut to `maxChars`, `{ blob: <bytes> }` or null, and every column's

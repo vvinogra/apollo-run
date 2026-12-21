@@ -2,7 +2,7 @@
 
 ## Purpose
 
-CI reporting makes a run usable as a CI gate: `apollo-run run` writes JUnit XML and a JSON and Markdown summary per run, retries failed tests and tags those that pass on a retry as flaky, shards tests across leased devices into one merged report, and exits 0 when every test passed, 1 when a test failed and 2 on config or infrastructure errors. With `--json` a run prints its result as one JSON document, with a published schema.
+CI reporting makes a run usable as a CI gate: `apollo-run run` writes JUnit XML and a JSON and Markdown summary per run, retries failed tests and tags those that pass on a retry as flaky, shards tests across leased devices into one merged report, and exits 0 when every test passed, 1 when a test failed, 2 on usage or config errors, 3 on infrastructure errors and 4 when the run was stopped (cost limit or a cancel). With `--json` a run prints its result as one JSON document, with a published schema.
 
 ## Requirements
 
@@ -96,7 +96,7 @@ A test that fails then passes on retry SHALL be reported as flaky, and `--strict
 
 #### Scenario: Retry ends in an infra error
 - **WHEN** a retry cannot get a device, or ends in an error that is not a test failure
-- **THEN** the earlier failed result is reported, a run problem is added, and exit code is 2
+- **THEN** the earlier failed result is reported, a run problem is added, and exit code is 3 (4 when the retry was stopped by the run's cost limit or a cancel)
 
 #### Scenario: Device still busy
 - **WHEN** a failed attempt leaves a driver call running on the device
@@ -142,7 +142,7 @@ A test attempt that stopped part-way or may have left a driver call running (an 
 
 #### Scenario: No device left
 - **WHEN** every matching device is quarantined and a test waits for one
-- **THEN** that test is not run: no device, naming why each reset failed, and exit code is 2
+- **THEN** that test is not run: no device, naming why each reset failed, and exit code is 3
 
 ### Requirement: Agent opt-ins with trust rules
 `apollo-run run --allow <names>` and an `allow:` list in the user-level config SHALL grant the agent's opt-ins, named in one list (clear-state, device-settings, biometrics, deep-links, set-permissions, leave-app, other-apps). MCP runs and host mode SHALL read that same `allow:`. An `allow:` in the workspace config, a `--models` file, or a user-level config inside the workspace or its git checkout SHALL grant nothing and SHALL be warned about. MCP tool input SHALL NOT grant opt-ins.

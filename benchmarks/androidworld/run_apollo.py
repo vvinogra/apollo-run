@@ -367,7 +367,7 @@ def _run_apollo(ws: pathlib.Path, artifacts: pathlib.Path, models: pathlib.Path,
 
 
 _CLAUDE_PROMPT = """You are being evaluated on an Android task. Drive the Android emulator {serial} with the
-apollo MCP tools only: call acquire_device with deviceId "{serial}" (no app), then observe_device and
+apollo MCP tools only: call acquire_device with device "{serial}" (no app), then observe_device and
 act_on_device until the task is done, then release_device. Each act_on_device call returns a fresh
 element list; call observe_device again when you need the screenshot. You have at most {max_actions}
 act_on_device calls. Do not ask questions:

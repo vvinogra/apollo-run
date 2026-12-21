@@ -4,6 +4,9 @@
  * starts (`apollo-run mcp serve --tools tests,device`; all of them by default). A tool outside the
  * enabled groups is not registered, so a host that only runs YAML tests does not load the device
  * tools. The list is fixed for the life of the process: nothing is added or removed after start.
+ *
+ * This module imports nothing, so `apollo-run mcp install` checks `--tools` with it
+ * (`@apollo-run/mcp/tool-groups`) without loading the server.
  */
 
 /** The groups, in the order `tools/list` gives their tools. */

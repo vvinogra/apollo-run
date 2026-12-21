@@ -60,7 +60,9 @@ loading the runner. `error-codes.test.ts` pins every code's exit code and `retry
 code or changing either fails it, and so does a docs table or a help page that disagrees.
 `runFromOptions` ends its log with `problem (<kind>): ...` and `exit code <n>` lines by default,
 which the MCP server's run log keeps; the CLI passes `ending: 'caller'` and prints the errors in
-its own form. `@apollo-run/runner/testing` has the schema validator and a fake run world the tests
+its own form. `@apollo-run/runner/user-config-path` is `defaultUserConfigPath` alone (where the
+user-level config is), for `apollo-run init`, which writes that file and loads nothing else of the
+runner. `@apollo-run/runner/testing` has the schema validator and a fake run world the tests
 of this package and the CLI share; it is not part of the npm bundle.
 
 `runDoctor` (`src/doctor.ts`) checks what testing on this machine needs (Node.js, workspace and env

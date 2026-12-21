@@ -166,9 +166,11 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
     return usageError(deps.stderr, 'init', `--model must be provider/model, like anthropic/claude-sonnet-5-5, got "${values.model}"`);
   }
 
-  // Loaded here, after the flags are checked: a usage error does not wait for these.
+  // Loaded here, after the flags are checked: a usage error does not wait for these. Only the
+  // workspace code and the config path's one function: not the runner, which loads every device,
+  // model and network package (help.test.ts checks it).
   const { findWorkspace, findWorkspaceRoot, realpathOr, workspaceAt } = await import('@apollo-run/spec');
-  const { defaultUserConfigPath } = await import('@apollo-run/runner');
+  const { defaultUserConfigPath } = await import('@apollo-run/runner/user-config-path');
   const { stdout, debug } = deps;
   const cwd = path.resolve(deps.cwd);
   const realCwd = await realpathOr(cwd);

@@ -99,7 +99,7 @@ export const SPEEDS = ['default', 'fast'] as const;
 export type Speed = (typeof SPEEDS)[number];
 
 /** `models.batch_actions` (and APOLLO_BATCH_ACTIONS): most actions one planner turn may give. */
-export const MAX_BATCH_ACTIONS = 6;
+export const MAX_BATCH_ACTIONS = 4;
 
 /** What `speed: fast` fills in for a role that sets nothing itself (see withSpeed). */
 export const SPEED_PRESETS = {

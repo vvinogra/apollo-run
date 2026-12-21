@@ -21,7 +21,7 @@ export const NOTES_MAX_CHARS = 4_000;
 export const PLAN_MAX_CHARS = 2_000;
 
 /** Most actions one planner turn may give when batching is on (the first `action` and up to MAX_BATCH - 1 in `then`). */
-export const MAX_BATCH = 6;
+export const MAX_BATCH = 4;
 
 const plannerFields = {
   plan: z.string().describe('Progress through the goal: [✓ done] [→ current] [○ upcoming].'),
@@ -46,8 +46,8 @@ const verdicts = [
 /**
  * The planner's reply when batching is on (PlanInput.maxBatch above 1): `act` may also give `then`, more
  * actions performed one after another without a planner turn in between, each only while its target is
- * still on screen as this turn's Elements showed it (see runFlashStep). The JSON schema stays closed:
- * `then` is required and nullable (orNull), and its length is checked by validation only.
+ * still on screen as this turn's Elements showed it (see runFlashStep). `then` has three fixed nullable
+ * slots, so the length is bounded by the schema itself.
  */
 export const PlannerBatchDecision = z.object({
   ...plannerFields,
@@ -56,11 +56,18 @@ export const PlannerBatchDecision = z.object({
       .object({
         status: z.literal('act'),
         action: ActionIntent,
-        then: orNull(
-          z.array(BatchedAction).refine((list) => list.length <= MAX_BATCH - 1, `then holds at most ${MAX_BATCH - 1} actions`),
-        ).describe(
-          'More actions to perform right after `action`, in order, with no look at the screen in between: only tap, input_text, press_key, hide_keyboard and back, each target with its index; null for none. See <batching>.',
-        ),
+        // Three fixed slots, not an array: an array has no length limit the providers' structured-output
+        // modes enforce, and a model that kept adding items ran until it timed out. Each slot is
+        // required and nullable, which also keeps the schema within Anthropic's union-property limit.
+        then: z
+          .object({
+            second: orNull(BatchedAction).describe('The action to perform right after `action`, or null.'),
+            third: orNull(BatchedAction).describe('The action after `second`, or null.'),
+            fourth: orNull(BatchedAction).describe('The action after `third`, or null.'),
+          })
+          .describe(
+            'More actions to perform right after `action`, in order, with no look at the screen in between: only tap, input_text, press_key, hide_keyboard and back, each target with its index. All null for none; slots after the first null are ignored. See <batching>.',
+          ),
       })
       .describe('Perform one action, or a short run of actions.'),
     ...verdicts,
@@ -84,8 +91,14 @@ export const plannerSchema = (maxBatch?: number): typeof PlannerDecision | typeo
 /** The actions of an `act` decision in order: `action`, then those in `then` (when batching). */
 export function decisionActions(decision: PlannerDecision['decision']): ActionIntent[] {
   if (decision.status !== 'act') return [];
-  const then = 'then' in decision && decision.then ? decision.then : [];
-  return [decision.action, ...then];
+  if (!('then' in decision) || !decision.then) return [decision.action];
+  const out: ActionIntent[] = [decision.action];
+  // Up to the first empty slot.
+  for (const a of [decision.then.second, decision.then.third, decision.then.fourth]) {
+    if (!a) break;
+    out.push(a);
+  }
+  return out;
 }
 
 /** Placeholders a model writes for "nothing new", compared lower case without surrounding quotes, brackets or full stops. */

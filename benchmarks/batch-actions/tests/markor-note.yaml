@@ -7,3 +7,6 @@ steps:
   - Create a new note named groceries with the text "eggs, bread, apples" and go back to the list of files
   - assert:
       visible: "contains:groceries"
+# Every run starts without the file: a note left from an earlier run would be opened, not written.
+teardown:
+  - Delete the file groceries.md

@@ -107,9 +107,9 @@ async function runOne(client, test, env, batch, rep) {
   let status = structured(await client.callTool({
     name: 'run_tests',
     arguments: { tests: [test], env, platform: 'android', ...(args.device ? { device: args.device } : {}), cache: 'off', install: false, waitS: 30 },
-  }, undefined, { timeout: 120_000 }));
+  }, { timeout: 120_000 }));
   while (status.state !== 'done') {
-    status = structured(await client.callTool({ name: 'get_run', arguments: { runId: status.runId, waitS: 60 } }, undefined, { timeout: 120_000 }));
+    status = structured(await client.callTool({ name: 'get_run', arguments: { runId: status.runId, waitS: 60 } }, { timeout: 120_000 }));
   }
   const verdict = status.tests[0] ?? {};
   const files = eventFiles(resolve(here, status.artifactsDir));
@@ -125,9 +125,15 @@ async function runOne(client, test, env, batch, rep) {
 }
 
 function report() {
-  const rows = readFileSync(runsFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const all = readFileSync(runsFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  // A harness error a later run of the same test, arm and repetition replaced is left out.
+  const key = (r) => `${r.test}|${r.batch}|${r.rep}`;
+  const rows = all.filter((r) => r.status !== 'harness-error' || !all.some((o) => o !== r && key(o) === key(r) && o.status !== 'harness-error'));
   const by = (batch) => rows.filter((r) => r.batch === batch);
-  const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN);
+  const mean = (all) => {
+    const xs = all.filter((x) => Number.isFinite(x));
+    return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN;
+  };
   const f = (n, d = 1) => (Number.isFinite(n) ? n.toFixed(d) : '-');
   const line = (label, batch) => {
     const r = by(batch);
@@ -153,6 +159,11 @@ function report() {
   console.log(lines.join('\n'));
 }
 
+/** Runs already recorded in runs.jsonl (not harness errors), as "test|batch|rep": a restarted run skips them. */
+const done = new Set(existsSync(runsFile)
+  ? readFileSync(runsFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.status !== 'harness-error').map((r) => `${r.test}|${r.batch}|${r.rep}`)
+  : []);
+
 if (!args.report) {
   const reps = Number(args.reps);
   for (let rep = 1; rep <= reps; rep++) {
@@ -160,6 +171,7 @@ if (!args.report) {
       // Alternate which arm goes first, so neither always meets the app as the other left it.
       const order = (rep + i) % 2 === 0 ? arms : [...arms].reverse();
       for (const batch of order) {
+        if (done.has(`${test}|${batch}|${rep}`)) continue;
         try {
           await withServer(batch, (client) => runOne(client, test, TESTS[test], batch, rep));
         } catch (err) {

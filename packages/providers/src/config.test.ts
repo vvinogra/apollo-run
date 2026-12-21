@@ -146,13 +146,13 @@ test('speed: APOLLO_SPEED over the config; the file key is speed; a wrong value 
   assert.equal(loadProvidersConfig(modelsConfigFromFile({ default: 'anthropic/claude-sonnet-5-5', speed: 'fast' }), {}).speed, 'fast');
 });
 
-test('batch_actions: default 1, the file key batch_actions, APOLLO_BATCH_ACTIONS over the config, 1 to 6', () => {
+test('batch_actions: default 1, the file key batch_actions, APOLLO_BATCH_ACTIONS over the config, 1 to 4', () => {
   assert.equal(loadProvidersConfig({}, {}).batchActions, 1);
   assert.equal(loadProvidersConfig(modelsConfigFromFile({ batch_actions: 4 }), {}).batchActions, 4);
   assert.equal(loadProvidersConfig(modelsConfigFromFile({ batch_actions: 4 }), { APOLLO_BATCH_ACTIONS: '2' }).batchActions, 2);
   assert.throws(() => modelsConfigFromFile({ batchActions: 4 }), /write batch_actions/);
-  assert.throws(() => loadProvidersConfig({ batchActions: 7 }, {}), ConfigError);
-  for (const bad of ['0', '7', '2.5', 'four']) {
-    assert.throws(() => loadProvidersConfig({}, { APOLLO_BATCH_ACTIONS: bad }), /APOLLO_BATCH_ACTIONS must be a whole number from 1 to 6/);
+  assert.throws(() => loadProvidersConfig({ batchActions: 5 }, {}), ConfigError);
+  for (const bad of ['0', '5', '2.5', 'four']) {
+    assert.throws(() => loadProvidersConfig({}, { APOLLO_BATCH_ACTIONS: bad }), /APOLLO_BATCH_ACTIONS must be a whole number from 1 to 4/);
   }
 });

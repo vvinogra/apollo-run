@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation } from '@apollo-run/devices';
 import { runFlashStep, type FlashEvent } from '../flash.js';
-import { MAX_BATCH, PlannerBatchDecision, plannerSystemPrompt } from '../planner.js';
+import { decisionActions, MAX_BATCH, PlannerBatchDecision, plannerSystemPrompt } from '../planner.js';
 import { fakeLlm, node, observation, promptOf, reply } from '../testing/support.js';
 
 const shot = (n: number) => new Uint8Array([0x89, 0x50, 0x4e, 0x47, n]);
@@ -22,7 +22,9 @@ class FakeDriver implements Driver {
 }
 
 const base = { plan: '[→ fill the form]', think: 'thinking', notes: '' };
-const batch = (action: unknown, then: unknown[] | null) => reply({ ...base, decision: { status: 'act', action, then } });
+/** The reply's `then` slots from a list (empty slots null). */
+const slots = (then: unknown[] | null) => ({ second: then?.[0] ?? null, third: then?.[1] ?? null, fourth: then?.[2] ?? null });
+const batch = (action: unknown, then: unknown[] | null) => reply({ ...base, decision: { status: 'act', action, then: slots(then) } });
 const done = () => reply({ ...base, decision: { status: 'done', reason: 'Saved' } });
 
 const name = node({ index: 1, role: 'android.widget.EditText', hint: 'Name', editable: true, bounds: { x: 0, y: 300, width: 1080, height: 120 } });
@@ -98,17 +100,28 @@ test('the rest of a batch is dropped when its target is no longer on screen as p
   assert.match(promptOf(calls[1]!), /remaining action\(s\) of your last turn were not performed/);
 });
 
-test('the rest of a batch is dropped after an action that did not change the screen', async () => {
+test('the rest of a batch is dropped after an action that did not change the screen, unless it was a tap', async () => {
   const driver = new FakeDriver([form(1), form(1)]);
   const events: FlashEvent[] = [];
   const { res } = run(driver, [
-    batch({ type: 'tap', target: { description: 'the Name field', index: 1 } }, [{ type: 'tap', target: { description: 'the Save button', index: 3 } }]),
+    batch({ type: 'hide_keyboard' }, [{ type: 'tap', target: { description: 'the Save button', index: 3 } }]),
     done(),
   ], 2, events);
   await res;
   assert.equal(driver.performed.length, 1);
   const dropped = events.find((e) => e.type === 'batch-dropped');
   assert.ok(dropped && dropped.type === 'batch-dropped' && /did not change the screen/.test(dropped.reason));
+
+  // A tap on an option already selected changes nothing: the batch goes on.
+  const again = new FakeDriver([form(1), form(1), saved()]);
+  const seen: FlashEvent[] = [];
+  const { res: res2 } = run(again, [
+    batch({ type: 'tap', target: { description: 'the Name field', index: 1 } }, [{ type: 'tap', target: { description: 'the Save button', index: 3 } }]),
+    done(),
+  ], 2, seen);
+  await res2;
+  assert.equal(again.performed.length, 2);
+  assert.equal(seen.filter((e) => e.type === 'batch-dropped').length, 0);
 });
 
 test('a later action whose index the planning turn did not list is not run: the planner gets a turn', async () => {
@@ -130,7 +143,7 @@ test('without maxBatch a reply never runs more than one action and the prompt ha
   assert.deepEqual(driver.performed.map((a) => a.type), ['tap', 'input_text']);
   assert.doesNotMatch(promptOf(calls[0]!), /<batching>/);
   assert.doesNotMatch(plannerSystemPrompt('android'), /\{\{|<batching>/);
-  assert.match(plannerSystemPrompt('android', 4), /up to 4 actions: `action`, then up to 3 more/);
+  assert.match(plannerSystemPrompt('android', 4), /up to 4 actions: `action`, then up to 3 more in the slots of `then`/);
 });
 
 test('a policy violation anywhere in a batch refuses the whole turn before anything runs', async () => {
@@ -148,11 +161,14 @@ test('maxBatch out of range rejects before the step starts; `then` longer than t
   for (const bad of [0, 1.5, MAX_BATCH + 1]) {
     await assert.rejects(runFlashStep({ goal: 'g', driver, llm, signal: new AbortController().signal, maxActions: 5, maxBatch: bad }), RangeError);
   }
-  const tooMany = Array.from({ length: MAX_BATCH }, () => ({ type: 'back' }));
-  assert.equal(PlannerBatchDecision.safeParse({ ...base, decision: { status: 'act', action: { type: 'back' }, then: tooMany } }).success, false);
-  assert.equal(PlannerBatchDecision.safeParse({ ...base, decision: { status: 'act', action: { type: 'back' } } }).success, true);
+  // `then` has three fixed slots: missing slots are null, and an empty slot ends the batch.
+  const parsed = PlannerBatchDecision.parse({ ...base, decision: { status: 'act', action: { type: 'back' }, then: {} } });
+  assert.deepEqual(decisionActions(parsed.decision), [{ type: 'back' }]);
+  const gap = PlannerBatchDecision.parse({ ...base, decision: { status: 'act', action: { type: 'back' }, then: { second: null, third: { type: 'back' }, fourth: null } } });
+  assert.equal(decisionActions(gap.decision).length, 1);
+  assert.equal(MAX_BATCH, 4);
   // `then` takes only actions on the current screen, every target with an index.
-  const later = (a: unknown) => PlannerBatchDecision.safeParse({ ...base, decision: { status: 'act', action: { type: 'back' }, then: [a] } }).success;
+  const later = (a: unknown) => PlannerBatchDecision.safeParse({ ...base, decision: { status: 'act', action: { type: 'back' }, then: slots([a]) } }).success;
   assert.equal(later({ type: 'swipe', direction: 'up', target: null }), false);
   assert.equal(later({ type: 'tap', target: { description: 'Save', index: null } }), false);
   assert.equal(later({ type: 'tap', target: { description: 'Save', index: 3 } }), true);

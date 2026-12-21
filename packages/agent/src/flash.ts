@@ -373,7 +373,7 @@ export interface FlashStepInput {
   /**
    * Most actions one planner turn may give (1 to MAX_BATCH; default 1, one action per turn). Above 1 the
    * planner may add actions in `then` (PlannerBatchDecision). Each is performed only after the one
-   * before it went through, changed the screen and left the app under test in front, and only while
+   * before it went through, changed the screen (a tap that changed nothing is allowed: an option already selected) and left the app under test in front, and only while
    * each of its targets, named by the index the planner gave, is still on the screen as the planning
    * turn's Elements showed it (validateTarget: in place, or moved when unique) and above the keyboard;
    * otherwise the rest of the batch is dropped (a `batch-dropped` event and a history line, no action
@@ -1219,8 +1219,10 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
           : `${outside}; the next action must be launch_app of ${allowedApps.join(' or ')}`);
       }
       // The rest of a batch runs only after an action that went through and changed the screen, inside the app.
-      if (failure || !changed || stuck || outside) {
-        const dropped = dropQueue(failure ? `${intent.type} failed` : !changed ? `${intent.type} did not change the screen` : stuck ? 'no progress' : 'the app under test is not in front');
+      // A tap that changed nothing (a chip or option already selected) keeps the batch: each later
+      // action is still checked against the screen before it runs.
+      if (failure || (!changed && intent.type !== 'tap') || stuck || outside) {
+        const dropped = dropQueue(failure ? `${intent.type} failed` : stuck ? 'no progress' : outside ? 'the app under test is not in front' : `${intent.type} did not change the screen`);
         if (dropped) hints.push(dropped);
       }
       note(historyLine(intent, outcome), failure ? 'failed' : changed ? 'ok' : 'unchanged', hints.join('; ') || undefined);

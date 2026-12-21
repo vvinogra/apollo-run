@@ -5,5 +5,7 @@ max_cost_usd: 1.0
 max_actions: 25
 steps:
   - Create a new event for today titled Dentist with the location Main Street 5 and the description Yearly checkup, and save it
+  # The month view draws events on a canvas: open the event so its title is on screen as text.
+  - Open the Dentist event for today so its details show
   - assert:
       visible: "contains:Dentist"

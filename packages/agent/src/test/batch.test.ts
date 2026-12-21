@@ -187,3 +187,10 @@ test('a batched target behind the keyboard is not run', async () => {
   const dropped = events.find((e) => e.type === 'batch-dropped');
   assert.ok(dropped && dropped.type === 'batch-dropped' && /behind the keyboard/.test(dropped.reason), JSON.stringify(dropped));
 });
+
+test('an optional action field sent as null is read as left out (a batching reply writes null for empty fields)', () => {
+  const tap = { type: 'tap', target: { description: 'Save', index: 3 }, repeat: null };
+  const parsed = PlannerBatchDecision.parse({ ...base, decision: { status: 'act', action: tap, then: slots(null) } });
+  assert.deepEqual(decisionActions(parsed.decision).map((a) => a.type === 'tap' && a.repeat), [undefined]);
+  assert.ok(PlannerBatchDecision.safeParse({ ...base, decision: { status: 'act', action: { type: 'input_text', text: 'a', target: null, clear: null }, then: slots(null) } }).success);
+});

@@ -42,31 +42,8 @@ Each release builds the driver with a new debug signing key. When a device still
 
 Run the workflow by hand (Actions, release, Run workflow, with a version) for a dry run: it builds, tests and packs, and runs `npm publish --dry-run`, with no secrets.
 
-## npm credentials (one-time setup)
+## MCP registry
 
-The workflow publishes only with npm trusted publishing (OIDC): no npm token is stored in GitHub. npm no longer lets a token publish without two-factor authentication, and trusted publishing can only be set up for a package that already exists, so the first version is published by hand.
+Each release is also listed in the [official MCP registry](https://registry.modelcontextprotocol.io) as `io.github.vvinogra/apollo-run`, from [server.json](../server.json). After the npm publish, the `mcp-registry` job sets the release's version in `server.json`, signs in with GitHub OIDC (no secret: a workflow token from a vvinogra repository may publish under `io.github.vvinogra/`) and runs `mcp-publisher publish`. The registry only accepts the listing when the npm package's `package.json` has `mcpName` equal to `server.json`'s `name`; `scripts/pack-npm.mjs` copies it there. npm can take a few minutes to serve a new version, so the job retries for up to 10 minutes.
 
-**First release (once):**
-
-1. In GitHub: the repository's Settings, Environments, New environment `npm`. Under Deployment branches and tags choose Selected branches and tags and add the branch rule `main`, so only the release workflow on `main` can use it.
-2. Bump the version on `main`. The workflow builds and packs the package; its publish job fails because no trusted publisher exists yet.
-3. Download the `npm-package` artifact of that run and publish it from your machine, with two-factor authentication:
-
-   ```sh
-   cd "$(mktemp -d)"
-   gh run download <run-id> -R vvinogra/apollo-run -n npm-package
-   npm login
-   npm publish ./apollo-run-<version>.tgz --access public
-   ```
-
-4. Add the trusted publisher (npm 11.15 or later), or do the same on npmjs.com under the package's Settings, Trusted Publisher:
-
-   ```sh
-   npm trust github apollo-run --file release.yml --repo vvinogra/apollo-run --env npm --allow-publish
-   ```
-
-5. On npmjs.com, in the package's Settings, set Publishing access to require two-factor authentication and disallow tokens.
-
-Every later release publishes from the workflow, with provenance.
-
-For a second pair of eyes, add yourself as a required reviewer on the `npm` environment: each publish then waits for your approval.
+To change the listing (description, environment variables), edit `server.json` and check it with `mcp-publisher validate server.json`. The change goes out with the next release. If the job fails, re-run it: publishing a version that is already listed fails, and the rest of the release is not affected.

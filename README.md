@@ -24,6 +24,16 @@ apollo-run init                                             # in your app's repo
 apollo-run mcp install --client claude-code --with-skills   # or codex, cursor, vscode, windsurf, gemini
 ```
 
+**Or install the plugin**, which adds the MCP server and the skills in one step (it runs the server with `npx`, so skip `mcp install`):
+
+```
+/plugin install apollo-run --marketplace vvinogra/apollo-run   # in Claude Code
+```
+
+[![Add to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=apollo&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImFwb2xsby1ydW4iLCJtY3AiLCJzZXJ2ZSIsIi0td29ya3NwYWNlIiwiJHt3b3Jrc3BhY2VGb2xkZXJ9Il19)
+
+The Cursor button adds only the MCP server; the skills come with the plugin from the Cursor Marketplace. Details are in [plugins/apollo-run](plugins/apollo-run/README.md).
+
 Restart your agent and ask it to call `diagnose_setup`, which checks the machine and tells you how to fix whatever is missing. apollo-run installs its driver on the device by itself the first time.
 
 `mcp install` adds an `apollo` entry to your agent's user config and leaves the other entries alone. Use a global install rather than `npx`, because the entry points at the installed copy. Every tool is exposed by default; `--tools tests` (or `device`, or `tests,device`) gives the agent fewer to load, see [Fewer tools](docs/mcp.md#fewer-tools). To add the entry by hand, or to see each client's config file, read [docs/mcp.md](docs/mcp.md#set-it-up).

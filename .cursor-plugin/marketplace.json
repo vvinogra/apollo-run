@@ -1,0 +1,17 @@
+{
+  "name": "apollo-run",
+  "owner": {
+    "name": "vvinogra"
+  },
+  "metadata": {
+    "description": "apollo-run: give your coding agent a phone (Android and iOS app testing over MCP)",
+    "version": "0.2.0"
+  },
+  "plugins": [
+    {
+      "name": "apollo-run",
+      "source": "./plugins/apollo-run",
+      "description": "MCP server and skills to drive Android and iOS apps on devices, check fixes and save YAML tests for CI."
+    }
+  ]
+}

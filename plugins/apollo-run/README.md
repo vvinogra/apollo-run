@@ -1,0 +1,50 @@
+# apollo-run plugin
+
+**Give your coding agent a phone.** This plugin adds the apollo-run MCP server and five skills to Claude Code and Cursor. Your agent can then open your Android or iOS app on an emulator, simulator or real device, tap through it, read its logs and network traffic, check its own fixes, and save what it did as a plain YAML test that runs in CI.
+
+Ask your agent something like:
+
+> Users say the app crashes when they apply a promo code. Reproduce it on the emulator, fix it and add a test.
+
+## Install
+
+Claude Code:
+
+```
+/plugin install apollo-run --marketplace vvinogra/apollo-run
+```
+
+Cursor: install **apollo-run** from the Cursor Marketplace, or add this repository's marketplace.
+
+## What you need
+
+- Node 22.12 or later.
+- For Android: the Android SDK (`adb`) and an emulator or a device with USB debugging.
+- For iOS: a Mac with Xcode 16 or later.
+- An apollo workspace in your app's repository. Run `npx apollo-run init` there once; it finds your app ids.
+
+After installing, ask the agent to call `diagnose_setup`. It checks the machine and says how to fix whatever is missing.
+
+## What's in it
+
+- **MCP server `apollo`**: started with `npx -y apollo-run@<version> mcp serve`, pinned to the release this plugin was built with. Device tools (`acquire_device`, `observe_device`, `act_on_device`, `save_as_test`, logs, network, install) and test tools (`run_tests`, `get_run`, `inspect_trace`).
+- **Skills**: `apollo-test-and-fix`, `apollo-reproduce-bug`, `apollo-fix-app`, `apollo-generate-test` and `apollo-use-cli`, which teach the agent these workflows.
+
+## What it runs, sends and stores
+
+- `npx` downloads the [`apollo-run`](https://www.npmjs.com/package/apollo-run) package from the npm registry the first time. The source is this repository, under Apache-2.0.
+- The server runs `adb` (Android) and `xcrun`/`xcodebuild` (iOS) on your machine. The first time, it installs apollo's driver app on the device you test on.
+- Driving the device yourself (host mode) uses your agent's own model. apollo-run sends nothing to any model provider and needs no API key.
+- Running YAML tests with apollo's own agent (`run_tests`) sends screenshots and the screen's text to the model provider you configure (Anthropic, OpenAI and Google by default, or Vertex, Bedrock or a base URL you set), with your own key (for example `ANTHROPIC_API_KEY` in your environment or the workspace's `.env`). Nothing is sent if you don't use it.
+- Reports, screenshots and traces stay on your machine, under the workspace's `artifacts/` folder.
+- apollo-run has no telemetry and no apollo-run server.
+
+## Privacy
+
+apollo-run runs locally. It collects no data about you and has no service of its own that receives data. What leaves your machine is listed above: the npm download, and, only for `run_tests`, the requests to the model provider you choose, under that provider's terms. Questions: [open an issue](https://github.com/vvinogra/apollo-run/issues).
+
+## More
+
+- Full documentation: [github.com/vvinogra/apollo-run](https://github.com/vvinogra/apollo-run#readme)
+- MCP tools and setup: [docs/mcp.md](https://github.com/vvinogra/apollo-run/blob/main/docs/mcp.md)
+- License: Apache-2.0

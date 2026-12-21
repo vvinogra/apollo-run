@@ -56,6 +56,7 @@ import {
   toGrounding,
   untilAborted,
   validateTarget,
+  sameElement,
   type ActionIntentType,
   type ActionPolicy,
   type FormattedObservation,
@@ -973,7 +974,8 @@ export class HostSessions {
    * A batch (up to MAX_ACT_BATCH actions) runs in one call: the placeholder and policy checks run on
    * every action first (one refused there refuses the call); each later action is judged on the
    * stable observation after the one before it, with its indices looked up in the observation the
-   * agent named them from. A later action refused there, or a device error, stops the batch with
+   * agent named them from; a point of a later action runs only when the element it named in that
+   * observation is still in place (pointRefusal). A later action refused there, or a device error, stops the batch with
    * `error`; `completed` counts the actions that ran through. Only the last observation is recorded.
    */
   act(
@@ -1021,7 +1023,10 @@ export class HostSessions {
       let actOn = await clock('observeMs', () => this.#observeNow(session, signal, scrub.text));
       let obs: Observation | undefined;
       for (const [n, { intent, targets }] of intents.entries()) {
-        const one = await this.#actOne(session, intent, targets, last, actOn, signal, scrub, clock);
+        // A point of a later action was picked on the screen the agent saw before this call: run
+        // only when that spot still shows the same element (the screen may have changed since).
+        const moved = n > 0 ? pointRefusal(intent.type, targets, session.last, actOn, scrub.text) : undefined;
+        const one = moved !== undefined ? { refusal: moved, performed: [], error: null } : await this.#actOne(session, intent, targets, last, actOn, signal, scrub, clock);
         if (one.refusal !== undefined) {
           // The first action refused: nothing was performed, the call is refused as for a single action.
           if (n === 0) throw new HostRefusal(one.refusal);
@@ -1814,6 +1819,59 @@ function groundTargets(
       : { x: 0, y: 0 };
     return { kind: 'point', point: { x: t.x, y: t.y }, normalized, reason: 'host point' };
   });
+}
+
+/**
+ * Why a point target of a later batch action may not run on `actOn`, or undefined when it may. The
+ * agent picked the point on `last` (the observation before the call); the element that point named
+ * there (namedAt, else the element it lands on) must still be in place on `actOn` (validateTarget
+ * `ok`) and still hold the point. A point on no element must still be on none. Without an
+ * observation before the call, a point of a later action is refused. A swipe or drag may also run
+ * when the point's scrollable container (the nearest scrollable element holding it) is still in
+ * place and holds it: an earlier swipe moved the content under the point, as meant. A swipe also runs
+ * when the element it lands on, or its scroll container, is still shown holding the point, wherever
+ * its bounds went (hiding the keyboard lays the window's root out again).
+ */
+function pointRefusal(
+  type: ActionIntentType,
+  targets: readonly HostTarget[],
+  last: LastObservation | undefined,
+  actOn: Observation,
+  scrub: (text: string) => string,
+): string | undefined {
+  for (const t of targets) {
+    if ('index' in t) continue;
+    const p = { x: t.x, y: t.y };
+    const at = `point (${Math.round(t.x)}, ${Math.round(t.y)})`;
+    const redo = 'nothing was done: call observe_device and name the element by its [index] or a point on the new screen';
+    if (!last) return `${at} of a later action was picked with no observation before this call; ${redo}`;
+    const then = namedAt(p, last.obs) ?? elementAt(p, last.obs);
+    if (!then) {
+      const now = elementAt(p, actOn);
+      if (now) return `${at} showed no element in observation #${last.seq} but now lands on ${formatNode(now, 'grounder', scrub)}: the screen changed; ${redo}`;
+      continue;
+    }
+    const inPlace = (node: UiNode): boolean => {
+      const v = validateTarget(node, last.obs, actOn);
+      return v.status === 'ok' && inside(p, v.node.bounds);
+    };
+    if (inPlace(then)) continue;
+    if (type === 'swipe' || type === 'drag') {
+      const hit = elementAt(p, last.obs);
+      const container = hit && lineage(hit, last.obs).find((n) => n.scrollable);
+      if (container && inPlace(container)) continue;
+    }
+    // A swipe only scrolls: the element it lands on, or its scroll container, may have been laid out
+    // again (hiding the keyboard resizes the window's root) as long as it is still there and holds the point.
+    if (type === 'swipe') {
+      const hit = elementAt(p, last.obs);
+      const holders = hit ? lineage(hit, last.obs).filter((n) => n === hit || n.scrollable) : [];
+      const shown = (n: UiNode): boolean => n.visibleToUser !== false && inside(p, n.bounds);
+      if (holders.some((h) => actOn.hierarchy.some((n) => shown(n) && sameElement(h, n)))) continue;
+    }
+    return `${at} named ${formatNode(then, 'grounder', scrub)} in observation #${last.seq}, which is no longer there: the screen changed; ${redo}`;
+  }
+  return undefined;
 }
 
 const inside = (p: Point, b: UiNode['bounds']): boolean => p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;

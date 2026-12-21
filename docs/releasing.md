@@ -33,7 +33,7 @@ A release happens when a commit on `main` changes the version in the root `packa
    npm version 0.2.0 --no-git-tag-version
    ```
 
-   `1.2.3` publishes under the `latest` dist-tag; a prerelease such as `1.2.3-rc.1` under `next`.
+   `1.2.3` publishes under the `latest` dist-tag; a prerelease such as `1.2.3-rc.1` under `next`. `npm version` also runs `npm run plugin:sync`, which moves the [plugin](#claude-code-and-cursor-plugin) to the new version; commit those files too. CI fails (`npm run check:plugin`) if they are out of step.
 2. Merge the PR. The [release workflow](../.github/workflows/release.yml) then publishes `apollo-run@0.2.0` to npm, tags `v0.2.0` on that commit and creates the [GitHub release](https://github.com/vvinogra/apollo-run/releases), with notes generated from the PRs merged since the last release and the npm tarball attached.
 
 The workflow builds the Android driver APKs (Linux) and the universal iOS simulator runner (macOS, `scripts/build-drivers-ios.sh --universal`), compiles their SHA-256 into the bundle (`scripts/pin-helper-checksums.mjs`), runs `npm test` and packs the package with that version. Those jobs have no secrets. The `npm` environment job only runs `npm publish --provenance` on that tarball. A last job tags the commit and creates the GitHub release. If a release fails partway, re-run its failed jobs: the version stays untagged until the GitHub release exists.
@@ -41,6 +41,48 @@ The workflow builds the Android driver APKs (Linux) and the universal iOS simula
 Each release builds the driver with a new debug signing key. When a device still has a driver from another release or a local build, apollo uninstalls the old helper packages (`app.apollo.android` and `app.apollo.android.test`, which hold no user data) and installs the new ones; the compiled-in SHA-256, not the signing key, is what apollo trusts. The root `package.json` holds the released version; the workspace packages' `version` fields stay `0.0.0`.
 
 Run the workflow by hand (Actions, release, Run workflow, with a version) for a dry run: it builds, tests and packs, and runs `npm publish --dry-run`, with no secrets.
+
+## npm credentials (one-time setup)
+
+The workflow publishes only with npm trusted publishing (OIDC): no npm token is stored in GitHub. npm no longer lets a token publish without two-factor authentication, and trusted publishing can only be set up for a package that already exists, so the first version is published by hand.
+
+**First release (once):**
+
+1. In GitHub: the repository's Settings, Environments, New environment `npm`. Under Deployment branches and tags choose Selected branches and tags and add the branch rule `main`, so only the release workflow on `main` can use it.
+2. Bump the version on `main`. The workflow builds and packs the package; its publish job fails because no trusted publisher exists yet.
+3. Download the `npm-package` artifact of that run and publish it from your machine, with two-factor authentication:
+
+   ```sh
+   cd "$(mktemp -d)"
+   gh run download <run-id> -R vvinogra/apollo-run -n npm-package
+   npm login
+   npm publish ./apollo-run-<version>.tgz --access public
+   ```
+
+4. Add the trusted publisher (npm 11.15 or later), or do the same on npmjs.com under the package's Settings, Trusted Publisher:
+
+   ```sh
+   npm trust github apollo-run --file release.yml --repo vvinogra/apollo-run --env npm --allow-publish
+   ```
+
+5. On npmjs.com, in the package's Settings, set Publishing access to require two-factor authentication and disallow tokens.
+
+Every later release publishes from the workflow, with provenance.
+
+For a second pair of eyes, add yourself as a required reviewer on the `npm` environment: each publish then waits for your approval.
+
+## Claude Code and Cursor plugin
+
+`plugins/apollo-run/` is one plugin folder for both Claude Code (`.claude-plugin/plugin.json`, `.mcp.json`) and Cursor (`.cursor-plugin/plugin.json`, `mcp.json`). The repository root lists it in `.claude-plugin/marketplace.json` and `.cursor-plugin/marketplace.json`, so `/plugin install apollo-run --marketplace vvinogra/apollo-run` works without any directory listing.
+
+`scripts/sync-plugin.mjs` generates its copy of `skills/` and `LICENSE`, and pins the MCP entries to `npx -y apollo-run@<root package.json version>`: Claude's directory refuses an unpinned launcher. Edit the skills in `skills/`, never in the plugin folder, then run `npm run plugin:sync`.
+
+The directories pick up a merge to `main` by themselves once the plugin is listed. A merged version bump points the plugin at a version that npm gets a few minutes later, when the release workflow publishes it.
+
+Listing it (once, by the repository owner):
+
+- **Claude**: at [claude.ai/directory/manage](https://claude.ai/directory/manage), Submit new, Plugin bundle, repository `vvinogra/apollo-run`, plugin path `plugins/apollo-run`, branch `main`. It needs a paid Claude plan and GitHub connected on claude.ai.
+- **Cursor**: at [cursor.com/marketplace/publish](https://cursor.com/marketplace/publish), with the repository URL. Cursor reviews every plugin and every update by hand.
 
 ## MCP registry
 

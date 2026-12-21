@@ -27,7 +27,10 @@
     "changeset": "changeset",
     "version-packages": "changeset version",
     "check:actions": "node scripts/check-pinned-actions.mjs",
-    "check:signing": "node scripts/check-signing-material.mjs"
+    "check:signing": "node scripts/check-signing-material.mjs",
+    "plugin:sync": "node scripts/sync-plugin.mjs",
+    "check:plugin": "node scripts/sync-plugin.mjs --check",
+    "version": "node scripts/sync-plugin.mjs"
   },
   "devDependencies": {
     "@changesets/cli": "^2.29.0",

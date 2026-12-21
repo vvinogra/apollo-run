@@ -182,6 +182,14 @@ that sets no `reasoning_effort` gets `low`. With an Anthropic default model, the
 default, `speed: default`, leaves the models' own defaults alone. Each run's summary shows time per
 action phase, so you can compare both settings on your own tests.
 
+`batch_actions: 4` (or `APOLLO_BATCH_ACTIONS=4`, 1 to 4, default 1) is an experiment: the planner may
+give a short run of actions in one turn, such as typing into every field of a form and then tapping
+Save. Only taps, typing, keys, hiding the keyboard and back may follow the first action, each naming
+its element by index. A later action runs only while its element is still where the planner saw it
+and above the keyboard, and only after the action before it went through and changed the screen;
+otherwise the rest is dropped and the planner looks again. Every action still counts against the
+budget.
+
 Every call has a timeout and the test's abort signal, its output is schema-checked (with one repair
 retry), and its tokens and dollar cost are charged to the test and the run. The workspace config
 arrives through pull requests, so it cannot point a built-in key at another host or grant agent
@@ -429,6 +437,7 @@ may change without notice.
 | --- | --- |
 | `APOLLO_MODEL`, `APOLLO_MODEL_<ROLE>` | The default model, or one role's (`PLANNER`, `GROUNDER`, `VERIFIER`, `SUMMARIZER`), over the models config |
 | `APOLLO_SPEED` | `fast` or `default`, over the models config's `speed` |
+| `APOLLO_BATCH_ACTIONS` | Experimental: most actions per planner turn (1 to 4), over the models config's `batch_actions` |
 | `APOLLO_LLM_TIMEOUT_MS` | The default timeout of one model request |
 | `APOLLO_TRUSTED_CREDENTIAL_ENVS` | Env var names the workspace config may name as credentials (comma-separated) |
 | `APOLLO_ANDROID_DRIVER_APK`, `APOLLO_ANDROID_TEST_APK`, `APOLLO_ANDROID_DRIVER_SHA256`, `APOLLO_ANDROID_TEST_SHA256` | Your own Android driver build and its checksums |

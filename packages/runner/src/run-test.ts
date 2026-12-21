@@ -595,6 +595,8 @@ export interface RunTestInput {
    * its step runs live.
    */
   allow?: Omit<ActionPolicy, 'appIds'>;
+  /** Most actions one planner turn may give (FlashStepInput.maxBatch; models config `batch_actions`). Default 1. */
+  maxBatch?: number;
   /** Network capture for this test (see "Network capture" at the top of this file). Default: none. */
   networkCapture?: NetworkCaptureHook;
   /**
@@ -1221,6 +1223,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         ...(dev.platform ? { platform: dev.platform } : {}),
         ...(input.stable ? { stable: input.stable } : {}),
         ...(input.allow ? { allow: input.allow } : {}),
+        ...(input.maxBatch !== undefined && input.maxBatch > 1 ? { maxBatch: input.maxBatch } : {}),
         ...(input.vault ? { secrets: { vault: input.vault, testSecrets: test.secrets, ...(runtimeVault ? { scoped: runtimeVault } : {}) } } : {}),
         onEvent: (event) => {
           noteForCache(index, event);

@@ -27,3 +27,4 @@ __pycache__/
 
 # npm package assembled by scripts/pack-npm.mjs
 /.npm-package/
+benchmarks/batch-actions/results/

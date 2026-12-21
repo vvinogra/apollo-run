@@ -30,6 +30,7 @@ jobs:
       - run: npm run lint
       - run: npm run check:attribution
       - run: npm run check:signing
+      - run: npm run check:plugin
       - run: npm run build
       # Tests run with a private TMPDIR, and fail CI when they leave apollo-* temp dirs behind (appolo-gmd.5).
       - name: npm test (and check for leaked temp dirs)

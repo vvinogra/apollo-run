@@ -1,6 +1,7 @@
 // `act` with `actions`: several actions in one call, each judged on the stable screen after the one before.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { SHOP_APP, shopApp, type FakeAppSpec } from '@apollo-run/agent/testing';
 import { acquire, call, EMAIL, indexOf, PASSWORD, refused, world, type Observed } from './test-support/host-world.js';
 
 interface Acted {
@@ -65,4 +66,109 @@ test('act actions: refused as a whole when one breaks the policy or holds a secr
   assert.deepEqual(w.drivers[0]!.performed, [], 'nothing was performed');
   await refused(w, 'act_on_device', { session, action: { type: 'back' }, actions: [{ type: 'back' }] }, /either action or actions/);
   await refused(w, 'act_on_device', { session }, /either action or actions/);
+});
+
+/** The centre of the first element whose line in get_ui_tree holds `needle`. */
+async function centreOf(w: Awaited<ReturnType<typeof world>>, session: string, needle: string): Promise<{ x: number; y: number }> {
+  const { out } = await call<{ tree: string }>(w, 'get_ui_tree', { session });
+  const line = out.tree.split('\n').find((l) => l.includes(needle));
+  const m = /@\((\d+),(\d+),(\d+),(\d+)\)/.exec(line ?? '');
+  assert.ok(m, `no element ${needle} in ${out.tree}`);
+  const [x, y, width, height] = m.slice(1).map(Number) as [number, number, number, number];
+  return { x: x + Math.floor(width / 2), y: y + Math.floor(height / 2) };
+}
+
+test('act actions: a point of a later action runs while the element it named is still there', async (t) => {
+  const w = await world(t, {}, { env: { APP_PASSWORD: PASSWORD } });
+  const session = await acquire(w);
+  const { out: obs } = await call<Observed>(w, 'observe_device', { session, includeScreenshot: false });
+  const el = obs.observation.elements;
+  const login = await centreOf(w, session, '"Log in"');
+  const { out } = await call<Acted>(w, 'act_on_device', {
+    session,
+    actions: [
+      { type: 'input_text', text: EMAIL, target: { index: indexOf(el, 'Email') } },
+      { type: 'input_text', text: PASSWORD, target: { index: indexOf(el, 'Password') } },
+      { type: 'tap', target: login },
+    ],
+  });
+  assert.equal(out.error, null);
+  assert.equal(out.completed, 3);
+  assert.match(out.observation.elements, /Welcome/);
+});
+
+test('act actions: a point of a later action is refused once the screen changed under it', async (t) => {
+  const w = await world(t, {}, { env: { APP_PASSWORD: PASSWORD } });
+  const session = await acquire(w);
+  const { out: obs } = await call<Observed>(w, 'observe_device', { session, includeScreenshot: false });
+  const el = obs.observation.elements;
+  const email = await centreOf(w, session, '"Email"');
+  const { out } = await call<Acted>(w, 'act_on_device', {
+    session,
+    actions: [
+      { type: 'input_text', text: EMAIL, target: { index: indexOf(el, 'Email') } },
+      { type: 'input_text', text: PASSWORD, target: { index: indexOf(el, 'Password') } },
+      { type: 'tap', target: { index: indexOf(el, 'Log in') } },
+      // Picked on the sign-in form; Home shows something else there (or nothing).
+      { type: 'tap', target: email },
+    ],
+  });
+  assert.equal(out.completed, 3);
+  assert.match(out.error ?? '', /^action 4 \(tap\) was not performed: point \(\d+, \d+\) (named|showed no element).*the screen changed; nothing was done/);
+  assert.equal(w.drivers[0]!.performed.filter((a) => a.type === 'tap').length, 3, 'the tap at the point was not performed');
+});
+
+test('act actions: a later swipe at a point runs while its scroll container is in place; a tap on the moved row does not', async (t) => {
+  const w = await world(t, {}, { app: shopApp });
+  const session = await acquire(w);
+  await call<Observed>(w, 'observe_device', { session, includeScreenshot: false });
+  const row = { x: 300, y: 1100 };
+  const { out } = await call<Acted>(w, 'act_on_device', {
+    session,
+    actions: [
+      { type: 'swipe', direction: 'up', target: row },
+      // The first swipe moved the row under the point: the list is still there, so this swipe runs.
+      { type: 'swipe', direction: 'up', target: row },
+      // A tap names the row it was picked on, which has scrolled away.
+      { type: 'tap', target: row },
+    ],
+  });
+  assert.equal(out.completed, 2, out.error ?? '');
+  assert.match(out.error ?? '', /^action 3 \(tap\) was not performed: point \(300, 1100\) named .*the screen changed/);
+  assert.equal(w.drivers[0]!.performed.filter((a) => a.type === 'tap').length, 0);
+});
+
+/** A root content view that a Done button resizes (as hiding the keyboard does), and a tall form in it. */
+function resizingApp(): FakeAppSpec {
+  return {
+    appId: SHOP_APP,
+    start: 'form',
+    screens: {
+      form: {
+        render: (app) => {
+          const height = app.data.done ? 2272 : 1300;
+          return [
+            {
+              key: 'root', className: 'android.widget.FrameLayout', id: 'android:id/content', bounds: { x: 0, y: 128, width: 1080, height },
+              children: [{ key: 'done', className: 'android.widget.Button', text: 'Done', bounds: { x: 40, y: 200, width: 300, height: 120 }, onTap: (a) => { a.data.done = true; } }],
+            },
+          ];
+        },
+      },
+    },
+  };
+}
+
+test('act actions: a later swipe runs on a root view that was laid out again; a tap there does not', async (t) => {
+  const w = await world(t, {}, { app: resizingApp });
+  const session = await acquire(w);
+  const { out: obs } = await call<Observed>(w, 'observe_device', { session, includeScreenshot: false });
+  const done = indexOf(obs.observation.elements, 'Done');
+  const spot = { x: 540, y: 1000 };
+  const { out } = await call<Acted>(w, 'act_on_device', {
+    session,
+    actions: [{ type: 'tap', target: { index: done } }, { type: 'swipe', direction: 'up', target: spot }, { type: 'tap', target: spot }],
+  });
+  assert.equal(out.completed, 2, out.error ?? '');
+  assert.match(out.error ?? '', /^action 3 \(tap\) was not performed: point \(540, 1000\) named .*the screen changed/);
 });

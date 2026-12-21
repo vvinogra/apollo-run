@@ -6,7 +6,7 @@
 import { z } from 'zod';
 import type { LlmClient, MessagePart, Usage } from '@apollo-run/providers';
 import type { Observation, Platform } from '@apollo-run/devices';
-import { ActionIntent, actionCatalog, orNull, type ActionIntentType } from './intents.js';
+import { ActionIntent, actionCatalog, BatchedAction, orNull, type ActionIntentType } from './intents.js';
 import { formatObservation, type ObservationLimits, type Scrub } from './observation.js';
 import { renderPrompt } from './prompts.js';
 
@@ -20,26 +20,86 @@ export const NOTES_MAX_CHARS = 4_000;
 /** Most characters of the planner's last plan shown on its next turn. */
 export const PLAN_MAX_CHARS = 2_000;
 
-export const PlannerDecision = z.object({
+/** Most actions one planner turn may give when batching is on (the first `action` and up to MAX_BATCH - 1 in `then`). */
+export const MAX_BATCH = 4;
+
+const plannerFields = {
   plan: z.string().describe('Progress through the goal: [✓ done] [→ current] [○ upcoming].'),
   think: z.string().describe('Reasoning for this turn, including "Attempt N of M on <element>" when retrying.'),
   // A plain string, not nullable: "" keeps the notes, so a model that sends "" for "nothing new" keeps them.
   notes: z.preprocess((v) => v ?? '', z.string()).describe(
     'Your memory for later turns: values and text read on screen that a later turn needs, written in full, at most about 4,000 characters. Empty ("") keeps your earlier notes; any other text replaces them, so include what you still need.',
   ),
+};
+
+const verdicts = [
+  z.object({ status: z.literal('done'), reason: reason.describe('Visual evidence that the whole goal is achieved.') }).describe('Goal achieved.'),
+  z
+    .object({
+      status: z.literal('failed'),
+      reason: reason.describe('Expected: ... Actual: ...'),
+      severity: orNull(z.enum(['critical', 'major', 'minor'])),
+    })
+    .describe('Goal cannot be achieved, or a bug was found.'),
+] as const;
+
+/**
+ * The planner's reply when batching is on (PlanInput.maxBatch above 1): `act` may also give `then`, more
+ * actions performed one after another without a planner turn in between, each only while its target is
+ * still on screen as this turn's Elements showed it (see runFlashStep). `then` has three fixed nullable
+ * slots, so the length is bounded by the schema itself.
+ */
+export const PlannerBatchDecision = z.object({
+  ...plannerFields,
   decision: z.union([
-    z.object({ status: z.literal('act'), action: ActionIntent }).describe('Perform one action.'),
-    z.object({ status: z.literal('done'), reason: reason.describe('Visual evidence that the whole goal is achieved.') }).describe('Goal achieved.'),
     z
       .object({
-        status: z.literal('failed'),
-        reason: reason.describe('Expected: ... Actual: ...'),
-        severity: orNull(z.enum(['critical', 'major', 'minor'])),
+        status: z.literal('act'),
+        action: ActionIntent,
+        // Three fixed slots, not an array: an array has no length limit the providers' structured-output
+        // modes enforce, and a model that kept adding items ran until it timed out. Each slot is
+        // required and nullable, which also keeps the schema within Anthropic's union-property limit.
+        then: z
+          .object({
+            second: orNull(BatchedAction).describe('The action to perform right after `action`, or null.'),
+            third: orNull(BatchedAction).describe('The action after `second`, or null.'),
+            fourth: orNull(BatchedAction).describe('The action after `third`, or null.'),
+          })
+          .describe(
+            'More actions to perform right after `action`, in order, with no look at the screen in between: only tap, input_text, press_key, hide_keyboard and back, each target with its index. All null for none; slots after the first null are ignored. See <batching>.',
+          ),
       })
-      .describe('Goal cannot be achieved, or a bug was found.'),
+      .describe('Perform one action, or a short run of actions.'),
+    ...verdicts,
   ]),
 });
-export type PlannerDecision = z.infer<typeof PlannerDecision>;
+
+export const PlannerDecision = z.object({
+  ...plannerFields,
+  decision: z.union([
+    z.object({ status: z.literal('act'), action: ActionIntent }).describe('Perform one action.'),
+    ...verdicts,
+  ]),
+});
+/** A planner reply: `then` is set only by a batching turn (PlannerBatchDecision), and may be null there. */
+export type PlannerDecision = z.infer<typeof PlannerDecision> | z.infer<typeof PlannerBatchDecision>;
+
+/** The reply schema for a turn: PlannerBatchDecision when `maxBatch` is above 1, else PlannerDecision. */
+export const plannerSchema = (maxBatch?: number): typeof PlannerDecision | typeof PlannerBatchDecision =>
+  (maxBatch ?? 1) > 1 ? PlannerBatchDecision : PlannerDecision;
+
+/** The actions of an `act` decision in order: `action`, then those in `then` (when batching). */
+export function decisionActions(decision: PlannerDecision['decision']): ActionIntent[] {
+  if (decision.status !== 'act') return [];
+  if (!('then' in decision) || !decision.then) return [decision.action];
+  const out: ActionIntent[] = [decision.action];
+  // Up to the first empty slot.
+  for (const a of [decision.then.second, decision.then.third, decision.then.fourth]) {
+    if (!a) break;
+    out.push(a);
+  }
+  return out;
+}
 
 /** Placeholders a model writes for "nothing new", compared lower case without surrounding quotes, brackets or full stops. */
 const NOTHING_NEW = new Set([
@@ -160,6 +220,11 @@ export interface PlanInput {
   step?: string;
   /** Restricts actions outside the app under test; see ActionPolicy. Absent: no restriction. */
   policy?: ActionPolicy;
+  /**
+   * Most actions one turn may give (1 to MAX_BATCH; default 1). Above 1 the reply schema is
+   * PlannerBatchDecision and the system prompt has the <batching> rules.
+   */
+  maxBatch?: number;
 }
 
 export interface PlanResult {
@@ -185,17 +250,28 @@ const systemPrompts = new Map<string, string>();
  * System prompt: the ported planner prompt with the action catalog generated from Zod. The JSON schema
  * is not repeated here: the providers send it (natively or appended to the system prompt).
  */
-export function plannerSystemPrompt(platform?: Platform): string {
+export function plannerSystemPrompt(platform?: Platform, maxBatch?: number): string {
   const name = platform === 'ios' ? 'iOS' : platform === 'android' ? 'Android' : 'mobile';
-  let prompt = systemPrompts.get(name);
+  const batch = Math.min(MAX_BATCH, Math.max(1, Math.floor(maxBatch ?? 1)));
+  const key = `${name}:${batch}`;
+  let prompt = systemPrompts.get(key);
   if (prompt === undefined) {
     prompt = renderPrompt('planner', {
       platform: name,
       actions: actionCatalog(),
+      turn: batch > 1 ? 'one action per turn, or a short run of actions when <batching> allows it' : 'one action per turn',
+      batching: batch > 1 ? `\n\n${renderPrompt('planner-batching', { max: String(batch), more: String(batch - 1) })}` : '',
     });
-    systemPrompts.set(name, prompt);
+    systemPrompts.set(key, prompt);
   }
   return prompt;
+}
+
+/** `maxBatch` as a whole number from 1 to MAX_BATCH; RangeError otherwise. */
+export function checkMaxBatch(maxBatch: number | undefined): number {
+  const n = maxBatch ?? 1;
+  if (!Number.isInteger(n) || n < 1 || n > MAX_BATCH) throw new RangeError(`maxBatch must be a whole number from 1 to ${MAX_BATCH}, got ${maxBatch}`);
+  return n;
 }
 
 /**
@@ -254,9 +330,9 @@ function describePolicy(p: ActionPolicy): string {
 export async function plan(input: PlanInput): Promise<PlanResult> {
   const res = await input.llm.generateStructured({
     role: 'planner',
-    system: plannerSystemPrompt(input.platform),
+    system: plannerSystemPrompt(input.platform, input.maxBatch),
     messages: [{ role: 'user', content: plannerMessage(input) }],
-    schema: PlannerDecision,
+    schema: plannerSchema(input.maxBatch),
     schemaName: 'planner_decision',
     signal: input.signal,
     ...(input.testId !== undefined ? { testId: input.testId } : {}),
@@ -264,7 +340,8 @@ export async function plan(input: PlanInput): Promise<PlanResult> {
   });
   const result: PlanResult = { decision: res.value, modelId: res.modelId, usage: res.usage, attempts: res.attempts };
   const d = res.value.decision;
-  const violation = input.policy && d.status === 'act' ? policyViolation(d.action, input.policy) : undefined;
+  // Every action of a batch is checked before any of them runs.
+  const violation = input.policy ? decisionActions(d).map((a) => policyViolation(a, input.policy!)).find((v) => v !== undefined) : undefined;
   if (violation) throw new PolicyViolationError(violation, res.value, { modelId: res.modelId, usage: res.usage, attempts: res.attempts });
   return result;
 }

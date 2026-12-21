@@ -142,6 +142,11 @@ test('capabilities: prompt cache can be turned off; structured output defaults p
   // The planner schema is too large for Anthropic's grammar compiler (HTTP 400): prompt-only by default.
   assert.equal(capabilitiesFor('anthropic', r, {}).structuredOutputs, false);
   assert.equal(capabilitiesFor('anthropic', r, { structuredOutputs: true }).structuredOutputs, true);
+  // Without native output, Anthropic replies come back as a tool's input; json_tool: false turns it off.
+  assert.equal(capabilitiesFor('anthropic', r, {}).jsonTool, true);
+  assert.equal(capabilitiesFor('anthropic', r, { jsonTool: false }).jsonTool, undefined);
+  assert.equal(capabilitiesFor('anthropic', r, { structuredOutputs: true }).jsonTool, undefined);
+  assert.equal(capabilitiesFor('ollama', r, {}).jsonTool, undefined);
 });
 
 const hi = [{ role: 'user' as const, content: 'hi' }];

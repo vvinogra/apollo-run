@@ -28,9 +28,13 @@
  *
  * Files are read only below the run's directory: `artifacts/mcp/<run id>` (runs this or an earlier
  * server started) or, for the run id `cli`, `artifacts` (the last `apollo-run run` started from the
- * workspace root with the default `--artifacts`; `apollo-run run` does not clear it, so a summary.json
- * that an attempt written after it disagrees with is another run's and is ignored: see
- * `summaryAgrees`). That directory must be a real
+ * workspace root with the default `--artifacts`). `apollo-run run` replaces summary.json when its
+ * first test asks for a device and rewrites it after every test with `state: "running"` until the
+ * run ends: such a summary is the running run's own, its finished tests keep their results and the
+ * others (type `not-finished`) are running, or unfinished once nothing in the run has changed for
+ * UNFINISHED_AFTER_MS, as the report viewer reads it. An older apollo-run left the previous run's
+ * summary.json in place until its own run ended, so a finished summary.json that an attempt written
+ * after it disagrees with is another run's and is ignored: see `summaryAgrees`. That directory must be a real
  * directory (not a symlink) that stays inside the workspace once resolved. Every file below it is
  * opened with `openInside` (no `..`, no symlink out of the directory, O_NOFOLLOW on the last
  * component), non-blocking, and read bounded: summary.json up to MAX_SUMMARY_BYTES, the first
@@ -50,16 +54,20 @@ import {
   defaultStep,
   EVENTS_FILE,
   findReportedAttempt,
+  isRunningSummary,
   isSafeSegment,
+  lastChange,
   MAX_ATTEMPTS,
   MAX_SUMMARY_BYTES,
   parseJsonl,
   parseSummary,
   reportedResultStatus,
+  scanRun,
   STEP_STATUSES,
   SUMMARY_FILE,
   testAttempts,
   testVerdict,
+  UNFINISHED_AFTER_MS,
   VERDICT_SOURCES,
   type Attempt,
   type RunSummary,
@@ -68,6 +76,7 @@ import {
   type TimelineStep,
   type Verdict,
 } from '@apollo-run/report-web';
+import { NOT_FINISHED_TYPE } from '@apollo-run/runner';
 import { openInside, PathEscapeError, REDACTED, safeJoin, secretForms } from '@apollo-run/security';
 import { z } from 'zod';
 import { imageScale, imageSize, imageType } from './image-size.js';
@@ -223,8 +232,10 @@ export const TraceResult = z.object({
   /** `mcp`: a run under artifacts/mcp; `cli`: the last `apollo-run run` under artifacts. */
   source: z.enum(['mcp', 'cli']),
   /**
-   * `running` / `stopping`: a run of this server still going, so the trace is partial; `unfinished`:
-   * no summary.json (or, for `cli`, one older than the test's events: a newer run's) and not running here.
+   * `running` / `stopping`: a run still going (of this server, or for `cli` an `apollo-run run` whose
+   * summary.json says `running`), so the trace is partial; `unfinished`: no summary.json (or, for
+   * `cli`, one older than the test's events: a newer run's) and not running here, or a summary.json
+   * that says `running` in a run where nothing has changed for 10 minutes (stopped or killed).
    */
   runState: z.enum(['running', 'stopping', 'done', 'unfinished']),
   /** The run's directory, relative to the workspace root. */
@@ -233,7 +244,7 @@ export const TraceResult = z.object({
     id: z.string(),
     name: z.string(),
     file: z.string().nullable(),
-    /** From summary.json; `running` / `unfinished` before it is written. */
+    /** From summary.json; `running` / `unfinished` before it is written, or while it lists the test as not finished. */
     status: z.enum(['passed', 'flaky', 'failed', 'error', 'skipped', 'running', 'unfinished']),
     verdict: Verdict.nullable(),
     /** Failure or error type, or why the test did not start. */
@@ -890,8 +901,11 @@ interface RawSummaryTest {
   flakyFailures: string[];
 }
 
-/** The run's summary.json, its strings masked with `redact` right after parsing, or undefined before it is written. */
-async function readSummary(run: RunDir, redact: Mask): Promise<{ summary: RunSummary; raw: Map<string, RawSummaryTest>; mtimeMs: number } | undefined> {
+/**
+ * The run's summary.json, its strings masked with `redact` right after parsing, or undefined before
+ * it is written. `running`: `apollo-run run` wrote it while the run was still going (isRunningSummary).
+ */
+async function readSummary(run: RunDir, redact: Mask): Promise<{ summary: RunSummary; raw: Map<string, RawSummaryTest>; mtimeMs: number; running: boolean } | undefined> {
   let read;
   try {
     read = await readInside(run.dir, [SUMMARY_FILE], MAX_SUMMARY_BYTES, 'whole');
@@ -916,7 +930,22 @@ async function readSummary(run: RunDir, redact: Mask): Promise<{ summary: RunSum
     const flaky = Array.isArray(t.flakyFailures) ? t.flakyFailures.filter((m): m is string => typeof m === 'string') : [];
     raw.set(t.id, { message: typeof t.message === 'string' ? t.message : undefined, flakyFailures: flaky });
   }
-  return { summary, raw, mtimeMs: read.mtimeMs };
+  return { summary, raw, mtimeMs: read.mtimeMs, running: isRunningSummary(masked) };
+}
+
+/**
+ * A summary.json written while its run was still going (`running`): whether the run has stopped
+ * writing since (nothing in it changed for UNFINISHED_AFTER_MS: stopped or killed, as the report
+ * viewer decides it, lastChange over the run's attempts) and when the summary was last written.
+ */
+async function liveSummaryState(run: RunDir, summaryMtimeMs: number): Promise<{ stopped: boolean; writtenAt: number }> {
+  const since = Date.now() - UNFINISHED_AFTER_MS;
+  let changed = summaryMtimeMs;
+  if (changed < since) {
+    const { attempts } = await scanRun(run.dir, []);
+    changed = Math.max(changed, await lastChange(run.dir, [], attempts, since));
+  }
+  return { stopped: changed < since, writtenAt: summaryMtimeMs };
 }
 
 /** An attempt found on disk, with its events.jsonl's modification time. */
@@ -1378,6 +1407,8 @@ function nextHint(
   staleSummary: boolean,
   /** Keys not found, listed or not. */
   unmaskedTotal: number,
+  /** The summary.json says `running` (liveSummaryState); undefined when it is a finished run's or there is none. */
+  live?: { stopped: boolean; writtenAt: number },
 ): string {
   const tips: string[] = [];
   if (staleSummary) {
@@ -1394,7 +1425,17 @@ function nextHint(
     );
   }
   if (r.runState === 'running' || r.runState === 'stopping') {
-    tips.push(`Run ${r.runId} is still running, so this trace is partial: call inspect_trace again later, or get_run with waitS to wait for the run.`);
+    tips.push(
+      r.source === 'cli'
+        ? `The apollo-run run writing ${r.artifactsDir} is still running, so this trace is partial: call inspect_trace again later.`
+        : `Run ${r.runId} is still running, so this trace is partial: call inspect_trace again later, or get_run with waitS to wait for the run.`,
+    );
+  }
+  if (live?.stopped) {
+    tips.push(
+      `${r.artifactsDir}/${SUMMARY_FILE} says the run was still going when it was last written (${new Date(live.writtenAt).toISOString()}), ` +
+        `and nothing in the run has changed for over ${Math.round(UNFINISHED_AFTER_MS / 60_000)} minutes: the run never finished (it was stopped or killed), so this trace is what it left.`,
+    );
   }
   const steps = timeline?.steps ?? [];
   if (steps.length > 1) tips.push(`Pass step (${steps[0]!.index}-${steps.at(-1)!.index}) to see another step.`);
@@ -1425,6 +1466,9 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
   const run = await runDirOf(ctx.root, req.runId);
   ctx.signal?.throwIfAborted();
   const read = await readSummary(run, redact);
+  // A summary.json `apollo-run run` is still writing (`state: running`): the running run's own, never
+  // an earlier run's (see the top of this file), so it is not checked against newer events below.
+  const live = read?.running ? await liveSummaryState(run, read.mtimeMs) : undefined;
 
   /** Remembered values of every attempt loaded: the summary's message can quote any of them. */
   const remembered: MemoryValue[] = [];
@@ -1506,13 +1550,14 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
     return hidden;
   };
 
-  // `apollo-run run` does not clear artifacts/: while a newer run writes it, summary.json is still the
-  // last finished run's. An events.jsonl of this test written after it (or as it was) that does
-  // not agree with it belongs to the newer run; one that agrees is the summary's own (copied
-  // artifacts get new times).
+  // A finished summary.json under artifacts/ may be an earlier run's: an older apollo-run left it in
+  // place while a newer run wrote its events (this one replaces it when its first test asks for a
+  // device, and says `running` until it ends). An events.jsonl of this test written after it (or as
+  // it was) that does not agree with it belongs to the newer run; one that agrees is the summary's
+  // own (copied artifacts get new times).
   let probed: Probed[] | undefined;
   let stale = false;
-  if (read && run.source === 'cli') {
+  if (read && !live && run.source === 'cli') {
     probed = await probeAttempts(run, req.testId);
     const recent = probed.filter((p) => p.mtimeMs >= read.mtimeMs);
     if (recent.length > 0) stale = !(await summaryAgrees(read, req.testId, recent, load));
@@ -1520,6 +1565,9 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
   }
 
   const pick = async (staleSummary: boolean): Promise<{
+    /** The summary's entry for the test, also one it lists as not finished. */
+    entry: SummaryTest | undefined;
+    /** The entry when it holds the test's result. */
     test: SummaryTest | undefined;
     runState: TraceResult['runState'];
     attempts: Attempt[];
@@ -1528,13 +1576,19 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
     loaded: LoadedAttempt | undefined;
   }> => {
     const summary = staleSummary ? undefined : read?.summary;
-    const runState: TraceResult['runState'] = summary ? 'done' : (ctx.runState ?? 'unfinished');
-    const test = summary?.tests.find((t) => t.id === req.testId);
-    if (summary && !test) {
+    const runState: TraceResult['runState'] = !summary
+      ? (ctx.runState ?? 'unfinished')
+      : live
+        ? (ctx.runState ?? (live.stopped ? 'unfinished' : 'running'))
+        : 'done';
+    const entry = summary?.tests.find((t) => t.id === req.testId);
+    if (summary && !entry) {
       const ids = summary.tests.slice(0, 20).map((t) => JSON.stringify(clip(t.id, 100)));
       const more = summary.tests.length - ids.length;
       throw new ToolError('not_found', `run ${req.runId} has no test ${JSON.stringify(req.testId)}; its tests: ${ids.join(', ') || 'none'}${more > 0 ? ` and ${more} more` : ''}`);
     }
+    // A test a running run's summary lists as not finished has no result yet: its attempts are read from disk.
+    const test = entry && !(live && entry.status === 'skipped' && entry.type === NOT_FINISHED_TYPE) ? entry : undefined;
     const attempts: Attempt[] = test
       ? testAttempts(test).filter((a) => a.events.split('/').every(isSafeSegment))
       : staleSummary
@@ -1545,7 +1599,9 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
         'not_found',
         runState === 'running' || runState === 'stopping'
           ? `run ${req.runId} is still running and test ${JSON.stringify(req.testId)} has no trace yet (it has not started, or it is not in this run)`
-          : `run ${req.runId} has no summary.json and no trace for test ${JSON.stringify(req.testId)}`,
+          : entry
+            ? `run ${req.runId} stopped before test ${JSON.stringify(req.testId)} left a trace: its summary.json lists the test as not finished`
+            : `run ${req.runId} has no summary.json and no trace for test ${JSON.stringify(req.testId)}`,
       );
     }
     // The attempt the summary's result comes from, as the viewer finds it. Asked for even when
@@ -1574,10 +1630,10 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
         throw new Error(`attempt ${attempt.n} of test ${JSON.stringify(req.testId)}: ${run.rel}/${attempt.events} cannot be read: ${whyUnreadable(err)}`);
       }
     }
-    return { test, runState, attempts, attempt, reported, loaded };
+    return { entry, test, runState, attempts, attempt, reported, loaded };
   };
 
-  const { test, runState, attempts, attempt, reported, loaded } = await pick(stale);
+  const { entry, test, runState, attempts, attempt, reported, loaded } = await pick(stale);
 
   // The attempt shown is trusted as clean only of the keys the runner masked it for (its result
   // line's `memoryMasked`): another attempt of the test that remembered a value this one's trace
@@ -1656,8 +1712,8 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
     artifactsDir: run.rel,
     test: {
       id: req.testId,
-      name: clip(shownText(test?.name ?? req.testId), TEXT.name),
-      file: test?.file ? clip(test.file, TEXT.reason) : null,
+      name: clip(shownText(entry?.name ?? req.testId), TEXT.name),
+      file: entry?.file ? clip(entry.file, TEXT.reason) : null,
       status: testStatus(test, runState),
       verdict: test ? verdictOf(testVerdict(test)) : null,
       type: test?.type ?? null,
@@ -1672,6 +1728,6 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
   };
   const steps = (timeline?.steps ?? []).map(stepSummary);
   const position = selected ? Math.max(0, steps.findIndex((s) => s.index === selected.index)) : 0;
-  const result = fit({ ...head, next: nextHint(head, timeline, req.includeScreenshot === true, stale, unmasked.size) }, steps, position, redact);
+  const result = fit({ ...head, next: nextHint(head, timeline, req.includeScreenshot === true, stale, unmasked.size, live) }, steps, position, redact);
   return { result, ...(shown?.image && result.step?.screenshot?.inline ? { image: shown.image } : {}) };
 }

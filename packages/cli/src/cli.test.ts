@@ -352,7 +352,7 @@ test('exit code: an empty selection is 2, and nothing is written (a configuratio
   // An empty tests dir.
   await rm(path.join(w.root, '.apollo', 'tests', 'a.yaml'));
   assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
-  assert.match(w.stderr.text, /^problem \(spec\): /m);
+  assert.match(w.stderr.text, /^apollo-run run: /m);
   assert.ok(!existsSync(path.join(w.root, 'artifacts')), 'no artifacts dir is created');
   assert.match(w.stdout.text, /^reports: none \(the run did not start, so nothing was written\)$/m);
 });
@@ -452,7 +452,8 @@ test('device reset: a test cancelled by Ctrl-C resets its device', async (t) => 
     app.perform = async (a, s) => { w.signals.emit('SIGINT'); await perform(a, s); };
   });
   assert.equal(await main(['run'], w.deps), 4, w.stderr.text + w.stdout.text);
-  assert.match(w.stdout.text, /run cancelled/);
+  assert.match(w.stderr.text, /^apollo-run run: the run was cancelled/m);
+  assert.doesNotMatch(w.stdout.text, /run cancelled|exit code/);
   assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
 });
 
@@ -508,7 +509,7 @@ test('device reset: a failed reset quarantines the device with one warning; with
   assert.deepEqual(log, ['lease emu-1', 'dispose emu-1 reset'], 'b never gets the quarantined device');
   const warnings = w.stderr.text.match(/^warning: .*$/gm) ?? [];
   assert.deepEqual(warnings, ['warning: device emu-1 is quarantined after test a, later tests do not use it: reset of emu-1 failed: adb: device offline']);
-  assert.doesNotMatch(w.stderr.text, /problem \(device\)/, 'a quarantine is not a release problem');
+  assert.doesNotMatch(w.stderr.text, /^apollo-run run: /m, 'a quarantine is not a release problem');
   const summary = JSON.parse(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8')) as { tests: { id: string; status: string; reason: string | null; message: string }[] };
   assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [['a', 'error', null], ['b', 'error', 'infra']]);
   assert.equal(summary.tests[1]!.message, 'not run: no device: every matching device is quarantined: reset of emu-1 failed: adb: device offline');
@@ -827,7 +828,7 @@ test('allow: the user-level config grants clearState (merged with --allow); the 
   const bad = await runClearState(t, [], {}, 'allow: [clear-state, everything]\n');
   assert.equal(bad.code, 2);
   assert.equal(bad.test, undefined, 'no test ran');
-  assert.match(bad.w.stderr.text, /problem \(config\): .*allow: unknown name "everything"; valid names: /);
+  assert.match(bad.w.stderr.text, /apollo-run run: .*allow: unknown name "everything"; valid names: /);
 });
 
 test('allow: in a --models file is ignored with a warning, with or without a models: section', async (t) => {
@@ -844,7 +845,7 @@ test('allow: in a --models file is ignored with a warning, with or without a mod
     await writeFile(models, body);
     assert.equal(await main(['run', '--cache', 'off', '--models', models], w.deps), 3, w.stderr.text + w.stdout.text);
     assert.match(w.stdout.text, new RegExp(`^models: ${models.replace(/[.]/g, '\\.')} \\(flag, trusted\\)$`, 'm'), 'the file loads as models config');
-    assert.doesNotMatch(w.stderr.text, /Unrecognized key|problem \(config\)/);
+    assert.doesNotMatch(w.stderr.text, /Unrecognized key|apollo-run run: .*allow:/);
     assert.match(w.stderr.text, new RegExp(`^warning: ${models.replace(/[.]/g, '\\.')}: allow: is ignored in a --models file; use --allow or the user-level config$`, 'm'));
     assert.doesNotMatch(w.stdout.text, /^allow:/m, 'nothing granted');
     assert.equal(apps.flatMap((a) => a.performed).filter((a) => a.type === 'launch_app' && a.clearState).length, 0);
@@ -1415,7 +1416,8 @@ test('app install: a cancel during the install aborts it; the run is cancelled w
   w.deps.createPool = () => poolOf(w, [device]);
   assert.equal(await main(['run'], w.deps), 4, w.stderr.text + w.stdout.text);
   assert.equal(seen?.aborted, true);
-  assert.match(w.stdout.text, /run cancelled/);
+  assert.match(w.stderr.text, /^apollo-run run: the run was cancelled/m);
+  assert.doesNotMatch(w.stdout.text, /run cancelled|exit code/);
   assert.doesNotMatch(w.stderr.text, /could not be installed/);
   assert.deepEqual(w.released, [device]);
   assert.deepEqual(w.exits, []);
@@ -1727,7 +1729,8 @@ for (const secret of [false, true]) {
     const code = await main(['run', '--record-video'], w.deps);
     assert.deepEqual(w.exits, [], 'one signal never exits the process');
     assert.equal(code, 4, 'a cancelled run');
-    assert.match(w.stdout.text, /run cancelled/);
+    assert.match(w.stderr.text, /^apollo-run run: the run was cancelled/m);
+  assert.doesNotMatch(w.stdout.text, /run cancelled|exit code/);
     assert.ok(atCleanup, 'the signal ran the driver\'s cleanup');
     assert.equal(atCleanup.includes('.video.mp4.part'), !secret, `at the signal: ${atCleanup.join(', ')}`);
     const files = await readdir(dir);
@@ -1841,7 +1844,7 @@ test('a spec load error is exit 2, nothing runs, and an earlier run\'s reports a
   w.deps.createPool = () => { acquired++; throw new Error('no pool expected'); };
   assert.equal(await main(['run'], w.deps), 2);
   assert.equal(acquired, 0);
-  assert.match(w.stderr.text, /problem \(spec\): .*a\.yaml/);
+  assert.match(w.stderr.text, /apollo-run run: .*a\.yaml/);
   // A configuration error writes nothing: the passing run's reports are still there, byte for byte.
   assert.deepEqual(await Promise.all(reports.map((f) => readFile(path.join(art, f)))), earlier);
   assert.equal((await readSummary(w)).outcome, 'passed');
@@ -1864,7 +1867,7 @@ test('without an injected llm, a missing model is a config problem before any de
   delete w.deps.llm;
   w.deps.createPool = () => { throw new Error('no pool expected'); };
   assert.equal(await main(['run'], w.deps), 2);
-  assert.match(w.stderr.text, /problem \(config\): No model for role "planner"/);
+  assert.match(w.stderr.text, /apollo-run run: No model for role "planner"/);
 });
 
 test('a workspace config that names a credential env var is refused: exit 2, untrusted', async (t) => {
@@ -1874,7 +1877,7 @@ test('a workspace config that names a credential env var is refused: exit 2, unt
   });
   w.deps.env = { OPENAI_API_KEY: 'sk-real' };
   assert.equal(await main(['run'], w.deps), 2);
-  assert.match(w.stderr.text, /problem \(config\): .*apollo\.config\.yaml: .*untrusted/);
+  assert.match(w.stderr.text, /apollo-run run: .*apollo\.config\.yaml: .*untrusted/);
 });
 
 test('models config: user-level config is trusted, workspace config untrusted, --models inside the workspace untrusted', async (t) => {
@@ -1935,7 +1938,8 @@ test('first SIGINT cancels gracefully: reports written, exit 4, no process exit'
   w.deps.createPool = () => hangingPool(() => setImmediate(() => w.signals.emit('SIGINT')));
   assert.equal(await main(['run'], w.deps), 4);
   assert.deepEqual(w.exits, []);
-  assert.match(w.stdout.text, /run cancelled/);
+  assert.match(w.stderr.text, /^apollo-run run: the run was cancelled/m);
+  assert.doesNotMatch(w.stdout.text, /run cancelled|exit code/);
   const summary = JSON.parse(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8')) as { notStarted?: unknown[] };
   assert.ok(summary);
   assert.equal(w.signals.listenerCount('SIGINT'), 0, 'handlers are removed after the run');
@@ -2308,7 +2312,7 @@ test('a run left with nothing to run names only the platforms that have no usabl
   assert.equal(await main(['run'], w.deps), 3, w.stderr.text + w.stdout.text);
   assert.deepEqual(log, []);
   const why = 'no test ran: every selected test is for a platform with no usable device connected (ios); connect or boot one (each skip reason says what to do with the devices that are connected)';
-  assert.ok(w.stderr.text.includes(`problem (no-device): ${why}\n`), w.stderr.text);
+  assert.ok(w.stderr.text.includes(`apollo-run run: ${why}\n`), w.stderr.text);
   const s = await readSummary(w);
   assert.deepEqual(s.problems, [{ kind: 'no-device', testId: null, message: why, warning: false }]);
   assert.deepEqual(s.tests.map((x) => [x.id, x.status, x.type, x.message]), [
@@ -2334,7 +2338,7 @@ test('a cancel while the devices are listed before the first lease cancels the r
     });
     assert.equal(await main(args, w.deps), 4, args.join(' ') + w.stderr.text + w.stdout.text);
     assert.equal(lists, 1);
-    assert.match(w.stdout.text, /^run cancelled$/m);
+    assert.match(w.stderr.text, /^apollo-run run: the run was cancelled/m);
     assert.doesNotMatch(w.stdout.text, /^skipped /m, 'nothing is skipped for its platform');
     const s = await readSummary(w);
     assert.deepEqual(s.tests.map((x) => [x.id, x.status, x.type]), [['a', 'skipped', 'cancelled'], ['ios-only', 'skipped', 'cancelled']]);
@@ -2368,7 +2372,7 @@ test('a test for a platform with no connected device is skipped with shards and 
   assert.equal(await main(['run', '--shards', '2'], only.deps), 3, only.stderr.text + only.stdout.text);
   assert.deepEqual(filters, []);
   const why = 'no test ran: every selected test is for a platform with no usable device connected (ios); connect or boot one (each skip reason says what to do with the devices that are connected)';
-  assert.ok(only.stderr.text.includes(`problem (no-device): ${why}\n`), only.stderr.text);
+  assert.ok(only.stderr.text.includes(`apollo-run run: ${why}\n`), only.stderr.text);
   const s2 = await readSummary(only);
   assert.deepEqual(s2.problems, [{ kind: 'no-device', testId: null, message: why, warning: false }]);
   assert.deepEqual(s2.tests.map((x) => [x.id, x.status, x.type]), [['ios-only', 'skipped', 'platform']]);
@@ -2398,7 +2402,7 @@ test('a run whose tag filters leave out every test exits 2 with a spec problem t
     const w = await world(t, files);
     w.deps.createPool = () => { throw new Error('no pool expected'); };
     assert.equal(await main(['run', ...args], w.deps), 2, args.join(' '));
-    assert.ok(w.stderr.text.includes(`problem (spec): ${message}\n`), w.stderr.text);
+    assert.ok(w.stderr.text.includes(`apollo-run run: ${message}\n`), w.stderr.text);
     assert.ok(!existsSync(path.join(w.root, 'artifacts')), 'a configuration error writes no reports');
   }
 });
@@ -2421,7 +2425,7 @@ test('--platform android with an iOS-only test: junit.xml, summary.json, summary
   assert.ok(md.includes(`| ios-only | skipped | platform: ${reason} | - | - |`), md);
   assert.match(w.stdout.text, new RegExp(`^skipped ios-only: ${reason}$`, 'm'));
   assert.match(w.stdout.text, /^run .* 1 started {2}1 skipped \(platform\)$/m, 'the totals line counts it');
-  assert.match(w.stdout.text, /^exit code 0$/m);
+  assert.doesNotMatch(w.stdout.text, /exit code/, 'the exit code is the process\'s, not a line of text');
 
   // Every selected test skipped: no test ran, so exit 2 as for an empty suite. A configuration
   // error (the command asks for a platform no selected test runs on), so no report is written:
@@ -2430,7 +2434,7 @@ test('--platform android with an iOS-only test: junit.xml, summary.json, summary
   assert.equal(await main(['run', '--platform', 'android'], only.deps), 2, only.stderr.text + only.stdout.text);
   assert.match(only.stdout.text, new RegExp(`^skipped ios-only: ${reason}$`, 'm'));
   const why = 'no test ran: every selected test was skipped, as none runs on android (--platform android)';
-  assert.ok(only.stderr.text.includes(`problem (spec): ${why}\n`), only.stderr.text);
+  assert.ok(only.stderr.text.includes(`apollo-run run: ${why}\n`), only.stderr.text);
   assert.ok(!existsSync(path.join(only.root, 'artifacts')), 'no artifacts dir is created');
 });
 

@@ -31,6 +31,76 @@ function wrapList(items: readonly string[], indent: string, width = 100): string
   return lines.join(`\n${indent}`);
 }
 
+/** `text` broken at spaces into lines of at most `width` columns; every line but the first starts with `indent`. */
+function wrapText(text: string, indent: string, width = 100): string {
+  const lines: string[] = [];
+  let line = '';
+  for (const word of text.split(' ')) {
+    if (line && indent.length + line.length + 1 + word.length > width) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = line ? `${line} ${word}` : word;
+    }
+  }
+  lines.push(line);
+  return lines.join(`\n${indent}`);
+}
+
+export const MACHINE_DOCS_URL = 'https://github.com/vvinogra/apollo-run/blob/main/docs/machine-readable-output.md';
+
+/**
+ * The error codes: code, exit code (null: a warning, which never changes the exit code), whether
+ * it is retryable, and the meaning. A copy of ERROR_CODES (@apollo-run/runner/error-codes), which
+ * this page cannot import; help.test.ts holds the two equal.
+ */
+export const ERROR_CODES_HELP: readonly (readonly [code: string, exitCode: number | null, retryable: boolean, meaning: string])[] = [
+  ['usage_error', 2, false, 'A command, flag or flag value the CLI does not take.'],
+  ['internal_error', 2, false, 'An unexpected error: a bug in apollo-run.'],
+  ['workspace_not_found', 2, false, 'No apollo workspace at or above the current directory.'],
+  ['workspace_invalid', 2, false, 'The workspace config (apollo.config.yaml) does not load.'],
+  ['env_not_found', 2, false, 'The env that --env names does not exist, or there are several and none was named.'],
+  ['env_invalid', 2, false, 'The env file does not load.'],
+  ['secret_not_set', 2, false, 'A selected test uses a secret whose environment variable is not set.'],
+  ['suite_invalid', 2, false, 'The suite that --suite names does not exist or does not load.'],
+  ['test_not_found', 2, false, 'A path names no test file.'],
+  ['test_selection_invalid', 2, false, 'A path that cannot name a test: outside the tests dir, not a YAML file, or a glob that does not parse.'],
+  ['no_test_matched', 2, false, 'The selection leaves no test to run: the paths, the suite, the tag filters, the platform or --last-failed.'],
+  ['test_invalid', 2, false, 'A selected test file, or a flow it uses, does not compile.'],
+  ['models_config_invalid', 2, false, 'The models config does not load.'],
+  ['model_not_configured', 2, false, 'No model is set for the planner.'],
+  ['user_config_invalid', 2, false, 'The limits: or allow: section of the user-level config is invalid.'],
+  ['network_capture_unavailable', 2, false, '--capture-network cannot work: mitmdump is missing or too old, or the run is for iOS.'],
+  ['settings_invalid', 2, false, 'A setting of the run is invalid: the shards, a cost, time or action limit.'],
+  ['no_previous_run', 2, false, '--last-failed found no usable summary.json in the artifacts dir.'],
+  ['doctor_failed', 2, false, 'The checks of "apollo-run doctor" could not run.'],
+  ['no_usable_device', 3, false, 'No usable device is connected for the selected tests.'],
+  ['device_listing_failed', 3, false, 'The devices could not be listed (adb, simctl or devicectl failed).'],
+  ['device_unavailable', 3, true, 'A retry of a test could not lease a device: it dropped or is busy.'],
+  ['device_setup_failed', 3, false, 'A leased device could not be prepared for a retry: the app build did not install.'],
+  ['device_release_failed', 3, true, 'A device could not be released or reset after a test.'],
+  ['device_quarantined', null, true, 'A warning: a device was set aside after its reset failed, and the run went on with the others.'],
+  ['artifacts_write_failed', 3, false, 'A test\'s events or artifacts could not be written.'],
+  ['reports_write_failed', 3, false, 'The reports (junit.xml, summary.md, summary.json) could not be written.'],
+  ['network_capture_incomplete', 3, true, 'A test\'s network capture is incomplete or missing; the test\'s own result stands.'],
+  ['retry_incomplete', 3, true, 'A retry of a failed test ended in an error, not a verdict, so the failed result stands. Exit 4 when the retry was stopped with the run.'],
+  ['cancelled_by_signal', 4, true, 'The run was cancelled (Ctrl-C or SIGTERM) before it finished.'],
+  ['cost_limit_reached', 4, false, 'The run reached its cost limit before it finished.'],
+];
+
+/** The table of `apollo-run help json`: one code per row, its meaning wrapped beside it. */
+function errorCodesTable(): string {
+  const width = Math.max(...ERROR_CODES_HELP.map(([code]) => code.length));
+  const line = (code: string, exit: string, retry: string, meaning: string): string => {
+    const head = `  ${code.padEnd(width)}  ${exit.padEnd(4)}  ${retry.padEnd(5)}  `;
+    return `${head}${wrapText(meaning, ' '.repeat(head.length))}`;
+  };
+  return [
+    line('CODE', 'EXIT', 'RETRY', 'MEANING'),
+    ...ERROR_CODES_HELP.map(([code, exitCode, retryable, meaning]) => line(code, exitCode === null ? '-' : String(exitCode), retryable ? 'yes' : 'no', meaning)),
+  ].join('\n');
+}
+
 /** The public environment variables (docs/how-it-works.md, "The CLI"). */
 export const ENVIRONMENT_HELP = `Environment:
   APOLLO_MODEL                     The default model, as provider/model, over the models config;
@@ -80,8 +150,9 @@ export const EXIT_CODES_HELP = `Exit codes:
   3    a test errored (no device; a device, driver or install failed; a refused action)
   4    stopped (the run cost limit, or Ctrl-C)
   130  interrupted (a second Ctrl-C)
-When several apply, the first of 2, 4, 3, 1 wins. summary.json carries the same as "outcome" and
-"exitCode". A run that stops on a config error (2) never starts: it writes no reports.
+When several apply, the first of 2, 4, 3, 1 wins. summary.json and the result of --json carry the
+same as "outcome" and "exitCode"; the exit code is not printed as text. A run that stops on a
+config error (2) never starts: it writes no reports.
 `;
 
 /** Help topics: longer explanations that are not one command's options. */
@@ -198,6 +269,49 @@ waiting for the run, once the device pool has released its devices (at most 2 se
 A test that passes on a retry is flaky and counts as passed; --strict counts it as failed. A
 skipped test never changes the exit code, but a run whose every test was skipped has no tests and
 exits 3.
+
+Why a command failed outside a test has a code of its own, each with its exit code: apollo-run
+help json lists them.
+`,
+  },
+  json: {
+    summary: 'Machine-readable output (--json) and the error codes',
+    text: `Machine-readable output (--json on run, list, devices and doctor)
+
+With --json, stdout is exactly one JSON document, written when the command ends, and nothing else.
+What a person reads (progress lines, warnings, errors, next steps) goes to stderr, and the exit
+code is what it is without --json.
+
+  run --json             The run's result: outcome, exitCode, totals, cost, the tests that did not
+                         pass, the problems, the report paths and what to do next
+  run --dry-run --json   The plan: the tests a run would start and skip, the env, the models, the
+                         limits, and whether each test has a usable device now
+  list --json            The tests and suites
+  devices --json         The devices
+  doctor --json          The checks
+  summary.json           Every test of a run, in the artifacts dir (written without --json too)
+
+Each document has a schemaVersion: a change that only adds keeps it, a change that breaks a reader
+increases it. The JSON Schemas of the result, the plan, the error document and summary.json are in
+the package's schemas/ directory (packages/runner/schemas in the repository).
+
+When a command cannot print its own document (a usage error, no workspace, devices that cannot be
+listed, an unexpected error), it prints the error document, the only one with an "error" key:
+
+  { "schemaVersion": 1, "exitCode": 2,
+    "error": { "code": "usage_error", "message": "...", "hint": "...", "retryable": false } }
+
+A run that got as far as a result lists its problems there instead, each with the same four
+fields. "message" and "hint" are for a person and may be reworded; "code" is stable. "retryable"
+is true only when running the same command again, with nothing changed, can succeed.
+
+Error codes:
+${errorCodesTable()}
+
+A warning has no exit code (-): the run went on. New codes may be added; a code is never renamed
+or removed, and its exit code and "retryable" never change, without a breaking release.
+
+Docs: ${MACHINE_DOCS_URL}
 `,
   },
   environment: {
@@ -241,7 +355,7 @@ Examples:
 
 More help:
   apollo-run <command> --help   A command's options and examples (or: apollo-run help <command>)
-  apollo-run help <topic>       ${HELP_TOPIC_NAMES.join(', ')}
+  apollo-run help <topic>       ${wrapList(HELP_TOPIC_NAMES, ' '.repeat(32))}
 
 ${ENVIRONMENT_SUMMARY}
 Docs:   ${DOCS_URL}
@@ -257,7 +371,9 @@ directories or globs under the tests dir; with none, every test runs.
 While the tests run, stderr gets one line when a test starts, is retried and finishes
 ([3/12] auth/login: passed in 42s, $0.01 on emulator-5554 (android)), and summary.json is rewritten
 after every test ("state": "running" until the run ends). junit.xml and summary.md are written at
-the end.
+the end. After a run that did not pass, stderr ends with where the summary is, how to open the
+report and how to rerun what did not pass. An error is "apollo-run run: <what went wrong>" with
+what to do on the next line.
 
 Which tests:
   --suite <name|file>      Run a suite: a name in the suites dir (smoke: .apollo/suites/smoke.yaml), or a
@@ -306,8 +422,19 @@ Output:
   --record-video           Record each device's screen per test attempt, for the report viewer
   --capture-network        Record each test's HTTP(S) traffic (Android) into a redacted network.har
                            in its artifacts; needs mitmdump 10.1 or newer (pipx install mitmproxy)
-  -q, --quiet              No progress lines and no informational lines (models:, allow:, skipped ...);
-                           warnings, problems, the totals, the report paths and the exit code stay
+  --json                   Print one JSON document on stdout when the run ends, and nothing else
+                           there: the outcome, the exit code, the totals, the tests that did not pass,
+                           the problems with their codes, the report paths and what to do next.
+                           Everything a person reads goes to stderr. When there is no run to report
+                           (a mistyped flag), the document is {"error": {...}}: apollo-run help json
+  --dry-run                Print what the run would do, and do none of it: the tests selected and
+                           skipped, the env, the model of each role, the limits, the devices, and
+                           whether each test has a usable device now. No device is leased, nothing is
+                           installed, no model is called and no file is written. Exits 0, or with the
+                           code and the errors the run would stop on before its first test (2 or 3).
+                           With --json, the plan is one JSON document
+  -q, --quiet              No progress lines, no informational lines (models:, allow:, skipped ...) and
+                           no next steps; warnings, errors, the totals and the report paths stay
   --debug                  Diagnostic lines on stderr, each starting with "debug:" and the elapsed time:
                            what was loaded and from where, the model of each role, devices and leases,
                            each step, model call, retry and report write. Never a prompt, a screenshot
@@ -324,10 +451,13 @@ Examples:
                                                      What did not pass last time, carefully, with video
   apollo-run run --device emulator-5554 --cache update --allow deep-links
                                                      On one device, re-recording the replay cache
+  apollo-run run --suite smoke --dry-run             What would run and on which devices; runs nothing
+  apollo-run run --tag smoke --quiet --json          For a program: one JSON document on stdout
 
 ${ENVIRONMENT_HELP}
 ${EXIT_CODES_HELP}
-More: apollo-run help <topic> (${HELP_TOPIC_NAMES.join(', ')})
+More: apollo-run help <topic>
+      (${wrapList(HELP_TOPIC_NAMES, ' '.repeat(7))})
 Docs: ${DOCS_URL}
 `;
 
@@ -374,7 +504,8 @@ the Android SDK and devices, the driver builds, scrcpy, Xcode, iOS
 simulators and devices, and mitmdump. Nothing is changed: every check is a version or list call.
 
   --platform android|ios  Only the checks for this platform, plus the common ones
-  --json                  Print the report as JSON
+  --json                  Print the report as one JSON document on stdout; when the checks cannot
+                          run, {"error": {...}} with a stable code (apollo-run help json)
   --debug                 Diagnostic lines on stderr: the workspace and models config that were loaded,
                           and every host command the checks ran, with its exit code and time (also:
                           APOLLO_DEBUG=1)
@@ -398,7 +529,9 @@ listed with its error.
   --tag <list>            Only tests with one of these tags, comma-separated (repeat to add)
   --platform android|ios  Only tests that can run on this platform
   --env <name>            Env name or file the tests are compiled with (default: dev, or the only env)
-  --json                  Print the listing as JSON
+  --json                  Print the listing as one JSON document on stdout; when there is none
+                          to print (no workspace), {"error": {...}} with a stable code (apollo-run
+                          help json)
   --debug                 Diagnostic lines on stderr: the workspace that was found and what was read
                           from it (also: APOLLO_DEBUG=1)
   -h, --help              Show this help
@@ -417,7 +550,8 @@ List the Android devices and emulators (adb) and the iOS simulators and devices 
 test on, with their state. Pass a ready device's id to "apollo-run run --device".
 
   --platform android|ios  Only devices of this platform (the other platform's tools are not called)
-  --json                  Print the devices as JSON
+  --json                  Print the devices as one JSON document on stdout; when they cannot be
+                          listed, {"error": {...}} with a stable code (apollo-run help json)
   --debug                 Diagnostic lines on stderr: each adb command of the listing with its exit
                           code and time, and the iOS tools it calls (also: APOLLO_DEBUG=1)
   -h, --help              Show this help

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-CI reporting makes a run usable as a CI gate: `apollo-run run` writes JUnit XML and a JSON and Markdown summary per run, retries failed tests and tags those that pass on a retry as flaky, shards tests across leased devices into one merged report, and exits 0 when every test passed, 1 when a test failed and 2 on config or infrastructure errors.
+CI reporting makes a run usable as a CI gate: `apollo-run run` writes JUnit XML and a JSON and Markdown summary per run, retries failed tests and tags those that pass on a retry as flaky, shards tests across leased devices into one merged report, and exits 0 when every test passed, 1 when a test failed and 2 on config or infrastructure errors. With `--json` a run prints its result as one JSON document, with a published schema.
 
 ## Requirements
 
@@ -275,7 +275,7 @@ The doctor report, as `apollo-run doctor --json` prints it and as the MCP `diagn
 - **THEN** the result has `schemaVersion: 1`, and the tool's output schema requires it
 
 ### Requirement: Progress on stderr
-While a run executes, `apollo-run run` SHALL write one self-contained line to stderr when the run starts its tests, when a test starts, when a failed attempt is retried and when a test finishes. A test's lines SHALL carry its position in the run's order and the total (`[3/12]`), its id and its device; a finish line SHALL also carry the status, the time and the cost over every attempt, and for anything but a pass the result's message. stdout SHALL be what it was.
+While a run executes, `apollo-run run` SHALL write one self-contained line to stderr when the run starts its tests, when a test starts, when a failed attempt is retried and when a test finishes. A test's lines SHALL carry its position in the run's order and the total (`[3/12]`), its id and its device; a finish line SHALL also carry the status, the time and the cost over every attempt, and for anything but a pass the result's message. No progress line SHALL go to stdout.
 
 #### Scenario: A passing test
 - **WHEN** the third of twelve tests runs on `emulator-5554` and passes
@@ -328,11 +328,11 @@ On a terminal `apollo-run run` MAY keep one transient last line on stderr that n
 - **THEN** the status line is erased first and drawn again after, so the line is whole
 
 ### Requirement: Quiet runs
-`apollo-run run --quiet` (`-q`) SHALL suppress the progress lines, the status line and the informational lines the run prints before its tests (`models:`, `allow:`, `skipped <id>:`, app install notices, the `--last-failed` selection). It SHALL NOT suppress a warning, a problem, the notices on Ctrl-C, the budget summary, the report paths or the exit code line.
+`apollo-run run --quiet` (`-q`) SHALL suppress the progress lines, the status line, the informational lines the run prints before its tests (`models:`, `allow:`, `skipped <id>:`, app install notices, the `--last-failed` selection) and the next-step lines after a run that did not pass. It SHALL NOT suppress a warning, an error, the notices on Ctrl-C, the budget summary or the report paths.
 
 #### Scenario: A quiet failing run
 - **WHEN** `apollo-run run --quiet` runs a test that fails and a device is quarantined
-- **THEN** stderr has the quarantine warning and no progress line, and stdout has the budget summary, the report paths and `exit code 1`
+- **THEN** stderr has the quarantine warning, no progress line and no next-step line, and stdout has the budget summary and the report paths
 
 ### Requirement: summary.json during the run
 Once a run of `apollo-run run` is past configuration, `summary.json` SHALL be written when the run starts and again after every test finishes, each time as a whole file put in place atomically. Every such file SHALL validate against the schema for its `schemaVersion`, which stays 2. Writes MAY be spaced at least 200 ms apart, the file then catching up within that time. A write during the run that fails SHALL NOT fail the run.
@@ -412,7 +412,7 @@ Once a run of `apollo-run run` is past configuration, `summary.json` SHALL be wr
 
 #### Scenario: No summary
 - **WHEN** the artifacts directory has no `summary.json`, or it is not valid JSON, not a summary, or has another `schemaVersion`
-- **THEN** the command exits 2 with a usage error that names the file and says what to do, and nothing is written
+- **THEN** the command exits 2 with an error (code `no_previous_run`) that names the file, followed by a hint that says to run the tests once without `--last-failed`, and nothing is written
 
 #### Scenario: Everything passed
 - **WHEN** every test of the previous run passed
@@ -425,3 +425,107 @@ Once a run of `apollo-run run` is past configuration, `summary.json` SHALL be wr
 #### Scenario: Nothing left after narrowing
 - **WHEN** no test that did not pass is in the selection
 - **THEN** the run is a configuration error: exit 2, and nothing is written
+
+### Requirement: Result of a run as JSON
+`apollo-run run --json` SHALL write exactly one JSON document to stdout, when the run ends, and nothing else to stdout: everything the run prints for a person SHALL go to stderr. The document SHALL be a concise result with a `schemaVersion`: the outcome and exit code, totals, duration and cost, the tests that did not pass, the run's problems, the report paths and what to do next. Passed tests SHALL be counted, not listed.
+
+#### Scenario: The fields
+- **WHEN** a run with `--json` ends
+- **THEN** the document has `schemaVersion` (1), a one-sentence `message`, `outcome`, `exitCode`, `cancelled`, `totals`, `durationMs`, `cost` (spend and limit), `notPassed` (each test's `id`, `status`, `type`, a one-line `message`, `attempts`, `devices` and `artifactsDir`), `problems` (each with `code`, `message`, `hint`, `retryable`, `testId` and `warning`), the `reports` paths or null, and `next`
+
+#### Scenario: What goes to stderr
+- **WHEN** a run with `--json` prints its informational lines, its budget summary, its report paths, its errors and its next steps
+- **THEN** each of them is on stderr, with the progress lines unless `--quiet` was given
+
+#### Scenario: A second Ctrl-C
+- **WHEN** a second Ctrl-C ends the process with exit code 130
+- **THEN** stdout may be empty
+
+#### Scenario: A passing run
+- **WHEN** `apollo-run run --json` runs three tests that pass
+- **THEN** stdout parses as one JSON document with `outcome: passed`, `exitCode: 0`, `totals.passed: 3`, an empty `notPassed`, an empty `problems` and the three report paths, and no other byte is written to stdout
+
+#### Scenario: A failing run
+- **WHEN** one of three tests fails after a retry
+- **THEN** `notPassed` has that test only, with its status, its type, a one-line message, `attempts: 2`, the device it ran on and the directory of its last attempt, `exitCode` is 1, and `next` names the summary, the report viewer and `--last-failed`
+
+#### Scenario: A configuration error
+- **WHEN** `apollo-run run nope.yaml --json` names a test that does not exist
+- **THEN** stdout is a result with `outcome: config_error`, `exitCode: 2`, zero totals, `reports: null` and one problem with code `test_not_found`, and nothing was written to disk
+
+#### Scenario: A cancelled run
+- **WHEN** a run with `--json` is cancelled with Ctrl-C
+- **THEN** stdout is a result with `outcome: stopped`, `exitCode: 4`, `cancelled: true`, the tests that did not start in `notPassed`, and a problem with code `cancelled_by_signal` that is retryable
+
+#### Scenario: The run cost limit
+- **WHEN** a run reaches its cost limit before its last tests start
+- **THEN** the result has a problem with code `cost_limit_reached` that is not retryable
+
+#### Scenario: Nothing to rerun
+- **WHEN** `apollo-run run --last-failed --json` runs after a run in which every test passed
+- **THEN** stdout is a result with `outcome: passed`, `exitCode: 0`, zero totals and a `message` that says no test of the previous run failed
+
+#### Scenario: No summary to rerun from
+- **WHEN** `apollo-run run --last-failed --json` runs and the artifacts directory has no usable `summary.json`
+- **THEN** stdout is the error document with code `no_previous_run`, and the command exits 2
+
+#### Scenario: Strict flaky
+- **WHEN** a test is flaky and the run is `--strict`
+- **THEN** `notPassed` lists it, as `--last-failed --strict` would rerun it
+
+#### Scenario: Secrets
+- **WHEN** a problem's or a test's message would hold a secret of the env
+- **THEN** the document holds the masked text, as the reports do
+
+### Requirement: Published schemas of the CLI's documents
+The result of `run --json`, the plan of `run --dry-run --json` and the error document SHALL each conform to a published JSON Schema (draft 2020-12) for its `schemaVersion`, with a description for every field, generated from the model the code's types come from, checked in next to the schema of `summary.json` and shipped in the npm package. A change that only adds SHALL keep `schemaVersion`.
+
+#### Scenario: A new code
+- **WHEN** a code is added to the catalogue
+- **THEN** no schema changes: a problem's `code` is typed as a string
+
+#### Scenario: Where the schemas are
+- **WHEN** a consumer looks for the schema of a document
+- **THEN** it is `packages/runner/schemas/run-result.v1.schema.json`, `run-plan.v1.schema.json` or `cli-error.v1.schema.json` in the repository, and under `schemas/` in the npm package
+
+#### Scenario: Every document validates
+- **WHEN** the CLI prints a result for a passing run, a failing run, a configuration error, a cancelled run and a run with nothing to rerun, a plan for a run that could start and for one that could not, and an error document
+- **THEN** each validates against the schema for its `schemaVersion`
+
+#### Scenario: The schema files match the code
+- **WHEN** a model changes
+- **THEN** a test fails until the checked-in schema file is regenerated from it
+
+#### Scenario: The package has them
+- **WHEN** the npm package is packed
+- **THEN** it holds the three schema files, and packing fails when one is missing
+
+### Requirement: Next steps after a run that did not pass
+After a run that did not pass and wrote its reports, `apollo-run run` SHALL write at most three lines to stderr that say where the summary is, how to open the report viewer and, when a test did not pass, how to rerun what did not pass. It SHALL write none with `--quiet`, none after a passing run and none after a configuration error, whose problems say what to do. The same lines SHALL be the result's `next` with `--json`.
+
+#### Scenario: A failed test
+- **WHEN** a run ends with a failed test
+- **THEN** stderr ends with three lines: the path of `summary.md`, `apollo-run report` with the artifacts directory, and `apollo-run run --last-failed`
+
+#### Scenario: Quiet
+- **WHEN** the same run is made with `--quiet`
+- **THEN** stderr has none of those lines
+
+#### Scenario: A passing run
+- **WHEN** every test passed
+- **THEN** stderr has none of those lines
+
+### Requirement: The exit code is not printed
+`apollo-run run` SHALL NOT print its exit code as a line of text: the process's exit status carries it, and so do the result with `--json` and `summary.json`. A stopped run SHALL be reported on stderr as an error of the run, with why it stopped. The MCP server's run log is not part of this: it keeps its own lines.
+
+#### Scenario: A failing run
+- **WHEN** a run ends with a failed test
+- **THEN** the process exits 1 and no line of its output is `exit code 1`
+
+#### Scenario: A cancelled run
+- **WHEN** a run is cancelled with Ctrl-C
+- **THEN** stderr has `apollo-run run: the run was cancelled` with how many tests did not start, and stdout has no `run cancelled` line
+
+#### Scenario: The MCP run log
+- **WHEN** a run started by `run_tests` ends
+- **THEN** `get_run`'s `log` has the lines it had before, `exit code <n>` and `problem (<kind>): ...` among them

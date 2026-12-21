@@ -56,6 +56,49 @@ When several apply, the run exits with the first of 2, 4, 3, 1. `summary.json` h
 last step, after the reports are summarised and uploaded, with a message that says which kind of
 failure it was.
 
+## The result as JSON
+
+The example passes `--json`, so the step's stdout is exactly one JSON document, the run's result,
+which it writes to `apollo-result.json`; the progress lines and everything else a person reads stay
+in the step's log (stderr). The result has the `outcome` and `exitCode`, the totals, each test that
+did not pass (its id, file, status, a one-line message, how many attempts, the device and the
+directory of its artifacts), and each problem outside a test with a stable `code`, a `hint` and
+whether it is `retryable`:
+
+```json
+{
+  "schemaVersion": 1,
+  "outcome": "failed",
+  "exitCode": 1,
+  "totals": { "tests": 12, "passed": 11, "flaky": 0, "failed": 1, "errors": 0, "skipped": 0, "platformSkipped": 0 },
+  "notPassed": [
+    { "id": "cart/add", "file": ".apollo/tests/cart/add.yaml", "status": "failed", "type": "assertion", "message": "expected \"2 items\", got \"1 item\"", "attempts": 2, "artifactsDir": "artifacts/attempts/2/cart/add" }
+  ],
+  "problems": []
+}
+```
+
+(Shortened: [docs/machine-readable-output.md](../../docs/machine-readable-output.md) has every
+field, the JSON Schema and the table of error codes.) The last step turns it into annotations: one
+per test that did not pass, on the test's file, and one per problem with its code and hint. The
+exit code still decides whether the job fails.
+
+Two things to know when you script on it:
+
+- A mistyped flag, or `--last-failed` with no summary to read, prints the error document
+  (`{ "schemaVersion": 1, "exitCode": 2, "error": { "code", "message", "hint", "retryable" } }`)
+  instead of a result. Check for `.error` first.
+- `retryable: true` on every problem (a device that dropped, a cancelled run) means the same
+  command may pass if the job runs it again. A failed test is not a problem: rerun those with
+  `--last-failed`.
+
+To check a selection without a device or a model call, for example in a lint job on every pull
+request, use a dry run. It exits 2 on anything a run would refuse before its first test:
+
+```bash
+apollo-run run --suite smoke --platform android --dry-run
+```
+
 ## Artifacts
 
 `--artifacts <dir>` (default `artifacts`) receives:
@@ -74,7 +117,7 @@ still uploads a `summary.json` that says which tests had finished and how, and n
 
 A run that exits 2 because its configuration failed (a test, env, suite or models file that does
 not load, no test matched) writes none of these and does not create the directory: the error is in
-the step's log. The example's job summary step runs only when `summary.md` exists, and its upload
+the step's log and in the result's `problems`. The example's job summary step runs only when `summary.md` exists, and its upload
 step warns instead of failing when there is nothing to upload. `summary.json` is described field
 by field, with its JSON Schema, in [docs/summary-json.md](../../docs/summary-json.md).
 
@@ -95,8 +138,11 @@ running 12 tests
 [2/12] cart/add: failed (assertion) in 12s, $0.01 on emulator-5554 (android): expected "2 items", got "1 item"
 ```
 
-These go to stderr as plain text (no colour or cursor movement in a CI log); the totals, the report
-paths and `exit code <n>` are on stdout as before. `--quiet` leaves the progress lines out.
+These go to stderr as plain text (no colour or cursor movement in a CI log). Without `--json` the
+totals and the report paths are on stdout; with it they are on stderr too, and stdout is the
+result. An error is `apollo-run run: <message>` on stderr with a hint on the next line, and after a
+run that did not pass the log ends with where the summary is and how to rerun what did not pass.
+The exit code is not printed: read `$?`. `--quiet` leaves the progress lines and the next steps out.
 When a job fails in its setup and the log does not say why, add `--debug` (or set `APOLLO_DEBUG=1`
 on the step): it logs which workspace, env file and models config were loaded, the devices and
 each lease, every step and model call. It never prints a prompt, a screenshot or a secret.

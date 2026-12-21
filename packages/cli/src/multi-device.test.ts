@@ -163,7 +163,7 @@ test('apollo-run run: a pool without acquireMany cannot run a multi-device test 
   const p2 = w2.deps.createPool!({ signals });
   w2.deps.createPool = () => ({ ...p2, acquireMany: p2.acquireMany!, release: async (d) => { if (d === w2.bob) throw new Error('dispose failed'); } });
   assert.equal(await main(['run'], w2.deps), 3);
-  assert.match(w2.stderr.text, /problem \(device\): .*bob \(fake-1\): dispose failed/);
+  assert.match(w2.stderr.text, /apollo-run run: .*bob \(fake-1\): dispose failed/);
 });
 
 test('apollo-run run: a multi-device test that stopped part-way resets every role\'s device; a failed reset is a warning naming the role', async (t) => {
@@ -197,7 +197,7 @@ test('apollo-run run: a multi-device test that stopped part-way resets every rol
   assert.deepEqual(log.sort(), ['alice reset', 'bob reset']);
   assert.match(w.stderr.text, /^warning: device bob \(emu-bob\) is quarantined after test chat, later tests do not use it: reset of emu-bob failed: adb: device offline$/m);
   assert.match(w.stderr.text, /^warning: releasing device alice \(fake-1\) after test chat: dispose fake-1: logcat stop failed$/m);
-  assert.doesNotMatch(w.stderr.text, /problem \(device\)/);
+  assert.doesNotMatch(w.stderr.text, /^apollo-run run: /m);
 });
 
 test('apollo-run run: a test with one platforms: entry pins unpinned roles; each role gets its platform\'s app id', async (t) => {

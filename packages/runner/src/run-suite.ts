@@ -16,6 +16,7 @@ import {
 } from './budget.js';
 import { runBudgetReport, testBudgetReport, type NotStartedTest, type RunBudgetReport, type TestBudgetReport } from './budget-report.js';
 import { debugCallLine, type DebugLog } from './debug.js';
+import type { ErrorCode } from './error-codes.js';
 import { EXIT_CONFIG, EXIT_FAILED, EXIT_OK, exitCodeFor, testExitCode, type ExitCode, type RunProblem, type RunProblemKind } from './exit-codes.js';
 import {
   errorType,
@@ -290,6 +291,12 @@ export interface RunSuiteResult {
   configFailed: boolean;
   /** What `summary.json` holds (also when it was not written): per-test verdicts, totals, cost. */
   summary: RunSummaryJson;
+  /**
+   * Per test id, the devices of its last attempt that leased any (one per role of a multi-device
+   * test). A test that never got a device has no entry. Not in the reports: the result of
+   * `apollo-run run --json` names them.
+   */
+  devices: Record<string, TestDevice[]>;
   budget: RunBudgetReport;
   cancelled: boolean;
   exitCode: ExitCode;
@@ -303,6 +310,45 @@ export interface RunSuiteResult {
  */
 export class DeviceSetupError extends Error {
   override readonly name: string = 'DeviceSetupError';
+}
+
+/**
+ * The settings of a run that are checked before anything else: `shards`, then the run's budget
+ * config. Gives the run's budget, or why the configuration is invalid (a `config` problem, code
+ * `settings_invalid`, and nothing runs). runSuite calls it first, and so does a dry run
+ * (dry-run.ts), so both report the same problem for the same settings.
+ */
+export function openRunBudget(input: { shards?: number; budget?: RunBudgetConfig; signal?: AbortSignal; clock?: Clock }): { run: RunBudget } | { configError: string } {
+  const shards = input.shards ?? 1;
+  if (!Number.isSafeInteger(shards) || shards < 1) return { configError: `shards must be a positive integer, got ${String(shards)}` };
+  try {
+    return {
+      run: new RunBudget({
+        ...(input.budget ? { config: input.budget } : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
+        ...(input.clock ? { clock: input.clock } : {}),
+      }),
+    };
+  } catch (err) {
+    if (!(err instanceof BudgetConfigError)) throw err;
+    return { configError: err.message };
+  }
+}
+
+/** A device a test ran on. */
+export interface TestDevice {
+  id: string;
+  platform: Platform;
+  /** The device role, for a multi-device test; null for a one-device test. */
+  role: string | null;
+}
+
+/** The devices of a lease, one per role. */
+function leaseDevices(lease: DriverLease): TestDevice[] {
+  if (lease.devices) {
+    return Object.entries(lease.devices).map(([role, d]) => ({ id: d.driver.device.id, platform: d.platform ?? d.driver.device.platform, role }));
+  }
+  return [{ id: lease.driver.device.id, platform: lease.platform ?? lease.driver.device.platform, role: null }];
 }
 
 /** How long runSuite waits, before writing the reports, for leases that arrived after a cancel to be released. */
@@ -464,9 +510,20 @@ type Attempt =
   /** The run was cancelled or reached its cost limit before the attempt started. */
   | { kind: 'not-started'; why: 'budget' | 'cancelled' }
   /** Infrastructure: no device, the sink factory or startTest failed. */
-  | { kind: 'not-run'; problem: RunProblemKind; message: string }
+  | { kind: 'not-run'; problem: NotRunKind; message: string }
   /** runTest rejected with a programmer error (recorded in `programmerError`). */
   | { kind: 'runner-error'; result: TestResult; saved: Saved };
+
+/** Why an attempt could not run, as a problem kind. */
+type NotRunKind = Extract<RunProblemKind, 'device' | 'no-device' | 'config' | 'sink'>;
+
+/** The code of a retry that could not run (the first attempt's is the test's own `infra` result, not a problem). */
+const NOT_RUN_CODES: Record<NotRunKind, ErrorCode> = {
+  device: 'device_setup_failed',
+  'no-device': 'device_unavailable',
+  config: 'settings_invalid',
+  sink: 'artifacts_write_failed',
+};
 
 /**
  * Whether a finished attempt is retried: exactly the results that count as a test failure (exit 1
@@ -547,6 +604,8 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
   const finished = input.tests.map(() => false);
   /** Per test: the device of its last attempt that leased one, as the progress lines name it. */
   const lastDevice: (string | undefined)[] = input.tests.map(() => undefined);
+  /** The same devices, as data (`RunSuiteResult.devices`). */
+  const lastDevices: (TestDevice[] | undefined)[] = input.tests.map(() => undefined);
   const total = input.tests.length;
   const { debug } = input;
   /** Tell `progress` something; whatever it throws never changes the run. */
@@ -660,7 +719,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
       slots[i]!.notStarted.push({ testId: test.id, notStarted: programmerError ? 'aborted' : why, ...where(test) });
     };
     const sinkProblem = (i: number, test: CompiledTest, err: unknown): void => {
-      slots[i]!.problems.push({ kind: 'sink', testId: test.id, message: scrub(`artifact sink failed for test ${test.id}: ${messageOf(err)}`) });
+      slots[i]!.problems.push({ kind: 'sink', code: 'artifacts_write_failed', testId: test.id, message: scrub(`artifact sink failed for test ${test.id}: ${messageOf(err)}`) });
     };
 
     /** `acquireDriver`, raced against the run signal; a lease that arrives after a cancel is released. */
@@ -703,20 +762,12 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
     };
 
     const shards = input.shards ?? 1;
-    let configError: string | undefined;
     say(() => `run: ${total} test${total === 1 ? '' : 's'}, ${String(shards)} at once, artifacts in ${input.artifactsDir}`);
-    if (!Number.isSafeInteger(shards) || shards < 1) {
-      configError = `shards must be a positive integer, got ${String(shards)}`;
-    } else {
-      try {
-        run = new RunBudget({ ...(input.budget ? { config: input.budget } : {}), signal: runSignal, clock });
-      } catch (err) {
-        if (!(err instanceof BudgetConfigError)) throw err;
-        configError = err.message;
-      }
-    }
+    const opened = openRunBudget({ shards, ...(input.budget ? { budget: input.budget } : {}), signal: runSignal, clock });
+    const configError = 'configError' in opened ? opened.configError : undefined;
+    if ('run' in opened) run = opened.run;
     if (configError !== undefined) {
-      suiteProblems.push({ kind: 'config', message: configError });
+      suiteProblems.push({ kind: 'config', code: 'settings_invalid', message: configError });
       for (const [i, test] of input.tests.entries()) addInfra(i, test, `not run: ${configError}`);
     }
     // --debug: every model call as the run's meter records it. No listener without it.
@@ -841,7 +892,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
             return { kind: 'runner-error', result: infra, saved };
           }
           result = err.result;
-          slots[i]!.problems.push({ kind: 'sink', testId: test.id, message: scrub(err.message) });
+          slots[i]!.problems.push({ kind: 'sink', code: 'artifacts_write_failed', testId: test.id, message: scrub(err.message) });
         }
         let artifacts: readonly string[] | undefined;
         try {
@@ -850,7 +901,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
           sinkProblem(i, test, err);
         }
         if (result.network?.problem !== undefined) {
-          slots[i]!.problems.push({ kind: 'network', testId: test.id, message: scrub(`network capture of test ${test.id}${budgetId === test.id ? '' : ` (attempt ${budgetId.slice(test.id.length + 1)})`}: ${result.network.problem}`) });
+          slots[i]!.problems.push({ kind: 'network', code: 'network_capture_incomplete', testId: test.id, message: scrub(`network capture of test ${test.id}${budgetId === test.id ? '' : ` (attempt ${budgetId.slice(test.id.length + 1)})`}: ${result.network.problem}`) });
         }
         reset = needsDeviceReset(result);
         return { kind: 'ran', result, artifacts: [...(artifacts ?? [])], saved };
@@ -858,9 +909,9 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         say(() => `release: ${deviceLabel(lease)} after test ${test.id}${reset ? ', with a reset' : ''}`);
         try {
           const released = await lease.release({ reset });
-          for (const w of released?.warnings ?? []) slots[i]!.problems.push({ kind: 'device', testId: test.id, message: scrub(w), warning: true });
+          for (const w of released?.warnings ?? []) slots[i]!.problems.push({ kind: 'device', code: 'device_quarantined', testId: test.id, message: scrub(w), warning: true });
         } catch (err) {
-          slots[i]!.problems.push({ kind: 'device', testId: test.id, message: scrub(`releasing the device for test ${test.id} failed: ${messageOf(err)}`) });
+          slots[i]!.problems.push({ kind: 'device', code: 'device_release_failed', testId: test.id, message: scrub(`releasing the device for test ${test.id} failed: ${messageOf(err)}`) });
           say(() => `release: ${deviceLabel(lease)} failed: ${messageOf(err)}`);
         }
       }
@@ -967,6 +1018,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
             ...(previous ? { previous: { status: previous.status, message: previous.message, durationMs: previous.durationMs } } : {}),
           };
           lastDevice[i] = started.device;
+          lastDevices[i] = leaseDevices(lease);
           say(() => `test ${test.id}: attempt ${n} of ${maxAttempts} starts on ${started.device} `
             + `(limits: ${formatMs(limits.timeoutMs)}, $${String(limits.maxCostUsd)}, ${String(limits.maxActionsPerTest)} actions; meter id ${budget.testId})`);
           tell('attemptStarted', started);
@@ -997,7 +1049,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
           // A retry that could not start keeps the last attempt's result. Cancel and the run's
           // cost limit are already in the report; an infrastructure failure is a run problem.
           if (attempt.kind === 'not-run') {
-            slots[i]!.problems.push({ kind: attempt.problem, testId: test.id, message: scrub(`retry ${n - 1} of test ${test.id} ${attempt.message}`) });
+            slots[i]!.problems.push({ kind: attempt.problem, code: NOT_RUN_CODES[attempt.problem], testId: test.id, message: scrub(`retry ${n - 1} of test ${test.id} ${attempt.message}`) });
           }
           break;
         }
@@ -1014,7 +1066,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
             ? 'was cancelled, the failed result stands'
             : runLimit ? 'was stopped by the run cost limit, the failed result stands' : `ended in an error, the failed result stands: ${r.message}`;
           retryStop = { message: scrub(`retry ${n - 1} of test ${test.id} ${what}`), runLimit };
-          slots[i]!.problems.push({ kind: 'retry', testId: test.id, message: retryStop.message, exitCode: testExitCode(r) });
+          slots[i]!.problems.push({ kind: 'retry', code: 'retry_incomplete', testId: test.id, message: retryStop.message, exitCode: testExitCode(r) });
           break;
         }
         kept = ran.length - 1;
@@ -1087,7 +1139,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         reports = await writeReports(input.artifactsDir, reportRun, input.reportOptions);
         say(() => `reports: wrote ${reports!.junit}, ${reports!.summary} and ${reports!.json} (state done, exit code ${reportRun.exitCode})`);
       } catch (err) {
-        problems.push({ kind: 'reports', message: scrub(`writing reports to ${input.artifactsDir} failed: ${messageOf(err)}`) });
+        problems.push({ kind: 'reports', code: 'reports_write_failed', message: scrub(`writing reports to ${input.artifactsDir} failed: ${messageOf(err)}`) });
         say(() => `reports: writing to ${input.artifactsDir} failed: ${messageOf(err)}`);
       }
     } else {
@@ -1097,7 +1149,10 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
     if (programmerError) throw programmerError.error;
     // Skipped tests are not passed: they never change the exit code.
     const exitCode = exitCodeFor({ tests: results, notStarted, cancelled, problems }, { strict: input.strict ?? false });
-    return { results, notStarted, skipped, problems, ...(reports ? { reports } : {}), configFailed, summary, budget, cancelled, exitCode };
+    const devices: Record<string, TestDevice[]> = {};
+    // A duplicate id never leased a device, so the first test of an id keeps its entry.
+    for (const [i, test] of input.tests.entries()) if (lastDevices[i] && !Object.hasOwn(devices, test.id)) devices[test.id] = lastDevices[i];
+    return { results, notStarted, skipped, problems, ...(reports ? { reports } : {}), configFailed, summary, devices, budget, cancelled, exitCode };
   } finally {
     signal?.removeEventListener('abort', onCallerAbort);
     // Also on a throw: no timer of the live summary outlives the run.

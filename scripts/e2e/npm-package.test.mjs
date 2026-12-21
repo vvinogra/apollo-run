@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -56,7 +56,7 @@ test('the npm package installs without @apollo-run/* and its CLI finds its asset
 
   assert.equal(existsSync(path.join(project, 'node_modules/@apollo-run')), false, 'no @apollo-run/* package may be installed');
   const pkg = path.join(project, 'node_modules/apollo-run');
-  for (const asset of ['dist/bin.js', 'dist/app/main.js', 'static/index.html', 'prompts/planner.md', 'proto/apollo/driver.proto', 'addons/apollo_host.py', 'schemas/summary.v2.schema.json', 'NOTICE', 'LICENSE']) {
+  for (const asset of ['dist/bin.js', 'dist/app/main.js', 'static/index.html', 'prompts/planner.md', 'proto/apollo/driver.proto', 'addons/apollo_host.py', 'schemas/summary.v2.schema.json', 'schemas/run-result.v1.schema.json', 'schemas/run-plan.v1.schema.json', 'schemas/cli-error.v1.schema.json', 'NOTICE', 'LICENSE']) {
     assert.ok(existsSync(path.join(pkg, asset)), `${asset} is in the package`);
   }
   // The code is dist/bin.js and its chunks, all in dist/ itself: each finds the assets relative to its own file.
@@ -90,6 +90,18 @@ test('the npm package installs without @apollo-run/* and its CLI finds its asset
   await run(bin('apollo-run'), ['init', '--android', 'com.example.app'], { cwd: workspace, env });
   const { stdout: listing } = await run(bin('apollo-run'), ['list', '--json'], { cwd: workspace, env });
   assert.deepEqual(JSON.parse(listing).tests.map((t) => t.id), ['smoke/app-opens']);
+  assert.equal(Object.keys(JSON.parse(listing))[0], 'schemaVersion');
+  // A dry run prints the plan as one JSON document and writes nothing. Whether a run could start
+  // depends on this machine (a model, a device): the document says so either way, with a code for
+  // each problem, and the exit code is the document's.
+  const schema = (file) => JSON.parse(readFileSync(path.join(pkg, 'schemas', file), 'utf8'));
+  const dry = await outcome(bin('apollo-run'), ['run', '--dry-run', '--platform', 'android', '--json'], { cwd: workspace, env });
+  const plan = JSON.parse(dry.stdout);
+  assert.equal(plan.schemaVersion, schema('run-plan.v1.schema.json').properties.schemaVersion.const);
+  assert.deepEqual([plan.dryRun, plan.exitCode, plan.ready], [true, dry.code, dry.code === 0], dry.stderr);
+  for (const key of schema('run-plan.v1.schema.json').required) assert.ok(key in plan, `the plan has ${key}`);
+  for (const problem of plan.problems) assert.match(problem.code, /^[a-z]+(_[a-z]+)*$/);
+  assert.equal(existsSync(path.join(workspace, 'artifacts')), false, 'a dry run writes nothing');
   // doctor exits 1 on a machine that is not set up (this package ships no driver): its report is what counts.
   const doctor = await outcome(bin('apollo-run'), ['doctor', '--json'], { cwd: workspace, env });
   assert.ok(doctor.code === 0 || doctor.code === 1, `doctor --json exits 0 or 1, got ${doctor.code}: ${doctor.stderr}`);
@@ -119,6 +131,17 @@ test('the npm package installs without @apollo-run/* and its CLI finds its asset
   assert.equal(unknownFlag.code, EXIT_USAGE);
   assert.equal(unknownFlag.stdout, '');
   assert.match(unknownFlag.stderr, /^apollo-run run: unknown option "--bogus"\n/);
+  // With --json the usage error is also one JSON document on stdout, the error document, still
+  // with nothing else loaded.
+  const jsonUsage = await cli('run', '--bogus', '--json');
+  assert.equal(jsonUsage.code, EXIT_USAGE);
+  assert.equal(jsonUsage.stderr, unknownFlag.stderr);
+  const errorDocument = JSON.parse(jsonUsage.stdout);
+  assert.deepEqual(errorDocument, {
+    schemaVersion: schema('cli-error.v1.schema.json').properties.schemaVersion.const,
+    exitCode: EXIT_USAGE,
+    error: { code: 'usage_error', message: 'unknown option "--bogus"', hint: 'Run "apollo-run run --help" for usage.', retryable: false },
+  });
 });
 
 // scripts/pack-npm.mjs fails when `eagerExternals` finds anything for dist/bin.js. This is that check on a small bundle.

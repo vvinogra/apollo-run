@@ -65,6 +65,41 @@ export {
 } from './reports.js';
 export { RunSummary, SUMMARY_SCHEMA_FILE, SUMMARY_SCHEMA_ID, SUMMARY_SCHEMA_VERSION, summaryJsonSchema, summaryJsonSchemaText } from './summary-schema.js';
 export {
+  CLI_ERROR_SCHEMA_FILE,
+  CLI_OUTPUT_SCHEMAS,
+  CliErrorDocument,
+  RUN_PLAN_SCHEMA_FILE,
+  RUN_PLAN_SCHEMA_VERSION,
+  RUN_RESULT_SCHEMA_FILE,
+  RUN_RESULT_SCHEMA_VERSION,
+  RunPlanDocument,
+  RunResult,
+  cliOutputJsonSchema,
+  cliOutputSchemaTexts,
+  type RunPlanJson,
+  type RunPlanTest,
+  type RunResultJson,
+  type RunResultNotPassed,
+  type RunResultProblem,
+} from './cli-output-schema.js';
+export {
+  CLI_ERROR_SCHEMA_VERSION,
+  ERROR_CODES,
+  ERROR_CODE_NAMES,
+  codedError,
+  errorCodeEntry,
+  errorDocument,
+  loaderError,
+  loaderErrorCode,
+  type CliErrorDocument as CliErrorDocumentJson,
+  type CodedError,
+  type ErrorCode,
+  type ErrorCodeEntry,
+  type LoadStage,
+} from './error-codes.js';
+export { MAX_RESULT_MESSAGE, emptyRunResult, resultProblem, runResultJson, shownPath, type RunResultOptions, type RunResultSource } from './run-result.js';
+export { dryRunFromOptions, emptyRunPlan, type DryRunResult } from './dry-run.js';
+export {
   DEFAULT_GRACE_MS,
   DEFAULT_TEARDOWN_TIMEOUT_MS,
   NETWORK_FINISH_TIMEOUT_MS,
@@ -115,6 +150,7 @@ export {
   EXIT_STOPPED,
   exitCodeFor,
   outcomeFor,
+  problemCode,
   problemExitCode,
   worseExit,
   type RunOutcome,
@@ -145,12 +181,14 @@ export {
   DeviceSetupError,
   LIVE_SUMMARY_INTERVAL_MS,
   needsDeviceReset,
+  openRunBudget,
   runSuite,
   type DriverLease,
   type ReleaseOutcome,
   type RunSuiteInput,
   type RunSuiteResult,
   type SuiteTestOptions,
+  type TestDevice,
 } from './run-suite.js';
 export {
   DEFAULT_CACHE_WRITE_TIMEOUT_MS,
@@ -181,9 +219,16 @@ export {
 } from './allow.js';
 export {
   MAX_SHARDS,
+  deviceCheck,
   deviceNeeds,
+  reportLines,
+  resolveRun,
   runFromOptions,
+  type DeviceCheck,
   type DeviceNeed,
+  type ListedDevices,
+  type ResolveOptions,
+  type ResolvedRun,
   type RunFromOptions,
   type RunFromOptionsDeps,
   type RunFromOptionsResult,

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SCHEMA_ID_BASE, publishedJsonSchema, schemaText } from './json-schema.js';
 
 /**
  * The shape of `summary.json`, as one zod model. Three things come from it, so they cannot drift:
@@ -32,7 +33,7 @@ export const SUMMARY_SCHEMA_VERSION = 2;
 export const SUMMARY_SCHEMA_FILE = `summary.v${SUMMARY_SCHEMA_VERSION}.schema.json`;
 
 /** The schema's `$id`: where the file is in the repository. An identifier; nothing fetches it. */
-export const SUMMARY_SCHEMA_ID = `https://raw.githubusercontent.com/vvinogra/apollo-run/main/packages/runner/schemas/${SUMMARY_SCHEMA_FILE}`;
+export const SUMMARY_SCHEMA_ID = `${SCHEMA_ID_BASE}${SUMMARY_SCHEMA_FILE}`;
 
 /** A count: a whole number, 0 or more. */
 const count = (): z.ZodNumber => z.number().int().min(0);
@@ -230,27 +231,10 @@ type JsonSchema = Record<string, unknown>;
  * runner writes and the model lacks), so a document with a field added later still validates.
  */
 export function summaryJsonSchema(): JsonSchema {
-  const { $schema, description, ...rest } = z.toJSONSchema(RunSummary, {
-    target: 'draft-2020-12',
-    override: ({ jsonSchema }) => {
-      if (jsonSchema.additionalProperties === false) delete jsonSchema.additionalProperties;
-      // `format: date-time` and the field's description say it; zod's own pattern for it is 300 characters.
-      if (jsonSchema.format === 'date-time') delete jsonSchema.pattern;
-      // zod bounds every integer by the safe range: noise in a schema for readers.
-      if (jsonSchema.maximum === Number.MAX_SAFE_INTEGER) delete jsonSchema.maximum;
-      if (jsonSchema.minimum === Number.MIN_SAFE_INTEGER) delete jsonSchema.minimum;
-    },
-  }) as JsonSchema;
-  return {
-    $schema,
-    $id: SUMMARY_SCHEMA_ID,
-    title: `apollo-run summary.json (schemaVersion ${SUMMARY_SCHEMA_VERSION})`,
-    description,
-    ...rest,
-  };
+  return publishedJsonSchema(RunSummary, { file: SUMMARY_SCHEMA_FILE, title: `apollo-run summary.json (schemaVersion ${SUMMARY_SCHEMA_VERSION})` });
 }
 
 /** The schema file's text: `summaryJsonSchema()` with two-space indentation and a final newline. */
 export function summaryJsonSchemaText(): string {
-  return `${JSON.stringify(summaryJsonSchema(), null, 2)}\n`;
+  return schemaText(summaryJsonSchema());
 }

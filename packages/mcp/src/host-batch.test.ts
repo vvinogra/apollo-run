@@ -1,6 +1,7 @@
 // `act` with `actions`: several actions in one call, each judged on the stable screen after the one before.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { shopApp } from '@apollo-run/agent/testing';
 import { acquire, call, EMAIL, indexOf, PASSWORD, refused, world, type Observed } from './test-support/host-world.js';
 
 interface Acted {
@@ -115,4 +116,24 @@ test('act actions: a point of a later action is refused once the screen changed 
   assert.equal(out.completed, 3);
   assert.match(out.error ?? '', /^action 4 \(tap\) was not performed: point \(\d+, \d+\) (named|showed no element).*the screen changed; nothing was done/);
   assert.equal(w.drivers[0]!.performed.filter((a) => a.type === 'tap').length, 3, 'the tap at the point was not performed');
+});
+
+test('act actions: a later swipe at a point runs while its scroll container is in place; a tap on the moved row does not', async (t) => {
+  const w = await world(t, {}, { app: shopApp });
+  const session = await acquire(w);
+  await call<Observed>(w, 'observe_device', { session, includeScreenshot: false });
+  const row = { x: 300, y: 1100 };
+  const { out } = await call<Acted>(w, 'act_on_device', {
+    session,
+    actions: [
+      { type: 'swipe', direction: 'up', target: row },
+      // The first swipe moved the row under the point: the list is still there, so this swipe runs.
+      { type: 'swipe', direction: 'up', target: row },
+      // A tap names the row it was picked on, which has scrolled away.
+      { type: 'tap', target: row },
+    ],
+  });
+  assert.equal(out.completed, 2, out.error ?? '');
+  assert.match(out.error ?? '', /^action 3 \(tap\) was not performed: point \(300, 1100\) named .*the screen changed/);
+  assert.equal(w.drivers[0]!.performed.filter((a) => a.type === 'tap').length, 0);
 });

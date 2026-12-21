@@ -1024,7 +1024,7 @@ export class HostSessions {
       for (const [n, { intent, targets }] of intents.entries()) {
         // A point of a later action was picked on the screen the agent saw before this call: run
         // only when that spot still shows the same element (the screen may have changed since).
-        const moved = n > 0 ? pointRefusal(targets, session.last, actOn, scrub.text) : undefined;
+        const moved = n > 0 ? pointRefusal(intent.type, targets, session.last, actOn, scrub.text) : undefined;
         const one = moved !== undefined ? { refusal: moved, performed: [], error: null } : await this.#actOne(session, intent, targets, last, actOn, signal, scrub, clock);
         if (one.refusal !== undefined) {
           // The first action refused: nothing was performed, the call is refused as for a single action.
@@ -1825,9 +1825,12 @@ function groundTargets(
  * agent picked the point on `last` (the observation before the call); the element that point named
  * there (namedAt, else the element it lands on) must still be in place on `actOn` (validateTarget
  * `ok`) and still hold the point. A point on no element must still be on none. Without an
- * observation before the call, a point of a later action is refused.
+ * observation before the call, a point of a later action is refused. A swipe or drag may also run
+ * when the point's scrollable container (the nearest scrollable element holding it) is still in
+ * place and holds it: an earlier swipe moved the content under the point, as meant.
  */
 function pointRefusal(
+  type: ActionIntentType,
   targets: readonly HostTarget[],
   last: LastObservation | undefined,
   actOn: Observation,
@@ -1845,10 +1848,17 @@ function pointRefusal(
       if (now) return `${at} showed no element in observation #${last.seq} but now lands on ${formatNode(now, 'grounder', scrub)}: the screen changed; ${redo}`;
       continue;
     }
-    const v = validateTarget(then, last.obs, actOn);
-    if (v.status !== 'ok' || !inside(p, v.node.bounds)) {
-      return `${at} named ${formatNode(then, 'grounder', scrub)} in observation #${last.seq}, which is no longer there: the screen changed; ${redo}`;
+    const inPlace = (node: UiNode): boolean => {
+      const v = validateTarget(node, last.obs, actOn);
+      return v.status === 'ok' && inside(p, v.node.bounds);
+    };
+    if (inPlace(then)) continue;
+    if (type === 'swipe' || type === 'drag') {
+      const hit = elementAt(p, last.obs);
+      const container = hit && lineage(hit, last.obs).find((n) => n.scrollable);
+      if (container && inPlace(container)) continue;
     }
+    return `${at} named ${formatNode(then, 'grounder', scrub)} in observation #${last.seq}, which is no longer there: the screen changed; ${redo}`;
   }
   return undefined;
 }

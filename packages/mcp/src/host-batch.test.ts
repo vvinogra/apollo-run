@@ -1,7 +1,7 @@
 // `act` with `actions`: several actions in one call, each judged on the stable screen after the one before.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { shopApp } from '@apollo-run/agent/testing';
+import { SHOP_APP, shopApp, type FakeAppSpec } from '@apollo-run/agent/testing';
 import { acquire, call, EMAIL, indexOf, PASSWORD, refused, world, type Observed } from './test-support/host-world.js';
 
 interface Acted {
@@ -136,4 +136,39 @@ test('act actions: a later swipe at a point runs while its scroll container is i
   assert.equal(out.completed, 2, out.error ?? '');
   assert.match(out.error ?? '', /^action 3 \(tap\) was not performed: point \(300, 1100\) named .*the screen changed/);
   assert.equal(w.drivers[0]!.performed.filter((a) => a.type === 'tap').length, 0);
+});
+
+/** A root content view that a Done button resizes (as hiding the keyboard does), and a tall form in it. */
+function resizingApp(): FakeAppSpec {
+  return {
+    appId: SHOP_APP,
+    start: 'form',
+    screens: {
+      form: {
+        render: (app) => {
+          const height = app.data.done ? 2272 : 1300;
+          return [
+            {
+              key: 'root', className: 'android.widget.FrameLayout', id: 'android:id/content', bounds: { x: 0, y: 128, width: 1080, height },
+              children: [{ key: 'done', className: 'android.widget.Button', text: 'Done', bounds: { x: 40, y: 200, width: 300, height: 120 }, onTap: (a) => { a.data.done = true; } }],
+            },
+          ];
+        },
+      },
+    },
+  };
+}
+
+test('act actions: a later swipe runs on a root view that was laid out again; a tap there does not', async (t) => {
+  const w = await world(t, {}, { app: resizingApp });
+  const session = await acquire(w);
+  const { out: obs } = await call<Observed>(w, 'observe_device', { session, includeScreenshot: false });
+  const done = indexOf(obs.observation.elements, 'Done');
+  const spot = { x: 540, y: 1000 };
+  const { out } = await call<Acted>(w, 'act_on_device', {
+    session,
+    actions: [{ type: 'tap', target: { index: done } }, { type: 'swipe', direction: 'up', target: spot }, { type: 'tap', target: spot }],
+  });
+  assert.equal(out.completed, 2, out.error ?? '');
+  assert.match(out.error ?? '', /^action 3 \(tap\) was not performed: point \(540, 1000\) named .*the screen changed/);
 });

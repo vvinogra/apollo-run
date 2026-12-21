@@ -56,6 +56,7 @@ import {
   toGrounding,
   untilAborted,
   validateTarget,
+  sameElement,
   type ActionIntentType,
   type ActionPolicy,
   type FormattedObservation,
@@ -1827,7 +1828,9 @@ function groundTargets(
  * `ok`) and still hold the point. A point on no element must still be on none. Without an
  * observation before the call, a point of a later action is refused. A swipe or drag may also run
  * when the point's scrollable container (the nearest scrollable element holding it) is still in
- * place and holds it: an earlier swipe moved the content under the point, as meant.
+ * place and holds it: an earlier swipe moved the content under the point, as meant. A swipe also runs
+ * when the element it lands on, or its scroll container, is still shown holding the point, wherever
+ * its bounds went (hiding the keyboard lays the window's root out again).
  */
 function pointRefusal(
   type: ActionIntentType,
@@ -1857,6 +1860,14 @@ function pointRefusal(
       const hit = elementAt(p, last.obs);
       const container = hit && lineage(hit, last.obs).find((n) => n.scrollable);
       if (container && inPlace(container)) continue;
+    }
+    // A swipe only scrolls: the element it lands on, or its scroll container, may have been laid out
+    // again (hiding the keyboard resizes the window's root) as long as it is still there and holds the point.
+    if (type === 'swipe') {
+      const hit = elementAt(p, last.obs);
+      const holders = hit ? lineage(hit, last.obs).filter((n) => n === hit || n.scrollable) : [];
+      const shown = (n: UiNode): boolean => n.visibleToUser !== false && inside(p, n.bounds);
+      if (holders.some((h) => actOn.hierarchy.some((n) => shown(n) && sameElement(h, n)))) continue;
     }
     return `${at} named ${formatNode(then, 'grounder', scrub)} in observation #${last.seq}, which is no longer there: the screen changed; ${redo}`;
   }

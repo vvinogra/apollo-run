@@ -4,4 +4,4 @@
 - [x] 1.3 Tests (adapters, client, fake tool calls)
 
 ## 2. Measure
-- [ ] 2.1 A/B on an AndroidWorld emulator: invalid first replies and planning time per turn, with and without batching
+- [x] 2.1 A/B on an AndroidWorld emulator: invalid first replies and planning time per turn, with and without batching (round 4: 162 replies, 0 invalid)

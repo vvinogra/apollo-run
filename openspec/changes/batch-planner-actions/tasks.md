@@ -8,5 +8,5 @@
 
 ## 3. Measure
 - [x] 3.1 `benchmarks/batch-actions` workspace and `ab.mjs` (A/B through the MCP server's run_tests)
-- [ ] 3.2 Run the A/B on an AndroidWorld emulator and record the results
+- [x] 3.2 Run the A/B on an AndroidWorld emulator and record the results (PR 136: rounds 1-4 via run_tests, plus Claude Code via device MCP)
 - [ ] 3.3 Decide: keep as opt-in, make default, or drop

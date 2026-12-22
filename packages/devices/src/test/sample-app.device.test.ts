@@ -314,6 +314,8 @@ test('sample app on Android: a screenshot taken right after a screen opens or cl
     t.diagnostic(`${mixed.length} of ${times.length} mixed; settle and read: median ${times[times.length >> 1]} ms, longest ${times[times.length - 1]} ms`);
     assert.deepEqual(mixed, []);
   } finally {
-    await driver.dispose();
+    // Back to the home screen: the smoke test swipes there next, and a swipe while the app is
+    // still leaving is refused.
+    await driver.dispose({ reset: true });
   }
 });

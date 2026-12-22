@@ -145,6 +145,8 @@
 // Scenario: Left the app
 //   packages/mcp/src/host.test.ts > host-agent: touches in the system bars are refused; outside the app only back or launch_app of the app may follow
 //   packages/mcp/src/host.test.ts > host-agent: act_on_device judges the foreground on a fresh observation before it performs anything, and again before each later device action
+// Scenario: The app's own bottom tabs
+//   packages/mcp/src/host.test.ts > host-agent: the system bars come from the observation when it shows them, else from the screen size, in either orientation
 // Scenario: Permission prompt
 //   packages/mcp/src/host.test.ts > host-agent: on a system dialog only tap and back; on a permission prompt only back unless the user allows set-permissions; a keyboard is not inside the app
 // Scenario: iOS system alert

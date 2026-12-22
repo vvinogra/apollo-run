@@ -164,7 +164,7 @@ Details: [packages/devices/README.md](../packages/devices/README.md).
 
 Every model call goes through `@apollo-run/providers`, which picks a model per role: `planner`,
 `grounder` and `verifier` (`models.roles` also accepts `summarizer`, which nothing calls yet). There
-is no built-in default: set `models.default` (or `APOLLO_MODEL`), or a run stops with a config error. Model ids are `provider/model`: `anthropic/...`,
+is no built-in default: set `models.default` (or `APOLLO_MODEL`), or `apollo-run run` stops with a config error (over MCP the calling agent answers instead, see [The MCP server](#10-the-mcp-server)). Model ids are `provider/model`: `anthropic/...`,
 `openai/...`, `google/...`, `google-vertex/...`, `amazon-bedrock/...`, `ollama/...`, or any
 OpenAI-compatible endpoint you name. API keys come from environment variables, never from a file.
 
@@ -472,13 +472,16 @@ The entry points at this machine's node and checkout, so it goes in your user co
 
 The server has two modes.
 
-**YAML tests, with apollo's own models.** The agent writes or edits tests and runs them:
+**YAML tests.** The agent writes or edits tests and runs them. The configured model decides each step. Without one
+(or with `model: "host"`), the calling agent does: each planner, grounder and verifier call becomes a question it
+answers with `answer_run`, checked against the same schema, and the test's clock is paused while a question waits:
 
 | Tool | Does |
 | --- | --- |
 | `list_tests` | The workspace's tests, suites, and files that do not compile. |
 | `run_tests` | Start a run, the same run `apollo-run run` makes; returns a run id at once. |
 | `get_run` | State, progress, verdicts, cost and problems; can wait for the end. |
+| `answer_run` | Answer the run's open question and get the next one, when the calling agent is the model. |
 | `stop_run` | Cancel a run; its reports are still written. |
 | `inspect_trace` | One attempt step by step: verdicts, actions, cache use, cost and screenshots. |
 

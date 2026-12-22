@@ -33,7 +33,7 @@ import type { LastFailed } from './last-failed.js';
 import { defaultUserConfigPath, loadModelsConfig, type ModelsConfigSource } from './models-config.js';
 import { progressReporter, type ProgressOutput } from './progress.js';
 import { runSuite, type DriverLease, type ReleaseOutcome, type RunSuiteResult, type SuiteTestOptions } from './run-suite.js';
-import type { ArtifactSink, TestEvent, TestResult } from './run-test.js';
+import type { ArtifactSink, LlmHooks, TestEvent, TestResult } from './run-test.js';
 import { jsonlSink } from './sink.js';
 
 /**
@@ -205,7 +205,7 @@ export interface RunFromOptionsDeps {
    */
   pool(): DevicePool;
   /** The model client for one test, charged to `meter`. Default: a real LlmClient over the models config. */
-  llm?(config: ProvidersConfig, meter: CostMeter, test: CompiledTest): StructuredLlm;
+  llm?(config: ProvidersConfig, meter: CostMeter, test: CompiledTest, hooks: LlmHooks): StructuredLlm;
   /** Extra runSuite test options (tests shorten grace periods). */
   testOptions?: Partial<SuiteTestOptions>;
   /**
@@ -870,8 +870,8 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   const appIds = platform ? [app[platform]] : [app.android, app.ios];
   const ids = [...new Set(appIds.filter((a): a is string => !!a))];
   const config = models;
-  const llm = (meter: CostMeter, test: CompiledTest): StructuredLlm =>
-    deps.llm ? deps.llm(config!, meter, test) : createLlmClient({ config: config!, env, meter });
+  const llm = (meter: CostMeter, test: CompiledTest, hooks: LlmHooks): StructuredLlm =>
+    deps.llm ? deps.llm(config!, meter, test, hooks) : createLlmClient({ config: config!, env, meter });
 
   // The replay cache lives in the workspace; its redactor is the run's vault, so no secret value reaches disk.
   // Both the store's and the recorder's warnings go to stderr, scrubbed.

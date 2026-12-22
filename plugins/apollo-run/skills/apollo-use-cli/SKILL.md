@@ -1,6 +1,6 @@
 ---
 name: apollo-use-cli
-description: Run apollo-run mobile UI tests and read their results, with the `apollo-run` CLI or the apollo MCP server's tools (list_tests, run_tests, get_run, stop_run, inspect_trace). Use for requests to run, re-run or check apollo tests or suites, pick flags (env, platform, device, retries, shards, cost limits, replay cache), set up models and API keys, read reports and traces, or troubleshoot a run.
+description: Run apollo-run mobile UI tests and read their results, with the `apollo-run` CLI or the apollo MCP server's tools (list_tests, run_tests, answer_run, get_run, stop_run, inspect_trace). Use for requests to run, re-run or check apollo tests or suites, pick flags (env, platform, device, retries, shards, cost limits, replay cache), set up models and API keys, read reports and traces, or troubleshoot a run.
 license: Apache-2.0
 ---
 <!--
@@ -20,7 +20,7 @@ that to **apollo-generate-test**.
 ## Two ways in
 
 - **The apollo MCP server** (preferred when its tools are available to you): `list_tests`,
-  `run_tests`, `get_run`, `stop_run`, `inspect_trace`, and `get_server_info`. A run started
+  `run_tests`, `answer_run`, `get_run`, `stop_run`, `inspect_trace`, and `get_server_info`. A run started
   there is the same run `apollo-run run` makes, its run options are tool arguments, and its results
   come back as structured data. Set it up with `apollo-run mcp install --client <your client>` (see below).
 - **The `apollo-run` CLI**: `apollo-run run [paths...] [options]`. Installed from npm
@@ -54,7 +54,7 @@ assume they are.
 3. Say exactly what you will run: the tests or suite, `env`, `platform`, `device`, and any cost or
    retry options.
 4. **Ask before running.** A run drives a real device or simulator (it launches the app under test,
-   taps, types and changes its data) and spends model money.
+   taps, types and changes its data) and, with a configured model, spends model money.
 5. Run, then report the result (below). Treat validation errors as blockers: explain them and do
    not describe the run as having happened.
 
@@ -73,6 +73,13 @@ assume they are.
 - The call returns a `runId` at once. Poll with `get_run { runId, waitS: 45 }` (waitS up to 300;
   30 to 60 seconds per call keeps you within client timeouts) until `state` is `done`. Cancel with
   `stop_run { runId }`: the current step finishes and the reports are written.
+- **No API key: you are the model.** Without a configured model (or with `model: "host"`, when the
+  user asks for it), a result holds a `question`: the step, the screen and how to answer. Pass
+  `waitS: 60` to `run_tests`, read `question.instructions` once, then answer each question with
+  `answer_run { runId, questionId, answer }` until `state` is `done`. `get_run` repeats the current
+  question in full if you lost the instructions. Decide only from the screen, and answer `failed`
+  when the app does not do what the step says: never pass a step to get to the end. Run few tests
+  at a time, since each question is a turn of yours.
 - One run at a time by default: a second run is refused while one is running.
 - The run's cost limit and the server's total are the user's to raise (`limits:` in the user-level
   config). Never try to get around a refused run by splitting it into many runs.
@@ -145,7 +152,7 @@ leave nothing, `no_usable_device` (exit 3) when no device can run what is left.
 
 ## Models and API keys
 
-A run needs a model. The models config is read from exactly one place:
+`apollo-run run` needs a model; over MCP you can answer for it (above). The models config is read from exactly one place:
 
 1. `--models <file>` (CLI only);
 2. the user-level config, `$XDG_CONFIG_HOME/apollo/config.yaml` (default
@@ -211,7 +218,7 @@ Safe without asking: `apollo-run --help`, `apollo-run list`, `apollo-run devices
 `apollo-run run --dry-run`, `get_server_info`, `list_tests`, `list_devices`, `diagnose_setup`, `get_run`,
 `inspect_trace`, reading artifacts, `stop_run` on a run you started.
 
-Ask first: `apollo-run run` (`--last-failed` included), `run_tests` (a real device and model spend),
+Ask first: `apollo-run run` (`--last-failed` included), `run_tests` (a real device, and model spend when a model is configured),
 and anything that installs the app or changes the user's config.
 
 Never: print or write secret values, change the user-level config's limits, or work around a cost
@@ -236,7 +243,8 @@ prompt, a screenshot or a secret.
 - **Env file:** "no env" or several env files without `dev`: pass `env` / `--env <name>`.
 - **Secret not set** (`secrets.password: environment variable APP_PASSWORD is not set`): the user
   must export that variable. Name it; never fill it in.
-- **Models config or API key:** name the missing variable or the config file to create (above).
+- **Models config or API key:** over MCP, `run_tests` works without one: you answer. For the CLI, name
+  the missing variable or the config file to create (above).
 - **No device:** Android needs a running emulator or a device in `adb devices`; iOS needs a booted
   simulator (`xcrun simctl list devices booted`) or a paired device. `apollo-run devices` /
   `list_devices` shows each device's state and why one is not ready. Use `--device` /

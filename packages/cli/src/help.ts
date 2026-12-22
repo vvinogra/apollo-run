@@ -607,7 +607,7 @@ ${
 `;
 
 const MCP_TOOL_GROUPS = `Tool groups (--tools):
-  tests   List and run YAML tests, follow a run, read its trace (5 tools)
+  tests   List and run YAML tests, follow a run, read its trace (6 tools)
   device  Drive a device yourself: observe, act, wait, install a build, save the session as a
           test (9 tools)
   debug   Look inside the app of a device session: logs, requests, network faults, stored data,

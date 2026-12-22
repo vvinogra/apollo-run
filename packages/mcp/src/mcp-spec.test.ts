@@ -499,7 +499,7 @@
 //   packages/mcp/src/tool-names.test.ts > tool names: the AndroidWorld benchmark allows only tools the server has
 // Requirement: Tool groups
 // Scenario: Default
-//   packages/mcp/src/tool-groups.test.ts > tool groups: with no selection the server exposes all 23 tools, the always-on two first
+//   packages/mcp/src/tool-groups.test.ts > tool groups: with no selection the server exposes all 24 tools, the always-on two first
 //   packages/mcp/src/e2e.test.ts > stdio e2e: initialize, tools/list with strict schemas, get_server_info and list_tests; stdout carries only JSON-RPC; stdin closed exits 0
 // Requirement: Tool group selection
 // Scenario: Tests only

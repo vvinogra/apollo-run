@@ -2,7 +2,7 @@
  * @apollo-run/mcp: the apollo-run MCP server (stdio). `createServer` builds a server with the tools
  * of the enabled tool groups; `runStdio` serves it on stdin/stdout; the `apollo-mcp` bin wires both
  * to the process. The tools: `get_server_info` and `diagnose_setup` (always exposed), the tests
- * group (`list_tests`, `run_tests`, `get_run`, `stop_run`, `inspect_trace`), the device group
+ * group (`list_tests`, `run_tests`, `get_run`, `answer_run`, `stop_run`, `inspect_trace`), the device group
  * (host-agent mode, no API key needed: `list_devices`, `acquire_device`, `observe_device`,
  * `act_on_device`, ...) and the debug group (`get_app_logs`, `get_network_requests`, ...). See
  * `tools/groups.ts`.
@@ -28,6 +28,7 @@ export {
 export {
   acquireDeviceTool,
   actOnDeviceTool,
+  answerRunTool,
   BUILTIN_TOOLS,
   diagnoseSetupTool,
   enabledTools,

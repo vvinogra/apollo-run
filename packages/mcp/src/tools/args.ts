@@ -98,5 +98,9 @@ export const runOptionsShape = {
     .boolean()
     .optional()
     .describe('Install the env file\'s app build (app_file) on each leased device whose driver can (Android and iOS, emulators, simulators and devices) before its first test (default true); false when the app is already installed'),
+  model: z
+    .enum(['configured', 'host'])
+    .optional()
+    .describe('Who decides: the user\'s configured model, or host (you, at no cost). Default: configured if it can be called, else host'),
   waitS: WaitS.optional(),
 };

@@ -4,12 +4,13 @@
 // a host on which no command exists (diagnose_setup finds no adb). e2e.test.ts spawns it with an argument
 // array:
 //
-//   node e2e-bin.js --workspace <dir> --home <dir> --log <file> [--devices <n>] [--tools <groups>]
+//   node e2e-bin.js --workspace <dir> --home <dir> --log <file> [--devices <n>] [--tools <groups>] [--no-model]
 //
 // `--workspace` is where the server looks for the workspace (as `apollo-run mcp serve --workspace`),
 // `--home` holds the user-level config (none: the defaults), `--devices` is how many Android
 // emulators the pool has (default 1), `--tools` the tool groups the server exposes (as
-// `apollo-run mcp serve --tools`; default all). Every call the pool gets is appended to `--log` as a
+// `apollo-run mcp serve --tools`; default all). `--no-model` leaves the scripted models out: no model is
+// configured, as on a machine with no API key. Every call the pool gets is appended to `--log` as a
 // JSON line, synchronously: the evidence of what was released once the process is gone.
 import { appendFileSync } from 'node:fs';
 import path from 'node:path';
@@ -61,7 +62,7 @@ const SCRIPTS: Record<string, () => FakeStep[]> = {
 };
 
 const { values } = parseArgs({
-  options: { workspace: { type: 'string' }, home: { type: 'string' }, log: { type: 'string' }, devices: { type: 'string', default: '1' }, tools: { type: 'string', multiple: true } },
+  options: { workspace: { type: 'string' }, home: { type: 'string' }, log: { type: 'string' }, devices: { type: 'string', default: '1' }, tools: { type: 'string', multiple: true }, 'no-model': { type: 'boolean', default: false } },
   strict: true,
 });
 if (!values.workspace || !values.home || !values.log) throw new Error('usage: e2e-bin.js --workspace <dir> --home <dir> --log <file> [--devices <n>] [--tools <groups>]');
@@ -108,7 +109,7 @@ main({
       record({ event: 'createPool', closeTimeoutMs: options.closeTimeoutMs });
       return pool;
     },
-    llm: (_config, meter, test) => fakeLlm({ planner: SCRIPTS[test.id]?.() ?? [] }, { meter }).llm,
+    ...(values['no-model'] ? {} : { llm: (_config, meter, test) => fakeLlm({ planner: SCRIPTS[test.id]?.() ?? [] }, { meter }).llm }),
     testOptions: { graceMs: 50 },
     userConfigPath: path.join(values.home, 'config.yaml'),
     doctor: { run: noHost, hostPlatform: 'linux', nodeVersion: process.versions.node, timeoutMs: 5_000 },

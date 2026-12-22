@@ -8,7 +8,7 @@
 
 /** The tools whose results carry content of the app under test. Each description ends with `appContent(...)`. */
 export const APP_CONTENT_TOOLS = [
-  'observe_device', 'act_on_device', 'get_ui_tree', 'get_app_logs', 'get_network_requests', 'get_app_state', 'wait_for_condition', 'inspect_trace', 'export_bug_report',
+  'observe_device', 'act_on_device', 'get_ui_tree', 'get_app_logs', 'get_network_requests', 'get_app_state', 'wait_for_condition', 'inspect_trace', 'run_tests', 'get_run', 'answer_run', 'export_bug_report',
 ] as const;
 
 /** The server instructions' sentence. */

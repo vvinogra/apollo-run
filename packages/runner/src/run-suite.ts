@@ -39,7 +39,7 @@ import {
 } from './reports.js';
 import { redactDeep, TestMemory } from './memory.js';
 import type { AttemptStarted, RunProgress } from './progress.js';
-import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type RoleDevice, type RunTestInput, type TestResult } from './run-test.js';
+import { SinkError, runTest, type ArtifactSink, type LlmHooks, type NetworkCaptureHook, type RoleDevice, type RunTestInput, type TestResult } from './run-test.js';
 
 /**
  * Runs a compiled suite and turns it into CI output: results, `junit.xml` / `summary.md` /
@@ -221,7 +221,7 @@ export interface RunSuiteInput {
    */
   acquireDriver(test: CompiledTest, signal?: AbortSignal): Promise<DriverLease>;
   /** The model client for one test; its calls must be charged to `meter`. */
-  llm(meter: CostMeter, test: CompiledTest): StructuredLlm;
+  llm(meter: CostMeter, test: CompiledTest, hooks: LlmHooks): StructuredLlm;
   budget?: RunBudgetConfig;
   /** Cancels the run: the tests in flight stop with `cancelled`, later tests do not start (on any shard). */
   signal?: AbortSignal;
@@ -857,7 +857,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
             memory,
             test,
             driver: lease.driver,
-            llm: (meter) => input.llm(meter, test),
+            llm: (meter, hooks) => input.llm(meter, test, hooks),
             budget,
             sink: tracked,
             ...(lease.platform ? { platform: lease.platform } : {}),

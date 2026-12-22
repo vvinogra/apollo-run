@@ -200,7 +200,7 @@ test('doctor: provider keys are named, never shown; no model is a warning, a mis
   const config = path.join(dir, 'config.yaml');
   const none = await doctor(t, adb({ 'emulator-5554': 'device' }));
   assert.equal(none.byId.models!.status, 'warn');
-  assert.match(none.byId.models!.summary, /no model is configured.*host-agent observe and act do not/);
+  assert.match(none.byId.models!.summary, /no model is configured.*apollo-run run needs one; the MCP server does not/);
 
   writeFileSync(config, 'models:\n  default: anthropic/claude-test\n');
   const missing = await doctor(t, adb({ 'emulator-5554': 'device' }), { userConfigPath: config });

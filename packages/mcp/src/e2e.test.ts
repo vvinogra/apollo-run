@@ -30,7 +30,7 @@ const POSIX_SIGNALS = { ...TIMEOUT, skip: process.platform === 'win32' && 'no PO
 /** Every tool a host sees, in order: the two always-on tools, then the tests, device and debug groups (BUILTIN_TOOLS is checked against it too). */
 const EXPECTED_TOOLS = [
   'get_server_info', 'diagnose_setup',
-  'list_tests', 'run_tests', 'get_run', 'stop_run', 'inspect_trace',
+  'list_tests', 'run_tests', 'get_run', 'answer_run', 'stop_run', 'inspect_trace',
   'list_devices', 'acquire_device', 'observe_device', 'act_on_device', 'wait_for_condition', 'get_ui_tree', 'install_app', 'save_as_test', 'release_device',
   'get_app_logs', 'get_network_requests', 'set_network_faults', 'get_app_state', 'get_app_performance', 'record_screen', 'export_bug_report',
 ];
@@ -133,10 +133,11 @@ interface Server {
 /**
  * Spawn the server in `ws`, its pool `devices` emulators, and connect the official client to it
  * (initialize, initialized). `tools` is its `--tools` value (the tool groups it exposes; none: all).
+ * `noModel`: no models and no provider key anywhere.
  */
-async function serve(t: TestContext, ws: Workspace, devices = 1, tools?: string): Promise<Server> {
-  const env: Record<string, string> = { PATH: process.env.PATH ?? '', HOME: ws.home, APP_PIN: PIN, OPENAI_API_KEY: API_KEY };
-  const args = [FIXTURE_BIN, '--workspace', ws.root, '--home', ws.home, '--log', ws.log, '--devices', String(devices), ...(tools ? ['--tools', tools] : [])];
+async function serve(t: TestContext, ws: Workspace, devices = 1, tools?: string, noModel = false): Promise<Server> {
+  const env: Record<string, string> = { PATH: process.env.PATH ?? '', HOME: ws.home, APP_PIN: PIN, ...(noModel ? {} : { OPENAI_API_KEY: API_KEY }) };
+  const args = [FIXTURE_BIN, '--workspace', ws.root, '--home', ws.home, '--log', ws.log, '--devices', String(devices), ...(tools ? ['--tools', tools] : []), ...(noModel ? ['--no-model'] : [])];
   const proc = spawn(process.execPath, args, {
     cwd: ws.root,
     env,
@@ -252,16 +253,16 @@ test('stdio e2e: initialize, tools/list with strict schemas, get_server_info and
 test('stdio e2e: a server started with --tools tests serves the tests group and the two always-on tools, runs a test, and knows no device tool', TIMEOUT, async (t) => {
   const ws = workspace(t);
   const s = await serve(t, ws, 1, 'tests');
-  const expected = ['get_server_info', 'diagnose_setup', 'list_tests', 'run_tests', 'get_run', 'stop_run', 'inspect_trace'];
+  const expected = ['get_server_info', 'diagnose_setup', 'list_tests', 'run_tests', 'get_run', 'answer_run', 'stop_run', 'inspect_trace'];
   const { tools } = await s.client.listTools();
   assert.deepEqual(tools.map((x) => x.name), expected);
-  assert.deepEqual(expected, EXPECTED_TOOLS.slice(0, 7), 'the first seven of the full list');
+  assert.deepEqual(expected, EXPECTED_TOOLS.slice(0, 8), 'the first eight of the full list');
 
   // The instructions describe what is there, and say once what is off and who turns it on.
   const instructions = s.client.getInstructions() ?? '';
   assert.match(instructions, /`run_tests`/);
   assert.match(instructions, /The device \([^)]*\) and debug \([^)]*\) tool groups are off on this server: the user turns them on with `--tools` in this server's entry of the MCP client's config\./);
-  for (const tool of EXPECTED_TOOLS.slice(7)) assert.ok(!instructions.includes(tool), `${tool} is not named`);
+  for (const tool of EXPECTED_TOOLS.slice(8)) assert.ok(!instructions.includes(tool), `${tool} is not named`);
 
   const { out: info } = await call<{ tools: string[]; groups: { name: string; enabled: boolean; tools: string[] }[] }>(s, 'get_server_info', {});
   assert.deepEqual(info.tools, expected);
@@ -358,6 +359,93 @@ test('stdio e2e: a step that typed a secret: its screenshot is withheld and the 
   assert.ok(trace.step?.actions.some((a) => /input_text/.test(a.text)), JSON.stringify(trace.step?.actions));
   await s.client.close();
   assert.deepEqual(await s.exited, { code: EXIT_OK, signal: null });
+  assertNoSecret(s);
+});
+
+/** What answer_run returns. */
+interface Answered {
+  state: string;
+  outcome: string | null;
+  results: { id: string; status: string; message: string | null }[];
+  question: RunStatus['question'];
+}
+
+/** The [index] of the element a question's prompt lists with `label`. */
+function indexIn(prompt: string, label: RegExp): number {
+  const line = prompt.split('\n').find((l) => /^\[\d+\]/.test(l) && label.test(l));
+  const index = /^\[(\d+)\]/.exec(line ?? '')?.[1];
+  assert.ok(index !== undefined, `no element ${String(label)} in: ${prompt}`);
+  return Number(index);
+}
+
+test('stdio e2e: with no model and no API key the calling agent answers: tests pass, fail and type a secret it never sees', TIMEOUT, async (t) => {
+  const ws = workspace(t);
+  const s = await serve(t, ws, 1, 'tests', true);
+  const think = { plan: '[→ step]', think: 'I look at the screen' };
+  const { out: started, result: first } = await call<RunStatus>(s, 'run_tests', { tests: ['pass', 'fail', 'secret'], waitS: 20 });
+  assert.equal(started.request.model, 'host');
+  assert.equal(started.state, 'running');
+  assert.match(started.log.join('\n'), /the agent that started this run answers for it/);
+  assert.match(started.next, /call answer_run with runId "[^"]+", questionId "q1"/);
+  let question = started.question!;
+  assert.equal(question.role, 'planner');
+  assert.match(question.instructions ?? '', /It must validate against this JSON Schema/);
+  assert.match(question.prompt, /Goal:\nTap Next/);
+  assert.match(question.prompt, /\[image 1\]/);
+  assert.equal(images(first).length, 1, 'the screenshot is attached');
+
+  // An answer that does not fit: refused with the reason, and the question stays open.
+  await refused(s, 'answer_run', { runId: started.runId, questionId: 'q1', answer: { decision: 'tap it' } }, /^invalid: .*still open.*schema/s);
+  await refused(s, 'answer_run', { runId: started.runId, questionId: 'q99', answer: {} }, /^not_found: question q99 is not open; the run waits for the answer to q1/);
+  const { out: again, result: againResult } = await call<RunStatus>(s, 'get_run', { runId: started.runId });
+  assert.deepEqual([again.question?.id, again.question?.instructions], ['q1', question.instructions], 'get_run repeats the question in full');
+  assert.equal(images(againResult).length, 1);
+
+  const seen: { test: string; goal: string; prompt: string; images: number }[] = [];
+  let answered: Answered | undefined;
+  let sent = 1;
+  for (let turn = 0; turn < 20 && (answered === undefined || answered.question); turn++) {
+    const { test: id, prompt } = question;
+    const goal = /Goal:\n(.*)/.exec(prompt)![1]!;
+    seen.push({ test: id, goal, prompt, images: sent });
+    const acted = !prompt.includes('(none: this is the first turn)');
+    const decision = acted
+      ? { status: 'done', reason: 'the screen shows it' }
+      : goal === 'Tap Next again'
+        ? { status: 'failed', reason: 'an error banner is shown' }
+        : id === 'secret'
+          ? { status: 'act', action: { type: 'input_text', text: '${secrets.pin}', target: { description: 'the PIN field', index: indexIn(prompt, /PIN/) } } }
+          : { status: 'act', action: { type: 'tap', target: { description: 'the Next button', index: indexIn(prompt, /"Next"/) } } };
+    const answer = { ...think, decision };
+    // Hosts that send objects as strings are understood too.
+    const { out, result } = await call<Answered>(s, 'answer_run', { runId: started.runId, questionId: question.id, answer: turn === 0 ? JSON.stringify(answer) : answer, waitS: 20 });
+    answered = out;
+    sent = images(result).length;
+    if (out.question) {
+      question = out.question;
+      assert.equal(question.instructions, null, 'the same instructions are sent once');
+    }
+  }
+  assert.deepEqual([answered?.state, answered?.outcome], ['done', 'failed']);
+  assert.deepEqual(answered!.results.map((r) => [r.id, r.status]), [['pass', 'passed'], ['fail', 'failed'], ['secret', 'passed']]);
+  assert.match(answered!.results[1]!.message ?? '', /an error banner is shown/);
+
+  // The step typed the PIN from its placeholder, and the screen that showed it was described, not sent.
+  const typed = seen.find((q) => q.test === 'secret' && !q.prompt.includes('first turn'))!;
+  assert.match(typed.prompt, /\[image not sent: the screen shows a secret value\. Every text on that screen: .*Count: 0.*\$\{secrets\.pin\}/);
+  assert.equal(typed.images, (typed.prompt.match(/\[image \d/g)?.length ?? 0), 'the images sent are the ones the prompt names');
+
+  const status = await untilDone(s, started.runId);
+  assert.deepEqual([status.outcome, status.exitCode, status.cost.usedUsd, status.question], ['failed', 1, 0, null]);
+  assert.ok(existsSync(path.join(ws.root, status.reports!.junit)));
+  await refused(s, 'answer_run', { runId: started.runId, questionId: 'q1', answer: {} }, /^not_found: run .* has ended/);
+
+  // stop_run ends a run that waits for an answer.
+  const { out: waiting } = await call<RunStatus>(s, 'run_tests', { tests: ['slow'], waitS: 20 });
+  assert.equal(waiting.question?.test, 'slow');
+  const { out: stopped } = await call<RunStatus>(s, 'stop_run', { runId: waiting.runId, waitS: 20 });
+  assert.deepEqual([stopped.state, stopped.outcome, stopped.question], ['done', 'stopped', null]);
+  assert.equal(s.pool().filter((e) => e.event === 'release').length, 4, 'every device was released');
   assertNoSecret(s);
 });
 

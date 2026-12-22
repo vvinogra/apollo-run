@@ -9,6 +9,7 @@ This page is the user guide. The reference for every tool, argument and limit is
 
 - [Set it up](#set-it-up)
 - [Two ways to use it](#two-ways-to-use-it)
+- [Tests without an API key](#tests-without-an-api-key)
 - [The tools](#the-tools)
 - [Fewer tools](#fewer-tools)
 - [Skills](#skills)
@@ -59,9 +60,9 @@ server needs in the entry's `env`:
 
 | Variable | Needed for |
 | --- | --- |
-| Your provider key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ...) | Mode 1 only: apollo's own agent runs your YAML tests. Mode 2 needs no key. |
+| Your provider key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ...) | Optional. With a model configured, apollo's own agent runs your YAML tests. Without one, your coding agent decides each step (see [Tests without an API key](#tests-without-an-api-key)). |
 
-A key in `env` is stored in plain text in that config file. If you'd rather not, use mode 2 only.
+A key in `env` is stored in plain text in that config file. If you'd rather not, leave it out: both modes work without one.
 
 **Check it works.** Ask your agent to call `diagnose_setup`. It checks Node, `adb`, Xcode, the devices,
 the driver, the models config and keys, and says how to fix each problem.
@@ -70,14 +71,43 @@ the driver, the models config and keys, and says how to fix each problem.
 
 | | 1. Run YAML tests | 2. Drive the device itself (host mode) |
 | --- | --- | --- |
-| Who decides each tap | apollo's agent, with the model you configured | Your coding agent, with its own model |
-| API key and budget | Your provider key; each run is capped (20 USD by default) | None. apollo calls no model |
+| Who decides each tap | apollo's agent, with the model you configured, or your coding agent if you configured none | Your coding agent, with its own model |
+| API key and budget | With a configured model: your provider key, and each run is capped (20 USD by default). Without one: none | None. apollo calls no model |
 | Good for | Writing a test and running it, running a suite after a change, finding out why a test fails | Reproducing a bug, exploring a screen, checking a fix by hand, turning what was done into a test |
-| Main tools | `run_tests`, `get_run`, `inspect_trace` | `acquire_device`, `observe_device`, `act_on_device`, `release_device` |
+| Main tools | `run_tests`, `answer_run`, `get_run`, `inspect_trace` | `acquire_device`, `observe_device`, `act_on_device`, `release_device` |
 
 You don't pick a mode: by default every tool is there, and the agent uses whichever fits the task.
 A typical session uses both: drive the device to find a bug, save it as a test, fix the code, then
 run the test. An agent that needs only one of them can be given [fewer tools](#fewer-tools).
+
+## Tests without an API key
+
+`run_tests` works with no model and no key set up. apollo still runs the test: it installs and
+launches the app, performs the taps, types the secrets, checks each `assert:`, retries, and writes
+the reports. When it needs a decision (what to do next, where an element is, whether the step
+passed), it asks the agent that started the run instead of a model provider:
+
+```text
+run_tests { tests: ["auth/login.yaml"], waitS: 60 }
+  → question q1: the step, the screen's elements, a screenshot, and how to answer
+answer_run { runId, questionId: "q1", answer: { ... "action": { "type": "tap", ... } } }
+  → question q2: the screen after the tap
+...
+  → Done: passed
+```
+
+You don't have to do anything. When no model is configured, or its key is missing, your agent is
+asked. If you have a model configured and want your agent to decide anyway, tell it to run the tests with `model: "host"`.
+
+- Runs cost nothing at a provider, but each question uses a turn of your agent, so a long suite is
+  slow and fills its context. For big suites and CI, configure a model. `apollo-run run` in a terminal always
+  needs one, because no agent is there to ask.
+- Steps that need no decision ask nothing: `assert:` and `device:` steps, and steps replayed from the cache of an
+  earlier run that passed.
+- Time your agent takes to answer does not count against the test's time limit. A question left
+  unanswered for 10 minutes stops the run and frees the device.
+- Your agent sees secrets only as `${secrets.name}`. The screenshot of a screen that shows a secret
+  is not sent; the agent gets the screen's texts with the secret masked.
 
 ## The tools
 
@@ -91,6 +121,7 @@ in three groups, which is also how you [expose fewer of them](#fewer-tools).
 | `list_tests` | The workspace's tests, suites, and files that don't compile |
 | `run_tests` | Start a run of a suite, some tests or every test, in the background, and return its id at once |
 | `get_run` | A run's progress and per-test verdicts; `waitS` waits for it to end |
+| `answer_run` | When your agent decides the steps: answer the run's question and get the next one |
 | `stop_run` | Cancel a run; the current step ends and the reports are written |
 | `inspect_trace` | One test attempt step by step: what the agent saw, did and why, cost, and the screenshot |
 
@@ -148,15 +179,15 @@ session that only `acquire_device` opens: `--tools debug` alone is refused.
 
 | `--tools` | Tools | What the agent loads | Whole `tools/list` reply | Use it for |
 | --- | --- | --- | --- | --- |
-| `all` (default) | 23 | 36.8 KB, about 9,200 tokens | 80.5 KB, about 20,100 tokens | The agent that works on the app: reproduce, fix, test |
-| `tests,device` | 16 | 27.2 KB, about 6,800 tokens | 63.1 KB, about 15,800 tokens | Running tests and driving the device, without looking inside the app |
-| `device,debug` | 18 | 28.3 KB, about 7,100 tokens | 50.6 KB, about 12,600 tokens | Host mode only: no provider key, no YAML runs |
-| `device` | 11 | 18.7 KB, about 4,700 tokens | 33.2 KB, about 8,300 tokens | Exploring an app or checking a screen by hand |
-| `tests` | 7 | 9.6 KB, about 2,400 tokens | 33.4 KB, about 8,300 tokens | An agent that only runs the suite and reads why a test failed (CI triage) |
+| `all` (default) | 24 | 38.6 KB, about 9,700 tokens | 85.4 KB, about 21,300 tokens | The agent that works on the app: reproduce, fix, test |
+| `tests,device` | 17 | 29.0 KB, about 7,200 tokens | 68.0 KB, about 17,000 tokens | Running tests and driving the device, without looking inside the app |
+| `device,debug` | 18 | 28.4 KB, about 7,100 tokens | 51.2 KB, about 12,800 tokens | Host mode only: no YAML runs |
+| `device` | 11 | 18.7 KB, about 4,700 tokens | 33.8 KB, about 8,500 tokens | Exploring an app or checking a screen by hand |
+| `tests` | 8 | 11.4 KB, about 2,800 tokens | 37.6 KB, about 9,400 tokens | An agent that only runs the suite and reads why a test failed (CI triage) |
 
 "What the agent loads" is each tool's name, description and input schema, at four bytes per token;
 every host sends that to its model. The whole reply adds titles, annotations and output schemas,
-which only some hosts pass on. By group: the two always-on tools take 1.2 KB, `tests` 8.4 KB,
+which only some hosts pass on. By group: the two always-on tools take 1.2 KB, `tests` 10.2 KB,
 `device` 17.5 KB (6.6 KB of it `act_on_device`) and `debug` 9.6 KB. A test keeps each of these
 under a ceiling, so the numbers stay close to this table.
 

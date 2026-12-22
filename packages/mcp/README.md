@@ -173,6 +173,7 @@ The order is the one `tools/list` uses: the two always-on tools, then the `tests
 | `list_tests` | tests | The workspace's tests (id, name, file, tags, platforms, device roles, params rows), suite names, files that do not compile | read-only, idempotent, closed-world |
 | `run_tests` | tests | Start a run of a suite by name, of tests (files, ids, directories or globs), or of every test; with both `suite` and `tests`, `tests` narrows the suite. Returns its run id at once | destructive, open-world |
 | `get_run` | tests | A run's state, progress, per-test verdicts, cost, problems, artifacts dir and log; `waitS` waits for it to end | read-only, idempotent, closed-world |
+| `answer_run` | tests | Answer the question a run waits on when the calling agent is its model; returns the next question or the end | destructive, open-world |
 | `stop_run` | tests | Cancel a run gracefully (current step ends, reports are written) | not destructive, idempotent, closed-world |
 | `inspect_trace` | tests | One test attempt of a run, step by step: verdicts and their source, actions, cache use, cost, the screen a step saw, its screenshot (optionally inline) | read-only, idempotent, closed-world |
 | `list_devices` | device | Android devices and emulators, iOS simulators and devices: state, why not ready, and whether a run or the host session uses them | read-only, idempotent, closed-world |
@@ -225,7 +226,7 @@ platform); `tool-text.test.ts` holds the expected value of each with the reason.
   `since: last_read`; `observe_device`: `changes`) or counts only what happens after it starts
   (`wait_for_condition`).
 - `openWorldHint`: the call can make something outside this machine and its devices act: a model
-  provider (`run_tests`), or the app under test, which may reach the network (`run_tests`, `act_on_device`,
+  provider (`run_tests`), or the app under test, which may reach the network (`run_tests`, `answer_run`, `act_on_device`,
   `install_app`, which launches the app).
 
 **App content is data.** The app under test decides what its screen, logs, requests and stored
@@ -270,6 +271,20 @@ tests by paths that stay inside the tests directory.
   MCP progress notifications if the client gave a `progressToken`: an increasing counter and a line
   such as `1/2 tests finished; running login (step 3: Tap Login)`. Notifications stop when the
   call returns, as the protocol requires; after that, poll.
+- **The calling agent as the model** (`host-model.ts`). With `model: "host"`, or with `model` left out and
+  no configured planner model that can be called (none set, or its key missing), the run calls no
+  provider. Each planner, grounder and verifier call becomes a question: `question` in the result of
+  `run_tests` and `get_run` (`id`, `test`, `step`, `role`, `instructions`, `prompt`, with `[image N]`
+  for the Nth attached image). `answer_run { runId, questionId, answer, waitS }` answers it, waits
+  (default 60 s) and returns the next one. The answer is checked against the schema a model's reply is
+  checked against; one that does not fit is an `invalid` error and the question stays open.
+  `instructions` (the role's prompt and the schema) and an image already sent come once per run;
+  `get_run` sends them again. The test's timeout is paused while a question waits, teardown gets 5
+  minutes instead of 30 s, and a question unanswered for 10 minutes stops the run. With several
+  tests at once the oldest question comes first. Such a run costs 0 and takes nothing of
+  `max_server_cost_usd`. A screenshot whose screen showed a secret value, over 2 MiB, or of a screen
+  that was not observed in a run with secrets, is not sent: the prompt lists the screen's texts, masked.
+  `request.model` says who decided; `model: "configured"` never asks.
 - **Results.** State (`running`, `stopping`, `done`), outcome (`passed`, `failed`, `config_error`,
   `infra_error`, `stopped`) and `apollo-run run`'s exit code (0 passed, 1 a test failed, 2 usage or
   config error, 3 infrastructure error, 4 stopped: the run cost limit or `stop_run`), per-test
@@ -797,7 +812,7 @@ same checks from a shell (`--json` prints the report as JSON), without `mcp-conf
 | --- | --- |
 | `node` | Node.js older than 22.12 (fail) |
 | `workspace`, `env-files` | No workspace (warn), `apollo.config.yaml` does not parse (fail), an env file does not load (fail), a secret's variable is unset (warn: the secret and variable names) |
-| `models` | No model configured (warn: runs need one, `observe_device` and `act_on_device` do not), a role's provider key is unset (fail: the variable's name), the models config does not load (fail) |
+| `models` | No model configured (warn: `apollo-run run` needs one, this server does not), a role's provider key is unset (fail: the variable's name), the models config does not load (fail) |
 | `adb`, `android-sdk` | adb missing, failing or timing out (platform-tools install or `adb kill-server`); `ANDROID_HOME` unset or without an emulator (warn) |
 | `android-devices` | None connected, or none ready: unauthorized (accept the prompt), offline, booting; listed per device |
 | `android-driver` | The driver APKs are not built (`scripts/build-drivers-android.sh`), or no checksum is pinned |
@@ -926,9 +941,9 @@ device, a model key or the network.
 - `tool-text.test.ts` checks the text an agent reads through `tools/list`: `act_on_device`'s action
   descriptions, the app-content clause, the notes on cut results, and the four hints of every tool.
   It also holds the byte budget: the name, description and input schema of the two always-on
-  tools (1,200 bytes), of each group (`tests` 8,550, `device` 17,450, `debug` 9,750) and of
+  tools (1,200 bytes), of each group (`tests` 10,300, `device` 17,600, `debug` 9,750) and of
   `act_on_device` alone (6,300) must fit, and so must what a server lists for every valid `--tools`
-  selection (the sum of its parts: 36,950 for all 23 tools). A description that grows past a
+  selection (the sum of its parts: 38,850 for all 24 tools). A description that grows past a
   ceiling fails with the size and the largest tools. Shorten the text, or raise the ceiling on purpose. Policy
   belongs in the refusal (what was refused, why, and which opt-in in the user-level config's
   `allow:` lifts it), not in every description.

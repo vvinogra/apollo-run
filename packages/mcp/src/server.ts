@@ -100,7 +100,8 @@ export function serverInstructions(groups: readonly ToolGroup[] = TOOL_GROUPS): 
     'apollo-run tests Android and iOS apps from plain-language YAML tests. ' +
     `Call \`get_server_info\` to check the server and see which apollo workspace it will use${on('tests') ? ', `list_tests` to see the tests' : ''}. ` +
     (on('tests')
-      ? '`run_tests` starts a run on a real device and spends model budget (capped per run); it returns a run id at once. ' +
+      ? '`run_tests` starts a run on a real device; it returns a run id at once. With a configured model it spends model budget (capped per run); ' +
+        'without one, no API key is needed: you are the model, and answer each `question` of the run with `answer_run`. ' +
         'Poll it with `get_run` (waitS waits for progress), cancel it with `stop_run`. ' +
         '`inspect_trace` shows what happened in a test of a run, step by step (by default its first step that did not pass, with the screen it saw). '
       : '') +

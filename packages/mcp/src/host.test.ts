@@ -849,6 +849,21 @@ test('host-agent: the system bars come from the observation when it shows them, 
   const sideNav = obs(2400, 1080, [node(0, 'navigationBarBackground', 2274, 0, 126, 1080)]);
   assert.deepEqual(lines(systemBars(sideNav, 'android')), { top: 86, bottom: 994, left: 0, right: 2274 });
 
+  // The app's own bottom tabs may have System UI's id (Google Clock's do): only System UI's bar counts.
+  const of = (n: UiNode, pkg: string): UiNode => ({ ...n, package: pkg });
+  const tabs = of(node(0, 'navigation_bar', 0, 2169, 1080, 231), SHOP_APP);
+  const system = of(node(1, 'navigation_bar_frame', 0, 2337, 1080, 63), 'com.android.systemui');
+  const tabbed = obs(1080, 2400, [tabs, system]);
+  assert.equal(systemBars(tabbed, 'android')!.bottom, 2337);
+  checkSystemBars(tap(540, 2253), tabbed, policy, 'android');
+  assert.throws(() => checkSystemBars(tap(540, 2350), tabbed, policy, 'android'), /the navigation bar "navigation_bar_frame" the observation shows/);
+  // No system bar shown: the estimate, not the app's view. A bar background in the app's window still counts.
+  assert.equal(systemBars(obs(1080, 2400, [tabs]), 'android')!.bottom, 2208);
+  assert.equal(systemBars(obs(1080, 2400, [tabs, of(node(1, 'navigationBarBackground', 0, 2274, 1080, 126), SHOP_APP)]), 'android')!.bottom, 2274);
+  assert.equal(systemBars(obs(1080, 2400, [of(node(0, 'status_bar', 0, 0, 1080, 400), SHOP_APP)]), 'android')!.top, 192);
+  // Of an unknown package, the view is taken for the system's.
+  assert.equal(systemBars(obs(1080, 2400, [node(0, 'navigation_bar', 0, 2169, 1080, 231)]), 'android')!.bottom, 2169);
+
   // leave-app lifts the check; with no screen size any touch is refused.
   checkSystemBars(tap(540, 10), shown, { ...policy, allowLeaveApp: true }, 'android');
   assert.throws(() => checkSystemBars(tap(540, 1000), { ...shown, hierarchy: [], screen: { width: 0, height: 0 } }, policy, 'android'), /the screen size is unknown, so a tap cannot be checked/);

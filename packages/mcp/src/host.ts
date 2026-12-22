@@ -2473,9 +2473,12 @@ export interface SystemBars {
   how: Record<Edge, string>;
 }
 
+const SYSTEM_UI_PACKAGE = 'com.android.systemui';
 /** Android resource ids (package part removed) of the status and navigation bar views an app's window or System UI shows. */
 const STATUS_BAR_ID = /^(statusBarBackground|status_bar|status_bar_container)$/;
 const NAV_BAR_ID = /^(navigationBarBackground|navigation_bar|navigation_bar_frame|navigation_bar_view)$/;
+/** Those of them the platform puts in an app's own window, behind the system bars. */
+const WINDOW_BAR_BACKGROUND_ID = /^(statusBarBackground|navigationBarBackground)$/;
 /** iOS: XCUIElementTypeStatusBar (25), as the hierarchy parser names an unmapped type. */
 const IOS_STATUS_BAR_ROLE = /^(status_bar|element_25)$/;
 
@@ -2483,7 +2486,8 @@ const IOS_STATUS_BAR_ROLE = /^(status_bar|element_25)$/;
  * The system bars of `obs`'s screen, or undefined when its size is unknown. Each bar the
  * observation shows is taken from it: Android's status bar and navigation bar views
  * (`statusBarBackground`, `navigationBarBackground`, System UI's `status_bar`, ...) and iOS's
- * status bar element. A bar it does not show is estimated: STATUS_BAR_BAND of the height at the top,
+ * status bar element. A view of the foreground app with one of System UI's ids is the app's own, such
+ * as bottom tabs with the id `navigation_bar`, and no system bar. A bar it does not show is estimated: STATUS_BAR_BAND of the height at the top,
  * NAV_BAR_BAND at the bottom, and on Android in landscape (width over height) SIDE_NAV_BAR_BAND of
  * the width at each side, each at least MIN_BAR_BAND and at most a quarter of the screen. A bar it
  * shows never makes a band narrower than MIN_BAR_BAND (or a quarter of the screen, if less): a 1 px
@@ -2496,6 +2500,8 @@ export function systemBars(obs: Observation, platform: Platform): SystemBars | u
   const band = (share: number, size: number): number => Math.round(Math.min(size / 4, Math.max(share * size, MIN_BAR_BAND)));
   const estimated = (share: number, of: string): string => `${share * 100}% of the screen ${of}, at least ${MIN_BAR_BAND}: the observation shows no such bar`;
   const shown = obs.hierarchy.filter((n) => n.bounds.width > 0 && n.bounds.height > 0 && n.visibleToUser !== false);
+  const ofApp = (n: UiNode): boolean =>
+    n.package !== undefined && n.package === obs.foregroundApp && n.package !== SYSTEM_UI_PACKAGE && !WINDOW_BAR_BACKGROUND_ID.test(n.id ?? '');
   const named = (n: UiNode): string => (n.id ? `"${n.id}"` : n.role);
   // The least band a bar the observation shows leaves, across (`height`) or along (`width`) the screen.
   const least = { height: Math.round(Math.min(height / 4, MIN_BAR_BAND)), width: Math.round(Math.min(width / 4, MIN_BAR_BAND)) };
@@ -2508,7 +2514,7 @@ export function systemBars(obs: Observation, platform: Platform): SystemBars | u
     right: width,
     how: { top: estimated(STATUS_BAR_BAND, 'height'), bottom: estimated(NAV_BAR_BAND, 'height'), left: '', right: '' },
   };
-  const status = shown.filter((n) => (platform === 'ios' ? IOS_STATUS_BAR_ROLE.test(n.role) : STATUS_BAR_ID.test(n.id ?? '')) && n.bounds.y <= 1 && n.bounds.width >= width / 2);
+  const status = shown.filter((n) => (platform === 'ios' ? IOS_STATUS_BAR_ROLE.test(n.role) : STATUS_BAR_ID.test(n.id ?? '') && !ofApp(n)) && n.bounds.y <= 1 && n.bounds.width >= width / 2);
   if (status.length) {
     const n = status.reduce((a, b) => (b.bounds.y + b.bounds.height > a.bounds.y + a.bounds.height ? b : a));
     const edge = n.bounds.y + n.bounds.height;
@@ -2516,7 +2522,7 @@ export function systemBars(obs: Observation, platform: Platform): SystemBars | u
     bars.how.top = observed('the status bar', n, edge < least.height);
   }
   if (platform !== 'android') return bars;
-  const nav = shown.filter((n) => NAV_BAR_ID.test(n.id ?? ''));
+  const nav = shown.filter((n) => NAV_BAR_ID.test(n.id ?? '') && !ofApp(n));
   const atBottom = nav.filter((n) => n.bounds.y + n.bounds.height >= height - 1 && n.bounds.width >= width / 2);
   if (atBottom.length) {
     const n = atBottom.reduce((a, b) => (b.bounds.y < a.bounds.y ? b : a));

@@ -4,7 +4,7 @@ import type { Usage } from './types.js';
 /**
  * Built-in list prices, USD per 1M tokens, keyed by model name (without the provider prefix).
  * Prices change: override any entry under `models.pricing` in apollo.config.yaml.
- * Anthropic prices checked 2026-11; OpenAI and Google entries are best-known list prices — verify for billing.
+ * Anthropic prices checked 2026-12; OpenAI and Google entries are best-known list prices — verify for billing.
  * cacheWrite defaults to input * 1.25 for Anthropic-style caching, else input.
  */
 export const DEFAULT_PRICING: Readonly<Record<string, ModelPrice>> = {
@@ -12,11 +12,13 @@ export const DEFAULT_PRICING: Readonly<Record<string, ModelPrice>> = {
   'claude-fable-5-2': { input: 8, output: 40, cachedInput: 0.2, cacheWrite: 10 },
   'claude-fable-5-1': { input: 10, output: 50, cachedInput: 1, cacheWrite: 12.5 },
   'claude-fable-5': { input: 10, output: 50, cachedInput: 1, cacheWrite: 12.5 },
+  'claude-opus-5-6': { input: 4, output: 20, cachedInput: 0.2, cacheWrite: 5 },
   'claude-opus-5-5': { input: 4, output: 20, cachedInput: 0.2, cacheWrite: 5 },
   'claude-opus-5': { input: 5, output: 25, cachedInput: 0.5, cacheWrite: 6.25 },
   'claude-opus-4-8': { input: 5, output: 25, cachedInput: 0.5, cacheWrite: 6.25 },
   'claude-opus-4-7': { input: 5, output: 25, cachedInput: 0.5, cacheWrite: 6.25 },
   'claude-opus-4-6': { input: 5, output: 25, cachedInput: 0.5, cacheWrite: 6.25 },
+  'claude-sonnet-5-6': { input: 2, output: 10, cachedInput: 0.1, cacheWrite: 2.5 },
   'claude-sonnet-5-5': { input: 2, output: 10, cachedInput: 0.1, cacheWrite: 2.5 },
   'claude-sonnet-5': { input: 2, output: 10, cachedInput: 0.2, cacheWrite: 2.5 },
   'claude-sonnet-4-6': { input: 3, output: 15, cachedInput: 0.3, cacheWrite: 3.75 },

@@ -185,6 +185,11 @@ export const STATUS_BAR_BAND = 0.08;
  */
 export const NAV_BAR_BAND = 0.08;
 /**
+ * Android with gesture navigation: the share of the screen's longer side the bottom gesture area takes. The bar is
+ * 24 dp and the mandatory gesture area 32 dp: 3.5% of a 1080x2400 px phone's height at 420 dpi.
+ */
+const GESTURE_BAR_BAND = 0.04;
+/**
  * Android in landscape: share of the width at each side taken as the navigation bar (a phone's
  * 3-button bar moves to the side, 48 dp of 800 dp) when the observation does not show it.
  */
@@ -2487,8 +2492,9 @@ const IOS_STATUS_BAR_ROLE = /^(status_bar|element_25)$/;
  * observation shows is taken from it: Android's status bar and navigation bar views
  * (`statusBarBackground`, `navigationBarBackground`, System UI's `status_bar`, ...) and iOS's
  * status bar element. A view of the foreground app with one of System UI's ids is the app's own, such
- * as bottom tabs with the id `navigation_bar`, and no system bar. A bar it does not show is estimated: STATUS_BAR_BAND of the height at the top,
- * NAV_BAR_BAND at the bottom, and on Android in landscape (width over height) SIDE_NAV_BAR_BAND of
+ * as bottom tabs with the id `navigation_bar`, and no system bar. A bar it does not show is estimated:
+ * STATUS_BAR_BAND of the height at the top, NAV_BAR_BAND at the bottom (GESTURE_BAR_BAND with Android's
+ * gesture navigation), and on Android in landscape (width over height) SIDE_NAV_BAR_BAND of
  * the width at each side, each at least MIN_BAR_BAND and at most a quarter of the screen. A bar it
  * shows never makes a band narrower than MIN_BAR_BAND (or a quarter of the screen, if less): a 1 px
  * `statusBarBackground` does not open the top of the screen to drags.
@@ -2522,6 +2528,12 @@ export function systemBars(obs: Observation, platform: Platform): SystemBars | u
     bars.how.top = observed('the status bar', n, edge < least.height);
   }
   if (platform !== 'android') return bars;
+  // System UI lists a 3-button bar as it does the status bar, but no bar with gesture navigation: its status bar
+  // without a navigation bar (not even a hidden one) means gestures, whose area is much lower than a button bar.
+  if (status.some((n) => n.package === SYSTEM_UI_PACKAGE) && !obs.hierarchy.some((n) => NAV_BAR_ID.test(n.id ?? '') && !ofApp(n))) {
+    bars.bottom = height - band(GESTURE_BAR_BAND, Math.max(width, height));
+    bars.how.bottom = `${GESTURE_BAR_BAND * 100}% of the screen's longer side, at least ${MIN_BAR_BAND}: gesture navigation, as System UI shows no navigation bar`;
+  }
   const nav = shown.filter((n) => NAV_BAR_ID.test(n.id ?? '') && !ofApp(n));
   const atBottom = nav.filter((n) => n.bounds.y + n.bounds.height >= height - 1 && n.bounds.width >= width / 2);
   if (atBottom.length) {

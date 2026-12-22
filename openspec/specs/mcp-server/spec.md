@@ -210,7 +210,7 @@ A host session SHALL be for one of the workspace envs' apps; a session for anoth
 
 #### Scenario: The app's own bottom tabs
 - **WHEN** on Android a view of the foreground app has the resource id of a System UI bar, such as bottom tabs named `navigation_bar`, and an action touches it above the system's navigation bar
-- **THEN** the view is not taken for a system bar and the touch is performed
+- **THEN** the view is not taken for a system bar and the touch is performed, with 3-button and with gesture navigation
 
 #### Scenario: Permission prompt
 - **WHEN** a permission prompt is in the foreground and the user's config does not allow setting permissions

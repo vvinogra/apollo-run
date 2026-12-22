@@ -861,6 +861,14 @@ test('host-agent: the system bars come from the observation when it shows them, 
   assert.equal(systemBars(obs(1080, 2400, [tabs]), 'android')!.bottom, 2208);
   assert.equal(systemBars(obs(1080, 2400, [tabs, of(node(1, 'navigationBarBackground', 0, 2274, 1080, 126), SHOP_APP)]), 'android')!.bottom, 2274);
   assert.equal(systemBars(obs(1080, 2400, [of(node(0, 'status_bar', 0, 0, 1080, 400), SHOP_APP)]), 'android')!.top, 192);
+  // Gesture navigation (nodes from an Android 14 emulator): System UI lists its status bar and no navigation bar.
+  const statusBar = of(node(1, 'status_bar', 0, 0, 1080, 128), 'com.android.systemui');
+  const gestures = obs(1080, 2400, [tabs, statusBar]);
+  assert.deepEqual(lines(systemBars(gestures, 'android')), { top: 128, bottom: 2304, left: 0, right: 1080 });
+  checkSystemBars(tap(540, 2253), gestures, policy, 'android');
+  assert.throws(() => checkSystemBars(tap(540, 2368), gestures, policy, 'android'), /\(from y=2304: 4% of the screen's longer side, .*gesture navigation/);
+  // A navigation bar listed as hidden may come back: no gesture navigation, so the larger estimate.
+  assert.equal(systemBars(obs(1080, 2400, [tabs, statusBar, { ...system, index: 2, visibleToUser: false }]), 'android')!.bottom, 2208);
   // Of an unknown package, the view is taken for the system's.
   assert.equal(systemBars(obs(1080, 2400, [node(0, 'navigation_bar', 0, 2169, 1080, 231)]), 'android')!.bottom, 2169);
 

@@ -243,6 +243,27 @@ test('bedrock takes credentials from the injected env, not process.env', async (
   assert.equal(ep.seen[1]!.headers.authorization, 'Bearer injected-bearer');
 });
 
+test('Opus 5.6 and Sonnet 5.6 requests carry nothing those models reject', async (t) => {
+  // They answer HTTP 400 to disabled thinking, sampling parameters and a forced tool choice. An AI SDK
+  // release that does not know the ids forces a tool on Bedrock for structured output.
+  const ep = await fakeEndpoint(t, () => ({}));
+  const env = { ANTHROPIC_API_KEY: 'k', AWS_REGION: 'us-east-1', AWS_BEARER_TOKEN_BEDROCK: 'b' };
+  for (const id of ['anthropic/claude-opus-5-6', 'anthropic/claude-sonnet-5-6', 'amazon-bedrock/us.anthropic.claude-opus-5-6', 'amazon-bedrock/us.anthropic.claude-sonnet-5-6']) {
+    const kind = id.split('/')[0]!;
+    const client = new LlmClient({
+      config: { default: id, roles: { planner: { reasoningEffort: 'none', temperature: 0 } }, providers: { [kind]: { baseUrl: ep.baseUrl } }, retry: { maxAttempts: 1 } },
+      trust: { trusted: true },
+      env,
+      runtime: { warn: () => {} },
+    });
+    // The empty reply is not a valid one: only the request matters here.
+    await client.generateStructured({ role: 'planner', schema: z.object({ ok: z.boolean() }), messages: hi, signal: sig() }).catch(() => undefined);
+    const body = JSON.stringify(ep.seen.at(-1)!.body);
+    assert.match(ep.seen.at(-1)!.url, kind === 'anthropic' ? /messages/ : /5-6/, id);
+    assert.doesNotMatch(body, /"disabled"|"temperature"|"any":|"type":"(?:any|tool)"/, `${id}: ${body}`);
+  }
+});
+
 test('untrusted workspace config cannot send env secrets to a host it picks', async (t) => {
   const ep = await fakeEndpoint(t, () => chatCompletion('ok'));
   const url = `${ep.baseUrl}/v1`;

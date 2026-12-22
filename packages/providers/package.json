@@ -23,10 +23,10 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@ai-sdk/amazon-bedrock": "^5.0.161",
-    "@ai-sdk/anthropic": "^4.0.120",
+    "@ai-sdk/amazon-bedrock": "^5.0.171",
+    "@ai-sdk/anthropic": "^4.0.127",
     "@ai-sdk/google": "^4.0.139",
-    "@ai-sdk/google-vertex": "^5.0.161",
+    "@ai-sdk/google-vertex": "^5.0.171",
     "@ai-sdk/openai": "^4.0.134",
     "@ai-sdk/openai-compatible": "^3.0.105",
     "ai": "^7.1.5",

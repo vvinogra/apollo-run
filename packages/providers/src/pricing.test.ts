@@ -9,6 +9,11 @@ test('built-in, override, free and unknown prices', () => {
   assert.equal(lookupPrice('openai-compatible/whatever', 'openai-compatible').source, 'unknown');
 });
 
+test('Opus 5.6 and Sonnet 5.6 are priced, so cost limits apply to them', () => {
+  assert.deepEqual(lookupPrice('anthropic/claude-opus-5-6', 'anthropic'), { price: { input: 4, output: 20, cachedInput: 0.2, cacheWrite: 5 }, source: 'builtin' });
+  assert.deepEqual(lookupPrice('amazon-bedrock/us.anthropic.claude-sonnet-5-6', 'amazon-bedrock'), { price: { input: 2, output: 10, cachedInput: 0.1, cacheWrite: 2.5 }, source: 'builtin' });
+});
+
 test('gateway ids map to the underlying model price', () => {
   assert.equal(lookupPrice('amazon-bedrock/us.anthropic.claude-sonnet-5-5-v1:0', 'amazon-bedrock').price?.output, 10);
   assert.equal(lookupPrice('openrouter/openai/gpt-5', 'openai-compatible').price?.input, 1.25);

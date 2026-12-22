@@ -29,7 +29,7 @@ const TOOL_SET: ReadonlySet<string> = new Set(TOOLS);
  * What a tool name starts with: the thing the tool does. A tool with a new verb adds it here on
  * purpose; a verb no tool uses any more stays, so a text that still writes the old name fails.
  */
-const TOOL_VERBS = ['get', 'list', 'run', 'stop', 'inspect', 'diagnose', 'acquire', 'observe', 'act', 'wait', 'install', 'save', 'release', 'set', 'record', 'export'];
+const TOOL_VERBS = ['get', 'list', 'run', 'answer', 'stop', 'inspect', 'diagnose', 'acquire', 'observe', 'act', 'wait', 'install', 'save', 'release', 'set', 'record', 'export'];
 
 /** The names tools had before apiVersion 4 (and `run_test`, `run_suite` before `run_tests`), with what replaced each. */
 const RETIRED: Readonly<Record<string, string>> = {

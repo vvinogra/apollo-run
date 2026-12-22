@@ -40,7 +40,7 @@ Restart your agent and ask it to call `diagnose_setup`, which checks the machine
 
 ## MCP tools
 
-Your agent can work in two ways, and it picks whichever fits the task. In host mode it drives the device itself with its own model. Or it can hand YAML tests to apollo's own agent, which runs them with the model and budget you configured.
+Your agent can work in two ways, and it picks whichever fits the task. In host mode it drives the device itself with its own model. Or it can run your YAML tests: with the model you configured, or, if you have no API key, by answering apollo's questions about each step itself. See [Tests without an API key](docs/mcp.md#tests-without-an-api-key).
 
 **Host mode: drive the device**
 
@@ -63,13 +63,14 @@ Your agent can work in two ways, and it picks whichever fits the task. In host m
 | `export_bug_report` | Writes the session up as a Markdown bug report |
 | `release_device` | Gives the device back |
 
-**YAML tests: let apollo's agent run them**
+**YAML tests**
 
 | Tool | What it does |
 | --- | --- |
 | `list_tests` | Lists the workspace's tests and suites, and any files that don't compile |
 | `run_tests` | Starts a run of a suite, some tests or all of them, in the background |
 | `get_run` | Returns a run's progress and the verdict for each test |
+| `answer_run` | Answers a run's question when your agent decides the steps (no API key) |
 | `stop_run` | Cancels a run |
 | `inspect_trace` | Shows one test attempt step by step, with screenshots |
 

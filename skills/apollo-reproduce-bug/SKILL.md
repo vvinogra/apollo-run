@@ -158,8 +158,8 @@ fails now and passes once the bug is fixed:
    marked), recordings, a final screenshot and the test YAML, all masked. Do this before you
    release the device; the report is what you hand to the user or attach to the issue.
 7. Optionally run the new file to confirm it fails for the right reason (see **apollo-use-cli**).
-   Ask the user first: unlike host mode, a test run calls a model (API key, spend) and leases a
-   device, so `release_device` before it.
+   Ask the user first: a test run spends money if a model is configured (without one you answer its
+   questions with `answer_run`), and leases a device, so `release_device` before it.
 
 ### 5. Find the cause
 

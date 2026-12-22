@@ -13,7 +13,7 @@ import { mkdir, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { Profile, StructuredLlm } from '@apollo-run/agent';
 import { createDevicePool, usableDevices, type DeviceInfo, type DevicePool } from '@apollo-run/devices';
-import type { CostMeter, Env, ProvidersConfig } from '@apollo-run/providers';
+import { createLlmClient, type CostMeter, type Env, type ProvidersConfig } from '@apollo-run/providers';
 import {
   defaultUserConfigPath,
   EXIT_INFRA,
@@ -22,6 +22,7 @@ import {
   deviceNeeds,
   type DoctorOptions,
   EVENTS_FILE,
+  loadModelsConfig,
   runFromOptions,
   type RunFromOptions,
   type RunFromOptionsDeps,
@@ -34,6 +35,7 @@ import {
 import { findWorkspace, isWithin, planRun, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@apollo-run/spec';
 import { z } from 'zod';
 import { HostSessions, type HostSessionsDeps } from './host.js';
+import { HOST_ANSWER_IDLE_MS, HOST_TEARDOWN_TIMEOUT_MS, HostModel, RunQuestion } from './host-model.js';
 import { DEFAULT_CLOSE_TIMEOUT_MS, type InflightCalls } from './registry.js';
 import { loadRunLimits, type LoadedRunLimits, type RunLimits } from './run-config.js';
 
@@ -55,6 +57,8 @@ export interface RunServiceOptions {
   createPool?(options: { closeTimeoutMs: number }): McpPool;
   /** The model client for one test, charged to `meter`. Default: a real LlmClient over the models config. */
   llm?(config: ProvidersConfig, meter: CostMeter, test: CompiledTest): StructuredLlm;
+  /** How long a question to the calling agent waits before its run is stopped (`model: host`). Default HOST_ANSWER_IDLE_MS. */
+  answerIdleMs?: number;
   /** Extra runSuite test options (tests shorten grace periods). */
   testOptions?: Partial<SuiteTestOptions>;
   /** The user-level config (models, `limits:`). Default: as `apollo-run run` finds it. */
@@ -116,6 +120,12 @@ export interface RunRequest {
   cache?: 'replay' | 'update' | 'off';
   /** Install the env's app_file on each leased device whose driver can (default true; `apollo-run run --no-install` is false). */
   install?: boolean;
+  /**
+   * Who makes the model's decisions: the `configured` model, or the calling agent (`host`, see
+   * host-model.ts), which needs no API key. Left out: the configured one when it can be called,
+   * else the agent.
+   */
+  model?: 'configured' | 'host';
 }
 
 /** Run ids: UTC start time and 6 random hex digits, e.g. `20261214-093000-a1b2c3`. Safe as a directory name. */
@@ -205,7 +215,11 @@ export const RunStatus = z.object({
     platform: z.string().nullable(),
     device: z.string().nullable(),
     env: z.string().nullable(),
+    /** Who decides: the `configured` model, or `host`, the agent that answers `question`. */
+    model: z.enum(['configured', 'host']),
   }),
+  /** With model `host`: what the run waits for the agent to answer (answer_run); null when nothing. */
+  question: RunQuestion.nullable(),
   startedAt: z.string(),
   endedAt: z.string().nullable(),
   durationMs: z.number(),
@@ -277,6 +291,10 @@ function compactArtifacts(all: readonly string[]): { artifacts: string[]; omitte
   return { artifacts, omittedArtifacts: all.length - artifacts.length };
 }
 
+/** What to do about a question. */
+export const answerNext = (runId: string, q: RunQuestion): string =>
+  `You are this run's model. Answer the question yourself: call answer_run with runId "${runId}", questionId "${q.id}" and the JSON its instructions ask for. The result brings the next question.`;
+
 function newRunId(now: Date): string {
   const iso = now.toISOString(); // 2026-12-14T09:30:00.000Z
   return `${iso.slice(0, 10).replaceAll('-', '')}-${iso.slice(11, 19).replaceAll(':', '')}-${randomBytes(3).toString('hex')}`;
@@ -307,7 +325,19 @@ export class Run {
     readonly request: RunRequest,
     readonly workspace: Workspace,
     readonly limitUsd: number,
+    /** The calling agent's questions, when it is the model. */
+    readonly host?: HostModel,
   ) {}
+
+  /** The run waits for the agent's answer. */
+  get waiting(): boolean {
+    return !this.ended && this.host?.waiting === true;
+  }
+
+  /** The question to the agent changed: whoever waits for the run looks again. */
+  questionChanged(): void {
+    this.#changed();
+  }
 
   get ended(): boolean {
     return this.endedAt !== undefined;
@@ -348,12 +378,14 @@ export class Run {
 
   planned(plan: RunPlan): void {
     this.#scrub = (text) => plan.env.vault.scrub(text);
+    this.host?.planned(plan.env.vault.names.length > 0);
     this.#total = plan.selected.length;
     for (const { test, reason } of plan.skipped) this.#skipped.push(this.#verdictOf(test, { status: 'skipped', type: 'platform', message: reason }));
     this.#changed();
   }
 
   onEvent(test: CompiledTest, event: TestEvent): void {
+    if (event.type === 'agent' && event.event.type === 'observe') this.host?.observed(test.id, event.event.observation);
     if (event.type !== 'step-start') return;
     this.#running.set(test.id, { name: test.name, step: event.index, text: event.text });
     this.#changed();
@@ -361,6 +393,7 @@ export class Run {
 
   onResult(test: CompiledTest, result: TestResult): void {
     this.#running.delete(test.id);
+    this.host?.finished(test.id);
     const spent = result.meteredCostUsd + (result.teardown?.costUsd ?? 0);
     const before = this.#finished.get(test.id)?.spent ?? 0;
     this.#finished.set(test.id, {
@@ -402,7 +435,8 @@ export class Run {
     return clip(this.#scrub(text)).slice(0, 300);
   }
 
-  status(): RunStatus {
+  /** The run as a tool result; `question` is what it waits for the agent to answer (HostModel.question). */
+  status(question: RunQuestion | null = null): RunStatus {
     const scrub = (text: string): string => clip(this.#scrub(text));
     const result = this.#result;
     const root = this.workspace.root;
@@ -458,7 +492,9 @@ export class Run {
         platform: r.platform ?? null,
         device: r.device ?? null,
         env: r.env ?? null,
+        model: this.host ? 'host' : 'configured',
       },
+      question,
       startedAt: new Date(this.startedAt).toISOString(),
       endedAt: this.endedAt === undefined ? null : new Date(this.endedAt).toISOString(),
       durationMs: (this.endedAt ?? Date.now()) - this.startedAt,
@@ -485,6 +521,8 @@ export class Run {
             : 'Done, with no reports: problems says why.'
         : state === 'stopping'
           ? `Stopping: call get_run with runId "${this.id}" (and waitS) until state is done.`
+          : question
+            ? answerNext(this.id, question)
           : `Running: call get_run with runId "${this.id}" (waitS up to 60 waits for progress), or stop_run to cancel it.`,
     };
   }
@@ -570,7 +608,7 @@ export class RunService {
    */
   committedUsd(): number {
     let committed = this.#endedSpentUsd;
-    for (const run of this.#runs.values()) if (!run.ended) committed += Math.max(run.limitUsd, run.usedUsd);
+    for (const run of this.#runs.values()) if (!run.ended && !run.host) committed += Math.max(run.limitUsd, run.usedUsd);
     return committed;
   }
 
@@ -597,6 +635,8 @@ export class RunService {
       throw new ToolError('not_allowed', `maxRunCostUsd ${request.maxRunCostUsd} is over this server's run cost limit of ${limits.maxRunCostUsd} USD (${raise}); ask for ${limits.maxRunCostUsd} or less`);
     }
     await this.#refuseIfHostHolds(request, workspace);
+    const noModel = request.model === undefined ? await this.#noModel(workspace) : undefined;
+    const byHost = request.model === 'host' || noModel !== undefined;
     const id = await this.#reserveRunDir(workspace.root);
     const dir = path.join(workspace.root, RUNS_DIR, id);
     let limitUsd: number;
@@ -611,17 +651,54 @@ export class RunService {
             `${limits.maxConcurrentRuns} at a time; wait for it with get_run, or cancel it with stop_run`,
         );
       }
-      limitUsd = this.#runLimitUsd(request, limits, source);
+      // The agent's own answers cost this server nothing, so they need nothing of its total.
+      limitUsd = byHost ? (request.maxRunCostUsd ?? limits.maxRunCostUsd) : this.#runLimitUsd(request, limits, source);
     } catch (err) {
       await rmdir(dir).catch(() => undefined);
       throw err;
     }
-    const run = new Run(id, request, workspace, limitUsd);
+    const host = byHost
+      ? new HostModel({
+          idleMs: this.#deps.options?.answerIdleMs ?? HOST_ANSWER_IDLE_MS,
+          onIdle: () => this.stop(run, 'stopped: nobody answered the run\'s question in time (answer_run)'),
+          onChange: () => run.questionChanged(),
+        })
+      : undefined;
+    const run: Run = new Run(id, request, workspace, limitUsd, host);
+    if (noModel !== undefined) run.output('stdout').write(`model: the agent that started this run answers for it (${noModel})\n`);
     this.#runs.set(run.id, run);
     this.#forgetOldRuns();
     run.done = this.#deps.inflight.track(this.#execute(run, addSecret));
-    this.#deps.log(`run ${run.id} started (cost limit ${usd(limitUsd)} USD)`);
+    this.#deps.log(`run ${run.id} started (${host ? 'the calling agent is its model' : `cost limit ${usd(limitUsd)} USD`})`);
     return run;
+  }
+
+  /**
+   * Why no configured model can plan a run (none is set, or its key is), or undefined when one can.
+   * A models config that does not load is not a reason: the run reports it.
+   */
+  async #noModel(workspace: Workspace): Promise<string | undefined> {
+    const { env, home, options } = this.#deps;
+    if (options?.llm) return undefined;
+    let config: ProvidersConfig;
+    try {
+      const loaded = await loadModelsConfig({
+        ...(this.userConfigPath !== undefined ? { userConfigPath: this.userConfigPath } : {}),
+        workspace,
+        env,
+        cwd: workspace.root,
+        home,
+      });
+      config = loaded.config;
+    } catch {
+      return undefined;
+    }
+    try {
+      createLlmClient({ config, env, runtime: { warn: () => {} } }).model('planner');
+      return undefined;
+    } catch (err) {
+      return messageOf(err);
+    }
   }
 
   /**
@@ -708,11 +785,11 @@ export class RunService {
   }
 
   /**
-   * Resolve when the run has ended, `ms` have passed or `signal` aborts. `onProgress` is called with
+   * Resolve when the run has ended or waits for the agent's answer, `ms` have passed or `signal` aborts. `onProgress` is called with
    * the run's increasing `seq` and a one-line message on every change while it waits.
    */
   wait(run: Run, ms: number, signal: AbortSignal, onProgress?: (seq: number, message: string) => void): Promise<void> {
-    if (run.ended || ms <= 0 || signal.aborted) return Promise.resolve();
+    if (run.ended || run.waiting || ms <= 0 || signal.aborted) return Promise.resolve();
     return new Promise<void>((resolve) => {
       let unsubscribe = (): void => {};
       const finish = (): void => {
@@ -723,7 +800,7 @@ export class RunService {
       };
       const timer = setTimeout(finish, ms);
       unsubscribe = run.subscribe(() => {
-        if (run.ended) finish();
+        if (run.ended || run.waiting) finish();
         else onProgress?.(run.seq, run.progressMessage());
       });
       signal.addEventListener('abort', finish, { once: true });
@@ -739,7 +816,7 @@ export class RunService {
     const left = total - committed;
     const where = `limits.max_server_cost_usd in ${source}`;
     if (left < 0.01) {
-      const running = [...this.#runs.values()].filter((r) => !r.ended);
+      const running = [...this.#runs.values()].filter((r) => !r.ended && !r.host);
       if (running.length && total - this.#endedSpentUsd >= 0.01) {
         // Used up only by what running runs may still spend: what they do not spend comes back.
         const reserved = usd(committed - this.#endedSpentUsd);
@@ -834,8 +911,10 @@ export class RunService {
         stdout: run.output('stdout'),
         stderr: run.output('stderr'),
         pool: () => this.#pooled(),
-        ...(options?.llm ? { llm: options.llm } : {}),
-        ...(options?.testOptions ? { testOptions: options.testOptions } : {}),
+        ...(run.host ? { llm: (_config, _meter, test, hooks) => run.host!.client(test.id, hooks) } : options?.llm ? { llm: options.llm } : {}),
+        ...(run.host || options?.testOptions
+          ? { testOptions: { ...(run.host ? { teardownTimeoutMs: HOST_TEARDOWN_TIMEOUT_MS } : {}), ...options?.testOptions } }
+          : {}),
         signal: run.controller.signal,
         onPlan: (plan) => {
           // The values the vault scrubs, so the server's redactor also masks them everywhere.
@@ -858,7 +937,7 @@ export class RunService {
       run.end({ error: err });
       // Without a result the run's spend is unknown (tests may have spent without a result yet):
       // count its whole cost limit, or what it is known to have spent if that is more.
-      this.#endedSpentUsd += Math.max(run.limitUsd, run.usedUsd);
+      if (!run.host) this.#endedSpentUsd += Math.max(run.limitUsd, run.usedUsd);
       this.#deps.log(`run ${run.id} failed: ${messageOf(err)}`);
     }
   }

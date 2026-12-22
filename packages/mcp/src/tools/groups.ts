@@ -21,7 +21,7 @@ export const ALWAYS_ON_TOOLS = ['get_server_info', 'diagnose_setup'] as const;
 
 /** Each group's tools, in the order `tools/list` gives them. */
 export const TOOL_GROUP_TOOLS: Readonly<Record<ToolGroup, readonly string[]>> = {
-  tests: ['list_tests', 'run_tests', 'get_run', 'stop_run', 'inspect_trace'],
+  tests: ['list_tests', 'run_tests', 'get_run', 'answer_run', 'stop_run', 'inspect_trace'],
   device: ['list_devices', 'acquire_device', 'observe_device', 'act_on_device', 'wait_for_condition', 'get_ui_tree', 'install_app', 'save_as_test', 'release_device'],
   debug: ['get_app_logs', 'get_network_requests', 'set_network_faults', 'get_app_state', 'get_app_performance', 'record_screen', 'export_bug_report'],
 };

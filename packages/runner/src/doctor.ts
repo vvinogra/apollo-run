@@ -393,7 +393,7 @@ class Doctor {
       return {
         ...base,
         status: 'warn',
-        summary: `no model is configured (${where}): runs (run_tests, apollo-run run) need one; host-agent observe and act do not`,
+        summary: `no model is configured (${where}): apollo-run run needs one; the MCP server does not (the calling agent answers a run's questions, and drives a device itself)`,
         fix: 'Set models.default to provider/model in ~/.config/apollo/config.yaml (or APOLLO_MODEL) and export that provider\'s key, e.g. ANTHROPIC_API_KEY or OPENAI_API_KEY.',
       };
     }
@@ -402,7 +402,7 @@ class Doctor {
         ...base,
         status: 'fail',
         summary: `models from ${where}: ${problems.join('; ')}`,
-        fix: 'Export the named key variables where apollo runs (for the MCP server: its env in the host\'s MCP config), or change the models config.',
+        fix: 'Export the named key variables where apollo runs (for the MCP server: its env in the host\'s MCP config), or change the models config. Without them, run_tests asks the agent that calls it instead of a model.',
       };
     }
     return { ...base, status: warnings.length ? 'warn' : 'ok', summary: `models from ${where}: ${roles.join(', ')}; credentials found${warnings.length ? `; ${warnings.join('; ')}` : ''}`, fix: warnings.length ? 'See the warnings.' : null };

@@ -9,7 +9,7 @@ import { setNetworkFaultsTool } from './host-network-fault.js';
 import { getAppPerformanceTool, getAppStateTool } from './host-appstate.js';
 import { inspectTraceTool } from './inspect-trace.js';
 import { listTestsTool } from './list-tests.js';
-import { getRunTool, runTestsTool, stopRunTool } from './run.js';
+import { answerRunTool, getRunTool, runTestsTool, stopRunTool } from './run.js';
 import { getServerInfoTool } from './server-info.js';
 
 /**
@@ -23,6 +23,7 @@ export const BUILTIN_TOOLS: readonly AnyTool[] = [
   listTestsTool,
   runTestsTool,
   getRunTool,
+  answerRunTool,
   stopRunTool,
   inspectTraceTool,
   // device
@@ -53,6 +54,7 @@ export function enabledTools(groups: readonly ToolGroup[], tools: readonly AnyTo
 export {
   acquireDeviceTool,
   actOnDeviceTool,
+  answerRunTool,
   diagnoseSetupTool,
   exportBugReportTool,
   getAppLogsTool,

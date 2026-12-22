@@ -542,6 +542,17 @@ export interface RoleDevice {
   appIds?: readonly string[];
 }
 
+/** What a model client made for a test may use besides the meter. */
+export interface LlmHooks {
+  /**
+   * Stops the test's timeout clock until the returned function is called (TestBudget.pauseTimeout).
+   * For a client whose answers come from outside the run, such as the agent that started it over
+   * MCP: how long that agent takes is not the test's time. Teardown has its own timer, which this
+   * does not stop (`teardownTimeoutMs`). Absent when the budget cannot pause.
+   */
+  pauseTimeout?(): () => void;
+}
+
 export interface RunTestInput {
   test: CompiledTest;
   /** The device of a one-device test; of a multi-device test, the default (first) role's. */
@@ -557,7 +568,7 @@ export interface RunTestInput {
    * The model client, or a factory given the budget's meter. Calls must be charged to
    * `budget.meter` (the factory form guarantees it), or the cost limit never trips.
    */
-  llm: StructuredLlm | ((meter: CostMeter) => StructuredLlm);
+  llm: StructuredLlm | ((meter: CostMeter, hooks: LlmHooks) => StructuredLlm);
   /** Started for this test (`RunBudget.startTest`). runTest disposes it. */
   budget: TestBudget;
   sink: ArtifactSink;
@@ -855,6 +866,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   };
   const { maxActionsPerStep: perStep, maxActionsPerTest: perTest } = budget.limits;
   let llm: StructuredLlm | undefined;
+  const llmHooks: LlmHooks = budget.pauseTimeout ? { pauseTimeout: () => budget.pauseTimeout!() } : {};
   const steps: StepRecord[] = [];
   const assertions: AssertionRecord[] = [];
   /** Record an assert step's result and emit it, after its step-end. */
@@ -1342,7 +1354,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   let teardown: TeardownResult | undefined;
   try {
     if (!blocked) try {
-      llm = typeof input.llm === 'function' ? input.llm(budget.meter) : input.llm;
+      llm = typeof input.llm === 'function' ? input.llm(budget.meter, llmHooks) : input.llm;
       for (const [index, planned] of plan.entries()) {
         if (signal.aborted) {
           outcome = aborted();
@@ -1472,7 +1484,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           return { ...t, reason: stop.reason, ...(stop.scope ? { budgetScope: stop.scope } : {}) };
         };
         try {
-          llm ??= typeof input.llm === 'function' ? input.llm(budget.meter) : input.llm;
+          llm ??= typeof input.llm === 'function' ? input.llm(budget.meter, llmHooks) : input.llm;
           for (const [i, step] of test.teardown.entries()) {
             const index = plan.length + i;
             if (tdSignal.aborted) {

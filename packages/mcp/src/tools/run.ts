@@ -5,26 +5,42 @@
  * `artifacts/mcp/<run id>`. Every run has a cost limit no higher than the server allows
  * (`limits.max_run_cost_usd` in the user config, default 20 USD) nor than what is left of the server's
  * optional total (`limits.max_server_cost_usd`), and one run at a time by default.
+ *
+ * Without a configured model the calling agent is the run's model (host-model.ts): a result then
+ * holds the question the run waits on, and answer_run answers it and returns the next.
  */
 import { z } from 'zod';
 import { ToolError } from '../errors.js';
 import { defineTool, type ToolContext } from '../registry.js';
-import { RunStatus, type Run, type RunRequest } from '../runs.js';
-import { RunIdArg, runOptionsShape, Selector, SuiteName, WaitS } from './args.js';
+import { RunQuestion } from '../host-model.js';
+import { answerNext, RunStatus, type Run, type RunRequest } from '../runs.js';
+import { appContent } from './app-content.js';
+import { MAX_WAIT_S, RunIdArg, runOptionsShape, Selector, SuiteName, WaitS } from './args.js';
 
 /** Starting a run drives a real device (launches the app under test, taps, types) and calls paid models. */
 const RUN_HINTS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
 
+/** Seconds answer_run waits for the next question by default: about as long as a few device actions take. */
+const DEFAULT_ANSWER_WAIT_S = 60;
+
 /** Wait for `run` up to `waitS` seconds, sending progress notifications meanwhile if the client asked for them. */
-async function waitAndReport(run: Run, waitS: number | undefined, ctx: ToolContext): Promise<RunStatus> {
+async function waitFor(run: Run, waitS: number | undefined, ctx: ToolContext): Promise<void> {
   const ms = (waitS ?? 0) * 1000;
   if (ms > 0 && !run.ended) {
     const progress = ctx.progress;
     progress?.({ progress: run.seq, message: run.progressMessage() });
     await ctx.runs.wait(run, ms, ctx.signal, progress ? (seq, message) => progress({ progress: seq, message }) : undefined);
   }
-  return run.status();
 }
+
+/** `repeat`: the question's instructions and images again, also when this run already sent them. */
+async function waitAndReport(run: Run, waitS: number | undefined, ctx: ToolContext, repeat = false): Promise<RunStatus> {
+  await waitFor(run, waitS, ctx);
+  return run.status(questionOf(run, ctx, repeat));
+}
+
+const questionOf = (run: Run, ctx: ToolContext, repeat: boolean): RunQuestion | null =>
+  run.waiting ? run.host!.question((image) => ctx.attachImage(image), repeat) : null;
 
 type RunInput = Omit<RunRequest, 'tests' | 'suite'> & { waitS?: number | undefined };
 
@@ -45,7 +61,9 @@ const RUN_DESCRIPTION_TAIL =
   'poll it with get_run, cancel it with stop_run. Runs spend model budget: each has a cost limit (maxRunCostUsd, ' +
   'at most the server\'s per-run limit, 20 USD unless the user raised it, and at most what is left of the server\'s total if the user set one) ' +
   'and the server runs one at a time by default. ' +
-  'The result has each test\'s verdict (with its events.jsonl), the cost, problems and the artifacts dir (reports, per-test events and screenshots).';
+  'The result has each test\'s verdict (with its events.jsonl), the cost, problems and the artifacts dir (reports, per-test events and screenshots). ' +
+  'Without a configured model, or with model "host", you are the run\'s model: answer each `question` with answer_run. ' +
+  appContent('a question');
 
 export const runTestsTool = defineTool({
   name: 'run_tests',
@@ -86,7 +104,9 @@ export const getRunTool = defineTool({
     'Status of a run started by run_tests: state (running, stopping, done), outcome and exit code once done, ' +
     'progress (tests finished, the step each running test is on), per-test verdicts with messages and cost, problems, the run\'s ' +
     'spend against its cost limit, the artifacts dir and the last log lines. Without runId: the latest run. ' +
-    'waitS (up to 300; 30-60 is a good poll) waits for the run to end before answering.',
+    'waitS (up to 300; 30-60 is a good poll) waits for the run to end, or to ask you something, before answering. ' +
+    '`question` is what the run waits for you to answer, in full. ' +
+    appContent('a question'),
   input: z.object({
     runId: RunIdArg.optional().describe('The run id; default the latest run'),
     waitS: WaitS.optional(),
@@ -94,7 +114,51 @@ export const getRunTool = defineTool({
   output: RunStatus,
   hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async run({ runId, waitS }, ctx) {
-    return waitAndReport(findRun(runId, ctx), waitS, ctx);
+    return waitAndReport(findRun(runId, ctx), waitS, ctx, true);
+  },
+});
+
+export const answerRunTool = defineTool({
+  name: 'answer_run',
+  title: 'Answer an apollo-run run',
+  description:
+    'Answer a run\'s `question` when you are its model: decide from the prompt and its images as the instructions say. ' +
+    'Judge honestly: a step the app does not pass must fail. The run acts on the answer, and this returns its next question or the end. ' +
+    'An answer that does not fit is refused and the question stays open. ' +
+    'Instructions come once per role (get_run repeats them). A run left unanswered for 10 minutes stops. ' +
+    appContent('a question'),
+  input: z.object({
+    runId: RunIdArg.describe('The run id'),
+    questionId: z.string().regex(/^q\d{1,9}$/, 'a question id, such as q1').describe('The id of the question'),
+    answer: z.union([z.record(z.string(), z.unknown()), z.string().max(100_000)]).describe('JSON that matches the schema in the instructions'),
+    waitS: z.number().int().min(0).max(MAX_WAIT_S).optional().describe(`Seconds to wait for the next question or the end (0 to ${MAX_WAIT_S}, default ${DEFAULT_ANSWER_WAIT_S})`),
+  }),
+  output: z.object({
+    runId: z.string(),
+    state: RunStatus.shape.state,
+    outcome: RunStatus.shape.outcome,
+    /** Finished tests so far. */
+    results: z.array(z.object({ id: z.string(), status: z.string(), message: z.string().nullable() })),
+    question: RunQuestion.nullable(),
+    next: z.string(),
+  }),
+  hints: RUN_HINTS,
+  async run({ runId, questionId, answer, waitS }, ctx) {
+    const run = findRun(runId, ctx);
+    if (!run.host) throw new ToolError('invalid', `run ${runId} is decided by the configured model; it asks nothing`);
+    if (run.ended) throw new ToolError('not_found', `run ${runId} has ended; get_run has its result`);
+    run.host.answer(questionId, answer);
+    await waitFor(run, waitS ?? DEFAULT_ANSWER_WAIT_S, ctx);
+    const question = questionOf(run, ctx, false);
+    const { state, outcome, tests, next } = run.status();
+    return {
+      runId,
+      state,
+      outcome,
+      results: tests.map(({ id, status, message }) => ({ id, status, message })),
+      question,
+      next: question ? answerNext(runId, question) : state === 'done' ? `Done: ${outcome}. get_run has the verdicts, problems and reports.` : next,
+    };
   },
 });
 
@@ -118,4 +182,4 @@ export const stopRunTool = defineTool({
   },
 });
 
-export const RUN_TOOLS = [runTestsTool, getRunTool, stopRunTool] as const;
+export const RUN_TOOLS = [runTestsTool, getRunTool, answerRunTool, stopRunTool] as const;

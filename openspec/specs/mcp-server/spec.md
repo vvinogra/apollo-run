@@ -809,7 +809,7 @@ Every text that points at a tool SHALL name a registered tool: titles, descripti
 
 #### Scenario: Default
 - **WHEN** the server starts with no group selection
-- **THEN** `tools/list` holds all 23 tools: the two always-on tools, then the tests, device and debug groups
+- **THEN** `tools/list` holds all 24 tools: the two always-on tools, then the tests, device and debug groups
 
 ### Requirement: Tool group selection
 The user SHALL choose the tool groups when the server starts, and every group SHALL be enabled by default. `debug` SHALL need `device`: a selection with `debug` and without `device` SHALL be refused. A tool outside the enabled groups SHALL NOT be registered. The tool list SHALL stay the same for the life of the server process, and the server SHALL NOT announce a changed tool list.

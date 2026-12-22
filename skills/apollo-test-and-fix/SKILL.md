@@ -60,7 +60,8 @@ Use **apollo-use-cli**. In short:
   first failure shows up fast. Run a suite only when the user asks, for example before sign-off.
 - Pass `env` when there are several env files and no `dev`, and `platform` or `device` when it
   matters.
-- Poll with `get_run { runId, waitS: 45 }` until the run is done.
+- Poll with `get_run { runId, waitS: 45 }` until the run is done. If a result holds a `question`, no
+  model is configured and you are it: answer with `answer_run` (see **apollo-use-cli**).
 
 If it passes, report the result and stop.
 

@@ -894,7 +894,7 @@ test('a retried test reports the spend and time of every attempt, teardown inclu
   let meter: Parameters<RunSuiteInput['llm']>[0] | undefined;
   perAttempt(h, { a: [[failed(0.01), tap(0.002), done()], [tap(0.02), done(), tap(0.003), done()]], b: [[tap(0.004), done()]] });
   const llm = h.input.llm;
-  h.input.llm = (m, test) => { meter = m; return llm(m, test); };
+  h.input.llm = (m, test, hooks) => { meter = m; return llm(m, test, hooks); };
   const out = await runSuite(h.input);
   assert.equal(out.exitCode, 0);
   const a = out.results[0]!;
@@ -1193,7 +1193,7 @@ test('a runner error after the meter charged the attempt keeps that spend, teard
   let meter: Parameters<RunSuiteInput['llm']>[0] | undefined;
   perAttempt(h, { a: [[tap(0.01), done(), tap(0.002), done()]] });
   const llm = h.input.llm;
-  h.input.llm = (m, test) => { meter = m; return llm(m, test); };
+  h.input.llm = (m, test, hooks) => { meter = m; return llm(m, test, hooks); };
   await assert.rejects(runSuite(h.input), /clock broke/);
   const json = JSON.parse(await readFile(path.join(h.input.artifactsDir, 'summary.json'), 'utf8')) as RunSummaryJson;
   assert.deepEqual([json.tests[0]!.status, json.tests[0]!.type], ['error', 'infra']);
@@ -1366,7 +1366,7 @@ test('the run cost limit holds across shards: in-flight tests stop, no worker st
   t.after(() => rm(h.dir, { recursive: true, force: true }));
   let meter: Parameters<RunSuiteInput['llm']>[0] | undefined;
   const llm = h.input.llm;
-  h.input.llm = (m, test) => { meter = m; return llm(m, test); };
+  h.input.llm = (m, test, hooks) => { meter = m; return llm(m, test, hooks); };
   const out = await runSuite(h.input);
   assert.deepEqual(dev.log.filter((l) => l.startsWith('start')), ['start a', 'start b']);
   assert.deepEqual(out.results.map((r) => [r.testId, r.reason, r.budgetScope]), [['a', 'budget', 'run'], ['b', 'budget', 'run']]);

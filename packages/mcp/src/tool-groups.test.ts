@@ -28,7 +28,7 @@ import { BUILTIN_TOOLS, enabledTools } from './tools/index.js';
 import { acquire, call, refused, world } from './test-support/host-world.js';
 
 const ALWAYS = ['get_server_info', 'diagnose_setup'];
-const TESTS = ['list_tests', 'run_tests', 'get_run', 'stop_run', 'inspect_trace'];
+const TESTS = ['list_tests', 'run_tests', 'get_run', 'answer_run', 'stop_run', 'inspect_trace'];
 const DEVICE = ['list_devices', 'acquire_device', 'observe_device', 'act_on_device', 'wait_for_condition', 'get_ui_tree', 'install_app', 'save_as_test', 'release_device'];
 const DEBUG = ['get_app_logs', 'get_network_requests', 'set_network_faults', 'get_app_state', 'get_app_performance', 'record_screen', 'export_bug_report'];
 const OF: Record<ToolGroup, string[]> = { tests: TESTS, device: DEVICE, debug: DEBUG };
@@ -44,7 +44,7 @@ test('tool groups: the membership is the documented one, and every built-in tool
   assert.deepEqual(TOOL_GROUP_TOOLS, OF);
   // The definitions, in the order tools/list gives them: always-on first, then group by group.
   assert.deepEqual(BUILTIN_TOOLS.map((tool) => tool.name), [...ALWAYS, ...TESTS, ...DEVICE, ...DEBUG]);
-  assert.equal(BUILTIN_TOOLS.length, 23);
+  assert.equal(BUILTIN_TOOLS.length, 24);
   for (const tool of BUILTIN_TOOLS) {
     const groups = TOOL_GROUPS.filter((group) => TOOL_GROUP_TOOLS[group].includes(tool.name));
     assert.equal(groups.length + (ALWAYS.includes(tool.name) ? 1 : 0), 1, `${tool.name} is always on or in one group`);
@@ -96,7 +96,7 @@ test('parseToolGroups: comma-separated and repeated values name one selection; a
   assert.throws(() => parseToolGroups(['none']), /unknown group "none"/);
 });
 
-test('tool groups: with no selection the server exposes all 23 tools, the always-on two first', async (t) => {
+test('tool groups: with no selection the server exposes all 24 tools, the always-on two first', async (t) => {
   const w = await world(t);
   const { tools } = await w.client.listTools();
   assert.deepEqual(tools.map((tool) => tool.name), [...ALWAYS, ...TESTS, ...DEVICE, ...DEBUG]);
@@ -125,7 +125,7 @@ for (const selection of SELECTIONS) {
     assert.equal(instructions, serverInstructions(selection));
     for (const tool of ALWAYS) assert.ok(instructions.includes(`\`${tool}\``), `${tool} is always described`);
     const described: Record<ToolGroup, string[]> = {
-      tests: ['list_tests', 'run_tests', 'get_run', 'stop_run', 'inspect_trace'],
+      tests: ['list_tests', 'run_tests', 'get_run', 'answer_run', 'stop_run', 'inspect_trace'],
       device: ['list_devices', 'acquire_device', 'observe_device', 'act_on_device', 'release_device'],
       debug: ['get_app_logs', 'get_network_requests', 'get_app_state'],
     };

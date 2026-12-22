@@ -142,6 +142,33 @@ test('slow test: a hung driver past timeout_s ends as error/timeout, promptly, w
   assert.equal(clock.pending, 0, 'the budget was disposed');
 });
 
+test('a model client can pause the test\'s timeout while it waits for an answer from outside the run', async () => {
+  const clock = new FakeClock();
+  const s = setup([tap(), done()], { test: compiled(['Open the next page'], { timeout_s: 5 }), clock });
+  let calls = 0;
+  const res = await runTest({
+    test: s.t,
+    driver: s.driver,
+    llm: (meter, hooks) => {
+      const inner = s.factory(meter);
+      return {
+        generateStructured: async (opts) => {
+          const resume = hooks.pauseTimeout!();
+          clock.advance(60_000); // far past timeout_s
+          calls++;
+          resume();
+          return inner.generateStructured(opts);
+        },
+      };
+    },
+    budget: s.budget,
+    sink: s.sink,
+    graceMs: 20,
+  });
+  assert.equal(calls, 2);
+  assert.equal(res.status, 'passed', res.message ?? '');
+});
+
 test('a short real timeout also aborts a driver that ignores its signal', async () => {
   const s = setup([tap()], { test: compiled(['Open the next page'], { timeout_s: 0.05 }) });
   s.driver.hang = true;

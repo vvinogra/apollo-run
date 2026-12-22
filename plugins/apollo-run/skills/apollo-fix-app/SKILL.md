@@ -92,7 +92,8 @@ progress means the cause is elsewhere: re-read the evidence rather than piling o
    screenshot. For a video too, wrap the check in step 4 with `record_screen { command: "start" }` and
    `record_screen { command: "stop" }`; the report lists the recording.
 3. `release_device`, so the test run can lease the device.
-4. Ask the user before running: unlike host mode, a test run calls a model (API key, spend). Then
+4. Ask the user before running: a test run drives the device again and, if a model is configured, spends money (without one you
+   answer its questions with `answer_run`). Then
    run the regression test, and the tests around the changed code: `run_tests { tests: [...] }`, and
    `get_run { runId, waitS: 45 }` until it is done (see **apollo-use-cli**). A run installs the env's
    `app_file` first. To test the new build, either keep it installed from step 3 and run with

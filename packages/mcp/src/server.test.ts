@@ -92,7 +92,7 @@ test('get_server_info reports the workspace found from cwd, like the CLI', async
     node: process.versions.node,
     tools: BUILTIN_TOOLS.map((tool) => tool.name),
     groups: [
-      { name: 'tests', enabled: true, tools: ['list_tests', 'run_tests', 'get_run', 'stop_run', 'inspect_trace'] },
+      { name: 'tests', enabled: true, tools: ['list_tests', 'run_tests', 'get_run', 'answer_run', 'stop_run', 'inspect_trace'] },
       { name: 'device', enabled: true, tools: ['list_devices', 'acquire_device', 'observe_device', 'act_on_device', 'wait_for_condition', 'get_ui_tree', 'install_app', 'save_as_test', 'release_device'] },
       { name: 'debug', enabled: true, tools: ['get_app_logs', 'get_network_requests', 'set_network_faults', 'get_app_state', 'get_app_performance', 'record_screen', 'export_bug_report'] },
     ],

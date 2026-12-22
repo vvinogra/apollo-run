@@ -284,7 +284,7 @@ test('run_tests: runs a suite by name, narrowed by tests; a failing test is outc
   assert.equal(started.exitCode, 1);
   assert.deepEqual(started.tests.map((x) => [x.id, x.status]), [['a', 'passed'], ['b', 'failed']]);
   assert.match(started.tests[1]!.message ?? '', /error banner shown/);
-  assert.deepEqual(started.request, { tests: [], suite: 'smoke', tags: [], excludeTags: [], profile: 'flash', platform: null, device: null, env: null });
+  assert.deepEqual(started.request, { tests: [], suite: 'smoke', tags: [], excludeTags: [], profile: 'flash', platform: null, device: null, env: null, model: 'configured' });
 
   const narrowed = await call(w, 'run_tests', { suite: 'smoke', tests: ['a'], waitS: 30 });
   assert.deepEqual(narrowed.tests.map((x) => [x.id, x.status]), [['a', 'passed']]);
@@ -988,4 +988,74 @@ test('app install: a run installs the env\'s app_file on each leased device, onc
   assert.equal(second.outcome, 'passed', JSON.stringify(second));
   assert.equal(installs.length, 1, 'install: false installs nothing');
   assert.ok(!second.log.some((l) => l.startsWith('installed ')), second.log.join('\n'));
+});
+
+// ---- the calling agent as the model (host-model.ts) ----
+
+/** Runs whose model is what the user configured, or the calling agent: no scripted model is injected. */
+const noFakes = { llm: undefined } as unknown as Partial<RunServiceOptions>;
+const doneAnswer = { ...base, decision: { status: 'done', reason: 'done' } };
+
+test('model: without a configured model or its key the calling agent decides; a model that can be called is used unless the call says host', async (t) => {
+  const bare = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { runs: noFakes });
+  const run = await call(bare, 'run_tests', { waitS: 10 });
+  assert.deepEqual([run.request.model, run.question?.id], ['host', 'q1']);
+  assert.match(run.log.join('\n'), /model: the agent that started this run answers for it \(No model for role/);
+  assert.equal((await call(bare, 'stop_run', { runId: run.runId, waitS: 10 })).outcome, 'stopped');
+  // Asked for the configured one: the run says what is missing, as before.
+  const configured = await call(bare, 'run_tests', { model: 'configured', waitS: 10 });
+  assert.deepEqual([configured.outcome, configured.request.model, configured.question], ['config_error', 'configured', null]);
+
+  // A model whose key is not set cannot be called either.
+  const noKey = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { runs: noFakes });
+  await writeFile(path.join(noKey.home, 'config.yaml'), 'models:\n  default: anthropic/claude-test\n');
+  const keyless = await call(noKey, 'run_tests', { waitS: 10 });
+  assert.equal(keyless.request.model, 'host');
+  assert.match(keyless.log.join('\n'), /answers for it \(.*ANTHROPIC_API_KEY/);
+  await call(noKey, 'stop_run', { runId: keyless.runId, waitS: 10 });
+
+  // One that can be called decides; host overrides it.
+  const scripted = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
+  const own = await call(scripted, 'run_tests', { waitS: 10 });
+  assert.deepEqual([own.outcome, own.request.model], ['passed', 'configured']);
+  const none = await scripted.client.callTool({ name: 'answer_run', arguments: { runId: own.runId, questionId: 'q1', answer: {} } });
+  assert.match(text(none), /^invalid: run .* is decided by the configured model/);
+  const host = await call(scripted, 'run_tests', { model: 'host', cache: 'off', waitS: 10 });
+  assert.deepEqual([host.request.model, host.question?.id], ['host', 'q1']);
+  await call(scripted, 'stop_run', { runId: host.runId, waitS: 10 });
+});
+
+test('model host: a question nobody answers stops the run and gives the device back', async (t) => {
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { runs: { ...noFakes, answerIdleMs: 100 } });
+  const run = await call(w, 'run_tests', { waitS: 10 });
+  assert.equal(run.question?.id, 'q1');
+  await until('the run to stop', () => w.released.length === 1);
+  const ended = await call(w, 'get_run', { runId: run.runId, waitS: 10 });
+  assert.deepEqual([ended.state, ended.outcome, ended.question], ['done', 'stopped', null]);
+  assert.match(w.stderr.join(''), /nobody answered the run's question in time/);
+});
+
+test('model host: the server\'s cost total does not hold back a run that spends nothing', async (t) => {
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { runs: { ...noFakes, limits: { maxServerCostUsd: 0.001 } } });
+  const run = await call(w, 'run_tests', { waitS: 10 });
+  const answered = await call(w, 'answer_run', { runId: run.runId, questionId: 'q1', answer: tapDecision });
+  assert.equal(answered.question?.id, 'q2');
+  const ended = await call(w, 'answer_run', { runId: run.runId, questionId: 'q2', answer: doneAnswer });
+  assert.deepEqual([ended.state, ended.outcome], ['done', 'passed']);
+  assert.equal((await call(w, 'get_run', { runId: run.runId })).cost.usedUsd, 0);
+});
+
+test('model host: tests at once each have a question open; each is answered by its id', async (t) => {
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A'), '.apollo/tests/b.yaml': TEST_YAML('B') }, { runs: noFakes });
+  const run = await call(w, 'run_tests', { shards: 2, waitS: 10 });
+  let last = run;
+  const tests = new Set<string>();
+  const acted = new Set<string>();
+  for (let turn = 0; turn < 10 && last.question; turn++) {
+    const { id, test: testId } = last.question;
+    tests.add(testId);
+    last = await call(w, 'answer_run', { runId: run.runId, questionId: id, answer: acted.has(testId) ? doneAnswer : tapDecision });
+    acted.add(testId);
+  }
+  assert.deepEqual([last.state, last.outcome, [...tests].sort()], ['done', 'passed', ['a', 'b']]);
 });

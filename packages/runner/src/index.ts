@@ -110,6 +110,7 @@ export {
   type AssertionRecord,
   type NetworkCaptureHook,
   type NetworkCaptureSession,
+  type LlmHooks,
   type NetworkRequestSummary,
   type NetworkSummary,
   type RoleDevice,

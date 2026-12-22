@@ -424,7 +424,7 @@ test('apollo-run mcp serve speaks MCP on stdio and finds the workspace given', {
   const info = await s.response(2);
   const structured = (info.result as { structuredContent: { workspace: { root: string }; tools: string[]; groups: { enabled: boolean }[] } }).structuredContent;
   assert.equal(structured.workspace.root, ws);
-  assert.equal(structured.tools.length, 23, 'no --tools: every tool');
+  assert.equal(structured.tools.length, 24, 'no --tools: every tool');
   assert.deepEqual(structured.groups.map((g) => g.enabled), [true, true, true]);
   assert.equal(await s.close(), 0, s.stderr());
 });
@@ -434,7 +434,7 @@ test('apollo-run mcp serve --tools tests serves exactly the tests group and the 
   const s = await serve(t, b.proj, ['--tools', 'tests']);
   s.send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
   const listed = (await s.response(2)).result as { tools: { name: string }[] };
-  const expected = ['get_server_info', 'diagnose_setup', 'list_tests', 'run_tests', 'get_run', 'stop_run', 'inspect_trace'];
+  const expected = ['get_server_info', 'diagnose_setup', 'list_tests', 'run_tests', 'get_run', 'answer_run', 'stop_run', 'inspect_trace'];
   assert.deepEqual(listed.tools.map((tool) => tool.name), expected);
 
   s.send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_server_info', arguments: {} } });

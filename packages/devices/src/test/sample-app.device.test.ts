@@ -302,7 +302,7 @@ test('sample app on Android: a screenshot taken right after a screen opens or cl
       for (const action of ['back', 'tap'] as const) {
         await driver.perform(action === 'back' ? { type: 'back' } : { type: 'tap', target: details });
         const settled = await driver.waitForStable();
-        times.push(settled.totalMs);
+        times.push(settled.totalMs ?? 0);
         if (inPicture(settled) !== inTree(settled)) {
           mixed.push(`${action} ${i}: picture ${inPicture(settled) ? 'details' : 'main'}, elements ${inTree(settled) ? 'details' : 'main'}`);
         }

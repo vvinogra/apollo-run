@@ -271,3 +271,51 @@ test('sample app on Android: dispose({ reset: true }) stops the launched app and
   const resumed = /(?:mResumedActivity|topResumedActivity)[^\n]*/.exec(top)?.[0] ?? '';
   assert.doesNotMatch(resumed, new RegExp(SAMPLE.replace(/\./g, '\\.')), 'the sample app is still in front');
 });
+
+test('sample app on Android: a screenshot taken right after a screen opens or closes shows the screen its elements are from', { skip }, async (t) => {
+  await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: {},
+  }).start();
+  const inTree = (o: Observation) => o.hierarchy.some((n) => n.id === 'details_title');
+  const onMain = (o: Observation) => o.hierarchy.some((n) => n.id === 'details');
+  try {
+    await driver.perform({ type: 'launch_app', appId: SAMPLE, clearState: true });
+    let obs = await observeUntil(driver, onMain);
+    const details = centre(byId(obs, 'details'));
+    await driver.perform({ type: 'hide_keyboard' }).catch(() => undefined);
+
+    // The details screen is noise, so its screenshot is much larger: the size tells which screen it shows.
+    await new Promise((r) => setTimeout(r, 1_000));
+    const mainSize = (await driver.observe()).screenshot.length;
+    await driver.perform({ type: 'tap', target: details });
+    await observeUntil(driver, inTree);
+    await new Promise((r) => setTimeout(r, 1_000));
+    const detailsSize = (await driver.observe()).screenshot.length;
+    assert.ok(detailsSize > mainSize * 2, `sizes tell the screens apart: main ${mainSize}, details ${detailsSize}`);
+    const inPicture = (o: Observation) => o.screenshot.length > (mainSize + detailsSize) / 2;
+
+    const mixed: string[] = [];
+    const times: number[] = [];
+    for (let i = 0; i < 15; i++) {
+      for (const action of ['back', 'tap'] as const) {
+        await driver.perform(action === 'back' ? { type: 'back' } : { type: 'tap', target: details });
+        const settled = await driver.waitForStable();
+        times.push(settled.totalMs ?? 0);
+        if (inPicture(settled) !== inTree(settled)) {
+          mixed.push(`${action} ${i}: picture ${inPicture(settled) ? 'details' : 'main'}, elements ${inTree(settled) ? 'details' : 'main'}`);
+        }
+        obs = await observeUntil(driver, action === 'back' ? onMain : inTree);
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
+    times.sort((a, b) => a - b);
+    t.diagnostic(`${mixed.length} of ${times.length} mixed; settle and read: median ${times[times.length >> 1]} ms, longest ${times[times.length - 1]} ms`);
+    assert.deepEqual(mixed, []);
+  } finally {
+    // Back to the home screen: the smoke test swipes there next, and a swipe while the app is
+    // still leaving is refused.
+    await driver.dispose({ reset: true });
+  }
+});

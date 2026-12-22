@@ -103,7 +103,7 @@ asked. If you have a model configured and want your agent to decide anyway, tell
   slow and fills its context. For big suites and CI, configure a model. `apollo-run run` in a terminal always
   needs one, because no agent is there to ask.
 - Steps that need no decision ask nothing: `assert:` and `device:` steps, and steps replayed from the cache of an
-  earlier run that passed.
+  earlier run that passed. Replay needs `app_file` (the app's build) in the env file.
 - Time your agent takes to answer does not count against the test's time limit. A question left
   unanswered for 10 minutes stops the run and frees the device.
 - Your agent sees secrets only as `${secrets.name}`. The screenshot of a screen that shows a secret

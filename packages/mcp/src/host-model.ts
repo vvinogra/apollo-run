@@ -19,7 +19,7 @@
 import { createHash } from 'node:crypto';
 import type { StructuredLlm } from '@apollo-run/agent';
 import type { Observation } from '@apollo-run/devices';
-import { emptyUsage, jsonInstruction, LlmAbortedError, toProviderJsonSchema, validateOutput, type MessagePart, type Role, type StructuredCallOptions, type StructuredResult } from '@apollo-run/providers';
+import { emptyUsage, extractJson, jsonInstruction, LlmAbortedError, toProviderJsonSchema, type MessagePart, type Role, type StructuredCallOptions, type StructuredResult } from '@apollo-run/providers';
 import type { LlmHooks } from '@apollo-run/runner';
 import { z } from 'zod';
 import { ToolError } from './errors.js';
@@ -81,6 +81,44 @@ function textsOf(obs: Observation): string {
   for (const n of obs.hierarchy) for (const text of [n.text, n.label, n.hint]) if (text?.trim()) texts.add(JSON.stringify(text));
   const all = [...texts].join(', ');
   return all.length > MAX_SCREEN_TEXT_CHARS ? `${all.slice(0, MAX_SCREEN_TEXT_CHARS)}...` : all;
+}
+
+type Issue = z.core.$ZodIssue;
+
+/**
+ * What is wrong with an answer, one line per field. A decision is a union of unions (its status,
+ * then the action's type), which zod reports as one "Invalid input" for the whole: here the variant
+ * the answer names is looked into, so a missing field is named, and an unknown variant gets the
+ * list of the known ones.
+ */
+export function answerProblems(issues: readonly Issue[], at: readonly PropertyKey[] = []): string[] {
+  return issues.flatMap((issue) => {
+    const path = [...at, ...issue.path];
+    const line = (message: string, where: readonly PropertyKey[] = path): string => `${where.map(String).join('.') || 'the answer'}: ${message}`;
+    if (issue.code !== 'invalid_union' || issue.errors.length === 0) return [line(issue.message)];
+    // A variant is named by a literal field (`status`, `type`): one that does not match is another variant.
+    const otherName = (variant: readonly Issue[]) => variant.find((i) => i.code === 'invalid_value' && i.values.length === 1);
+    const named = issue.errors.filter((variant) => !otherName(variant));
+    if (named.length > 0) return answerProblems(named.reduce((best, v) => (v.length < best.length ? v : best)), path);
+    const names = issue.errors.map((variant) => otherName(variant)!);
+    const known = names.flatMap((i) => (i.code === 'invalid_value' ? i.values.map(String) : []));
+    return [line(`must be one of ${known.join(', ')}`, [...path, ...names[0]!.path])];
+  });
+}
+
+/** `text` as the value `schema` describes, or an `invalid` error that says what to fix. */
+function checkedAnswer<T>(schema: z.ZodType<T>, text: string, id: string): T {
+  const refuse = (problem: string): never => {
+    throw new ToolError('invalid', `the answer to ${id} was not taken, so the question is still open. ${problem}`);
+  };
+  let value: unknown;
+  try {
+    value = extractJson(text);
+  } catch (err) {
+    return refuse(`It is not valid JSON (${err instanceof Error ? err.message : String(err)}).`);
+  }
+  const parsed = schema.safeParse(value);
+  return parsed.success ? parsed.data : refuse(`It does not match the schema:\n${answerProblems(parsed.error.issues).join('\n')}`);
 }
 
 /** One run's questions. */
@@ -196,13 +234,10 @@ export class HostModel {
         instructions: [opts.system, jsonInstruction(toProviderJsonSchema(opts.schema) as never)].filter(Boolean).join('\n\n'),
         parts: opts.messages.flatMap((m): MessagePart[] => (typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : m.content)),
         answer: (text) => {
-          const checked = validateOutput(opts.schema, text);
-          if (!checked.ok) {
-            this.#restartIdle();
-            throw new ToolError('invalid', `the answer to ${question.id} was not taken, so the question is still open. ${checked.error}`);
-          }
+          this.#restartIdle();
+          const value = checkedAnswer(opts.schema, text, question.id);
           close();
-          resolve({ value: checked.value, text, modelId: HOST_MODEL_ID, finishReason: 'stop', usage: emptyUsage(), calls: [], attempts: 1 });
+          resolve({ value, text, modelId: HOST_MODEL_ID, finishReason: 'stop', usage: emptyUsage(), calls: [], attempts: 1 });
           this.#options.onChange();
         },
       };

@@ -2,6 +2,7 @@
 package app.apollo.sample;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.os.Bundle;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -14,7 +15,7 @@ import android.widget.Switch;
 import android.widget.TextView;
 
 /**
- * One screen with known widgets. Device tests assert on these exact labels,
+ * The main screen, with known widgets. Device tests assert on these exact labels,
  * ids and states, so change them together with
  * packages/devices/src/test/*.device.test.ts.
  */
@@ -76,6 +77,14 @@ public class MainActivity extends Activity {
             }
         });
 
+        // Opens a second screen that is slow to start and to draw.
+        Button details = new Button(this);
+        details.setId(R.id.details);
+        details.setText("Details");
+        details.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { startActivity(new Intent(MainActivity.this, DetailsActivity.class)); }
+        });
+
         // Sign in sits right under the field, so the soft keyboard never covers it.
         root.addView(title);
         root.addView(email);
@@ -85,6 +94,7 @@ public class MainActivity extends Activity {
         root.addView(notifications);
         root.addView(help);
         root.addView(code);
+        root.addView(details);
         setContentView(root);
     }
 }

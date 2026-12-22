@@ -7,4 +7,6 @@
     <item name="status" type="id" />
     <item name="sign_in" type="id" />
     <item name="code" type="id" />
+    <item name="details" type="id" />
+    <item name="details_title" type="id" />
 </resources>

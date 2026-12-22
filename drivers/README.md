@@ -54,9 +54,9 @@ and installs the copy, so it cannot be swapped between check and install.
 
 ## Sample app
 
-`android/sample` (`app.apollo.sample`) is a one-screen app of plain framework
+`android/sample` (`app.apollo.sample`) is a small app of plain framework
 views with known ids (`email`, `sign_in`, `status`, `remember`, `notifications`,
-`help`). It is not a driver: the on-device CI job installs it and
+`help`) and a second screen that opens slowly (`details`). It is not a driver: the on-device CI job installs it and
 `packages/devices/src/test/sample-app.device.test.ts` drives it, so driver
 changes are checked against a screen whose content is known.
 `scripts/build-drivers-android.sh` builds it to `resources/android/sample-debug.apk`.

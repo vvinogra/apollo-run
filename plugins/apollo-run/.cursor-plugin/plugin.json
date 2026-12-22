@@ -1,7 +1,7 @@
 {
   "name": "apollo-run",
   "displayName": "apollo-run",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Give your coding agent a phone: open your Android or iOS app on an emulator, simulator or device, tap through it, read logs and network traffic, check fixes and save the steps as YAML tests.",
   "author": {
     "name": "vvinogra",

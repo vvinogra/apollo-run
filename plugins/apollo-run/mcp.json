@@ -4,7 +4,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "apollo-run@0.2.0",
+        "apollo-run@0.2.1",
         "mcp",
         "serve",
         "--workspace",

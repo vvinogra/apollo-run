@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "apollo-run: give your coding agent a phone (Android and iOS app testing over MCP)",
-    "version": "0.2.0"
+    "version": "0.2.1"
   },
   "plugins": [
     {

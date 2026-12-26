@@ -212,14 +212,15 @@ Each plain-language step is one goal for the agent (`@apollo-run/agent`). The lo
    actions that need an opt-in (`--allow`) are refused. Typed `${secrets.x}` placeholders are
    resolved only here, for the device.
 
-**What a step knows about earlier ones.** A step is its own goal, but the agent is also told the
-steps of the same test that already ran and the notes it wrote during them, so a later step can
-refer to them: `Delete the item you added`. To compare something read from the screen later, ask
-for it in the step that shows it (`Open the event and remember its title`, then `Verify the first
-card shows the remembered title`). Those notes are what the model read off the screen: when a
-value must be exact and has a selector, use a `remember:` step instead. Each attempt starts with
-nothing, and in a long test the oldest step lines and the longest notes are cut (6,000 characters
-of steps, 4,000 of notes).
+**What a step knows about earlier ones.** A step is its own goal, but the agent is also told what
+the steps of the same test that already ran were asked to do, and what they kept for later, so a
+later step can refer to them: `Delete the item you added`. A step keeps a value when its goal asks
+for it (`Open the event and remember its title`, then `Verify the first card shows the remembered
+title`), or the name of an item it picked that the goal does not name. Nothing else of its screens
+or working notes is passed on. A kept value is what the model read off the screen: when it must be
+exact and has a selector, use a `remember:` step instead. Each attempt starts with nothing, and in a
+long test the oldest step lines and the longest kept values are cut (6,000 characters of steps,
+4,000 of kept values).
 
 Two profiles, chosen with `--profile`:
 
@@ -227,7 +228,7 @@ Two profiles, chosen with `--profile`:
 - **pro**: before each action, a validator checks the target against a fresh observation and
   re-grounds it if it moved or vanished. When the planner says done, an independent verifier
   model, which did not choose the actions, judges the final screen against the goal. It is told the
-  earlier steps and their notes too, never anything the planner wrote in the step it judges.
+  earlier steps and what they kept too, never anything the planner wrote in the step it judges.
 
 Guards in both profiles: a no-progress guard fails a step as `stuck` after repeated actions that
 do not change the screen, the prompt stays under a token budget by folding older turns into a
@@ -261,8 +262,9 @@ that chains the step texts with the test, platform, screen size and the sha256 o
 - When a target is gone or renamed, that step runs live from the current screen. If it passes, only
   that step's entry is rewritten. This is the self-heal.
 - Editing a step's text invalidates that step and the steps after it.
-- A step that passed notes on to a later step is not stored, so it runs live every time: a replay
-  calls no model and would write no notes.
+- A step that kept a value for later steps, and every step after it in the test, runs live every
+  time and is not stored: a replay calls no model, so it would keep nothing and could not use what
+  was kept.
 - The cache is read only when the env file names `app_file`, so a cached step never replays on a
   different build. `--cache off` turns it off and `--cache update` re-records every step live.
 - A step that typed a real secret value is never stored. A bad or unwritable cache only warns.

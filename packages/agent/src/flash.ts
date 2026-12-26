@@ -845,6 +845,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
    * other text replaces them), kept as written and returned with the step's result for later steps.
    */
   let notes: string | undefined;
+  /** What the step keeps for later steps (PlannerDecision.keep), in the order it was written. */
+  const kept: string[] = [];
   /** The planner's history, one entry per action or loop note; compacted per call to fit the budget. */
   const history: HistoryTurn[] = [];
   /** Pro: the verifier's own history, structured (see verifierAction), so no planner text reaches it. */
@@ -855,7 +857,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
    * only, so replay can resolve them again; see keptAction for text another scrub would change.
    */
   const result = (status: StepResult['status'], reason: string, cause?: StepResult['cause']): StepResult =>
-    ({ status, reason: scrub(reason), ...(cause ? { cause } : {}), actions: actions.map((a) => keptAction(a, vaultScrub, callerScrub, secrets)), actionsUsed: used, ...(notes ? { notes: scrub(notes) } : {}), usage });
+    ({ status, reason: scrub(reason), ...(cause ? { cause } : {}), actions: actions.map((a) => keptAction(a, vaultScrub, callerScrub, secrets)), actionsUsed: used, ...(kept.length ? { keep: scrub(kept.join('\n')) } : {}), usage });
   const userScrub = input.scrub ?? identity;
   /** The values `resolve` put into what the driver received (see SecretRedactor). */
   const secrets = new SecretRedactor({ onTooShort: (info) => input.onEvent?.({ type: 'secret-too-short', ...info }) });
@@ -1001,6 +1003,9 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         input.onEvent?.({ type: 'plan', decision: planned.decision, modelId: planned.modelId });
         lastPlan = planned.decision.plan.trim() ? planned.decision.plan : undefined;
         if (!keepsNotes(planned.decision.notes)) notes = planned.decision.notes;
+        // `keep` adds up over the turns; "nothing new" placeholders and repeats add nothing.
+        const keeping = planned.decision.keep.trim();
+        if (!keepsNotes(keeping) && !kept.includes(keeping)) kept.push(keeping);
         const d = planned.decision.decision;
         if (d.status === 'done') {
           if (outside) return result('failed', `cannot pass while ${outside} (planner said: ${d.reason})`);

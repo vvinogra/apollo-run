@@ -115,7 +115,7 @@ export function verifierSystemPrompt(platform?: Platform): string {
 }
 
 /**
- * The user message: goal, expected outcome, the earlier steps and their notes, the last actions and the screens: the one before the last
+ * The user message: goal, expected outcome, the earlier steps and what they kept, the last actions and the screens: the one before the last
  * action (element list only, when given), the one that action produced (when given) and the screen now,
  * the last two each with its screenshot, in that order. The
  * element lists use the grounder's filter (every visible element with text), not the planner's

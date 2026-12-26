@@ -483,10 +483,10 @@ test('the planner\'s last plan goes before the element list is trimmed; its note
   assert.doesNotMatch(neither.reason, /planner's/);
 });
 
-test('earlier steps go after the history lines are cut and before this step\'s notes; their notes go last of all', () => {
+test('earlier steps go after the history lines are cut and before this step\'s notes; what they kept goes last of all', () => {
   const input = {
     goal: 'g', observation: screen(1, 30), platform: 'android' as const, policy: { appIds: [] }, notes: 'x'.repeat(1_500),
-    earlier: { steps: [{ number: 1, text: 's'.repeat(190) }], notes: [{ number: 1, text: 'n'.repeat(1_500) }] },
+    earlier: { steps: [{ number: 1, text: 's'.repeat(190) }], kept: [{ number: 1, text: 'n'.repeat(1_500) }] },
   };
   const tokensOf = (extra: object) => {
     const fit = fitPlannerPrompt({ ...input, limits: { maxElements: MIN_ELEMENTS, maxChars: 1500 }, ...extra }, [], { maxPromptTokens: 1_000_000 });
@@ -497,20 +497,20 @@ test('earlier steps go after the history lines are cut and before this step\'s n
   assert.ok(whole.ok);
   assert.equal(whole.reduced, undefined);
   assert.deepEqual(whole.value.earlier, input.earlier);
-  const noSteps = fitPlannerPrompt(input, [], cap(tokensOf({ earlier: { steps: [], notes: input.earlier.notes } })));
+  const noSteps = fitPlannerPrompt(input, [], cap(tokensOf({ earlier: { steps: [], kept: input.earlier.kept } })));
   assert.ok(noSteps.ok, noSteps.ok ? '' : noSteps.reason);
   assert.equal(noSteps.reduced?.droppedEarlierSteps, true);
   assert.equal(noSteps.reduced?.droppedNotes, undefined);
-  assert.deepEqual(noSteps.value.earlier, { steps: [], notes: input.earlier.notes });
-  // This step's notes are cut and left out before the earlier steps' notes are touched.
-  const ownGone = fitPlannerPrompt(input, [], cap(tokensOf({ notes: undefined, earlier: { steps: [], notes: input.earlier.notes } })));
+  assert.deepEqual(noSteps.value.earlier, { steps: [], kept: input.earlier.kept });
+  // This step's notes are cut and left out before what earlier steps kept is touched.
+  const ownGone = fitPlannerPrompt(input, [], cap(tokensOf({ notes: undefined, earlier: { steps: [], kept: input.earlier.kept } })));
   assert.ok(ownGone.ok, ownGone.ok ? '' : ownGone.reason);
   assert.equal(ownGone.reduced?.droppedNotes, true);
-  assert.equal(ownGone.reduced?.droppedEarlierNotes, undefined);
-  assert.equal(ownGone.value.earlier?.notes[0]!.text, input.earlier.notes[0]!.text);
+  assert.equal(ownGone.reduced?.droppedEarlierKept, undefined);
+  assert.equal(ownGone.value.earlier?.kept[0]!.text, input.earlier.kept[0]!.text);
   const nothing = fitPlannerPrompt(input, [], cap(tokensOf({ notes: undefined, earlier: undefined })));
   assert.ok(nothing.ok, nothing.ok ? '' : nothing.reason);
-  assert.equal(nothing.reduced?.droppedEarlierNotes, true);
+  assert.equal(nothing.reduced?.droppedEarlierKept, true);
   assert.equal(nothing.value.earlier, undefined);
   // The verifier drops them in the same order, and its value replaces the input's.
   const verifierInput = { goal: 'g', observation: screen(1, 30), platform: 'android' as const, earlier: input.earlier };
@@ -522,8 +522,8 @@ test('earlier steps go after the history lines are cut and before this step\'s n
   const tight = fitVerifierPrompt(verifierInput, cap(bare.tokens));
   assert.ok(tight.ok, tight.ok ? '' : tight.reason);
   assert.equal(tight.reduced?.droppedEarlierSteps, true);
-  assert.equal(tight.reduced?.droppedEarlierNotes, true);
-  assert.deepEqual(tight.value.earlier, { steps: [], notes: [] });
+  assert.equal(tight.reduced?.droppedEarlierKept, true);
+  assert.deepEqual(tight.value.earlier, { steps: [], kept: [] });
 });
 
 test('stuck and outside-app hints survive compaction and line cutting in the loop', async () => {

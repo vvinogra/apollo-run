@@ -5,7 +5,7 @@ import type { z } from 'zod';
 import { estimateTokens, jsonInstruction, toProviderJsonSchema, CHARS_PER_TOKEN, IMAGE_TOKENS, REPAIR_MAX_CHARS, type MessagePart } from '@apollo-run/providers';
 import { GrounderReply, grounderMessage, grounderSystemPrompt, type GroundInput } from './grounder.js';
 import type { ObservationLimits, Scrub } from './observation.js';
-import { EARLIER_NOTES_MAX_CHARS, EARLIER_STEPS_MAX_CHARS, NOTES_MAX_CHARS, PLAN_MAX_CHARS, plannerMessage, plannerSchema, plannerSystemPrompt, trimEarlier, type EarlierSteps, type PlanInput } from './planner.js';
+import { EARLIER_KEPT_MAX_CHARS, EARLIER_STEPS_MAX_CHARS, NOTES_MAX_CHARS, PLAN_MAX_CHARS, plannerMessage, plannerSchema, plannerSystemPrompt, trimEarlier, type EarlierSteps, type PlanInput } from './planner.js';
 import { VerifierVerdict, verifierMessage, verifierSystemPrompt, type VerifyInput } from './verifier.js';
 
 /**
@@ -205,10 +205,10 @@ export interface ContextReduction {
   droppedNotes?: boolean;
   /** Planner and verifier: the earlier steps' text was left out. */
   droppedEarlierSteps?: boolean;
-  /** Planner and verifier: the earlier steps' notes were left out. */
-  droppedEarlierNotes?: boolean;
-  /** Planner and verifier: the earlier steps' notes were cut to this many characters. */
-  earlierNotesCutTo?: number;
+  /** Planner and verifier: what earlier steps kept was left out. */
+  droppedEarlierKept?: boolean;
+  /** Planner and verifier: what earlier steps kept was cut to this many characters. */
+  earlierKeptCutTo?: number;
 }
 
 export type Fit<T> =
@@ -229,8 +229,8 @@ export type PlannerFitted = Pick<PlanInput, 'history' | 'historyStart' | 'histor
  * turn and mostly repeats the history); the element list trimmed (halving down to MIN_ELEMENTS); the
  * previous screenshot left out; the long text in the kept history lines cut to HISTORY_TEXT_MAX_CHARS
  * characters (shortenTurn, after `input.scrub`; loop hints are kept whole); the earlier steps' text left
- * out; then the planner's notes cut to each of NOTES_CUTS in turn, and left out; then, last, the earlier
- * steps' notes, the same way. The plan and notes are scrubbed, then cut (PLAN_MAX_CHARS, NOTES_MAX_CHARS,
+ * out; then the planner's notes cut to each of NOTES_CUTS in turn, and left out; then, last, what the earlier
+ * steps kept, the same way. The plan and notes are scrubbed, then cut (PLAN_MAX_CHARS, NOTES_MAX_CHARS,
  * trimEarlier) on every call, so the cut follows what the scrub knows now. The leanest candidate carries
  * no plan, no notes and nothing of earlier steps, so a prompt that fits without them fits with them. The goal
  * is never cut: when the goal alone is over the budget, or nothing fits, returns `ok: false` and
@@ -253,7 +253,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
   }
   const smallest = keeps[keeps.length - 1]!;
   /** `notes`: the most characters of the notes shown, 0 when they are left out. */
-  type Candidate = { keep: number; limits: ObservationLimits | undefined; previous: boolean; cut?: boolean; plan: boolean; notes: number; earlierSteps?: number; earlierNotes?: number };
+  type Candidate = { keep: number; limits: ObservationLimits | undefined; previous: boolean; cut?: boolean; plan: boolean; notes: number; earlierSteps?: number; earlierKept?: number };
   const scrub = input.scrub ?? ((t: string) => t);
   const lastPlan = input.lastPlan ? cutText(scrub(input.lastPlan), PLAN_MAX_CHARS) : undefined;
   const notes = input.notes ? scrub(input.notes) : undefined;
@@ -280,16 +280,16 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
     lean.notes = 0;
     candidates.push({ ...lean });
   }
-  const earlierNotes = input.earlier ? input.earlier.notes.reduce((n, e) => n + scrub(e.text).length + 1, 0) : 0;
-  if (earlierNotes) {
-    for (const max of NOTES_CUTS) if (earlierNotes > max) candidates.push({ ...lean, earlierNotes: max });
-    candidates.push({ ...lean, earlierNotes: 0 });
+  const earlierKept = input.earlier ? input.earlier.kept.reduce((n, e) => n + scrub(e.text).length + 1, 0) : 0;
+  if (earlierKept) {
+    for (const max of NOTES_CUTS) if (earlierKept > max) candidates.push({ ...lean, earlierKept: max });
+    candidates.push({ ...lean, earlierKept: 0 });
   }
   let tokens = 0;
   for (const [i, c] of candidates.entries()) {
     const h = compactHistory(c.cut ? shortTurns : turns, c.keep);
     const earlier: EarlierSteps | undefined = input.earlier
-      ? trimEarlier(input.earlier, scrub, c.earlierSteps ?? EARLIER_STEPS_MAX_CHARS, c.earlierNotes ?? EARLIER_NOTES_MAX_CHARS)
+      ? trimEarlier(input.earlier, scrub, c.earlierSteps ?? EARLIER_STEPS_MAX_CHARS, c.earlierKept ?? EARLIER_KEPT_MAX_CHARS)
       : undefined;
     const value: PlannerFitted = {
       history: h.recent,
@@ -299,7 +299,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
       ...(c.previous && input.previousObservation ? { previousObservation: input.previousObservation } : {}),
       ...(c.plan && lastPlan ? { lastPlan } : {}),
       ...(notes && c.notes ? { notes: cutText(notes, c.notes) } : {}),
-      ...(earlier && (earlier.steps.length || earlier.notes.length) ? { earlier } : {}),
+      ...(earlier && (earlier.steps.length || earlier.kept.length) ? { earlier } : {}),
     };
     const message: PlannerPromptInput = { ...input, ...value };
     if (!value.previousObservation) delete message.previousObservation;
@@ -320,7 +320,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
         ...(lastPlan && !c.plan ? { droppedPlan: true } : {}),
         ...(notes && !c.notes ? { droppedNotes: true } : notes && c.notes < whole && notes.length > c.notes ? { notesCutTo: c.notes } : {}),
         ...(c.earlierSteps === 0 ? { droppedEarlierSteps: true } : {}),
-        ...(c.earlierNotes === 0 ? { droppedEarlierNotes: true } : c.earlierNotes !== undefined ? { earlierNotesCutTo: c.earlierNotes } : {}),
+        ...(c.earlierKept === 0 ? { droppedEarlierKept: true } : c.earlierKept !== undefined ? { earlierKeptCutTo: c.earlierKept } : {}),
       };
       return { ok: true, value, tokens, reduced };
     }
@@ -372,7 +372,7 @@ export type VerifierFitted = Pick<VerifyInput, 'limits' | 'finishedScreenshot' |
 /**
  * Fit a verifier prompt to the budget. Its history is already capped (VERIFIER_HISTORY_LINES), so
  * only the element lists are trimmed, then the finished screenshot is left out (its element list
- * stays), then the earlier steps' text, then their notes (cut to each of NOTES_CUTS, then left out).
+ * stays), then the earlier steps' text, then what they kept (cut to each of NOTES_CUTS, then left out).
  * `earlier` is always in the value when the input has it, so spreading the value over the input
  * replaces it. When even that does not fit, returns `ok: false`.
  */
@@ -380,7 +380,7 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
   const budget = budgetOf(ctx);
   const system = verifierSystemPrompt(input.platform);
   const trims = trimmedLimits(input.limits, VERIFIER_ELEMENTS);
-  type Candidate = { limits: ObservationLimits | undefined; shot: boolean; earlierSteps?: number; earlierNotes?: number };
+  type Candidate = { limits: ObservationLimits | undefined; shot: boolean; earlierSteps?: number; earlierKept?: number };
   const candidates: Candidate[] = [{ limits: input.limits, shot: true }, ...trims.map((limits) => ({ limits, shot: true }))];
   if (input.finished) candidates.push({ limits: trims[trims.length - 1] ?? input.limits, shot: false });
   const scrub = input.scrub ?? ((t: string) => t);
@@ -389,17 +389,17 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
     lean.earlierSteps = 0;
     candidates.push({ ...lean });
   }
-  const earlierNotes = input.earlier ? input.earlier.notes.reduce((n, e) => n + scrub(e.text).length + 1, 0) : 0;
-  if (earlierNotes) {
-    for (const max of NOTES_CUTS) if (earlierNotes > max) candidates.push({ ...lean, earlierNotes: max });
-    candidates.push({ ...lean, earlierNotes: 0 });
+  const earlierKept = input.earlier ? input.earlier.kept.reduce((n, e) => n + scrub(e.text).length + 1, 0) : 0;
+  if (earlierKept) {
+    for (const max of NOTES_CUTS) if (earlierKept > max) candidates.push({ ...lean, earlierKept: max });
+    candidates.push({ ...lean, earlierKept: 0 });
   }
   let tokens = 0;
   for (const [i, c] of candidates.entries()) {
     const value: VerifierFitted = {
       ...(c.limits ? { limits: c.limits } : {}),
       ...(c.shot ? {} : { finishedScreenshot: false }),
-      ...(input.earlier ? { earlier: trimEarlier(input.earlier, scrub, c.earlierSteps ?? EARLIER_STEPS_MAX_CHARS, c.earlierNotes ?? EARLIER_NOTES_MAX_CHARS) } : {}),
+      ...(input.earlier ? { earlier: trimEarlier(input.earlier, scrub, c.earlierSteps ?? EARLIER_STEPS_MAX_CHARS, c.earlierKept ?? EARLIER_KEPT_MAX_CHARS) } : {}),
     };
     tokens = estimatePrompt(system, verifierMessage({ ...input, ...value }), VerifierVerdict, ctx?.imageTokens);
     if (tokens <= budget) {
@@ -414,7 +414,7 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
           ...(c.limits?.maxElements !== undefined && c.limits !== input.limits ? { maxElements: c.limits.maxElements } : {}),
           ...(c.shot ? {} : { droppedScreenshot: true }),
           ...(c.earlierSteps === 0 ? { droppedEarlierSteps: true } : {}),
-          ...(c.earlierNotes === 0 ? { droppedEarlierNotes: true } : c.earlierNotes !== undefined ? { earlierNotesCutTo: c.earlierNotes } : {}),
+          ...(c.earlierKept === 0 ? { droppedEarlierKept: true } : c.earlierKept !== undefined ? { earlierKeptCutTo: c.earlierKept } : {}),
         },
       };
     }

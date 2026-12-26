@@ -1,4 +1,4 @@
-// What a test's earlier steps did and noted, told to its later steps (openspec/changes/carry-step-memory):
+// What a test's earlier steps did and kept, told to its later steps (openspec/changes/carry-step-memory):
 // compiled tests run through runTest against a fake app with a scripted fake planner, reading what it was sent.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +23,7 @@ const spec: FakeAppSpec = {
 const NEXT = new FakeApp(spec).find('next').index;
 const base = { plan: '[→ step]', think: 'thinking' };
 const tap = (): FakeStep => reply({ ...base, decision: { status: 'act', action: { type: 'tap', target: { description: 'the Next button', index: NEXT } } } });
-const done = (notes = ''): FakeStep => reply({ ...base, notes, decision: { status: 'done', reason: 'done' } });
+const done = (keep = ''): FakeStep => reply({ ...base, keep, decision: { status: 'done', reason: 'done' } });
 const fail = (): FakeStep => reply({ ...base, decision: { status: 'failed', reason: 'Expected: 1. Actual: 2.', severity: 'major' } });
 
 const source = { file: 'tests/t.yaml', flows: [] };
@@ -42,17 +42,17 @@ async function run(t: CompiledTest, planner: FakeStep[], extra: Partial<RunTestI
   return { res, sent };
 }
 
-test('a later step is told the earlier steps and the notes their planners ended with', async () => {
+test('a later step is told the earlier steps and what their planners kept', async () => {
   const t = compiled([step('Tap Next'), step('Check the count'), step('Compare the count with COUNT')], { setup: [step('Open the app')] });
   const { res, sent } = await run(t, [done(), tap(), done('COUNT=1'), done(), done()]);
   assert.equal(res.status, 'passed', res.message);
   assert.doesNotMatch(sent[0]!, /Earlier steps|earlier steps/, 'the first step has none');
   assert.match(sent[1]!, /already run[^\n]*\n1\. Open the app\n/);
-  assert.doesNotMatch(sent[2]!, /Notes kept from earlier steps/, 'its own step\'s notes are not earlier ones');
+  assert.doesNotMatch(sent[2]!, /Kept from earlier steps/, 'what its own step keeps is not earlier');
   assert.match(sent[3]!, /1\. Open the app\n2\. Tap Next\n/);
   assert.match(sent[3]!, /Step 2: "COUNT=1"/);
-  assert.match(sent[4]!, /3\. Check the count\n\nNotes kept from earlier steps[^\n]*\nStep 2: "COUNT=1"/);
-  assert.equal(res.steps[1]!.result?.notes, 'COUNT=1');
+  assert.match(sent[4]!, /3\. Check the count\n\nKept from earlier steps[^\n]*\nStep 2: "COUNT=1"/);
+  assert.equal(res.steps[1]!.result?.keep, 'COUNT=1');
 });
 
 test('teardown steps are told too, including a step that failed; a retry starts with no memory', async () => {
@@ -66,17 +66,60 @@ test('teardown steps are told too, including a step that failed; a retry starts 
   assert.doesNotMatch(again.sent[0]!, /ITEM=Milk/);
 });
 
-test('a step that passes notes on is not cached, so a later run writes them again; notes of the last step change nothing', async () => {
+const cacheOf = () => {
   const store = new MemoryReplayCache({ warn: () => {} });
   const cached = (): number[] => [...store.raw.values()].flatMap((f) => (JSON.parse(f) as { steps: CachedStep[] }).steps).map((s) => s.index).sort();
-  const t = compiled([step('Tap Next'), step('Tap Next again'), step('Tap Next once more')]);
-  const script = () => [tap(), done('COUNT=1'), tap(), done(), tap(), done('COUNT=3')];
-  const first = await run(t, script(), { cache: { store, appVersion: '1' } });
+  return { store, cached, cache: { cache: { store, appVersion: '1' } } };
+};
+
+test('a step that keeps a value, and every step given one, runs live and is not cached', async () => {
+  const { cached, cache } = cacheOf();
+  const t = compiled([step('Tap Next'), step('Tap Next and remember the count'), step('Tap Next once more')]);
+  const script = (count: string) => [tap(), done(), tap(), done(count), tap(), done()];
+  const first = await run(t, script('COUNT=2'), cache);
   assert.equal(first.res.status, 'passed', first.res.message);
-  assert.deepEqual(cached(), [1, 2]);
-  // The second run runs step 1 live (two planner calls) and replays steps 2 and 3 with no model call.
-  const second = await run(t, [tap(), done('COUNT=1')], { cache: { store, appVersion: '1' } });
+  assert.deepEqual(cached(), [0]);
+  // The second run replays step 1 and runs the other two live, so the last one is told this run's value.
+  const second = await run(t, script('COUNT=7').slice(2), cache);
   assert.equal(second.res.status, 'passed', second.res.message);
-  assert.equal(second.sent.length, 2);
-  assert.deepEqual(second.res.cache, { hits: 2, misses: 1, healQueued: 0, healed: 0 });
+  assert.equal(second.sent.length, 4);
+  assert.match(second.sent[2]!, /Step 2: "COUNT=7"/);
+  assert.doesNotMatch(second.sent.join('\n'), /COUNT=2/);
+  assert.deepEqual(second.res.cache, { hits: 1, misses: 1, healQueued: 0, healed: 0 }, 'step 2 is looked up and has no entry; step 3 is not looked up');
+});
+
+test('a step that keeps nothing is cached as before, scratch notes or not', async () => {
+  const { cached, cache } = cacheOf();
+  const t = compiled([step('Tap Next'), step('Tap Next again')]);
+  const noted = reply({ ...base, notes: 'one item before', decision: { status: 'done', reason: 'done' } });
+  const first = await run(t, [tap(), noted, tap(), done()], cache);
+  assert.equal(first.res.status, 'passed', first.res.message);
+  assert.deepEqual(cached(), [0, 1]);
+});
+
+test('a value kept by the last step is read again when a step is added after it', async () => {
+  const { cached, cache } = cacheOf();
+  const one = compiled([step('Tap Next and remember the count')]);
+  await run(one, [tap(), done('COUNT=1')], cache);
+  assert.deepEqual(cached(), []);
+  const two = compiled([step('Tap Next and remember the count'), step('Check the count is COUNT')]);
+  const again = await run(two, [tap(), done('COUNT=1'), done()], cache);
+  assert.match(again.sent[2]!, /Step 1: "COUNT=1"/);
+});
+
+test('later steps are told the values that were filled in, and nothing of a step that never started', async () => {
+  const t = compiled(
+    [{ kind: 'remember', as: 'label', selector: 'id:count', source }, step('Add ${memory.label} to the list'), step('Delete what you just added')],
+    { memory: ['label'] },
+  );
+  const filled = await run(t, [done(), done()]);
+  assert.equal(filled.res.status, 'passed', filled.res.message);
+  assert.match(filled.sent[1]!, /2\. Add Count: 0 to the list\n/);
+  assert.doesNotMatch(filled.sent[1]!, /\$\{memory/);
+  // The action budget is used up before the second step: it is not listed as run.
+  const capped = compiled([step('Tap Next'), step('Add the item Milk')], { max_actions: 1, teardown: [step('Delete what you added')] });
+  const { sent, res } = await run(capped, [tap(), done(), done()]);
+  assert.equal(res.status, 'error');
+  assert.match(sent.at(-1)!, /1\. Tap Next\n/);
+  assert.doesNotMatch(sent.at(-1)!, /Add the item Milk/);
 });

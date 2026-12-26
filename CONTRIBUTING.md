@@ -39,4 +39,4 @@ Agent configuration is committed: `.mcp.json` and `.codex/config.toml` wire up t
 
 ## Code from other projects
 
-Code copied from finalrun-agent or google/artemis (both Apache-2.0) keeps its copyright header and adds `Modified by apollo-run`. Do not copy from artemis `third_party/mobile_use`. `npm run check:attribution` checks the headers.
+Code copied from another project must be Apache-2.0 compatible, keeps any copyright header it has and adds `Modified by apollo-run`. Name source projects only in `docs/comparison.md`, never in code, skills or other docs. `npm run check:attribution` checks that the files listed in `scripts/modified-files.txt` carry the note; add a file there when you copy code into it.

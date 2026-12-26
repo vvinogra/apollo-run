@@ -1,13 +1,9 @@
 apollo-run
 Copyright 2026 The apollo-run authors
 
-This product includes software and design ideas from:
+Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-- finalrun-agent (https://github.com/final-run/finalrun-agent)
-  Licensed under the Apache License, Version 2.0.
-
-- Artemis (https://github.com/google/artemis), Copyright Google LLC
-  Licensed under the Apache License, Version 2.0.
-
-Files copied or adapted from these projects keep their original copyright
-headers and carry a "Modified by apollo-run" note.
+This product includes third-party software that is licensed under the Apache
+License, Version 2.0 and was changed for apollo-run. Those files carry a
+"Modified by apollo-run" note. docs/comparison.md in the repository
+(https://github.com/vvinogra/apollo-run) names the projects.

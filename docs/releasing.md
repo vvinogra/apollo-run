@@ -15,7 +15,7 @@ The workspace packages (`@apollo-run/cli`, `@apollo-run/runner`, ...) stay `"pri
 | `skills/` | the agent skills that `apollo-run mcp install --with-skills` copies |
 | `drivers/android/` | the Android driver APKs and `apollo-checksums.json` (release builds only) |
 | `drivers/ios/` | the iOS simulator runner (`apollo-ios-test-Runner.app`, arm64 and x86_64) and `apollo-checksums.json` (release builds only) |
-| `NOTICE`, `LICENSE` | plus the original headers of the files ported from finalrun-agent, which the bundler drops from the code in `dist/` |
+| `NOTICE`, `LICENSE` | plus the headers of the files marked "Modified by apollo-run", which the bundler drops from the code in `dist/` |
 
 The bundle is split at every dynamic `import()`: a command loads its own chunks and the dependencies they import, and what `dist/bin.js` loads before it runs is only Node's own modules, so `--version`, `--help` and a usage error start as fast as Node does. `pack-npm.mjs` fails, naming the chain of imports, when the entry would load a third-party package at start; the fix is an `import()` in the command that needs it, as in `packages/cli/src/main.ts`. A chunk is named after what it holds (`run-command`, `mcp`, `devices`, `runner`), with a hash of its content.
 

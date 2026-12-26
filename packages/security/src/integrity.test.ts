@@ -40,7 +40,7 @@ test('installVerified needs a matching checksum and our own package, and no opt-
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('never uninstalls other tools (artemis removed Maestro)', () => {
+test('never uninstalls other tools', () => {
   const p = new InstallPolicy({ ownPackages: ['dev.apollo.driver'] });
   assert.doesNotThrow(() => p.assertMayUninstall('dev.apollo.driver'));
   assert.throws(() => p.assertMayUninstall('dev.mobile.maestro'), ConsentRequired);

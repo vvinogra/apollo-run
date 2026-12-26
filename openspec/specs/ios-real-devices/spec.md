@@ -117,7 +117,7 @@ error when `idevicesyslog` is not installed.
 Before installing the app under test on an iOS simulator or device, the host SHALL read the app's `Info.plist` and SHALL refuse
 the install, with a message naming the problem, when the file is not a valid `.ipa` or `.app`, the build targets the
 other kind of device (simulator vs device), the app's minimum OS version is above the device's OS version, or the
-bundle id differs from the expected one or is not a valid app id (finalrun-agent #103, #112).
+bundle id differs from the expected one or is not a valid app id.
 
 #### Scenario: Simulator build on a phone
 - **WHEN** a `.app` built for `iphonesimulator` is installed on a physical iPhone

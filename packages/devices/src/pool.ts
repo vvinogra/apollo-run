@@ -53,8 +53,7 @@ export class DeviceLockLostError extends Error {
 /**
  * Cross-process device lock: a lock file under the OS temp dir with the
  * owner's pid, process start time and a token. Two runner processes (or
- * shards) therefore never drive the same device. Idea from artemis'
- * DeviceExecutionLock.
+ * shards) therefore never drive the same device.
  *
  * - The lock file is written to a temp file first and `link`ed into place,
  *   which fails if the lock exists. A crash can therefore never leave an

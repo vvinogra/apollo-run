@@ -3,7 +3,7 @@
 ## 1. test-dsl
 
 - [x] 1.1 Schema and loader with line-numbered errors
-- [x] 1.2 Env files and secret placeholders (port finalrun #175/#178 scrubbing)
+- [x] 1.2 Env files and secret placeholders with scrubbing
 - [x] 1.3 Params expansion
 - [x] 1.4 Sub-flows with cycle detection
 - [x] 1.5 Suites, tags, platform filters

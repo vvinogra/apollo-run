@@ -394,9 +394,3 @@ A `CompiledTest` has `id`, `name`, `file`, `relativePath`, `tags`, `platforms`, 
 `expected_state` / `teardown` as resolved steps with flows inlined: `{ kind: 'action', text,
 source }`, `{ kind: 'assert', assert, source }`, `{ kind: 'device', action, source }` or
 `{ kind: 'remember', as, selector, source }`, each with its role as `device` in a multi-device test.
-
-## Provenance
-
-`secrets.ts`, `env.ts`, `selection.ts` and `workspace.ts` are derived from finalrun-agent
-(Apache-2.0) `packages/common` (repoPlaceholders, testLoader, testSelection, workspace), including
-the secret placeholder and scrubbing behaviour of finalrun PRs #175 and #178.

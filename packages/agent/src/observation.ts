@@ -1,5 +1,4 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
-// Source: packages/common/src/models/Hierarchy.ts (toPromptElementsForPlanner / toPromptElementsForGrounder).
+// Licensed under Apache-2.0. Modified by apollo-run.
 // Changes: compact one-line text instead of JSON, keeps each node's own index, size limits, secret scrubbing,
 // hidden and off-screen nodes dropped, screen-edge bars kept when the list is capped.
 import type { MessagePart } from '@apollo-run/providers';
@@ -103,8 +102,8 @@ export function insideClickable(
 
 /**
  * Hidden (`visibleToUser: false`), zero-size and echo nodes are never listed.
- * Planner: named elements that look interactive (finalrun kept only accessible images and buttons;
- * we also keep fields, toggles, scroll containers, clickable elements and the labels inside them).
+ * Planner: named elements that look interactive (accessible images and buttons,
+ * fields, toggles, scroll containers, clickable elements and the labels inside them).
  * Grounder: every visible element with something to match on, so the index answer is reliable.
  * iOS reports no clickable flag, so there interactivity is still guessed from the role.
  */

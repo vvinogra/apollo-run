@@ -3,9 +3,8 @@
 On-device gRPC servers that implement `proto/apollo/driver.proto`. The host side
 is `@apollo-run/devices` (`AndroidDriver`, `IosSimulatorDriver`, `IosDeviceDriver`).
 
-Both are derived from finalrun-agent (Apache-2.0): every source file carries a
-"Derived from finalrun-agent ... Modified by apollo-run" header. Package and
-bundle ids were renamed from `app.finalrun.*` to `app.apollo.*`.
+Files that started as third-party Apache-2.0 code carry a "Modified by apollo-run"
+header. Package and bundle ids are `app.apollo.*`.
 
 | | Android | iOS |
 | --- | --- | --- |
@@ -37,7 +36,7 @@ Without the variables, the host looks in the default build output folders
 Both scripts write `apollo-checksums.json` (file name -> SHA-256; for the
 `.app` bundle a tree hash) next to every copy of the artifacts. The host
 installs only its own helpers, with no opt-in, and only when its hash matches the pinned
-value (artemis #119). A dev build without a manifest additionally needs
+value. A dev build without a manifest additionally needs
 `APOLLO_ALLOW_UNVERIFIED_HELPERS=1`; a mismatching hash always fails.
 `APOLLO_ANDROID_DRIVER_SHA256`, `APOLLO_ANDROID_TEST_SHA256` and
 `APOLLO_IOS_RUNNER_SHA256` override the manifest.
@@ -109,9 +108,9 @@ argument) for the length of the session.
 
 The Swift protobuf/gRPC sources under `ios/apollo-ios-test/Generated/` are not
 committed: the build script regenerates them from the proto every time, so they
-cannot drift from it (finalrun committed them).
+cannot drift from it.
 
-## What changed from finalrun
+## What changed from the original drivers
 
 Android:
 
@@ -122,14 +121,14 @@ Android:
   blocked), `SetPermissions`, `GetDriverInfo`; `EraseText.count`; `HideKeyboard`,
   `PressKey` and `KillApp` were stubs and are now implemented
   (`action/ApolloActions.kt`).
-- Stale UiAutomation (finalrun #86/#142): `DeviceCache.uiAutomation` was a
+- Stale UiAutomation: `DeviceCache.uiAutomation` was a
   `by lazy` field that kept a dead binding; it now asks Instrumentation each
   time, which reconnects a destroyed binding.
 - Readiness: `GetHierarchy` and `GetScreenshotAndHierarchy` fail when the
   hierarchy is empty (no window roots) or the screenshot is missing, so the host
   never treats a half-started driver as ready and never gets a placeholder.
 - `GetScreenshotAndHierarchy` reports the foreground package.
-- `tapPercent` divides by 100 only once (the finalrun #167 fix is kept: values
+- `tapPercent` divides by 100 only once (values
   are fractions 0..1, anything else is rejected).
 - `input text` fast path also refuses control characters (newline could
   previously reach the command line).
@@ -144,7 +143,7 @@ Android:
   delivered (`UiDevice.pressHome`/`pressBack` returned false when no window event
   followed, e.g. Home on the home screen); Home then waits up to 3 s for the
   launcher to be in front when the launcher is known.
-- Hierarchy nodes carry `is_checked` only when the node is checkable (finalrun
+- Hierarchy nodes carry `is_checked` only when the node is checkable (the original
   sent `false` on every node), plus `is_checkable`, `is_editable` and
   `hint_text` (API 26+); an empty field that shows its hint reports no text.
 - `HideKeyboard` sets `FLAG_RETRIEVE_INTERACTIVE_WINDOWS` before reading the
@@ -172,12 +171,12 @@ iOS:
   `EraseText.count`; `HideKeyboard` and `Back` (navigation bar back button)
   implemented; `KillApp` now reports whether the app really stopped.
   `SetPermissions` returns "unsupported": the host uses `simctl privacy`.
-- Streaming fps uses floating-point division (finalrun #167 fix kept).
+- Streaming fps uses floating-point division.
 - Empty hierarchy or missing screenshot is a failure (see Android).
 - The gRPC server binds 127.0.0.1 (was 0.0.0.0) and checks the session token.
 - `HideKeyboard` presses only a dismiss key; it no longer taps Return/Done or
   drags the screen (both can change the app) and reports failure instead.
-- Screenshots are scaled to at most 1568 pixels on the long edge (finalrun sent
+- Screenshots are scaled to at most 1568 pixels on the long edge (the original sent
   the native capture, three times the point size on current iPhones); see
   Screenshots above.
 

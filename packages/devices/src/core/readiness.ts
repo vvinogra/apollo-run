@@ -41,7 +41,7 @@ export interface ReadinessOptions {
  * Ready means a real hierarchy read succeeded: GetHierarchy returned success
  * and a payload that parses to at least one node. A gRPC ping or a screenshot
  * alone is not enough, because the server answers long before UiAutomation is
- * bound (finalrun #86/#142). Fails within `timeoutMs` (default 60 s) with a
+ * bound. Fails within `timeoutMs` (default 60 s) with a
  * named cause.
  */
 export async function awaitDriverReady(rpc: DriverRpc, opts: ReadinessOptions): Promise<void> {

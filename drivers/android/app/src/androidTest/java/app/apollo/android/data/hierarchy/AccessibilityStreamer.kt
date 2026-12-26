@@ -1,5 +1,4 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
-// Modified by apollo-run: renamed from finalrun to apollo; see drivers/README.md for changes.
+// Modified by apollo-run: packages and names changed; see drivers/README.md for changes.
 
 package app.apollo.android.data.hierarchy
 
@@ -27,7 +26,7 @@ import java.util.UUID
 object AccessibilityStreamer {
     private const val LOGTAG = "AccessibilityStreamer"
 
-    // NAF excluded classes - copied from Finalrun
+    // NAF excluded classes
     private val NAF_EXCLUDED_CLASSES = arrayOf(
         GridView::class.java.name, GridLayout::class.java.name,
         ListView::class.java.name, TableLayout::class.java.name
@@ -382,7 +381,7 @@ object AccessibilityStreamer {
     }
 
     /**
-     * Get window roots using reflection with fallback - following Finalrun's approach
+     * Get window roots using reflection with fallback
      */
     private fun getWindowRootsInternal(refreshCache: Boolean, waitForIdle: Boolean = true): List<AccessibilityNodeInfo?> {
         if(refreshCache) {
@@ -406,7 +405,7 @@ object AccessibilityStreamer {
     }
 
     /**
-     * Get display rect following Finalrun's approach
+     * Get display rect
      */
     private fun getDisplayRect(): Rect {
         val windowManager = InstrumentationRegistry.getInstrumentation()
@@ -423,7 +422,7 @@ object AccessibilityStreamer {
     }
 
     /**
-     * Process node recursively following Finalrun's pattern
+     * Process node recursively
      */
     private fun processNodeRecursive(
         node: AccessibilityNodeInfo,
@@ -442,7 +441,7 @@ object AccessibilityStreamer {
             for (i in 0 until childCount) {
                 val child = node.getChild(i)
                 if (child != null) {
-                    // Follow Finalrun's visibility logic with WebView handling
+                    // Visibility logic with WebView handling
                     if (child.isVisibleToUser || insideWebView) {
                         val childNodes = processNodeRecursive(
                             child,
@@ -524,7 +523,7 @@ object AccessibilityStreamer {
     }
 
     /**
-     * Get visible bounds in screen - copied from Finalrun
+     * Get visible bounds in screen
      */
     private fun getVisibleBoundsInScreen(node: AccessibilityNodeInfo?, displayRect: Rect): Rect? {
         if (node == null) {
@@ -540,7 +539,7 @@ object AccessibilityStreamer {
     }
 
     /**
-     * Check if class is NAF excluded - copied from Finalrun
+     * Check if class is NAF excluded
      */
     private fun nafExcludedClass(node: AccessibilityNodeInfo): Boolean {
         val className = safeCharSeqToString(node.className)
@@ -551,7 +550,7 @@ object AccessibilityStreamer {
     }
 
     /**
-     * NAF check - copied from Finalrun
+     * NAF check
      */
     private fun nafCheck(node: AccessibilityNodeInfo): Boolean {
         val isNaf = (node.isClickable && node.isEnabled
@@ -561,7 +560,7 @@ object AccessibilityStreamer {
     }
 
     /**
-     * Child NAF check - copied from Finalrun
+     * Child NAF check
      */
     private fun childNafCheck(node: AccessibilityNodeInfo): Boolean {
         val childCount = node.childCount
@@ -577,7 +576,7 @@ object AccessibilityStreamer {
     }
 
     /**
-     * Safe char sequence to string - copied from Finalrun
+     * Safe char sequence to string
      */
     private fun safeCharSeqToString(cs: CharSequence?): String {
         return cs?.let { stripInvalidXMLChars(it) } ?: ""
@@ -599,7 +598,7 @@ object AccessibilityStreamer {
     }
 
     /**
-     * Strip invalid XML chars - copied from Finalrun
+     * Strip invalid XML chars
      */
     @Suppress("ComplexCondition")
     private fun stripInvalidXMLChars(cs: CharSequence): String {

@@ -1,6 +1,6 @@
 ## Context
 
-finalrun #90 and #128 tried multi-device runs: two devices of one platform, a planner that picks which device acts next, and a shared memory the agent writes into. They were never merged, partly because the agent choosing the device made runs hard to reproduce. appolo-run tests are YAML files with natural-language steps, deterministic assertions and per-test budgets (see `packages/runner/src/run-test.ts`).
+One way to do multi-device runs is two devices of one platform, a planner that picks which device acts next, and a shared memory the agent writes into. An agent that chooses the device makes runs hard to reproduce. appolo-run tests are YAML files with natural-language steps, deterministic assertions and per-test budgets (see `packages/runner/src/run-test.ts`).
 
 ## Goals / Non-Goals
 
@@ -36,7 +36,7 @@ Platforms: a role with a `platform` must be listed in the test's `platforms:` wh
 
 Memory values go through the vault's scrub like any text, so a remembered secret is still masked in reports. Memory lives for one attempt of one test; a retry starts empty.
 
-Alternative considered: letting the model write memory through a planner tool (finalrun #128). Deferred: it needs an agent intent and makes runs depend on the model's choice of what to store.
+Alternative considered: letting the model write memory through a planner tool. Deferred: it needs an agent intent and makes runs depend on the model's choice of what to store.
 
 ### Lockstep orchestration
 `RunTestInput` gains `devices?: Record<role, { driver, platform?, appIds? }>`; without it `driver`, `platform` and `appIds` work as today. With it, `driver` is the default role's driver (so `input.driver.device?.platform` stays meaningful), and a test that declares `devices:` always runs with the map, even with one role. The runner keeps its single sequence and gives each step its role's driver, platform and app ids (for `runFlashStep`, the foreground check and assertions). Every per-step mechanism (budgets, grace on abort, assertions, events) is unchanged. Each role's driver is wrapped by the same in-flight tracker, so the grace wait and `deviceSettled` cover every device; `deviceSettled` is false when any device may still have a call running, and the suite then releases every device of the test with `reset: true`. Step records and events carry `device`.

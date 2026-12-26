@@ -26,7 +26,7 @@ test('scrub replaces real values with placeholders', () => {
   assert.equal(vault.scrub(''), '');
 });
 
-test('scrub prefers the longest value when one secret contains another (finalrun #178)', () => {
+test('scrub prefers the longest value when one secret contains another', () => {
   const v = new SecretVault({ short: 'abc', long: 'xxabcxx' });
   assert.equal(v.scrub('val xxabcxx and abc'), 'val ${secrets.long} and ${secrets.short}');
 });

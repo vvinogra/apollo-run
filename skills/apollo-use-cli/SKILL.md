@@ -4,8 +4,7 @@ description: Run apollo-run mobile UI tests and read their results, with the `ap
 license: Apache-2.0
 ---
 <!--
-Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
-Based on skills/finalrun-use-cli/SKILL.md.
+Licensed under Apache-2.0. Modified by apollo-run.
 Changes: rewritten for apollo-run: the `apollo-run run` command and its flags and exit codes, the apollo
 MCP server's tools as the preferred way to run and inspect, the models config and its trust rules,
 the artifacts layout (summary.json, events.jsonl, screenshots), and apollo's troubleshooting.

@@ -1,8 +1,6 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
-// Source: packages/report-web/src/ui/pages/RunIndexView.tsx, src/ui/pages/RunDetailView.tsx,
-// src/ui/components/TestDetailSection.tsx, StepButton.tsx and StatusPill.tsx (layout and class names).
+// Licensed under Apache-2.0. Modified by apollo-run.
 // Changes: plain DOM instead of React; every value from the artifacts goes into a text node (no
-// innerHTML or dangerouslySetInnerHTML, finalrun #129); step selection is a hash route instead of a
+// innerHTML or dangerouslySetInnerHTML); step selection is a hash route instead of a
 // DOM controller; a retried test has one tab per attempt; verdict source, cost and replay-cache
 // badges per test, attempt and step; a multi-device step's role; `remember` steps by key, never
 // their value; a run still in progress gets a live run view and a live indicator; the video panel

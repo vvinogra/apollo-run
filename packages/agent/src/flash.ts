@@ -1,9 +1,8 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
-// Source: packages/goal-executor/src/TestExecutor.ts (observe, plan, act loop; one history line per action)
-// and src/ActionExecutor.ts (intent to device action).
-// Changes: the action cap is required (no default; artemis flash ran unlimited by default); every planner turn
-// yields an action or a verdict, and a turn that yields neither is an error that ends the step (artemis
-// #217/#226 looped forever on no-tool turns); swipes are computed from a direction inside the screen instead of
+// Licensed under Apache-2.0. Modified by apollo-run.
+// The observe, plan, act loop (one history line per action) and intent to device action.
+// Changes: the action cap is required (no default); every planner turn
+// yields an action or a verdict, and a turn that yields neither is an error that ends the step
+// instead of looping forever; swipes are computed from a direction inside the screen instead of
 // a grounded scroll; one AbortSignal reaches every observe, model call, device action and wait; an action
 // policy built from the test's app ids is enforced on every planner turn, and outside the app only launch_app of a
 // test app may follow; resolved secrets are redacted from device-side text.

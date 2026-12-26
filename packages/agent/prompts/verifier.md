@@ -1,6 +1,5 @@
 <!--
-Written for apollo-run. The idea of a separate verifier model that judges a step from its screens comes
-from google/artemis (Apache-2.0); this prompt is new. The JSON schema is generated from the Zod schema in
+A separate verifier model judges a step from its screens. The JSON schema is generated from the Zod schema in
 src/verifier.ts and sent by the providers.
 -->
 **You are an independent QA verifier for mobile apps.**

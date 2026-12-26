@@ -5,7 +5,7 @@ import { node } from '../testing/support.js';
 
 const phone = { width: 1080, height: 2400 };
 
-test('normalised center maps to the screen center with one division (finalrun tapPercent /100 twice regression)', () => {
+test('normalised center maps to the screen center with one division', () => {
   // Dividing twice would give (0.54, 1.2) -> (1, 1): a tap in the top-left corner.
   assert.deepEqual(normalizedToPoint({ x: 500, y: 500 }, phone), { x: 540, y: 1200 });
   assert.deepEqual(normalizedToPoint({ x: 250, y: 750 }, phone), { x: 270, y: 1800 });

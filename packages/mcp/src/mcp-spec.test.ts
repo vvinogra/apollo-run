@@ -103,7 +103,7 @@
 //   packages/cli/src/mcp-command.test.ts > install --scope project warns that the file holds this machine's paths; --npx is gone
 // Scenario: Skills
 //   packages/mcp/src/install/install.test.ts > skills: copied for Claude Code, idempotent, edited copies backed up and kept on uninstall
-//   packages/mcp/src/install/install.test.ts > bundled skills: Claude Code frontmatter and the finalrun attribution header
+//   packages/mcp/src/install/install.test.ts > bundled skills: Claude Code frontmatter and no source project named
 // Scenario: Linked skills
 //   packages/mcp/src/install/install.test.ts > skills: nothing in the apollo-run checkout is written or removed, whichever link leads there
 //   packages/mcp/src/install/install.test.ts > skills: links inside home are followed by install and uninstall alike (dotfiles); links elsewhere are refused by both

@@ -1,6 +1,6 @@
 ## Why
 
-Re-planning every step on every run is slow, costly and nondeterministic (finalrun gap 2, artemis #26, #154). Record a green run and replay it.
+Re-planning every step on every run is slow, costly and nondeterministic. Record a green run and replay it.
 
 ## What Changes
 

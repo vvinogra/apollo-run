@@ -1,5 +1,5 @@
 // Live progress of a run that is still being written (openspec/specs/report-web, "Live
-// progress"; finalrun issue #106). The server polls the run's dir (fs.stat-level checks, portable)
+// progress"). The server polls the run's dir (fs.stat-level checks, portable)
 // and sends small server-sent events; the page fetches what changed through the usual routes.
 import { createHash } from 'node:crypto';
 import type { Stats } from 'node:fs';

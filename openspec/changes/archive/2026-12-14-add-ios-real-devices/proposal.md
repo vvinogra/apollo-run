@@ -1,9 +1,8 @@
 ## Why
 
-finalrun-agent runs iOS on simulators only (no real devices, no `.ipa`), and google/artemis has no iOS driver at all
-(its unmerged PR #175 sketches WebDriverAgent and devicectl). Teams ship to real iPhones, and some bugs (signing,
-push, performance, hardware) only show up there. finalrun-agent #103 and #112 also asked to validate an app file's
-metadata before installing it; both were closed without merging.
+iOS runs on simulators only (no real devices, no `.ipa`). Teams ship to real iPhones, and some bugs (signing,
+push, performance, hardware) only show up there. An app file's metadata should also be
+validated before installing it.
 
 ## What Changes
 

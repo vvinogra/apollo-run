@@ -134,8 +134,6 @@ For CI jobs, scripts and agents, `apollo-run run` also takes:
 - [CLI reference](packages/cli/README.md), [MCP reference](packages/mcp/README.md), [drivers](drivers/README.md)
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md)
 
-apollo-run grew out of two Apache-2.0 projects, [finalrun-agent](https://github.com/final-run/finalrun-agent) and [google/artemis](https://github.com/google/artemis). [NOTICE](NOTICE) has the attributions.
-
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

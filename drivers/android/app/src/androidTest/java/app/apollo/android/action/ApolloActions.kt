@@ -1,5 +1,5 @@
 // Written for apollo-run (Apache-2.0). Uses the same UiAutomation/UiDevice
-// handles as the finalrun-derived DeviceActions.
+// handles as DeviceActions.
 
 package app.apollo.android.action
 

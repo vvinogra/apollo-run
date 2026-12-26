@@ -1,6 +1,6 @@
 ## Why
 
-finalrun-agent #103 and #112 asked to check an app file before installing it. The iOS adapters do that since
+An app file should be checked before it is installed. The iOS adapters do that since
 `add-ios-real-devices`. Android installs had no check: a wrong build (an `.aab`, a split APK, an app that needs a
 newer Android or another CPU) only failed inside `adb install`, with a terse `INSTALL_FAILED_*` code, or not at all
 until the test ran against the wrong app.

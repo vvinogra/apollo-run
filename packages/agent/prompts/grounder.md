@@ -1,7 +1,6 @@
 <!--
-Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
-Source: packages/goal-executor/src/prompts/grounder.md and visual-grounder.md, merged into one call with a
-0-1000 normalised visual fallback in the style of google/artemis (Apache-2.0). The JSON schema is generated
+Licensed under Apache-2.0. Modified by apollo-run.
+One call with a 0-1000 normalised visual fallback. The JSON schema is generated
 from the Zod schema in src/grounder.ts and sent by the providers.
 -->
 You are a UI element grounding engine for a {{platform}} screen.

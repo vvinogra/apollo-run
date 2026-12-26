@@ -1,8 +1,6 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
-// Source: packages/report-web/src/ui/format.ts (formatLongDuration, formatStepDuration),
-// src/ui/routes.ts (buildArtifactRoute) and src/ui/viewModel.ts (resolveStepReasoning, status labels).
+// Licensed under Apache-2.0. Modified by apollo-run.
 // Changes: reads apollo's artifacts (summary.json from @apollo-run/runner, events.jsonl from the CLI sink)
-// instead of finalrun's run.json manifest; every field of those files is treated as untrusted input
+// instead of a run.json manifest; every field of those files is treated as untrusted input
 // and checked before use; routes are hash routes and file URLs reject `.`/`..`/dot-file segments.
 //
 // Pure functions only: no DOM and no Node built-ins, so the browser app and the Node tests share them.

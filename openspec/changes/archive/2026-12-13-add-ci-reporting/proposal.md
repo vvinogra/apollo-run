@@ -1,6 +1,6 @@
 ## Why
 
-Neither source works in CI without help: finalrun's CI is the paid Cloud, artemis `batch` exits 0 on failed tests.
+Test runs must work in CI without a paid cloud, and a run with failed tests must not exit 0.
 
 ## What Changes
 

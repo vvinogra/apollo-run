@@ -141,7 +141,7 @@ When the user-level config sets a cost total for the server, the runs of one ser
 
 #### Scenario: Skills
 - **WHEN** the user installs for Claude Code with `--with-skills`
-- **THEN** the apollo skills, ported from finalrun with their attribution, are copied to its skills folder
+- **THEN** the apollo skills are copied to its skills folder
 
 #### Scenario: Linked skills
 - **WHEN** an installed skill's path leads through a symlink

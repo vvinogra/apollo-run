@@ -153,7 +153,7 @@ then shows the video instead of the screenshot:
   0.05 s (a seek to the exact start can land on the frame before, or before the first keyframe),
   kept within `[0, duration - 0.05]` (`seekTarget`). A multi-device step shows its role's video;
   a role without one shows its own "No recording" note, never another role's video.
-- **No black frame on seek** (finalrun #107): the step's screenshot (its first, else the last one
+- **No black frame on seek**: the step's screenshot (its first, else the last one
   before it) stays over the video until the seek has a decoded frame:
   `requestVideoFrameCallback` where the browser has it (or 1.5 s after `seeked` when the video has
   data for its position but reports no frame), else `canplay` (or data already there) plus 150 ms.

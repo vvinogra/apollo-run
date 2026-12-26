@@ -6,7 +6,7 @@ type JsonObject = { [k: string]: Json };
 /** Keywords some providers reject; dropped from emitted schemas. Validation still uses the full Zod schema. */
 const UNSAFE_KEYWORDS = new Set([
   '$schema',
-  // z.record emits `propertyNames`, which Anthropic rejects with HTTP 400 (finalrun #100/#146).
+  // z.record emits `propertyNames`, which Anthropic rejects with HTTP 400.
   'propertyNames',
   // Not supported by OpenAI strict mode, Gemini or Anthropic structured outputs.
   'patternProperties',

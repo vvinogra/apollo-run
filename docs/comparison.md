@@ -29,5 +29,16 @@ the model, and CI output.
 - Teams with no time to write and keep page objects.
 - Coding agents that should check the mobile app they just changed, before a human looks.
 
+## Projects apollo-run builds on
+
+Two Apache-2.0 projects came first. apollo-run reuses code from finalrun-agent, changed for
+apollo-run, and takes ideas but no code from Artemis.
+
+| | apollo-run | [finalrun-agent](https://github.com/final-run/finalrun-agent) | [Artemis](https://github.com/google/artemis) |
+| --- | --- | --- | --- |
+| How you write a test | YAML: plain-English steps plus `assert:` and `device:` steps | YAML: plain-English steps | Free-text goals |
+| Platforms | Android, iOS simulators, iPhones and iPads on iOS 18+ | Android, iOS simulators | Android |
+| Inside a coding agent | MCP server and skills | Skills | MCP server |
+
 Each tool moves quickly: check their docs for the current state. Facts here were checked in
 December 2026 against each project's own documentation and README.

@@ -55,7 +55,7 @@ test('same test on both: Android emulator and iOS simulator go through the same 
   assert.deepEqual(readdirSync(ios.tempRoot), []);
 });
 
-test('observe never returns a placeholder screenshot (artemis 1x1 PNG): missing screenshot throws', async () => {
+test('observe never returns a placeholder screenshot: missing screenshot throws', async () => {
   const { driver, rpc } = makeAndroid();
   await driver.start();
   rpc.on('getScreenshotAndHierarchy', () => ({ success: true, screenshot: '', hierarchy: '[]', screenWidth: 1, screenHeight: 1 }));
@@ -97,7 +97,7 @@ test('driver-reported failure is an error, never a silent success', async () => 
   await driver.dispose();
 });
 
-test('launch_app reports failure honestly when the app never reaches the foreground (artemis #234)', async () => {
+test('launch_app reports failure honestly when the app never reaches the foreground', async () => {
   const { driver, rpc, host } = makeAndroid();
   await driver.start();
   rpc.on('checkAppInForeground', () => ({ success: false, message: 'com.example.app not in foreground after 10s' }));
@@ -109,7 +109,7 @@ test('launch_app reports failure honestly when the app never reaches the foregro
   await driver.dispose();
 });
 
-test('state-changing actions are not replayed after a driver restart; reads are (finalrun #167)', async () => {
+test('state-changing actions are not replayed after a driver restart; reads are', async () => {
   const { driver, rpc, host } = makeAndroid();
   await driver.start();
   const spawnsBefore = host.spawned.length;

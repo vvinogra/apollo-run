@@ -8,7 +8,7 @@ import { androidAppProblems, readAndroidAppMetadata, validateAndroidApp, type An
 import { AppMetadataError } from '../ios/app-metadata.js';
 import { makeZip, type ZipInput } from './fixtures-zip-plist.js';
 import { ANDROID_NS, makeAxml, manifest } from './fixtures-axml.js';
-import { FINALRUN_APP_DEBUG_MANIFEST } from './fixtures-real-manifest.js';
+import { REAL_APP_DEBUG_MANIFEST } from './fixtures-real-manifest.js';
 import { testTempDir } from './helpers.js';
 
 function apk(files: ZipInput[]): string {
@@ -36,10 +36,10 @@ test('binary XML: element tree, typed values, UTF-8 and UTF-16 string pools', ()
   }
 });
 
-test('binary XML: a real aapt2 manifest (finalrun app-debug.apk)', () => {
-  const root = parseAxml(FINALRUN_APP_DEBUG_MANIFEST);
+test('binary XML: a real aapt2 manifest (app-debug.apk)', () => {
+  const root = parseAxml(REAL_APP_DEBUG_MANIFEST);
   assert.equal(root.name, 'manifest');
-  assert.equal(axmlAttr(root, 'package'), 'app.finalrun.android');
+  assert.equal(axmlAttr(root, 'package'), 'app.demotest.android');
   assert.equal(axmlAttr(root, 'versionCode', 0x0101021b), 3);
   assert.equal(axmlAttr(root, 'versionName', 0x0101021c), '1.3');
   assert.equal(axmlAttr(root, 'platformBuildVersionCode'), 36);
@@ -47,8 +47,8 @@ test('binary XML: a real aapt2 manifest (finalrun app-debug.apk)', () => {
   assert.equal(axmlAttr(sdk, 'minSdkVersion', 0x0101020c), 23);
   assert.equal(axmlAttr(sdk, 'targetSdkVersion', 0x01010270), 34);
   assert.ok(root.children.filter((c) => c.name === 'uses-permission').length >= 5);
-  const meta = readAndroidAppMetadata(apk([{ name: 'AndroidManifest.xml', data: FINALRUN_APP_DEBUG_MANIFEST, deflate: true }]));
-  assert.deepEqual(meta, { packageName: 'app.finalrun.android', versionCode: 3, versionName: '1.3', minSdk: 23, targetSdk: 34, nativeAbis: [], testOnly: false, debuggable: true, requiresSplits: false });
+  const meta = readAndroidAppMetadata(apk([{ name: 'AndroidManifest.xml', data: REAL_APP_DEBUG_MANIFEST, deflate: true }]));
+  assert.deepEqual(meta, { packageName: 'app.demotest.android', versionCode: 3, versionName: '1.3', minSdk: 23, targetSdk: 34, nativeAbis: [], testOnly: false, debuggable: true, requiresSplits: false });
 });
 
 test('binary XML: styles in the pool, hex ints, aapt1 rawValue ints and text nodes', () => {

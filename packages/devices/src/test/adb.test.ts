@@ -9,7 +9,7 @@ import { discoverAndroid, discoverIos } from '../discovery.js';
 import { Simctl } from '../ios/simctl.js';
 import { FakeHost } from '../testing/fakes.js';
 
-test('custom adb server host/port and serial are passed on every call (artemis #122)', async () => {
+test('custom adb server host/port and serial are passed on every call', async () => {
   const host = new FakeHost();
   const adb = new Adb({ adbPath: '/sdk/adb', run: host.run, env: { ANDROID_ADB_SERVER_PORT: '5099', ADB_SERVER_HOST: '10.0.0.2' } });
   await adb.forceStop('R58M', 'com.example.app');
@@ -18,7 +18,7 @@ test('custom adb server host/port and serial are passed on every call (artemis #
   assert.throws(() => new Adb({ serverPort: 70000 }), /invalid adb server port/);
 });
 
-test('device-shell arguments are quoted, so values cannot inject commands (artemis #55)', () => {
+test('device-shell arguments are quoted, so values cannot inject commands', () => {
   assert.equal(quoteDeviceArg('com.example.app'), 'com.example.app');
   assert.equal(quoteDeviceArg('a;reboot'), "'a;reboot'");
   assert.equal(quoteDeviceArg("it's"), "'it'\\''s'");

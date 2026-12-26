@@ -1,8 +1,7 @@
 ## Why
 
 When a mobile test fails, the cause is often a request: a 500, a slow endpoint, a wrong payload.
-finalrun #75 asks for mitmproxy capture, HAR files and a Network tab in the report. Neither source
-has it.
+The report needs mitmproxy capture, HAR files and a Network tab.
 
 ## What Changes
 
@@ -36,4 +35,4 @@ has it.
 
 New `packages/network`; `packages/security` (allowlist shape for `http_proxy`);
 `packages/devices` (proxy and CA hooks); `packages/cli` and `packages/report-web` (main thread).
-Upstream: finalrun #75. Tracked in beads under epic `appolo-tkx`.
+Tracked in beads under epic `appolo-tkx`.

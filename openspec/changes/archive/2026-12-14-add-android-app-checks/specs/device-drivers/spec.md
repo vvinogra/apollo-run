@@ -4,7 +4,7 @@
 Before installing the app under test on Android, the host SHALL read the APK's manifest and native libraries and
 SHALL refuse the install, before any device command, naming every problem: not an installable APK (`.aab`, `.apks`,
 split APK, a base APK that requires its splits), a minimum SDK above the device's API level, no native code for the device's ABIs, or a package name that
-differs from the expected one or is not a valid app id (finalrun-agent #103, #112).
+differs from the expected one or is not a valid app id.
 
 #### Scenario: App bundle instead of an APK
 - **WHEN** the app file is an `.aab` bundle

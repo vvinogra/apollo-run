@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Fails when a GitHub workflow or local action uses an action by tag or
-// branch instead of a full 40-character commit SHA (artemis #164: unpinned
-// actions), or a docker:// image without an @sha256 digest. Local actions
+// branch instead of a full 40-character commit SHA, or a docker:// image without an @sha256 digest. Local actions
 // (`./path`) are allowed. Checks .github/workflows/*.yml, every
 // action.yml under .github/actions/, and the example workflows users copy
 // from examples/ci/.

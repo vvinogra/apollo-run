@@ -1,14 +1,13 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
 // Modified by apollo-run: every call goes through an injected runner with
-// argument arrays, device-shell arguments are quoted (artemis #55), custom adb
-// server host/port and serial are always passed (artemis #122), forwards are
+// argument arrays, device-shell arguments are quoted, custom adb
+// server host/port and serial are always passed, forwards are
 // removed one by one instead of `--remove-all`, and command failures are
-// reported, never treated as success (artemis #234). Every `adb shell`
+// reported, never treated as success. Every `adb shell`
 // command goes through @apollo-run/security's AdbShellPolicy allowlist, forwards
 // can be created with --no-rebind so a port held by another runner is never
 // stolen.
 //
-// Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
+// Licensed under the Apache License, Version 2.0.
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { AdbShellPolicy, androidMediaPath, assertPackageName, emuConsoleArgs, type RunOptions, type RunResult } from '@apollo-run/security';
@@ -303,7 +302,7 @@ export function parseAdbDevices(out: string): AdbDevice[] {
   return devices;
 }
 
-/** Portable permission names -> Android runtime permissions (from finalrun's table). */
+/** Portable permission names -> Android runtime permissions. */
 export const ANDROID_PERMISSIONS: Record<string, string[]> = {
   location: ['android.permission.ACCESS_FINE_LOCATION', 'android.permission.ACCESS_COARSE_LOCATION', 'android.permission.ACCESS_BACKGROUND_LOCATION'],
   camera: ['android.permission.CAMERA'],

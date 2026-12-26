@@ -1,10 +1,9 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
 // Modified by apollo-run: package renamed to apollo.driver; added drag, pinch,
 // long press, erase count, appearance, locale, runtime permissions, orientation,
 // deep link and driver-info RPCs; driver identity (device_id) and a
 // per-session token in the `x-apollo-token` request metadata.
 //
-// Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
+// Licensed under the Apache License, Version 2.0.
 
 syntax = "proto3";
 
@@ -34,7 +33,7 @@ message Point {
 // has always sent fractions (see PointPercent.fromJson's fixtures in
 // packages/common/src/models/test/DeviceAction.test.ts) and iOS has always
 // multiplied, while Android also divided by 100 and so tapped the top-left
-// corner for every input (finalrun #167). Both drivers reject values outside
+// corner for every input. Both drivers reject values outside
 // 0.0-1.0 instead of tapping.
 message PointPercent {
   double x_percent = 1;

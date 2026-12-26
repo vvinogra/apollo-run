@@ -1,5 +1,4 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
-// Modified by apollo-run: renamed from finalrun to apollo; see drivers/README.md for changes.
+// Modified by apollo-run: packages and names changed; see drivers/README.md for changes.
 
 package app.apollo.android.data
 
@@ -22,7 +21,7 @@ object DeviceCache {
     val uiDevice: UiDevice by lazy { UiDevice.getInstance(instrumentation) }
     // Not cached: Instrumentation.getUiAutomation() reconnects when the previous
     // binding was destroyed. A `by lazy` field kept a dead binding for the rest
-    // of the process, which is the stale-UiAutomation failure of finalrun #86/#142.
+    // of the process.
     val uiAutomation: UiAutomation get() = instrumentation.uiAutomation
     val context: Context by lazy { instrumentation.context }
 

@@ -90,7 +90,7 @@ const denied: string[][] = [
   ['rm', '-rf', '/sdcard'],
   ['sh', '-c', 'id'],
   ['su'],
-  ['monkey', '-p', 'com.app; rm -rf /', '-c', 'android.intent.category.LAUNCHER', '1'], // artemis #55
+  ['monkey', '-p', 'com.app; rm -rf /', '-c', 'android.intent.category.LAUNCHER', '1'],
   ['am', 'force-stop', 'com.app && reboot'],
   ['am', 'force-stop', '$(id)'],
   ['am', 'start', '-a', 'android.intent.action.VIEW', '-d', 'https://x.test/a b'],
@@ -163,7 +163,7 @@ test('deep links reject whitespace, quotes, shell metacharacters and local schem
   }
 });
 
-test('locked package keeps the agent inside the app under test (artemis #259)', () => {
+test('locked package keeps the agent inside the app under test', () => {
   const p = new AdbShellPolicy({ lockedPackage: 'com.example.app' });
   assert.doesNotThrow(() => p.check(['am', 'force-stop', 'com.example.app']));
   assert.doesNotThrow(() => p.check(['pm', 'list', 'packages']));

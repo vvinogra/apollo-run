@@ -5,7 +5,6 @@
 - Beads: `appolo-a2g.1` (this decision), `appolo-a2g.2` (signing docs), `appolo-a2g.3` (app metadata); epic `appolo-a2g`
 - OpenSpec change: `add-ios-real-devices`, archived; details in `openspec/changes/archive/2026-12-14-add-ios-real-devices/design.md`, requirements in `openspec/specs/ios-real-devices/spec.md`
 - Versions: Xcode 15+ (devicectl), iOS/iPadOS 18+ devices (the runner's deployment target; devicectl itself needs iOS 17+), libusbmuxd 2.0.2+ (`iproxy`), libimobiledevice 1.3.0+ (`idevicesyslog`)
-- Upstream reference: google/artemis PR #175 (native iOS through simctl, WebDriverAgent and devicectl; not merged)
 
 ## Context
 
@@ -91,7 +90,7 @@ Details that follow from it:
   success.
 - `launch_app` with `clearState` uninstalls and reinstalls the app when the driver installed it from a known file,
   and fails clearly otherwise; there is no data container to empty on a device.
-- Before any install, the app file's metadata is checked against the target (finalrun-agent #103/#112): bundle id,
+- Before any install, the app file's metadata is checked against the target: bundle id,
   device vs simulator build, minimum OS version against the device's OS.
 - Signing stays with the user: the repo documents how to build and sign the runner with their team
   (`docs/ios-real-devices.md`) and never stores certificates or profiles.

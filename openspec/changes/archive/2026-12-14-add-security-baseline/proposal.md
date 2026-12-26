@@ -1,6 +1,6 @@
 ## Why
 
-Both sources shipped real holes: finalrun path traversal and XSS (#129); artemis adb and notifier shell injection (#55, #99, #139), unauthenticated HTTP API, unrestricted adb shell, auto-installed debug-signed APK.
+Tools of this kind have shipped real holes: path traversal and XSS, adb and notifier shell injection, unauthenticated HTTP API, unrestricted adb shell, auto-installed debug-signed APK.
 
 ## What Changes
 
@@ -8,7 +8,7 @@ Both sources shipped real holes: finalrun path traversal and XSS (#129); artemis
 - Device command allowlist
 - Run ids and artifact paths validated; report never uses raw HTML
 - Any HTTP surface binds to localhost and requires a token
-- Helpers installed only with consent and checked by SHA-256 (artemis #119)
+- Helpers installed only with consent and checked by SHA-256
 - SECURITY.md
 
 ## Out of scope

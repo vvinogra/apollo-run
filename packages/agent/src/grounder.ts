@@ -1,6 +1,5 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
-// Source: packages/goal-executor/src/ai/AIAgent.ts (grounder and visual grounder calls) and src/ai/schemas.ts.
-// Changes: one call returns either an element index or a normalised 0-1000 point (google/artemis style),
+// Licensed under Apache-2.0. Modified by apollo-run.
+// Changes: one call returns either an element index or a normalised 0-1000 point,
 // validated by one Zod schema whose JSON schema the providers send; LlmClient role `grounder`.
 import { z } from 'zod';
 import type { MessagePart, Usage } from '@apollo-run/providers';

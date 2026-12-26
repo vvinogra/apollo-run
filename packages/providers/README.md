@@ -137,7 +137,7 @@ const { value, usage } = await llm.generateStructured({
   charged and recorded; structured output's repair retry is kept for wrong replies.
 - **Structured output on every provider.** The Zod schema is turned into a JSON
   Schema that every provider accepts: `propertyNames` (emitted for `z.record`,
-  rejected by Anthropic, finalrun #100/#146) and other unsupported keywords are
+  rejected by Anthropic) and other unsupported keywords are
   removed. Providers with native JSON-schema mode use it. OpenAI-compatible and
   Ollama endpoints also get the schema in the system prompt. The reply is always
   parsed (the SDK's structured output text when the provider marks one, else the
@@ -145,7 +145,7 @@ const { value, usage } = await llm.generateStructured({
   An invalid or truncated reply gets exactly one repair request that contains the
   validation error text (and a note when the reply hit the token limit). If that
   also fails, `StructuredOutputError` (`code: 'invalid-output'`) is thrown and the
-  step fails. Fixes finalrun #25/#82/#87, where only Anthropic had schema output.
+  step fails.
 - **Prompt caching.** The system prompt and any message with `cache: true` are marked
   as cache breakpoints: Anthropic `cacheControl` (also Claude on Vertex) and Bedrock
   `cachePoint`. OpenAI and Gemini cache automatically. Turn it off per provider with

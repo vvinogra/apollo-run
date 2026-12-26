@@ -3,8 +3,8 @@ import { DriverActionError } from '../types.js';
 /**
  * `adb shell a b c` joins its arguments with spaces and hands the result to
  * the device's `sh -c`. Passing an argument array on the host is therefore not
- * enough: a package name or URL containing `;` would still run on the device
- * (artemis #55). Every device-shell argument goes through `quoteDeviceArg`,
+ * enough: a package name or URL containing `;` would still run on the device.
+ * Every device-shell argument goes through `quoteDeviceArg`,
  * and identifiers are validated before use.
  */
 const SAFE = /^[A-Za-z0-9_@%+=:,./-]+$/;

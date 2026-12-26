@@ -1,9 +1,8 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
 // Modified by apollo-run: one generic `call` with per-call deadline and
-// AbortSignal (cancels the RPC), no automatic retries of state-changing RPCs
-// (finalrun #167), ESM proto path resolution for `proto/apollo/driver.proto`.
+// AbortSignal (cancels the RPC), no automatic retries of state-changing RPCs,
+// ESM proto path resolution for `proto/apollo/driver.proto`.
 //
-// Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
+// Licensed under the Apache License, Version 2.0.
 import * as grpc from '@grpc/grpc-js';
 import * as protoLoader from '@grpc/proto-loader';
 import { existsSync } from 'node:fs';

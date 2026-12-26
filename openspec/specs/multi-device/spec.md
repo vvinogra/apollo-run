@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Multi-device tests drive two or more devices in one test (chat, calls, pairing; finalrun #137, #90/#128). A test declares device roles, each step names the role it runs on, and the runner runs the steps one at a time in file order (lockstep), each on its role's device. A `remember` step reads a value on one device into the test's shared memory, and later steps on any device use it as `${memory.x}`. The device pool leases all of a test's devices or none, and the replay cache is off for these tests.
+Multi-device tests drive two or more devices in one test (chat, calls, pairing). A test declares device roles, each step names the role it runs on, and the runner runs the steps one at a time in file order (lockstep), each on its role's device. A `remember` step reads a value on one device into the test's shared memory, and later steps on any device use it as `${memory.x}`. The device pool leases all of a test's devices or none, and the replay cache is off for these tests.
 
 ## Requirements
 

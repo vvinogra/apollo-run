@@ -5,8 +5,8 @@
 // the steps' places are worked out from the duration, not from when the recorder's start answered
 // (which can be before or after the first frame). It keeps the step's screenshot over the video until the seek
 // has a decoded frame (requestVideoFrameCallback where there is one, else `canplay` or data for the
-// position plus FRAME_FALLBACK_MS) or the video plays, so a seek never shows a black frame (the
-// problem of finalrun issue #107). While the video plays or is moved, it reports the step being
+// position plus FRAME_FALLBACK_MS) or the video plays, so a seek never shows a black frame.
+// While the video plays or is moved, it reports the step being
 // played (`timeupdate`). main.ts wires it to the rendered view.
 import { offsetIn, seekTarget, stepAtTime, videoMarks, type VideoMark, type VideoTiming } from './model.js';
 

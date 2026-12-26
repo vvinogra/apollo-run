@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
 # Modified by apollo-run: paths renamed; artifacts staged under resources/android;
 # SHA-256 manifest written for the host's install check.
 #
@@ -10,7 +9,7 @@
 set -euo pipefail
 
 # Writes apollo-checksums.json (artifact file name -> SHA-256) into a directory.
-# The host refuses to install a helper whose hash differs (artemis #119). A
+# The host refuses to install a helper whose hash differs. A
 # directory (.app bundle) hashes to the SHA-256 of "<sha256 of file>  <relative
 # path>\n" for every regular file, sorted by path; packages/devices/src/core/
 # integrity.ts computes the same value.

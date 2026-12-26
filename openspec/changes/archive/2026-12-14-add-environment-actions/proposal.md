@@ -2,8 +2,7 @@
 
 Real apps gate flows behind things a tap cannot reach: a fingerprint or Face ID prompt, a push
 notification, a lost connection, a one-time code sent by email, or a QR code in front of the
-camera. finalrun's maintainer lists these as blockers (finalrun #137: biometrics, camera/QR, OTP,
-network conditions), and neither finalrun nor artemis supports them. Tests need deterministic steps
+camera. Biometrics, camera/QR, OTP and network conditions all block a test today. Tests need deterministic steps
 for them, and the agent needs safe intents for the two it can sensibly pick itself.
 
 ## What Changes
@@ -40,4 +39,4 @@ for them, and the agent needs safe intents for the two it can sensibly pick itse
 `packages/devices` (types, Android and iOS adapters, fakes), `packages/security` (allowlists),
 `packages/agent` (intents, policy), `packages/spec` (`device:` step, runtime secrets),
 `packages/runner` (runs `device:` steps; owned by the main thread), new `packages/otp`.
-Upstream: finalrun #137 (blockers list). Tracked in beads under epic `appolo-biy`.
+Tracked in beads under epic `appolo-biy`.

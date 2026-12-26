@@ -97,6 +97,18 @@ test('driver-reported failure is an error, never a silent success', async () => 
   await driver.dispose();
 });
 
+test('a repeated tap reaches the driver once for each tap, on both platforms', async () => {
+  for (const make of [makeAndroid, makeIos]) {
+    const { driver, rpc } = make();
+    await driver.start();
+    await driver.perform({ type: 'tap', target: { x: 10.4, y: 20 }, repeat: 3 });
+    await driver.perform({ type: 'tap', target: { x: 1, y: 2 } });
+    const taps = rpc.calls.filter((c) => c.method === 'tap').map((c) => c.req);
+    assert.deepEqual(taps, [...Array(3).fill({ point: { x: 10, y: 20 } }), { point: { x: 1, y: 2 } }]);
+    await driver.dispose();
+  }
+});
+
 test('launch_app reports failure honestly when the app never reaches the foreground', async () => {
   const { driver, rpc, host } = makeAndroid();
   await driver.start();

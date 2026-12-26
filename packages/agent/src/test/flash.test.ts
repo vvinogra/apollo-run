@@ -787,3 +787,40 @@ test('planner notes are scrubbed with what the scrub knows on each turn, not onl
   assert.ok(sent.includes(`${NOTES_LABEL}\n"code [redacted]"`), sent);
   assert.ok(sent.includes(`${PLAN_LABEL}\n"[→ type [redacted]]"`), sent);
 });
+
+test('a step returns what it kept, and is told what earlier steps did and kept: the planner and, in pro, the verifier', async () => {
+  const earlier = { steps: [{ number: 1, text: 'Read the Moon card' }], kept: [{ number: 1, text: 'MOONRISE=18:42' }] };
+  const { llm, calls } = fakeLlm({
+    planner: [reply({ ...base, notes: 'saw the card', keep: 'MOONSET=06:10', decision: { status: 'done', reason: 'The answer quotes 18:42' } })],
+    verifier: [reply({ evidence: '18:42 on screen', verdict: 'pass', reason: 'Expected: 18:42. Actual: 18:42.' })],
+  });
+  const res = await runFlashStep({ goal: 'Verify the answer quotes MOONRISE', earlier, profile: 'pro', driver: new FakeDriver([login()]), llm, signal: new AbortController().signal, maxActions: 3 });
+  assert.equal(res.status, 'passed', res.reason);
+  assert.equal(res.keep, 'MOONSET=06:10', 'the scratch notes are not part of it');
+  const [planner, verifier] = calls.map((c) => JSON.stringify(c.options.prompt));
+  for (const sent of [planner!, verifier!]) {
+    assert.match(sent, /1\. Read the Moon card/);
+    assert.match(sent, /Step 1: \\"MOONRISE=18:42\\"/);
+  }
+  assert.doesNotMatch(verifier!, /MOONSET/, 'the verifier never sees what this step kept');
+  // A step that only wrote scratch notes keeps nothing for later.
+  const scratch = fakeLlm({ planner: [reply({ ...base, notes: 'two items before', decision: { status: 'done', reason: 'ok' } })] });
+  const quiet = await runFlashStep({ goal: 'g', driver: new FakeDriver([login()]), llm: scratch.llm, signal: new AbortController().signal, maxActions: 3 });
+  assert.equal(quiet.keep, undefined);
+});
+
+test('what a step keeps adds up over its turns; blanks, placeholders and repeats add nothing', async () => {
+  const turn = (keep: string, status: 'act' | 'done') => reply({ ...base, keep, decision: status === 'done' ? { status, reason: 'ok' } : { status, action: { type: 'wait', seconds: 0.01 } } });
+  const { llm } = fakeLlm({ planner: [turn('TITLE=Team sync', 'act'), turn('', 'act'), turn('none', 'act'), turn('TITLE=Team sync', 'act'), turn('TIME=18:42', 'done')] });
+  const res = await runFlashStep({ goal: 'g', driver: new FakeDriver([login()]), llm, signal: new AbortController().signal, maxActions: 10 });
+  assert.equal(res.status, 'passed', res.reason);
+  assert.equal(res.keep, 'TITLE=Team sync\nTIME=18:42');
+});
+
+test('a value kept again becomes the latest one, and "nothing to keep" adds nothing', async () => {
+  const turn = (keep: string, status: 'act' | 'done') => reply({ ...base, keep, decision: status === 'done' ? { status, reason: 'ok' } : { status, action: { type: 'wait', seconds: 0.01 } } });
+  const { llm } = fakeLlm({ planner: [turn('BADGE=1', 'act'), turn('BADGE=2', 'act'), turn('Nothing to keep.', 'act'), turn('Not applicable', 'act'), turn('BADGE=1', 'done')] });
+  const res = await runFlashStep({ goal: 'g', driver: new FakeDriver([login()]), llm, signal: new AbortController().signal, maxActions: 10 });
+  assert.equal(res.status, 'passed', res.reason);
+  assert.equal(res.keep, 'BADGE=2\nBADGE=1');
+});

@@ -1,4 +1,4 @@
-import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type ActionPolicy, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@apollo-run/agent';
+import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type ActionPolicy, type EarlierSteps, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@apollo-run/agent';
 import type { Driver, Observation, Platform } from '@apollo-run/devices';
 import { UNKNOWN_APP_VERSION, type CacheScope, type CachedStep, type StepEntryInput } from '@apollo-run/replay';
 import { usdOver, usdReached, type CostMeter, type Role } from '@apollo-run/providers';
@@ -56,6 +56,12 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * reported in `teardown` (`steps`, `usage`, `costUsd`) and are not part of the test's own
  * `actionsUsed`, `usage` or `meteredCostUsd`. Teardown stops at its first non-passing step; it
  * never changes the test's verdict.
+ *
+ * Earlier steps: each action step (and teardown step) is told the text of the action and device
+ * steps of this attempt that ran before it, and what their planners kept
+ * (`StepResult.keep`), so that it can refer to them; the pro verifier gets the same. A replay makes
+ * no model call, so a step that was given something kept, or that kept something itself, runs live
+ * and is not cached.
  *
  * Expected state: the text entries of `expected_state` are judged in both profiles. They go to the
  * last action step of `steps`: in flash appended to its goal ("Then verify (observe only, take no
@@ -764,6 +770,10 @@ interface StepRun {
   settled: boolean;
   /** The test's action total is what stopped this step. */
   actionsExhausted: boolean;
+  /** What the planner kept for later steps (not redacted with remembered values: only the model gets it). */
+  keep?: string;
+  /** What the step was told to do, remembered values filled in; unset when it never started. */
+  told?: string;
 }
 
 /**
@@ -813,6 +823,17 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     // Unreachable: the compiler checks roles and a missing device stops the test before any step.
     if (!d) throw new Error(`no device for role ${role}`);
     return d;
+  };
+  /** What the steps of this attempt that have run were told and kept, shown to each later action step. */
+  const earlier: { steps: EarlierSteps['steps'][number][]; kept: EarlierSteps['kept'][number][] } = { steps: [], kept: [] };
+  /** Keep a finished step for the later ones: what it was told to do, and what it kept for them. */
+  const keepForLater = (run: StepRun): void => {
+    const { record, told, keep } = run;
+    const where = { number: record.index + 1, ...(record.device ? { device: record.device } : {}) };
+    if (told !== undefined && (record.kind === 'action' || record.kind === 'device')) {
+      earlier.steps.push({ ...where, text: told, ...(record.status === 'passed' ? {} : { failed: true }) });
+    }
+    if (keep) earlier.kept.push({ ...where, text: keep });
   };
   /** Shared memory of this attempt: values `remember` steps read, filled into later steps. */
   const memory = input.memory ?? new TestMemory();
@@ -1128,6 +1149,8 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     };
     let settled = true;
     let actionsExhausted = false;
+    let keep: string | undefined;
+    let told: string | undefined;
     const done = (): StepRun => {
       if (!settled && !record.message.includes('still running')) record.message += `; a driver call was still running ${graceMs} ms later`;
       record.message = scrub(record.message);
@@ -1136,7 +1159,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       if (record.result && memory.size) record.result = redactDeep(record.result, (t) => memory.redact(t));
       record.meteredCostUsd = ctx.spent() - spentBefore;
       record.durationMs = budget.elapsedMs() - startedAt;
-      return { record, settled, actionsExhausted };
+      return { record, settled, actionsExhausted, ...(keep ? { keep } : {}), ...(told !== undefined ? { told } : {}) };
     };
     /** The verdict of a step that settled after the signal fired. */
     const afterAbort = (status: StepRecord['status']): StepRecord['status'] => {
@@ -1221,9 +1244,15 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         return done();
       }
       const goal = filled.goal!;
+      /** The check after a replay saw none of the replayed turns: to it, this step is the latest earlier one. */
+      const replayed = (): EarlierSteps['steps'][number] => (
+        { number: index + 1, ...(record.device ? { device: record.device } : {}), text: step.kind === 'action' ? memory.fill(step.text) : goal });
       const live = (maxActions: number, check?: boolean): Promise<StepResult> => runFlashStep({
         goal: check ? `Verify (observe only): ${filled.expected!}` : goal,
         ...(filled.expected !== undefined ? { expected: filled.expected } : {}),
+        ...(earlier.steps.length || earlier.kept.length || check
+          ? { earlier: { steps: check ? [...earlier.steps, replayed()] : [...earlier.steps], kept: [...earlier.kept] } }
+          : {}),
         driver: dev.driver,
         llm: llm!,
         signal: stepSignal,
@@ -1242,11 +1271,22 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           emitAgent(index, event);
         },
       });
-      const replays = cacheReads && planned.phase !== 'check' && planned.phase !== 'teardown';
+      // A replay cannot use what earlier steps kept, so a step that was given something runs live.
+      const cacheable = cacheReads && planned.phase !== 'check' && planned.phase !== 'teardown';
+      const replays = cacheable && !earlier.kept.length;
+      if (cacheable && !replays) {
+        // Counted and reported like any other step that ran live, so the totals say why it did not replay.
+        cacheCount.misses++;
+        record.replay = { status: 'miss', actions: 0, reason: 'earlier steps of this test kept values, which a replay cannot use' };
+        emit({ type: 'replay', index, ...record.replay });
+      }
       promise = (replays ? replayThenLive(planned, index, stepSignal, ctx.maxActions, record, live) : live(ctx.maxActions))
         .then((result) => ({ status: result.status, message: result.reason, result }));
     }
 
+    // Later steps are told what this one was given (see keepForLater); a step that never started tells nothing.
+    if (step.kind === 'device') told = describeDeviceStep(filled.action!);
+    else if (step.kind === 'action') told = memory.fill(step.text);
     const s = await settle(promise, stepSignal, graceMs, inFlight, budget.clock);
     // A driver call the step abandoned may still be running on the device.
     if (inFlight.size) settled = false;
@@ -1261,6 +1301,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     }
     const { status, message, result } = s.value;
     if (result) {
+      keep = result.keep;
       record.result = result;
       record.usage = { ...result.usage };
       record.actionsUsed = result.actionsUsed ?? result.actions.length;
@@ -1361,7 +1402,8 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           break;
         }
         const remaining = perTest - actionsUsed;
-        const { record, settled, actionsExhausted } = await runStep(planned, index, {
+        const given = earlier.kept.length > 0;
+        const run = await runStep(planned, index, {
           signal,
           testId: budget.testId,
           maxActions: Math.min(perStep, remaining),
@@ -1369,6 +1411,12 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           testCapBinding: remaining <= perStep,
           spent: () => budget.spentUsd(),
         });
+        const { record, settled, actionsExhausted } = run;
+        keepForLater(run);
+        // A replay makes no model call: it keeps nothing and never sees what was kept. So a step that was
+        // given something, or that kept something itself, is not stored (and its old entry goes). What the
+        // check after a cache hit keeps says nothing about the replayed actions.
+        if (given || (run.keep && record.replay?.status !== 'hit')) detoured.add(index);
         if (!settled) deviceSettled = false;
         steps.push(record);
         const screen = screens.get(index);
@@ -1491,13 +1539,15 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
               teardown = withStop({ ...teardown, status: 'error', message: scrub(`teardown aborted before step ${i + 1}: ${tdStopped().message}`) });
               break;
             }
-            const { record, settled } = await runStep({ step, phase: 'teardown' }, index, {
+            const run = await runStep({ step, phase: 'teardown' }, index, {
               signal: tdSignal,
               testId: tdTestId,
               maxActions: perStep,
               testCapBinding: false,
               spent: tdSpent,
             });
+            const { record, settled } = run;
+            keepForLater(run);
             if (!settled) deviceSettled = false;
             teardown.steps.push(record);
             addUsage(tdUsage, record.usage);

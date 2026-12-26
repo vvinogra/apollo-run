@@ -13,7 +13,7 @@ import { DriverNotReadyError, type Driver, type DriverAction, type Observation, 
 import type { Profile, ResolvedAction, Selector, StepResult, StepAction } from './index.js';
 import { targetsOf, type ActionIntent, type TargetRef } from './intents.js';
 import { formatObservation, screenSize, type ObservationLimits, type Scrub } from './observation.js';
-import { checkMaxBatch, decisionActions, keepsNotes, plan, PolicyViolationError, type ActionPolicy, type PlannerDecision, type PlanResult, type StructuredLlm } from './planner.js';
+import { checkMaxBatch, decisionActions, keepsNotes, keepsNothing, plan, PolicyViolationError, type ActionPolicy, type EarlierSteps, type PlannerDecision, type PlanResult, type StructuredLlm } from './planner.js';
 import { ground, toGrounding, type Grounding } from './grounder.js';
 import { GroundingError, type ScreenSize } from './grounding-converter.js';
 import { keyboardTop } from './keyboard.js';
@@ -280,6 +280,8 @@ export interface FlashStepInput {
   goal: string;
   /** The outcome the test expects after the step, when it states one apart from the goal. Pro: shown to the verifier. */
   expected?: string;
+  /** What the earlier steps of the test did and noted: shown to the planner, and in pro to the verifier. */
+  earlier?: EarlierSteps;
   driver: Driver;
   llm: StructuredLlm;
   signal: AbortSignal;
@@ -838,6 +840,13 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   const pro = (input.profile ?? 'flash') === 'pro';
   const usage = zeroUsage();
   const actions: ResolvedAction[] = [];
+  /**
+   * The planner's notes (PlannerDecision.notes: blank or "nothing new" text keeps them, see keepsNotes;
+   * other text replaces them), kept as written and returned with the step's result for later steps.
+   */
+  let notes: string | undefined;
+  /** What the step keeps for later steps (PlannerDecision.keep), in the order it was written. */
+  const kept: string[] = [];
   /** The planner's history, one entry per action or loop note; compacted per call to fit the budget. */
   const history: HistoryTurn[] = [];
   /** Pro: the verifier's own history, structured (see verifierAction), so no planner text reaches it. */
@@ -848,7 +857,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
    * only, so replay can resolve them again; see keptAction for text another scrub would change.
    */
   const result = (status: StepResult['status'], reason: string, cause?: StepResult['cause']): StepResult =>
-    ({ status, reason: scrub(reason), ...(cause ? { cause } : {}), actions: actions.map((a) => keptAction(a, vaultScrub, callerScrub, secrets)), actionsUsed: used, usage });
+    ({ status, reason: scrub(reason), ...(cause ? { cause } : {}), actions: actions.map((a) => keptAction(a, vaultScrub, callerScrub, secrets)), actionsUsed: used, ...(kept.length ? { keep: scrub(kept.join('\n')) } : {}), usage });
   const userScrub = input.scrub ?? identity;
   /** The values `resolve` put into what the driver received (see SecretRedactor). */
   const secrets = new SecretRedactor({ onTooShort: (info) => input.onEvent?.({ type: 'secret-too-short', ...info }) });
@@ -907,12 +916,10 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   let previous: Observation | undefined;
   /**
    * The planner's memory, shown back to it on its next turns of this step: the plan of its last turn, and
-   * its notes (PlannerDecision.notes: blank or "nothing new" text keeps them, see keepsNotes; other text
-   * replaces them). Kept as written:
-   * fitPlannerPrompt scrubs them on every turn with what the scrub knows then, and only then cuts them.
+   * its `notes` above. Kept as written: fitPlannerPrompt scrubs them on every turn with what the scrub
+   * knows then, and only then cuts them.
    */
   let lastPlan: string | undefined;
-  let notes: string | undefined;
   /**
    * Pro: the step's last device action, with the screen it was computed on and the screen it left
    * (both stable or fresh observations), and whether it changed the screen. Unset until one runs.
@@ -966,6 +973,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
           ...(previous ? { previousObservation: previous } : {}),
           ...(lastPlan ? { lastPlan } : {}),
           ...(notes ? { notes } : {}),
+          ...(input.earlier ? { earlier: input.earlier } : {}),
           ...(input.platform ? { platform: input.platform } : {}),
           ...(input.limits ? { limits: input.limits } : {}),
           ...(maxBatch > 1 ? { maxBatch } : {}),
@@ -995,6 +1003,14 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         input.onEvent?.({ type: 'plan', decision: planned.decision, modelId: planned.modelId });
         lastPlan = planned.decision.plan.trim() ? planned.decision.plan : undefined;
         if (!keepsNotes(planned.decision.notes)) notes = planned.decision.notes;
+        // `keep` adds up over the turns; "nothing to keep" placeholders add nothing. A value written again
+        // becomes the latest: later steps are told that where two disagree, the later one holds.
+        const keeping = planned.decision.keep.trim();
+        if (!keepsNothing(keeping)) {
+          const at = kept.indexOf(keeping);
+          if (at >= 0) kept.splice(at, 1);
+          kept.push(keeping);
+        }
         const d = planned.decision.decision;
         if (d.status === 'done') {
           if (outside) return result('failed', `cannot pass while ${outside} (planner said: ${d.reason})`);
@@ -1016,6 +1032,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
             ...(lastAct ? { before: lastAct.before } : {}),
             ...(lastAct?.changed && differs(lastAct.after, final) ? { finished: lastAct.after } : {}),
             ...(input.expected !== undefined ? { expected: input.expected } : {}),
+            ...(input.earlier ? { earlier: input.earlier } : {}),
             ...(input.platform ? { platform: input.platform } : {}),
             ...(input.limits ? { limits: input.limits } : {}),
           };

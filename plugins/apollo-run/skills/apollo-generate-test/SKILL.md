@@ -364,6 +364,11 @@ setup:
 - **Name what the user sees:** the screen, the button's label, the field's name ("Tap the Save
   button on the Profile screen").
 - **One intent per step.** Long steps are harder to ground and to diagnose.
+- **A step may refer to earlier ones** (apollo-run newer than 0.2.1): the agent is told the steps
+  that already ran and the values they kept. To compare something later, ask for it in the step
+  that shows it (`Open the event and remember its title`, then `Verify the first card shows the
+  remembered title`). Use a `remember:` step when the value must be exact and has a selector. From
+  the first kept value on, the steps run live: the replay cache cannot use what was kept.
 - **Give the position only when it matters** ("the menu icon in the top-left corner of the
   toolbar"): the agent takes it literally and will not settle for a different element.
 - **Check before a critical action** that the screen is the one you expect (an `assert:` step).

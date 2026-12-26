@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Steps that use step memory run live
-A step that kept a value for later steps, and a step that was given one, SHALL NOT be stored in the replay cache, and a passing run SHALL drop an entry it had. A step that was given one SHALL NOT be looked up. A replay makes no model call: it would keep nothing and could not use what was kept. What the check after a cache hit keeps SHALL NOT drop the entry that was replayed.
+A step that kept a value for later steps, and a step that was given one, SHALL NOT be stored in the replay cache, and a passing run SHALL drop an entry it had. A step that was given one SHALL NOT be looked up, and SHALL be counted and reported as a miss. A replay makes no model call: it would keep nothing and could not use what was kept. What the check after a cache hit keeps SHALL NOT drop the entry that was replayed.
 
 #### Scenario: Second run of a test that remembers a value
 - **WHEN** a test passed once, its second step having kept a value

@@ -1,9 +1,8 @@
 /**
  * Auth for local HTTP surfaces (report viewer, MCP over HTTP, any console).
  *
- * artemis served `/api/run`, `POST /credentials` and adb endpoints on an
- * unauthenticated port with Host/Origin checks only, so any local process
- * (or a DNS-rebinding page) could drive devices or rewrite API keys. Here
+ * On an unauthenticated port with Host/Origin checks only, any local process
+ * (or a DNS-rebinding page) could drive devices or rewrite API keys. So
  * every request needs a random per-session token, Host/Origin must name the
  * loopback server itself, and the server may only bind to loopback.
  */

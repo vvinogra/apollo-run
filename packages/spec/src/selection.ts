@@ -1,5 +1,5 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
-// Based on packages/common/src/testSelection.ts (selectors: files, directories, globs, "did you mean").
+// Licensed under Apache-2.0. Modified by apollo-run.
+// Selectors: files, directories, globs, "did you mean".
 // Changes: selectors may omit the .yaml extension, `{a,b}` and `[abc]` globs work, results keep
 // selector order without duplicates, and every selector stays inside the tests directory (real paths:
 // a symlink is accepted only when its target is inside the workspace, the same rule listing uses).

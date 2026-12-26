@@ -377,7 +377,7 @@ export class DriverNotReadyError extends Error {
   }
 }
 
-/** A driver RPC or host command reported failure. Never swallowed into a fake success (artemis #234). */
+/** A driver RPC or host command reported failure. Never swallowed into a fake success. */
 export class DriverActionError extends Error {
   override readonly name = 'DriverActionError';
   constructor(readonly action: string, message: string, options?: { cause?: unknown }) {

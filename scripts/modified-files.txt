@@ -1,0 +1,76 @@
+# Files that started as third-party Apache-2.0 code. The license asks that changed files say so,
+# so each must carry "Modified by apollo-run" in its first 15 lines (npm run check:attribution).
+drivers/android/app/build.gradle.kts
+drivers/android/app/src/androidTest/java/androidx/test/uiautomator/UiDeviceExtension.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/ApolloDriverTest.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/Constants.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/JSONUtil.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/Logger.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/TestUtils.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/action/DeviceActions.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/action/NodeMatchResult.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/data/ActionRequest.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/data/ActionResponse.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/data/DeviceCache.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/data/DeviceInfo.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/data/NodeAttr.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/data/NodeIdentifier.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/data/ScreenshotData.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/data/hierarchy/AccNode.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/data/hierarchy/AccWindow.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/data/hierarchy/AccessibilityStreamer.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/data/hierarchy/HierarchyNode.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/grpc/DriverServiceImpl.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/grpc/GrpcDriverServer.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/listener/ApAccessibilityListener.kt
+drivers/android/app/src/androidTest/java/app/apollo/android/streaming/ScreenStreamer.kt
+drivers/android/app/src/test/java/app/apollo/android/ExampleUnitTest.kt
+drivers/android/build.gradle.kts
+drivers/android/settings.gradle.kts
+drivers/ios/apollo-ios-test/ApolloDriverTest.swift
+drivers/ios/apollo-ios-test/GrpcDriverServer.swift
+drivers/ios/apollo-ios-test/Managers/XCTestManager.swift
+drivers/ios/apollo-ios-test/Managers/XCViewHierarchyManager.swift
+drivers/ios/apollo-ios-test/Models/EventRecord.swift
+drivers/ios/apollo-ios-test/Models/EventTarget.swift
+drivers/ios/apollo-ios-test/Models/PointerEventPath.swift
+drivers/ios/apollo-ios-test/Models/RunnerDaemonProxy.swift
+drivers/ios/apollo-ios-test/Models/TextInputHelper.swift
+drivers/ios/apollo-ios-test/Utils.swift
+drivers/ios/apollo-ios-test/XCTest Models/ActionRequest.swift
+drivers/ios/apollo-ios-test/XCTest Models/ActionResponse.swift
+drivers/ios/apollo-ios-test/XCView Models/XCViewElement.swift
+drivers/ios/apollo-ios-test/XCView Models/XCViewHierarchy.swift
+drivers/ios/apollo-ios-test/XCView Models/XCViewHierarchyPayload.swift
+drivers/ios/apollo-ios/AppDelegate.swift
+drivers/ios/apollo-ios/SceneDelegate.swift
+drivers/ios/apollo-ios/ViewController.swift
+packages/agent/prompts/grounder.md
+packages/agent/prompts/planner.md
+packages/agent/src/flash.ts
+packages/agent/src/grounder.ts
+packages/agent/src/grounding-converter.ts
+packages/agent/src/observation.ts
+packages/agent/src/planner.ts
+packages/devices/src/android/AndroidDriver.ts
+packages/devices/src/android/adb.ts
+packages/devices/src/core/hierarchy.ts
+packages/devices/src/core/ports.ts
+packages/devices/src/grpc/client.ts
+packages/devices/src/ios/IosSimulatorDriver.ts
+packages/devices/src/ios/simctl.ts
+packages/devices/src/test/fixtures-real-manifest.ts
+packages/report-web/src/app/model.ts
+packages/report-web/src/app/views.ts
+packages/report-web/src/server.ts
+packages/report-web/static/report.css
+packages/spec/src/env.ts
+packages/spec/src/secrets.ts
+packages/spec/src/selection.ts
+packages/spec/src/workspace.ts
+proto/apollo/driver.proto
+scripts/build-drivers-android.sh
+scripts/build-drivers-ios.sh
+skills/apollo-generate-test/SKILL.md
+skills/apollo-test-and-fix/SKILL.md
+skills/apollo-use-cli/SKILL.md

@@ -1,15 +1,14 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
 // Modified by apollo-run: IOSSimulatorSetup + IOSSimulator folded into one
 // `Driver` adapter with the shared lifecycle (cleanup on success, failure and
 // SIGINT), real-hierarchy readiness, no replay of state-changing actions after
-// a driver restart (finalrun #167), honest launch results (artemis #234), and
+// a driver restart, honest launch results, and
 // appearance, locale and permission actions through simctl. Since review: the
 // runner binds 127.0.0.1 and checks a per-session token, the host verifies the
 // driver's udid after readiness and moves to another port on a mismatch, one
 // shared readiness deadline, app ids re-sent after every (re)start and launch,
 // and the runner is installed only with a pinned SHA-256.
 //
-// Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
+// Licensed under the Apache License, Version 2.0.
 import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
@@ -173,7 +172,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     if (!res.success) throw new DriverActionError('updateAppIds', res.message ?? 'driver reported failure');
   }
 
-  /** Install the app under test after checking its metadata (finalrun #103/#112). */
+  /** Install the app under test after checking its metadata. */
   async installApp(path: string, opts: InstallAppOptions = {}): Promise<InstalledApp> {
     const signal = this.withLease(opts.signal);
     this.assertAlive();

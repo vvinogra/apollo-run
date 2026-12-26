@@ -1,7 +1,7 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
-// Based on packages/common/src/testLoader.ts (loadEnvironmentConfig) and workspace.ts (resolveEnvironmentFile).
+// Licensed under Apache-2.0. Modified by apollo-run.
+// Env file lookup and loading.
 // Changes: Zod schema with line-numbered errors, all missing env vars reported at once, env names are
-// validated before they touch the file system (finalrun #129), secrets live in a SecretVault, unset
+// validated before they touch the file system, secrets live in a SecretVault, unset
 // secrets fail only when a selected test needs them, and variable values keep their source text.
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';

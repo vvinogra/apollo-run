@@ -3,15 +3,15 @@
 Security primitives every other apollo-run package uses. No runtime
 dependencies. Threat model and reporting: [SECURITY.md](../../SECURITY.md).
 
-| Module | Exports | Fixes |
+| Module | Exports | Prevents |
 | --- | --- | --- |
-| `process.ts` | `run`, `runChecked`, `RunOptions`, `RunResult` | artemis #55, #99, #139; finalrun #158 |
-| `adb-policy.ts` | `AdbShellPolicy`, `assertAllowedAdbShell`, `adbShellArgs`, `CommandNotAllowed`, `isPackageName`, `assertPackageName`, `assertDeepLink`, `quoteForDeviceShell` | artemis #55, #259 |
-| `paths.ts` | `safeJoin`, `openInside`, `runDir`, `assertRunId`, `assertEnvName`, `assertSafeRelativePath`, `PathEscapeError` | finalrun #129 |
-| `escape.ts` | `escapeHtml`, `sanitizeForTerminal` | finalrun #129 |
+| `process.ts` | `run`, `runChecked`, `RunOptions`, `RunResult` | shell injection, unbounded output |
+| `adb-policy.ts` | `AdbShellPolicy`, `assertAllowedAdbShell`, `adbShellArgs`, `CommandNotAllowed`, `isPackageName`, `assertPackageName`, `assertDeepLink`, `quoteForDeviceShell` | device-shell injection, commands on other apps |
+| `paths.ts` | `safeJoin`, `openInside`, `runDir`, `assertRunId`, `assertEnvName`, `assertSafeRelativePath`, `PathEscapeError` | path traversal |
+| `escape.ts` | `escapeHtml`, `sanitizeForTerminal` | HTML and terminal injection |
 | `redact.ts` | `redact`, `createRedactor`, `secretForms`, `REDACTED` | secrets in logs |
-| `http-auth.ts` | `createLocalAuth`, `assertLoopbackBind`, `listenLocal` | artemis unauthenticated console/API |
-| `integrity.ts` | `verifySha256`, `sha256File`, `InstallPolicy`, `hasInstallConsent`, `IntegrityError`, `ConsentRequired` | artemis #119, Maestro uninstall |
+| `http-auth.ts` | `createLocalAuth`, `assertLoopbackBind`, `listenLocal` | unauthenticated local servers |
+| `integrity.ts` | `verifySha256`, `sha256File`, `InstallPolicy`, `hasInstallConsent`, `IntegrityError`, `ConsentRequired` | unverified helpers, removing other tools |
 
 ## Running processes
 

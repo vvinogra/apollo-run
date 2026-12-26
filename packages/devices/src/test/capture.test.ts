@@ -9,7 +9,7 @@ import { DriverActionError, DriverNotReadyError } from '../types.js';
 import { FakeHost, type FakeChild } from '../testing/fakes.js';
 import { makeAndroid, makeIos, testTempDir } from './helpers.js';
 
-test('log capture: stop resolves only after the file is fully written (finalrun #177)', async () => {
+test('log capture: stop resolves only after the file is fully written', async () => {
   const host = new FakeHost();
   const dir = testTempDir('apollo-logs-');
   const file = join(dir, 'device.log');
@@ -36,7 +36,7 @@ test('a recorder that dies at startup fails start, not stop', async () => {
   await assert.rejects(cap.start('scrcpy', ['--record', 'x.mp4'], { settleMs: 200 }), /exited during startup: ERROR: Could not find any ADB device/);
 });
 
-test('output ring is bounded (finalrun #158)', () => {
+test('output ring is bounded', () => {
   const ring = new LineRing(3, 10);
   ring.push('a\nb\nc\nd\n' + 'x'.repeat(100) + '\n');
   assert.deepEqual(ring.recent(), ['c', 'd', 'x'.repeat(10)]);

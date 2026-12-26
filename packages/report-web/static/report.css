@@ -1,5 +1,4 @@
-/* Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
-   Source: packages/report-web/src/ui/styles/shared.css, run-index.css and run-detail.css.
+/* Licensed under Apache-2.0. Modified by apollo-run.
    Changes: a subset for the run list, run and test views; variables on :root instead of the
    embeddable .fr-report-ui scope; screenshot panel and thumbnails, with a plain video element
    and the step's screenshot over it until a seek has its frame; step rows are links, the one

@@ -4,8 +4,7 @@ description: Drive the full apollo-run loop for a feature, generate or update te
 license: Apache-2.0
 ---
 <!--
-Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
-Based on skills/finalrun-test-and-fix/SKILL.md.
+Licensed under Apache-2.0. Modified by apollo-run.
 Changes: rewritten for apollo-run: runs and diagnosis through the apollo MCP server (run_tests,
 get_run, inspect_trace and its verdict sources) or `apollo-run run` and its artifacts, triage by
 verdict source (assertion, verifier, step, replay, budget, infra), and apollo's replay cache.

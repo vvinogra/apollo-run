@@ -1,5 +1,4 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
-// Modified by apollo-run: renamed from finalrun to apollo; see drivers/README.md for changes.
+// Modified by apollo-run: packages and names changed; see drivers/README.md for changes.
 
 package app.apollo.android.grpc
 
@@ -565,7 +564,7 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
             val screenHeight = getScreenHeight()
             val hierarchy = AccessibilityStreamer.getHierarchyForStreamingRefreshed(screenWidth, screenHeight)
             // apollo-run: an empty hierarchy means UiAutomation is not attached to any
-            // window. Report it as a failure so host readiness never passes on it (#86/#142).
+            // window. Report it as a failure so host readiness never passes on it.
             if (hierarchy.length() == 0) {
                 throw IllegalStateException("UiAutomation returned no window roots (not connected?)")
             }

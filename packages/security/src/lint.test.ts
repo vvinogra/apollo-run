@@ -1,5 +1,5 @@
-// Proves eslint.config.mjs rejects the shell and raw-HTML patterns behind
-// artemis #55/#99/#139 and finalrun #129. Fixtures are strings, never run.
+// Proves eslint.config.mjs rejects the shell and raw-HTML patterns that lead to
+// injection. Fixtures are strings, never run.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';

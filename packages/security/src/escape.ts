@@ -1,6 +1,6 @@
 /**
  * Escaping for untrusted text: model output, app UI text, test names and
- * device logs end up in HTML reports and terminals (finalrun #129 XSS).
+ * device logs end up in HTML reports and terminals (XSS).
  */
 
 const HTML_ESCAPES: Record<string, string> = {

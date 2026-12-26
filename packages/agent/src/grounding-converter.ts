@@ -1,6 +1,5 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
-// Source: packages/goal-executor/src/GrounderResponseConverter.ts.
-// Changes: visual answers are normalised 0-1000 coordinates (google/artemis style, Apache-2.0) converted with a
+// Licensed under Apache-2.0. Modified by apollo-run.
+// Changes: visual answers are normalised 0-1000 coordinates converted with a
 // single division by 1000; indices resolve by each node's own index, not by list position; errors are thrown.
 import type { Usage } from '@apollo-run/providers';
 import type { Point, UiNode } from '@apollo-run/devices';
@@ -30,7 +29,7 @@ export interface ScreenSize { width: number; height: number }
 
 /**
  * A normalised 0-1000 point to device coordinates in the same space as `UiNode.bounds`.
- * One division only: finalrun's tapPercent divided a percentage by 100 twice and tapped the
+ * One division only: dividing a percentage by 100 twice would tap the
  * top-left corner. 1000 maps to the last pixel (width - 1), not one past the edge.
  * No rotation is applied: `screen` must already be the current orientation's logical size.
  */

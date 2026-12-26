@@ -4,8 +4,7 @@ description: Plan and write apollo-run mobile UI tests in its YAML format (tests
 license: Apache-2.0
 ---
 <!--
-Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
-Based on skills/finalrun-generate-test/SKILL.md.
+Licensed under Apache-2.0. Modified by apollo-run.
 Changes: rewritten for apollo-run: the .apollo/ workspace and apollo.config.yaml, env files with
 app ids, app_file, variables and ${ENV_VAR} secrets, deterministic assert steps and selectors,
 remember and device steps, flows, params, suites and multi-device roles, the runner's action

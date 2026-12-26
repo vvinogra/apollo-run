@@ -68,7 +68,7 @@ export const defaultSpawner: Spawner = (file, args, opts = {}) => {
 
 export const defaultHost: HostProcess = { run: defaultRunner, spawn: defaultSpawner };
 
-/** Bounded ring of recent output lines, so a chatty child cannot grow memory (finalrun #158). */
+/** Bounded ring of recent output lines, so a chatty child cannot grow memory. */
 export class LineRing {
   private readonly lines: string[] = [];
   private partial = '';

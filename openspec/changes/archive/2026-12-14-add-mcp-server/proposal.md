@@ -1,12 +1,12 @@
 ## Why
 
-Coding agents should run, inspect and fix tests directly. finalrun only has skills; artemis has a good MCP tool set and a host-agent mode PR (#114) that never merged.
+Coding agents should run, inspect and fix tests directly.
 
 ## What Changes
 
 - MCP server: list_tests, run_test, run_suite, get_run, stop_run, inspect_trace, diagnose (test generation ships as the ported `appolo-generate-test` skill: the agent writes the YAML and checks it with list_tests)
 - Host-agent mode: observe and act tools so the IDE agent drives the device with no API key
-- Installer for Claude Code, Codex, Cursor and others; skills ported from finalrun
+- Installer for Claude Code, Codex, Cursor and others; agent skills
 
 ## Out of scope
 

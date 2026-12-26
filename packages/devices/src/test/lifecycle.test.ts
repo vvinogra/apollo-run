@@ -265,7 +265,7 @@ test('every adb shell command goes through the allowlist; a bad package is refus
   await a.driver.dispose();
 });
 
-test('locked package: commands and deep links outside the app under test are refused (artemis #259)', async () => {
+test('locked package: commands and deep links outside the app under test are refused', async () => {
   const a = makeAndroid();
   await a.driver.start();
   a.driver.setLockedPackage('com.example.app', { allowedSchemes: ['myapp'] });

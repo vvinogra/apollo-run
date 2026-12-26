@@ -1,8 +1,7 @@
 /**
  * Resource cleanup for drivers: port forwards, recordings, child processes,
  * temp files. Every resource is registered the moment it exists, so success,
- * failure and SIGINT all run the same disposers (finalrun #14, #52, #76, #86,
- * #142, #155, #157). No blind sleeps: disposers wait on real conditions.
+ * failure and SIGINT all run the same disposers. No blind sleeps: disposers wait on real conditions.
  */
 export type Disposer = () => Promise<void> | void;
 

@@ -1,6 +1,6 @@
 ## Why
 
-Tests are YAML files that people and agents can write. finalrun has a thin format (no tags, params, sub-flows, hooks, retries, timeouts, platform filters); artemis has none at all (free-text goals only).
+Tests are YAML files that people and agents can write. The format needs tags, params, sub-flows, hooks, retries, timeouts and platform filters.
 
 ## What Changes
 
@@ -11,7 +11,7 @@ Tests are YAML files that people and agents can write. finalrun has a thin forma
 
 ## Out of scope
 
-Web testing (finalrun #55); multi-device tests (separate change later).
+Web testing; multi-device tests (separate change later).
 
 ## Capabilities
 

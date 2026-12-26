@@ -9,9 +9,9 @@ import { LineRing, attachRing, endChild } from './process.js';
  * A long-lived capture process (screen recorder, log stream). Stopping sends
  * SIGINT so the recorder can finalise its file, waits for the process to
  * exit (bounded, then SIGKILL), and only then reports done. Log output is
- * piped straight to disk, never accumulated in memory (finalrun #158), and
+ * piped straight to disk, never accumulated in memory, and
  * the file stream is awaited to its terminal state before stop resolves, so
- * a reader never sees a half-written log (finalrun #177).
+ * a reader never sees a half-written log.
  */
 export class CaptureProcess {
   private child: ChildHandle | null = null;

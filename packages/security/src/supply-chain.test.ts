@@ -1,5 +1,5 @@
 // Pins the CI supply-chain checks: scripts/check-pinned-actions.mjs and the
-// way CI gets the openspec CLI (artemis #164).
+// way CI gets the openspec CLI.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Device drivers let apollo-run drive Android emulators and devices and iOS simulators through one `Driver` interface in `@apollo-run/devices`, backed by native gRPC drivers (Kotlin UiAutomator, Swift XCUITest) ported from finalrun-agent. They fix finalrun's lifecycle bugs (readiness, cleanup, port-forward leaks), install helpers only with consent and a pinned checksum, refuse a driver whose session token does not match, wait for a stable screen before observing, and hand devices out through a pool with per-device leases. CI exercises them on a real Android emulator and an iOS simulator.
+Device drivers let apollo-run drive Android emulators and devices and iOS simulators through one `Driver` interface in `@apollo-run/devices`, backed by native gRPC drivers (Kotlin UiAutomator, Swift XCUITest). They handle the driver lifecycle (readiness, cleanup, port forwards), install helpers only with consent and a pinned checksum, refuse a driver whose session token does not match, wait for a stable screen before observing, and hand devices out through a pool with per-device leases. CI exercises them on a real Android emulator and an iOS simulator.
 
 ## Requirements
 
@@ -75,7 +75,7 @@ The host SHALL install the driver helpers only with explicit consent and only wh
 Before installing the app under test on Android, the host SHALL read the APK's manifest and native libraries and
 SHALL refuse the install, before any device command, naming every problem: not an installable APK (`.aab`, `.apks`,
 split APK, a base APK that requires its splits), a minimum SDK above the device's API level, no native code for the device's ABIs, or a package name that
-differs from the expected one or is not a valid app id (finalrun-agent #103, #112).
+differs from the expected one or is not a valid app id.
 
 #### Scenario: App bundle instead of an APK
 - **WHEN** the app file is an `.aab` bundle

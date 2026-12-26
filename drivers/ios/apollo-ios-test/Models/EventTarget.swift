@@ -1,5 +1,4 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
-// Modified by apollo-run: renamed from finalrun to apollo; main-actor init for Swift 6; see drivers/README.md for changes.
+// Modified by apollo-run: packages and names changed; main-actor init for Swift 6; see drivers/README.md for changes.
 
 //
 //  EventTarget.swift

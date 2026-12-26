@@ -1,6 +1,6 @@
 ## Why
 
-Many real flows need two devices at once: a chat message sent on one phone and read on the other, a call, a pairing code shown on one device and typed on another. finalrun-agent cannot do this (finalrun #137; the maintainer says it is not supported), and its two attempts, #90 and #128 (the `parallel-device-support` branch), were never merged. They ran at most two devices of one platform in lockstep with a shared memory. appolo-run takes the same model and makes it deterministic and testable.
+Many real flows need two devices at once: a chat message sent on one phone and read on the other, a call, a pairing code shown on one device and typed on another. appolo-run runs the devices in lockstep with a shared memory and makes it deterministic and testable.
 
 ## What Changes
 

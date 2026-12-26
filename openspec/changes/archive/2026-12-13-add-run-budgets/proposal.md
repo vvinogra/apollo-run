@@ -1,6 +1,6 @@
 ## Why
 
-Neither source bounds time or money: finalrun has no timeouts on LLM calls, artemis Flash runs unlimited turns by default.
+Time and money must be bounded: an LLM call without a timeout or an agent with unlimited turns can run forever.
 
 ## What Changes
 

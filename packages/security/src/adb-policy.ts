@@ -3,11 +3,11 @@
  *
  * `adb shell a b c` joins its arguments with spaces and hands the result to the
  * device's `sh`, so an argument array on the host does not protect the device
- * side (artemis #55: `monkey -p {package_name}`). Every device command goes
+ * side (`monkey -p {package_name}`). Every device command goes
  * through `assertAllowedAdbShell`, which only admits a fixed set of command
  * shapes with strictly validated operands, and `adbShellArgs`, which also
  * single-quotes each operand for the device shell. Anything else throws
- * `CommandNotAllowed`, so the model can never run raw `adb shell` (artemis #259).
+ * `CommandNotAllowed`, so the model can never run raw `adb shell`.
  */
 
 export class CommandNotAllowed extends Error {
@@ -133,7 +133,7 @@ const SETTINGS: Record<string, Record<string, Check>> = {
 
 export interface AdbShellPolicyOptions {
   /**
-   * When set, every package operand must be this app (artemis #259: keep the
+   * When set, every package operand must be this app (keep the
    * agent inside the app under test). Listing packages stays allowed.
    */
   lockedPackage?: string;

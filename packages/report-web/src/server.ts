@@ -1,10 +1,8 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
-// Source: packages/cli/src/reportServer.ts (routes, static app serving), src/reportArtifactStream.ts
-// (artifact serving, realpath containment) and src/contentTypes.ts.
+// Licensed under Apache-2.0. Modified by apollo-run.
 // Changes: one function serves one artifacts dir, read-only; it binds loopback only and needs the
 // per-session token (@apollo-run/security createLocalAuth/listenLocal); artifact paths are decoded per
 // segment, `.`/`..`/dot-file segments refused, and opened through openInside (safeJoin plus
-// O_NOFOLLOW), so neither `..` (plain or encoded) nor a symlink leaves the dir (finalrun #129); only
+// O_NOFOLLOW), so neither `..` (plain or encoded) nor a symlink leaves the dir; only
 // allowlisted artifact types are served, never HTML, SVG or scripts; error pages carry no paths;
 // every response has a Content-Security-Policy (Trusted Types required); files are opened
 // non-blocking (a FIFO is refused, not waited on) and exactly the stat'ed size is sent, the

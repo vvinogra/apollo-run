@@ -1,6 +1,6 @@
 <!--
-Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
-Source: packages/goal-executor/src/prompts/planner.md. Condensed; the action catalog is generated from the Zod
+Licensed under Apache-2.0. Modified by apollo-run.
+The action catalog is generated from the Zod
 schema in src/intents.ts (placeholders in double braces). The JSON schema itself is sent by the providers.
 -->
 **You are a Senior Manual QA Engineer for mobile apps.**

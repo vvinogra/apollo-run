@@ -9,4 +9,4 @@
 - [x] 1.5 Helper install consent and checksum
 - [x] 1.6 SECURITY.md
 - [x] 1.7 Tests for each
-- [x] 1.8 Pin GitHub Actions to commit SHAs (artemis #164)
+- [x] 1.8 Pin GitHub Actions to commit SHAs

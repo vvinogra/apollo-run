@@ -1,7 +1,7 @@
 /**
- * Path containment for run ids, env names and artifact paths (finalrun #129:
- * `runId`, artifact paths, `envName` and `relativePath` reached the file system
- * unchecked, so `../../etc` escaped the artifacts root).
+ * Path containment for run ids, env names and artifact paths:
+ * unchecked, a `runId`, artifact path, `envName` or `relativePath` such as
+ * `../../etc` would escape the artifacts root.
  */
 import { constants as fsConstants, lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';

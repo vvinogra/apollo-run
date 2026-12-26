@@ -139,7 +139,7 @@ export const defaultModelFactory: ModelFactory = (ref, settings, env, warn = def
       break;
     case 'google-vertex': {
       // Application Default Credentials via google-auth-library (gcloud auth application-default login,
-      // GOOGLE_APPLICATION_CREDENTIALS, or the metadata server). Never an API key (artemis #227/#228).
+      // GOOGLE_APPLICATION_CREDENTIALS, or the metadata server). Never an API key.
       const project = settings.project ?? env.GOOGLE_VERTEX_PROJECT ?? env.GOOGLE_CLOUD_PROJECT;
       const location = settings.location ?? env.GOOGLE_VERTEX_LOCATION ?? env.GOOGLE_CLOUD_LOCATION ?? 'global';
       if (!project) throw new ConfigError('google-vertex: set models.providers.google-vertex.project or GOOGLE_VERTEX_PROJECT');

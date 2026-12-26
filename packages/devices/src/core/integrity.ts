@@ -2,7 +2,7 @@
  * Checksums for the helper artifacts this package installs on devices (the
  * Android driver APKs, the iOS runner bundle), and the manifest the driver
  * build scripts write next to them (`apollo-checksums.json`, mapping the
- * artifact's file name to its SHA-256). See artemis #119: a helper is only
+ * artifact's file name to its SHA-256). A helper is only
  * installed after its checksum matches.
  *
  * A file hashes to its plain SHA-256. A directory (an `.app` bundle) hashes to

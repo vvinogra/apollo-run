@@ -1,6 +1,6 @@
 // The recording and the steps: the model's offsets (a step's `at` against the video's start, the
 // step being played, where a seek goes) and VideoSync with a fake video element and fake timers:
-// the seek target, the screenshot over the video until the seek has a frame (finalrun #107), and
+// the seek target, the screenshot over the video until the seek has a frame, and
 // the step being played on `timeupdate`.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';

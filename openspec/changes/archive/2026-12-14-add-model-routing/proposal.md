@@ -1,6 +1,6 @@
 ## Why
 
-Both sources tie themselves to vendors: finalrun cannot use custom endpoints (#147), artemis hardcodes Gemini in ~15 places (#95, #138, #157, #227). Every LLM call must be routed, bounded and priced.
+No part of the tool may be tied to one vendor. Every LLM call must be routed, bounded and priced.
 
 ## What Changes
 

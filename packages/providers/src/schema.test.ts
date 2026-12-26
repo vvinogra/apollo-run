@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { z } from 'zod';
 import { extractJson, toProviderJsonSchema, validateOutput } from './schema.js';
 
-test('z.record emits no propertyNames (Anthropic rejects it, finalrun #100/#146)', () => {
+test('z.record emits no propertyNames (Anthropic rejects it)', () => {
   const schema = z.object({
     labels: z.record(z.string(), z.number()),
     nested: z.object({ m: z.record(z.enum(['a', 'b']), z.string()) }),

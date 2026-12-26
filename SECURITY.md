@@ -51,18 +51,17 @@ enforced by lint and tests:
 
 - **No shell.** Host processes are spawned with argument arrays only
   (`run()`); `exec`, `execSync`, `shell: true` and spawning `sh`/`cmd`
-  (by name, by path or through `env`-style wrappers) fail lint. Fixes the
-  artemis adb and notifier injections (#55, #99, #139). A timeout or abort
+  (by name, by path or through `env`-style wrappers) fail lint. A timeout or abort
   kills the child's whole process tree.
 - **Device command allowlist.** Device commands go through `AdbShellPolicy`
   in `@apollo-run/devices`: every `adb shell` command must match the policy
   (fixed commands, validated package names, deep links and numbers) and is
   quoted for the device shell. The model never gets raw `adb shell`; a run
-  can be locked to the app under test (artemis #259). Lint also rejects
+  can be locked to the app under test. Lint also rejects
   interpolated strings after `'shell'` in an adb argument list.
 - **Path containment.** Run ids, env names and relative paths are validated,
   and artifact paths go through `safeJoin`, which resolves symlinks,
-  including dangling ones (finalrun #129).
+  including dangling ones.
 - **Escaping.** Report HTML is escaped (`escapeHtml`); no
   `dangerouslySetInnerHTML`/`innerHTML` (lint). Untrusted text is passed
   through `sanitizeForTerminal` before printing.
@@ -97,7 +96,7 @@ enforced by lint and tests:
   text of the URL. Its CA key stays in `~/.mitmproxy`
   (made 0700, key files 0600).
 - **Helper installs.** apollo installs only its own driver helpers, with no
-  opt-in, and only after their SHA-256 matches the pinned value (artemis #119). Hashes compiled into the
+  opt-in, and only after their SHA-256 matches the pinned value. Hashes compiled into the
   package (or given in the environment) take precedence over the
   `apollo-checksums.json` next to the artifact, which only detects
   corruption. The verified bytes are a private copy, which is what gets
@@ -138,7 +137,7 @@ enforced by lint and tests:
 - **Secrets.** Known secret values are replaced with `***` (plain, URL- and
   form-encoded, JSON- and HTML-escaped, base64) before logging (`redact`).
 - **Supply chain.** GitHub Actions are pinned to commit SHAs and `docker://`
-  actions to image digests (artemis #164, checked in CI for workflows and
+  actions to image digests (checked in CI for workflows and
   `.github/actions/`); workflows run with `contents: read`. CI tools such as
   the OpenSpec CLI are exact-version devDependencies locked in
   `package-lock.json`, not fetched with `npx`.

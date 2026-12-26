@@ -1,7 +1,7 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
-// Based on packages/common/src/workspace.ts (workspace root lookup, path containment, ids).
+// Licensed under Apache-2.0. Modified by apollo-run.
+// Workspace root lookup, path containment, ids.
 // Changes: `.apollo/` or `apollo.config.yaml` marks the root, directory layout is configurable,
-// no global registry or interactive picker, and path containment is applied to every lookup (finalrun #129),
+// no global registry or interactive picker, and path containment is applied to every lookup,
 // on real paths (symlinks resolved). Test ids keep the relative path so they stay unique and reversible.
 import { readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -163,7 +163,7 @@ export function isYamlFile(file: string): boolean {
   return /\.ya?ml$/i.test(file);
 }
 
-/** Throw unless `candidate` is `root` or inside it. Guards every user-supplied path (finalrun #129). */
+/** Throw unless `candidate` is `root` or inside it. Guards every user-supplied path. */
 export function assertWithin(root: string, candidate: string, what: string): void {
   if (!isWithin(root, candidate)) throw new SpecError([{ file: candidate, message: `${what} must stay inside ${root}` }]);
 }

@@ -19,7 +19,7 @@ export interface RunOptions {
   /** Kills the whole process tree and resolves with `timedOut: true`. */
   timeoutMs?: number;
   input?: string;
-  /** Cap captured output so a chatty process cannot exhaust memory (finalrun #158). */
+  /** Cap captured output so a chatty process cannot exhaust memory. */
   maxOutputBytes?: number;
   /**
    * After a timeout or abort, how long the tree gets to exit on SIGTERM before
@@ -152,7 +152,7 @@ function abortError(signal: AbortSignal): Error {
 /**
  * The only sanctioned way to run a host process. Arguments are passed as an
  * array and never through a shell, so values such as package names or URLs
- * cannot inject commands (artemis #55, #99, #139).
+ * cannot inject commands.
  *
  * Rejects synchronously-validated bad input (NUL bytes, non-strings) with a
  * TypeError before anything is spawned. Aborting `signal` kills the child's

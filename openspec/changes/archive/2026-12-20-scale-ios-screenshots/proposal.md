@@ -26,7 +26,7 @@ A simulator that has an older runner needs nothing: the host installs its own ru
 - The Android driver: it keeps its 0.7 scale (756 x 1680 for a 1080 x 2400 screen, slightly over the limit used here).
 - A request field to choose the size, and any change to `proto/apollo/driver.proto` beyond a comment: no consumer needs to choose.
 - `packages/mcp` (it reports the real size of the image it attaches, in another change), the JPEG quality, and the token estimate per image.
-- The websocket code left from finalrun in `XCViewHierarchyManager.swift`: nothing calls it.
+- The leftover websocket code in `XCViewHierarchyManager.swift`: nothing calls it.
 - No upstream issue: the finding comes from this project's own review against agent-tool guidance.
 
 ## Impact

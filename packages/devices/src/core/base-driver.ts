@@ -220,7 +220,7 @@ export abstract class GrpcDriverBase implements Driver {
   /** An observation from a driver's screenshot-and-hierarchy reply; a missing image or hierarchy is an error. */
   private toObservation(res: ScreenshotResponse | undefined, action: string): Observation {
     if (!res?.success) throw new DriverActionError(action, res?.message ?? 'driver reported failure');
-    // Never substitute a placeholder image (artemis returns a 1x1 PNG): no screenshot is an error.
+    // Never substitute a placeholder image: no screenshot is an error.
     if (!res.screenshot) throw new DriverActionError(action, 'driver returned no screenshot');
     const screenshot = Buffer.from(res.screenshot, 'base64');
     if (screenshot.length === 0) throw new DriverActionError(action, 'driver returned an empty screenshot');
@@ -452,7 +452,7 @@ export abstract class GrpcDriverBase implements Driver {
   /**
    * State-changing RPC. Never replayed: if the driver died mid-action we
    * cannot know whether the tap/text/launch happened, so we restart the
-   * driver for the next step and report this action as failed (finalrun #167).
+   * driver for the next step and report this action as failed.
    */
   protected async write<M extends RpcMethod>(method: M, req: RpcMap[M][0], signal?: AbortSignal, timeoutMs = 30_000): Promise<RpcMap[M][1]> {
     signal = this.withLease(signal);

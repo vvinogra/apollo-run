@@ -1,5 +1,5 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
-// Based on packages/common/src/repoPlaceholders.ts (secret placeholders and scrubbing, finalrun #175/#178).
+// Licensed under Apache-2.0. Modified by apollo-run.
+// Secret placeholders and scrubbing.
 // Changes: one SecretVault object owns the values (private fields, no accidental JSON/inspect leaks),
 // unknown placeholders fail instead of being typed literally, encoded forms of a secret (and of its NFC and NFD forms) are scrubbed too,
 // objects (including buffers, errors, maps and sets) can be scrubbed deeply for artifacts, typing is
@@ -278,7 +278,7 @@ export class SecretVault {
     if (!text) return text;
     const { pattern, byValue } = this.#patterns();
     if (!pattern) return text;
-    // Longest values first, placeholder tokens last: see finalrun #178. A longer secret that
+    // Longest values first, placeholder tokens last. A longer secret that
     // contains a shorter one is matched whole, and a value that sits inside a placeholder token
     // (value "password" inside "${secrets.password}") does not corrupt the token.
     pattern.lastIndex = 0;

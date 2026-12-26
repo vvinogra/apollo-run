@@ -2,9 +2,8 @@
  * Helper artifacts (driver APKs, the iOS runner) are installed only after their SHA-256 matches a
  * pinned value, and only apollo-run's own helpers are ever installed or removed.
  *
- * artemis auto-installed a helper APK signed with a committed debug key on
- * every device (#119 asks for a checksum), and its vendored client silently
- * uninstalled Maestro from the device. Here the checksum is pinned, and the policy refuses to
+ * A helper that is installed unchecked, or that removes another tool from the
+ * device, is a supply-chain risk. So the checksum is pinned, and the policy refuses to
  * install or uninstall any package that is not one of our own helpers.
  */
 import { createHash } from 'node:crypto';
@@ -67,7 +66,7 @@ export class InstallPolicy {
     if (!this.own.has(artifact.packageId)) throw new ConsentRequired(`${artifact.packageId} is not an apollo-run helper`);
   }
 
-  /** Only our own helpers may be removed; never another tool (artemis removed Maestro). */
+  /** Only our own helpers may be removed; never another tool. */
   assertMayUninstall(packageId: string): void {
     if (!this.own.has(packageId)) throw new ConsentRequired(`refusing to uninstall ${packageId}: apollo-run only removes its own helpers`);
   }

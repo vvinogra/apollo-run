@@ -1,6 +1,6 @@
 /**
- * Read and check an iOS app's metadata before installing it (asked for in
- * finalrun issues #103 and #112; written here, not ported): bundle id, device
+ * Read and check an iOS app's metadata before installing it:
+ * bundle id, device
  * or simulator build, minimum OS. Works on any OS: `.ipa` archives are read with our zip reader, `Info.plist` with our
  * plist parser. A failed check throws `AppMetadataError` naming every problem,
  * before any device command runs.

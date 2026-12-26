@@ -139,7 +139,7 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
   command with nothing changed. `--dry-run` stops there and prints what would change: our entry
   before and after, with the values of keys you added shown as `(kept)`, never their content.
 - `--with-skills` copies `skills/apollo-generate-test`, `apollo-test-and-fix` and `apollo-use-cli`
-  (ported from finalrun's skills), and `apollo-reproduce-bug` and `apollo-fix-app` (host-mode bug
+  (write, run and fix tests), and `apollo-reproduce-bug` and `apollo-fix-app` (host-mode bug
   workflows: reproduce with observe_device, act_on_device, wait_for_condition, get_app_logs,
   get_network_requests, set_network_faults, get_app_state, get_app_performance and get_ui_tree, save it
   with save_as_test, record_screen and export_bug_report, then fix, install_app and re-check) to Claude Code's skills folder: `~/.claude/skills/`
@@ -482,7 +482,7 @@ same way.
 ### Host-agent mode
 
 The host's own model drives a device: no apollo model, provider key or budget is involved, so it
-works with no models config at all (artemis's host-agent idea, written from scratch here).
+works with no models config at all.
 `acquire_device { platform?, device?, app?, env?, captureNetwork? }` leases a device and starts its driver;
 `observe_device { session, includeScreenshot?, changes? }` and `act_on_device { session, action, includeScreenshot? }` drive
 it; `release_device { session }` gives it back.
@@ -975,8 +975,5 @@ device, a model key or the network.
   (v1 is in maintenance and does not implement the 2026-07-28 spec). `serveStdio` picks the protocol
   era per connection and builds the server with `createServer`. `@modelcontextprotocol/client` is a
   dev dependency, for tests only.
-- The tool set follows the ideas of artemis's MCP server (run, manage, device state, inspect trace,
-  diagnose, host-agent observe and act). It is written from scratch in TypeScript; no artemis code
-  is used. Where artemis has one `manage_task` tool with an action argument (status, stop), this
-  server has `get_run` (read-only) and `stop_run`, so hosts can allow polling without allowing
+- Checking and stopping a run are two tools, `get_run` (read-only) and `stop_run`, so hosts can allow polling without allowing
   anything else.

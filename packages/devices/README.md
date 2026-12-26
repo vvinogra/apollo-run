@@ -29,7 +29,7 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
 | `android/app-metadata.ts`, `ios/app-metadata.ts` | read an APK's manifest or an app's Info.plist before installing it (app id, minimum OS, device or simulator build) |
 | `core/integrity.ts`, `core/pinned-checksums.ts` | helper install consent and SHA-256 checks |
 | `core/push.ts`, `core/image.ts` | push notification payloads and image checks for environment actions |
-| `grpc/client.ts` | gRPC client; the proto is loaded at runtime with `@grpc/proto-loader` (no generated TS, like finalrun) |
+| `grpc/client.ts` | gRPC client; the proto is loaded at runtime with `@grpc/proto-loader` (no generated TS) |
 | `core/readiness.ts` | ready = a real hierarchy read, 60 s timeout (`APOLLO_READINESS_TIMEOUT_MS`), named cause |
 | `core/stable.ts` | screenshot-hash polling, 300 ms poll, 5 s cap |
 | `core/cleanup.ts` | cleanup stack run on success, failure, abort and SIGINT/SIGTERM |
@@ -45,22 +45,21 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
   argument arrays; long-lived ones (instrumentation, scrcpy, logcat,
   `simctl io recordVideo`, `log stream`) through a `Spawner` that also refuses a
   shell. Arguments for `adb shell` are quoted for the device's `sh`, and app ids,
-  locales and URLs are validated (artemis #55).
+  locales and URLs are validated.
 - **adb server**: `-H`/`-P` come from options or `ADB_SERVER_HOST` /
-  `ANDROID_ADB_SERVER_PORT`, and `-s <serial>` is always passed (artemis #122).
+  `ANDROID_ADB_SERVER_PORT`, and `-s <serial>` is always passed.
 - **Ports**: one allocator per process; the same port is used on both sides of
   the forward, the forward is checked in `adb forward --list`, and only our own
-  forward is removed (never `--remove-all`) (finalrun #14, #52).
+  forward is removed (never `--remove-all`).
 - **Readiness**: GetHierarchy must return a non-empty hierarchy. On failure the
   Android instrumentation is killed, both packages force-stopped, the test
   package cleared and its process awaited with `pidof` polling (no blind sleep),
-  then started once more (finalrun #86, #142). The error names the cause:
+  then started once more. The error names the cause:
   `grpc_unreachable`, `hierarchy_unavailable`, `process_exited`,
   `install_failed`, `aborted` or `timeout`.
 - **Cleanup**: every resource (temp dir, port, forward, driver process, rpc
   channel, recording, log capture) is registered before it is created. Ctrl-C,
-  an aborted `AbortSignal`, a setup failure and `dispose()` run the same stack
-  (finalrun #76, #142, #155, #157).
+  an aborted `AbortSignal`, a setup failure and `dispose()` run the same stack.
 - **Screen recording** (`ScreenRecording` in `core/capture.ts`): the recorder
   is known as soon as its start is asked for, so `stopRecording` while the start
   is still settling waits for it, then stops it (never a no-op that leaves it
@@ -85,7 +84,7 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
   cancel finishes each test's artifacts before the process ends.
 - **Recovery**: if the driver dies, read-only calls (observe, screenshots) are
   retried once after a restart; state-changing actions are never replayed: they
-  fail with "not replayed" after the restart (finalrun #167). Restarts are
+  fail with "not replayed" after the restart. Restarts are
   counted in generations: a call that started before a completed restart and
   fails late does not restart the new driver again.
 - **Device locks**: one lock file per device under the OS temp dir. A live
@@ -96,8 +95,8 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
   `leaseSignal`) aborts with `DeviceLockLostError`, in-flight calls are
   cancelled, no restart happens and later calls fail.
 - **Honest results**: driver `success: false` throws `DriverActionError`;
-  `launch_app` checks the app reached the foreground (artemis #234); a missing
-  screenshot throws instead of returning a placeholder (artemis 1x1 PNG).
+  `launch_app` checks the app reached the foreground; a missing
+  screenshot throws instead of returning a placeholder.
 - **Screenshot size**: `Observation.screenshot` is the whole screen at a size
   the driver chooses (Android 0.7 of the screen's pixels, iOS at most 1568
   pixels on the long edge), while `Observation.screen`, element bounds and taps
@@ -113,7 +112,7 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
   still land; without a reset that is only a cleanup error. A device whose
   lease was lost is never touched.
 - **Logs**: piped straight to a file; stop waits for the process to exit and
-  the file stream to finish (finalrun #158, #177).
+  the file stream to finish.
 
 ## Driver artifacts
 

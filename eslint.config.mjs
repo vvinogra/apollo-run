@@ -19,8 +19,8 @@ const SHELL_MSG = 'Do not spawn a shell; run the program directly with an argume
 // Both `spawn(...)` and `cp.spawn(...)` / `sec.run(...)`.
 const CALLERS = [`CallExpression[callee.name=${SPAWNERS}]`, `CallExpression[callee.property.name=${SPAWNERS}]`];
 const securitySyntax = [
-  { selector: "Property[key.name='shell']:not([value.value=false])", message: 'shell must be false: spawn with an argument array (artemis #55/#99/#139).' },
-  { selector: "Property[key.value='shell']:not([value.value=false])", message: 'shell must be false: spawn with an argument array (artemis #55/#99/#139).' },
+  { selector: "Property[key.name='shell']:not([value.value=false])", message: 'shell must be false: spawn with an argument array.' },
+  { selector: "Property[key.value='shell']:not([value.value=false])", message: 'shell must be false: spawn with an argument array.' },
   { selector: 'CallExpression[callee.name=/^exec(Sync)?$/]', message: 'exec/execSync run a shell string. Use run() from @apollo-run/security.' },
   { selector: 'CallExpression[callee.property.name=/^execSync$/]', message: 'execSync runs a shell string. Use run() from @apollo-run/security.' },
   { selector: 'CallExpression[callee.property.name=/^exec$/][callee.object.name=/^(cp|child_?process|childProcess|proc)$/i]', message: 'child_process.exec runs a shell string. Use run() from @apollo-run/security.' },
@@ -38,9 +38,9 @@ const securitySyntax = [
     { selector: `${c}[arguments.0.value=${ADB}] > ArrayExpression > Literal[value='shell'] ~ TemplateLiteral[expressions.length>0]`, message: 'adb shell runs its words through the device shell; build them with AdbShellPolicy / adbShellArgs.' },
     { selector: `${c}[arguments.0.value=${ADB}] > ArrayExpression > Literal[value='shell'] ~ BinaryExpression[operator='+']`, message: 'adb shell runs its words through the device shell; build them with AdbShellPolicy / adbShellArgs.' },
   ]),
-  { selector: "JSXAttribute[name.name='dangerouslySetInnerHTML']", message: 'Render text, not HTML (finalrun #129).' },
-  { selector: "Property[key.name='dangerouslySetInnerHTML']", message: 'Render text, not HTML (finalrun #129).' },
-  { selector: 'AssignmentExpression[left.property.name=/^(innerHTML|outerHTML)$/]', message: 'Set textContent, not innerHTML (finalrun #129).' },
+  { selector: "JSXAttribute[name.name='dangerouslySetInnerHTML']", message: 'Render text, not HTML.' },
+  { selector: "Property[key.name='dangerouslySetInnerHTML']", message: 'Render text, not HTML.' },
+  { selector: 'AssignmentExpression[left.property.name=/^(innerHTML|outerHTML)$/]', message: 'Set textContent, not innerHTML.' },
   { selector: "CallExpression[callee.property.name='insertAdjacentHTML']", message: 'Build DOM nodes with textContent, not HTML strings.' },
   { selector: "CallExpression[callee.object.name='document'][callee.property.name=/^write(ln)?$/]", message: 'document.write takes HTML strings.' },
 ];
@@ -54,7 +54,7 @@ export default tseslint.config(
     rules: {
       // Security baseline: never build shell strings. Use spawn/execFile with argument arrays.
       'no-restricted-imports': ['error', { paths: [{ name: 'child_process', importNames: ['exec', 'execSync'], message: 'Use spawn/execFile with an argument array (see @apollo-run/security run()).' }, { name: 'node:child_process', importNames: ['exec', 'execSync'], message: 'Use spawn/execFile with an argument array.' }] }],
-      'no-restricted-properties': ['error', { property: 'dangerouslySetInnerHTML', message: 'Render text, not HTML (finalrun #129).' }],
+      'no-restricted-properties': ['error', { property: 'dangerouslySetInnerHTML', message: 'Render text, not HTML.' }],
       'no-restricted-syntax': ['error', ...securitySyntax],
       'no-eval': 'error',
       'no-implied-eval': 'error',

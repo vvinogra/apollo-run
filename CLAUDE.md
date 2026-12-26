@@ -99,5 +99,5 @@ npm run spec:validate
 
 - Every LLM call takes an `AbortSignal` and is charged to a budget.
 - Never build shell strings. Spawn processes with argument arrays; device commands go through the allowlist.
-- Code copied from finalrun-agent or google/artemis (both Apache-2.0) keeps its copyright header and adds `Modified by apollo-run`. Do not copy from artemis `third_party/mobile_use`.
+- Code copied from another project must be Apache-2.0 compatible, keeps any copyright header it has and adds `Modified by apollo-run`. Name source projects only in `docs/comparison.md`, never in code, skills or other docs.
 - Assertions beat model verdicts: if an `assert:` fails, the test fails.

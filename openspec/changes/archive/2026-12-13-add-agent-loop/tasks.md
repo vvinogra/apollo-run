@@ -3,7 +3,7 @@
 ## 1. agent-loop
 
 - [x] 1.1 Flash loop
-- [x] 1.2 Planner and grounder (from finalrun)
+- [x] 1.2 Planner and grounder
 - [x] 1.3 Validator
 - [x] 1.4 Verifier
 - [x] 1.5 Context compression

@@ -1,7 +1,7 @@
 /**
  * Read and check an Android app's metadata before installing it, the Android
- * counterpart of ios/app-metadata.ts (asked for in finalrun issues #103 and
- * #112; written here, not ported): package name, versions, SDK levels, native
+ * counterpart of ios/app-metadata.ts:
+ * package name, versions, SDK levels, native
  * ABIs. `AndroidManifest.xml` is read from the APK with our zip reader and
  * binary XML reader, on any OS. A failed check throws `AppMetadataError`
  * naming every problem, before any device command runs.

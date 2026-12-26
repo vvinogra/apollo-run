@@ -1,16 +1,15 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
 // Modified by apollo-run: AndroidDeviceSetup + AndroidDevice folded into one
 // `Driver` adapter. Fixes: same port on both sides of the forward and the
-// forward verified after creation (#14/#52), cleanup registered before each
-// resource exists and run on success, failure and SIGINT (#76/#142/#155),
+// forward verified after creation, cleanup registered before each
+// resource exists and run on success, failure and SIGINT,
 // readiness only after a real hierarchy read with one instrumentation restart
-// on a stale UiAutomation binding (#86/#142), polling instead of blind sleeps.
+// on a stale UiAutomation binding, polling instead of blind sleeps.
 // Since review: forwards with --no-rebind and a per-session token checked by
 // the driver, driver identity verified after readiness, one shared readiness
 // deadline, helper installs need a pinned SHA-256, and every
 // device command goes through the @apollo-run/security shell allowlist.
 //
-// Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
+// Licensed under the Apache License, Version 2.0.
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -138,8 +137,8 @@ export class AndroidDriver extends GrpcDriverBase {
   get lockedPackage(): string | undefined { return this.adb.policy.lockedPackage; }
 
   /**
-   * Keep device commands inside one app for the rest of this lease (artemis
-   * #259): adb shell commands on other packages and deep links that are not
+   * Keep device commands inside one app for the rest of this lease:
+   * adb shell commands on other packages and deep links that are not
    * pinned to it are refused. `undefined` lifts the lock.
    */
   setLockedPackage(appId: string | undefined, opts: { allowedSchemes?: readonly string[] } = {}): void {
@@ -381,7 +380,7 @@ export class AndroidDriver extends GrpcDriverBase {
   private async stopStaleDriver(capMs: number, signal?: AbortSignal): Promise<boolean> {
     await this.adb.forceStop(this.serial, ANDROID_TEST_PACKAGE, signal).catch(() => undefined);
     await this.adb.forceStop(this.serial, ANDROID_DRIVER_PACKAGE, signal).catch(() => undefined);
-    // Clearing the test package drops an AccessibilityManager binding held by its UID (stale UiAutomation, #86).
+    // Clearing the test package drops an AccessibilityManager binding held by its UID (stale UiAutomation).
     await this.adb.clearData(this.serial, ANDROID_TEST_PACKAGE, signal).catch(() => undefined);
     // The instrumentation runs in the target package's process (app.apollo.android), not in the test package's.
     return this.adb.waitForProcessGone(this.serial, ANDROID_DRIVER_PACKAGE, Math.min(5_000, capMs), 250, signal, this.clock);
@@ -449,7 +448,7 @@ export class AndroidDriver extends GrpcDriverBase {
           arguments: Object.fromEntries(Object.entries(action.args ?? {}).map(([k, v]) => [k, { type: 'string', value: v }])),
           permissions: {}, shouldUninstallBeforeLaunch: false,
         }, signal, 60_000);
-        // Report launch failures honestly (artemis #234): the app must actually be in front.
+        // Report launch failures honestly: the app must actually be in front.
         await this.write('checkAppInForeground', { packageName: action.appId, timeoutSeconds: 10 }, signal, 20_000);
         return true;
       default:

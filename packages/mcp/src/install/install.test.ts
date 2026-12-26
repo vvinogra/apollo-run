@@ -641,12 +641,12 @@ test('skills: other clients get a note, not files', async (t) => {
   await assert.rejects(installMcpServer(box.opts('claude-code', { withSkills: true, skillsDir: path.join(box.root, 'none') })), /skill apollo-generate-test not found/);
 });
 
-/** The skills ported from finalrun-agent; the others are apollo-run's own. */
-const PORTED_SKILLS = new Set(['apollo-generate-test', 'apollo-test-and-fix', 'apollo-use-cli']);
+/** The skills that started as third-party Apache-2.0 files, so they must say they were modified. */
+const MODIFIED_SKILLS = new Set(['apollo-generate-test', 'apollo-test-and-fix', 'apollo-use-cli']);
 
-test('bundled skills: Claude Code frontmatter and the finalrun attribution header', () => {
+test('bundled skills: Claude Code frontmatter and no source project named', () => {
   const dir = bundledSkillsDir();
-  for (const name of PORTED_SKILLS) assert.ok((BUNDLED_SKILLS as readonly string[]).includes(name), `${name} is bundled`);
+  for (const name of MODIFIED_SKILLS) assert.ok((BUNDLED_SKILLS as readonly string[]).includes(name), `${name} is bundled`);
   assert.deepEqual(readdirSync(dir).sort(), [...BUNDLED_SKILLS].sort());
   for (const name of BUNDLED_SKILLS) {
     const text = read(path.join(dir, name, 'SKILL.md'));
@@ -657,13 +657,8 @@ test('bundled skills: Claude Code frontmatter and the finalrun attribution heade
     assert.ok((fields.description ?? '').length > 50 && (fields.description ?? '').length <= 1024, `${name}: description`);
     assert.equal(fields.license, 'Apache-2.0');
     const head = text.split('\n').slice(0, 15).join('\n');
-    assert.doesNotMatch(text, /finalrun (check|test|suite|doctor|runs)|\.finalrun\//, `${name}: no finalrun commands or paths left`);
-    if (!PORTED_SKILLS.has(name)) {
-      assert.doesNotMatch(head, /finalrun/i, `${name}: an own skill claims no finalrun origin`);
-      continue;
-    }
-    assert.match(head, /<!--\nDerived from finalrun-agent \(https:\/\/github\.com\/final-run\/finalrun-agent\), Apache-2\.0\. Modified by apollo-run\./);
-    assert.match(head, new RegExp(`Based on skills/${name.replace('apollo-', 'finalrun-')}/SKILL\\.md`));
+    assert.doesNotMatch(text, /(Derived|Ported) from|Based on skills\//, `${name}: names no source project`);
+    if (MODIFIED_SKILLS.has(name)) assert.match(head, /<!--\nLicensed under Apache-2\.0\. Modified by apollo-run\./);
   }
 });
 

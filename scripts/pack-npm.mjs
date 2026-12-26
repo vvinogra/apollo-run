@@ -224,8 +224,8 @@ if (args['ios-dir']) {
   cpSync(path.join(dir, 'apollo-checksums.json'), path.join(out, 'drivers/ios/apollo-checksums.json'));
 }
 
-// 4. NOTICE, plus the original headers of the ported files the bundle includes (the bundler drops comments).
-const ported = [];
+// 4. NOTICE, plus the headers of the modified third-party files the bundle includes (the bundler drops comments).
+const modified = [];
 for (const input of Object.keys(result.metafile.inputs)) {
   const js = path.resolve(root, input);
   const ts = js.replace(`${path.sep}dist${path.sep}`, `${path.sep}src${path.sep}`).replace(/\.js$/, '.ts');
@@ -236,14 +236,14 @@ for (const input of Object.keys(result.metafile.inputs)) {
     if (!line.startsWith('//')) break;
     header.push(line);
   }
-  if (/(finalrun-agent|google\/artemis|Derived from|Ported from)/i.test(header.join('\n'))) ported.push({ file: path.relative(root, ts), header });
+  if (/Modified by apollo-run/.test(header.join('\n'))) modified.push({ file: path.relative(root, ts), header });
 }
 const notice = readFileSync(path.join(root, 'NOTICE'), 'utf8').trimEnd();
 writeFileSync(path.join(out, 'NOTICE'), `${notice}
 
 The files in dist/ bundle code from the files below (in the apollo-run repository,
-https://github.com/vvinogra/apollo-run). Their original headers follow.
-${ported.map((p) => `\n--- ${p.file}\n${p.header.join('\n')}`).join('\n')}
+https://github.com/vvinogra/apollo-run). Their headers follow.
+${modified.map((p) => `\n--- ${p.file}\n${p.header.join('\n')}`).join('\n')}
 `);
 
 // 5. README and package.json.

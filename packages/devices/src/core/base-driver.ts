@@ -298,7 +298,10 @@ export abstract class GrpcDriverBase implements Driver {
     switch (action.type) {
       case 'tap': {
         assertFinite('tap target', action.target.x, action.target.y);
-        await this.write('tap', { point: round(action.target), repeat: action.repeat ?? 1, delay: 0 }, signal);
+        // Both drivers tap once per request, whatever `repeat` it carries, so each tap is its own request:
+        // sent back to back, two of them reach the app as a double tap.
+        const point = round(action.target);
+        for (let i = 0; i < (action.repeat ?? 1); i++) await this.write('tap', { point }, signal);
         return;
       }
       case 'long_press':

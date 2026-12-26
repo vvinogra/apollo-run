@@ -7,7 +7,7 @@ import type { MessagePart, Usage } from '@apollo-run/providers';
 import type { Observation, Platform } from '@apollo-run/devices';
 import type { ActionIntentType } from './intents.js';
 import { DEFAULT_PLANNER_EDITABLE_CHARS, formatObservation, shortRole, type ObservationLimits, type Scrub } from './observation.js';
-import type { StructuredLlm } from './planner.js';
+import { earlierSections, type EarlierSteps, type StructuredLlm } from './planner.js';
 import { renderPrompt } from './prompts.js';
 
 const nonEmpty = z.string().refine((v) => v.trim().length > 0, 'must not be empty');
@@ -58,6 +58,8 @@ export interface VerifyInput {
   goal: string;
   /** The outcome the test expects after the step, when it states one apart from the goal. */
   expected?: string;
+  /** What the earlier steps of the test did and noted (never anything of this step's planner). */
+  earlier?: EarlierSteps;
   /** The screen now: the final screen, observed again after stabilisation. */
   observation: Observation;
   /**
@@ -113,7 +115,7 @@ export function verifierSystemPrompt(platform?: Platform): string {
 }
 
 /**
- * The user message: goal, expected outcome, the last actions and the screens: the one before the last
+ * The user message: goal, expected outcome, the earlier steps and their notes, the last actions and the screens: the one before the last
  * action (element list only, when given), the one that action produced (when given) and the screen now,
  * the last two each with its screenshot, in that order. The
  * element lists use the grounder's filter (every visible element with text), not the planner's
@@ -138,7 +140,8 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
   });
   const now = format(input.observation);
   const before = input.before ? `\n\nScreen before the last action (element list only, no screenshot):\n${format(input.before).text}` : '';
-  const head = `Goal:\n${scrub(input.goal)}\n\nExpected outcome:\n${expected}\n\nActions taken:\n${history}${before}`;
+  const earlier = earlierSections(input.earlier, scrub).map((section) => `\n\n${section}`).join('');
+  const head = `Goal:\n${scrub(input.goal)}\n\nExpected outcome:\n${expected}${earlier}\n\nActions taken:\n${history}${before}`;
   if (!input.finished) {
     return [{ type: 'text', text: `${head}\n\nScreen now:\n${now.text}\n\nScreenshot now:` }, now.image];
   }

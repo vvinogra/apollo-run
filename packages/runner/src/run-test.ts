@@ -1,4 +1,4 @@
-import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type ActionPolicy, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@apollo-run/agent';
+import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type ActionPolicy, type EarlierSteps, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@apollo-run/agent';
 import type { Driver, Observation, Platform } from '@apollo-run/devices';
 import { UNKNOWN_APP_VERSION, type CacheScope, type CachedStep, type StepEntryInput } from '@apollo-run/replay';
 import { usdOver, usdReached, type CostMeter, type Role } from '@apollo-run/providers';
@@ -56,6 +56,11 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * reported in `teardown` (`steps`, `usage`, `costUsd`) and are not part of the test's own
  * `actionsUsed`, `usage` or `meteredCostUsd`. Teardown stops at its first non-passing step; it
  * never changes the test's verdict.
+ *
+ * Earlier steps: each action step (and teardown step) is told the text of the action and device
+ * steps of this attempt that ran before it, and the notes their planners ended with
+ * (`StepResult.notes`), so that it can refer to them; the pro verifier gets the same. Because a
+ * replay writes no notes, a step that passes notes on to a later action step is not cached.
  *
  * Expected state: the text entries of `expected_state` are judged in both profiles. They go to the
  * last action step of `steps`: in flash appended to its goal ("Then verify (observe only, take no
@@ -764,6 +769,8 @@ interface StepRun {
   settled: boolean;
   /** The test's action total is what stopped this step. */
   actionsExhausted: boolean;
+  /** The planner's notes, for later steps (not redacted with remembered values: only the model gets them). */
+  notes?: string;
 }
 
 /**
@@ -813,6 +820,17 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     // Unreachable: the compiler checks roles and a missing device stops the test before any step.
     if (!d) throw new Error(`no device for role ${role}`);
     return d;
+  };
+  /** What the steps of this attempt that have run did and noted, told to each later action step. */
+  const earlier: { steps: EarlierSteps['steps'][number][]; notes: EarlierSteps['notes'][number][] } = { steps: [], notes: [] };
+  /** Keep a finished step for the later ones: its text, and its planner's notes when they are new. */
+  const keepForLater = (run: StepRun): void => {
+    const { record, notes } = run;
+    const where = { number: record.index + 1, ...(record.device ? { device: record.device } : {}) };
+    if (record.kind === 'action' || record.kind === 'device') {
+      earlier.steps.push({ ...where, text: record.text, ...(record.status === 'passed' ? {} : { failed: true }) });
+    }
+    if (notes && notes !== earlier.notes.at(-1)?.text) earlier.notes.push({ ...where, text: notes });
   };
   /** Shared memory of this attempt: values `remember` steps read, filled into later steps. */
   const memory = input.memory ?? new TestMemory();
@@ -1128,6 +1146,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     };
     let settled = true;
     let actionsExhausted = false;
+    let notes: string | undefined;
     const done = (): StepRun => {
       if (!settled && !record.message.includes('still running')) record.message += `; a driver call was still running ${graceMs} ms later`;
       record.message = scrub(record.message);
@@ -1136,7 +1155,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       if (record.result && memory.size) record.result = redactDeep(record.result, (t) => memory.redact(t));
       record.meteredCostUsd = ctx.spent() - spentBefore;
       record.durationMs = budget.elapsedMs() - startedAt;
-      return { record, settled, actionsExhausted };
+      return { record, settled, actionsExhausted, ...(notes ? { notes } : {}) };
     };
     /** The verdict of a step that settled after the signal fired. */
     const afterAbort = (status: StepRecord['status']): StepRecord['status'] => {
@@ -1224,6 +1243,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       const live = (maxActions: number, check?: boolean): Promise<StepResult> => runFlashStep({
         goal: check ? `Verify (observe only): ${filled.expected!}` : goal,
         ...(filled.expected !== undefined ? { expected: filled.expected } : {}),
+        ...(earlier.steps.length || earlier.notes.length ? { earlier: { steps: [...earlier.steps], notes: [...earlier.notes] } } : {}),
         driver: dev.driver,
         llm: llm!,
         signal: stepSignal,
@@ -1261,6 +1281,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     }
     const { status, message, result } = s.value;
     if (result) {
+      notes = result.notes;
       record.result = result;
       record.usage = { ...result.usage };
       record.actionsUsed = result.actionsUsed ?? result.actions.length;
@@ -1361,7 +1382,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           break;
         }
         const remaining = perTest - actionsUsed;
-        const { record, settled, actionsExhausted } = await runStep(planned, index, {
+        const run = await runStep(planned, index, {
           signal,
           testId: budget.testId,
           maxActions: Math.min(perStep, remaining),
@@ -1369,6 +1390,10 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           testCapBinding: remaining <= perStep,
           spent: () => budget.spentUsd(),
         });
+        const { record, settled, actionsExhausted } = run;
+        keepForLater(run);
+        // A replay makes no model call, so it would write no notes: a step that passes notes on runs live.
+        if (run.notes && (test.teardown.length || plan.slice(index + 1).some((p) => p.step.kind === 'action'))) detoured.add(index);
         if (!settled) deviceSettled = false;
         steps.push(record);
         const screen = screens.get(index);
@@ -1491,13 +1516,15 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
               teardown = withStop({ ...teardown, status: 'error', message: scrub(`teardown aborted before step ${i + 1}: ${tdStopped().message}`) });
               break;
             }
-            const { record, settled } = await runStep({ step, phase: 'teardown' }, index, {
+            const run = await runStep({ step, phase: 'teardown' }, index, {
               signal: tdSignal,
               testId: tdTestId,
               maxActions: perStep,
               testCapBinding: false,
               spent: tdSpent,
             });
+            const { record, settled } = run;
+            keepForLater(run);
             if (!settled) deviceSettled = false;
             teardown.steps.push(record);
             addUsage(tdUsage, record.usage);

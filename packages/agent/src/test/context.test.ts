@@ -483,6 +483,49 @@ test('the planner\'s last plan goes before the element list is trimmed; its note
   assert.doesNotMatch(neither.reason, /planner's/);
 });
 
+test('earlier steps go after the history lines are cut and before this step\'s notes; their notes go last of all', () => {
+  const input = {
+    goal: 'g', observation: screen(1, 30), platform: 'android' as const, policy: { appIds: [] }, notes: 'x'.repeat(1_500),
+    earlier: { steps: [{ number: 1, text: 's'.repeat(190) }], notes: [{ number: 1, text: 'n'.repeat(1_500) }] },
+  };
+  const tokensOf = (extra: object) => {
+    const fit = fitPlannerPrompt({ ...input, limits: { maxElements: MIN_ELEMENTS, maxChars: 1500 }, ...extra }, [], { maxPromptTokens: 1_000_000 });
+    assert.ok(fit.ok);
+    return fit.tokens;
+  };
+  const whole = fitPlannerPrompt(input, []);
+  assert.ok(whole.ok);
+  assert.equal(whole.reduced, undefined);
+  assert.deepEqual(whole.value.earlier, input.earlier);
+  const noSteps = fitPlannerPrompt(input, [], cap(tokensOf({ earlier: { steps: [], notes: input.earlier.notes } })));
+  assert.ok(noSteps.ok, noSteps.ok ? '' : noSteps.reason);
+  assert.equal(noSteps.reduced?.droppedEarlierSteps, true);
+  assert.equal(noSteps.reduced?.droppedNotes, undefined);
+  assert.deepEqual(noSteps.value.earlier, { steps: [], notes: input.earlier.notes });
+  // This step's notes are cut and left out before the earlier steps' notes are touched.
+  const ownGone = fitPlannerPrompt(input, [], cap(tokensOf({ notes: undefined, earlier: { steps: [], notes: input.earlier.notes } })));
+  assert.ok(ownGone.ok, ownGone.ok ? '' : ownGone.reason);
+  assert.equal(ownGone.reduced?.droppedNotes, true);
+  assert.equal(ownGone.reduced?.droppedEarlierNotes, undefined);
+  assert.equal(ownGone.value.earlier?.notes[0]!.text, input.earlier.notes[0]!.text);
+  const nothing = fitPlannerPrompt(input, [], cap(tokensOf({ notes: undefined, earlier: undefined })));
+  assert.ok(nothing.ok, nothing.ok ? '' : nothing.reason);
+  assert.equal(nothing.reduced?.droppedEarlierNotes, true);
+  assert.equal(nothing.value.earlier, undefined);
+  // The verifier drops them in the same order, and its value replaces the input's.
+  const verifierInput = { goal: 'g', observation: screen(1, 30), platform: 'android' as const, earlier: input.earlier };
+  const fitted = fitVerifierPrompt(verifierInput, { maxPromptTokens: 1_000_000 });
+  assert.ok(fitted.ok);
+  assert.deepEqual(fitted.value.earlier, input.earlier);
+  const bare = fitVerifierPrompt({ ...verifierInput, earlier: undefined, limits: { maxElements: MIN_ELEMENTS, maxChars: 1500 } }, { maxPromptTokens: 1_000_000 });
+  assert.ok(bare.ok);
+  const tight = fitVerifierPrompt(verifierInput, cap(bare.tokens));
+  assert.ok(tight.ok, tight.ok ? '' : tight.reason);
+  assert.equal(tight.reduced?.droppedEarlierSteps, true);
+  assert.equal(tight.reduced?.droppedEarlierNotes, true);
+  assert.deepEqual(tight.value.earlier, { steps: [], notes: [] });
+});
+
 test('stuck and outside-app hints survive compaction and line cutting in the loop', async () => {
   // Room for one turn's prompt without the previous screenshot and a few hundred tokens of history.
   // Every action fails with a 3000-character driver error (about 1200 tokens), so each line's result part (the text after

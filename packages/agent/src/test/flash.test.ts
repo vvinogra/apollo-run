@@ -787,3 +787,23 @@ test('planner notes are scrubbed with what the scrub knows on each turn, not onl
   assert.ok(sent.includes(`${NOTES_LABEL}\n"code [redacted]"`), sent);
   assert.ok(sent.includes(`${PLAN_LABEL}\n"[→ type [redacted]]"`), sent);
 });
+
+test('a step returns its notes, and is told what earlier steps did and noted: the planner and, in pro, the verifier', async () => {
+  const earlier = { steps: [{ number: 1, text: 'Read the Moon card' }], notes: [{ number: 1, text: 'MOONRISE=18:42' }] };
+  const { llm, calls } = fakeLlm({
+    planner: [reply({ ...base, notes: 'MOONSET=06:10', decision: { status: 'done', reason: 'The answer quotes 18:42' } })],
+    verifier: [reply({ evidence: '18:42 on screen', verdict: 'pass', reason: 'Expected: 18:42. Actual: 18:42.' })],
+  });
+  const res = await runFlashStep({ goal: 'Verify the answer quotes MOONRISE', earlier, profile: 'pro', driver: new FakeDriver([login()]), llm, signal: new AbortController().signal, maxActions: 3 });
+  assert.equal(res.status, 'passed', res.reason);
+  assert.equal(res.notes, 'MOONSET=06:10');
+  const [planner, verifier] = calls.map((c) => JSON.stringify(c.options.prompt));
+  for (const sent of [planner!, verifier!]) {
+    assert.match(sent, /1\. Read the Moon card/);
+    assert.match(sent, /Step 1: \\"MOONRISE=18:42\\"/);
+  }
+  assert.doesNotMatch(verifier!, /MOONSET/, 'the verifier never sees this step\'s planner notes');
+  // A step that wrote none returns none.
+  const quiet = await runFlashStep({ goal: 'g', driver: new FakeDriver([login()]), llm: fakeLlm({ planner: [done()] }).llm, signal: new AbortController().signal, maxActions: 3 });
+  assert.equal(quiet.notes, undefined);
+});

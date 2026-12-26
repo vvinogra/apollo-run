@@ -85,7 +85,8 @@ test('a step that keeps a value, and every step given one, runs live and is not 
   assert.equal(second.sent.length, 4);
   assert.match(second.sent[2]!, /Step 2: "COUNT=7"/);
   assert.doesNotMatch(second.sent.join('\n'), /COUNT=2/);
-  assert.deepEqual(second.res.cache, { hits: 1, misses: 1, healQueued: 0, healed: 0 }, 'step 2 is looked up and has no entry; step 3 is not looked up');
+  assert.deepEqual(second.res.cache, { hits: 1, misses: 2, healQueued: 0, healed: 0 }, 'step 2 is looked up and has no entry; step 3 is not looked up and counts as live');
+  assert.match(second.res.steps[2]!.replay?.reason ?? '', /kept values/);
 });
 
 test('a step that keeps nothing is cached as before, scratch notes or not', async () => {
@@ -122,4 +123,14 @@ test('later steps are told the values that were filled in, and nothing of a step
   assert.equal(res.status, 'error');
   assert.match(sent.at(-1)!, /1\. Tap Next\n/);
   assert.doesNotMatch(sent.at(-1)!, /Add the item Milk/);
+});
+
+test('the check after a replay is told the replayed step too', async () => {
+  const { cache } = cacheOf();
+  const t = compiled([step('Add the item Milk'), step('Add the item Bread')], { expected_state: [step('The item you added last is at the top')] });
+  const first = await run(t, [tap(), done(), tap(), done()], cache);
+  assert.equal(first.res.status, 'passed', first.res.message);
+  const second = await run(t, [done()], cache);
+  assert.equal(second.res.status, 'passed', second.res.message);
+  assert.match(second.sent[0]!, /1\. Add the item Milk\n2\. Add the item Bread\n/);
 });

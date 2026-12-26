@@ -371,3 +371,11 @@ test('trimEarlier: short values stay whole while long ones are cut; too many ent
   const scrubbed = trimEarlier({ steps: [], kept: [{ number: 1, text: `${'a'.repeat(95)}hunter2secret` }] }, (t) => t.replaceAll('hunter2secret', '***'), 0, 100);
   assert.doesNotMatch(scrubbed.kept[0]!.text, /hunter/);
 });
+
+test('trimEarlier cuts the newest long value rather than dropping it when every entry still fits', () => {
+  const few = [...Array.from({ length: 6 }, (_, i) => ({ number: i + 1, text: `V${i}=1` })), { number: 7, text: 'n'.repeat(600) }];
+  const cut = trimEarlier({ steps: [], kept: few }, undefined, 0, 500);
+  assert.equal(cut.kept.length, 7);
+  assert.ok(cut.kept[6]!.text.length > 400, `${cut.kept[6]!.text.length}`);
+  assert.ok(cut.kept.reduce((n, k) => n + k.text.length + 1, 0) <= 500);
+});

@@ -13,7 +13,7 @@ import { DriverNotReadyError, type Driver, type DriverAction, type Observation, 
 import type { Profile, ResolvedAction, Selector, StepResult, StepAction } from './index.js';
 import { targetsOf, type ActionIntent, type TargetRef } from './intents.js';
 import { formatObservation, screenSize, type ObservationLimits, type Scrub } from './observation.js';
-import { checkMaxBatch, decisionActions, keepsNotes, plan, PolicyViolationError, type ActionPolicy, type EarlierSteps, type PlannerDecision, type PlanResult, type StructuredLlm } from './planner.js';
+import { checkMaxBatch, decisionActions, keepsNotes, keepsNothing, plan, PolicyViolationError, type ActionPolicy, type EarlierSteps, type PlannerDecision, type PlanResult, type StructuredLlm } from './planner.js';
 import { ground, toGrounding, type Grounding } from './grounder.js';
 import { GroundingError, type ScreenSize } from './grounding-converter.js';
 import { keyboardTop } from './keyboard.js';
@@ -1003,9 +1003,14 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         input.onEvent?.({ type: 'plan', decision: planned.decision, modelId: planned.modelId });
         lastPlan = planned.decision.plan.trim() ? planned.decision.plan : undefined;
         if (!keepsNotes(planned.decision.notes)) notes = planned.decision.notes;
-        // `keep` adds up over the turns; "nothing new" placeholders and repeats add nothing.
+        // `keep` adds up over the turns; "nothing to keep" placeholders add nothing. A value written again
+        // becomes the latest: later steps are told that where two disagree, the later one holds.
         const keeping = planned.decision.keep.trim();
-        if (!keepsNotes(keeping) && !kept.includes(keeping)) kept.push(keeping);
+        if (!keepsNothing(keeping)) {
+          const at = kept.indexOf(keeping);
+          if (at >= 0) kept.splice(at, 1);
+          kept.push(keeping);
+        }
         const d = planned.decision.decision;
         if (d.status === 'done') {
           if (outside) return result('failed', `cannot pass while ${outside} (planner said: ${d.reason})`);

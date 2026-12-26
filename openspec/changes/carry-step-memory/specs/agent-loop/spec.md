@@ -16,7 +16,7 @@ Each action step, teardown included, SHALL be shown what the action and device s
 - **THEN** the first step of the new attempt is told nothing of earlier steps
 
 ### Requirement: Steps keep values for later ones
-A planner reply's `keep` SHALL add to what its step keeps, blanks, "nothing new" text and repeats adding nothing. Only that SHALL reach later steps: a step's notes and plan SHALL NOT.
+A planner reply's `keep` SHALL add to what its step keeps, blanks and "nothing new" or "nothing to keep" text adding nothing, and a repeated text becoming the latest one. Only that SHALL reach later steps: a step's notes and plan SHALL NOT.
 
 #### Scenario: Scratch notes stay in their step
 - **WHEN** a step writes notes and keeps nothing

@@ -1244,10 +1244,15 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         return done();
       }
       const goal = filled.goal!;
+      /** The check after a replay saw none of the replayed turns: to it, this step is the latest earlier one. */
+      const replayed = (): EarlierSteps['steps'][number] => (
+        { number: index + 1, ...(record.device ? { device: record.device } : {}), text: step.kind === 'action' ? memory.fill(step.text) : goal });
       const live = (maxActions: number, check?: boolean): Promise<StepResult> => runFlashStep({
         goal: check ? `Verify (observe only): ${filled.expected!}` : goal,
         ...(filled.expected !== undefined ? { expected: filled.expected } : {}),
-        ...(earlier.steps.length || earlier.kept.length ? { earlier: { steps: [...earlier.steps], kept: [...earlier.kept] } } : {}),
+        ...(earlier.steps.length || earlier.kept.length || check
+          ? { earlier: { steps: check ? [...earlier.steps, replayed()] : [...earlier.steps], kept: [...earlier.kept] } }
+          : {}),
         driver: dev.driver,
         llm: llm!,
         signal: stepSignal,
@@ -1267,7 +1272,14 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         },
       });
       // A replay cannot use what earlier steps kept, so a step that was given something runs live.
-      const replays = cacheReads && planned.phase !== 'check' && planned.phase !== 'teardown' && !earlier.kept.length;
+      const cacheable = cacheReads && planned.phase !== 'check' && planned.phase !== 'teardown';
+      const replays = cacheable && !earlier.kept.length;
+      if (cacheable && !replays) {
+        // Counted and reported like any other step that ran live, so the totals say why it did not replay.
+        cacheCount.misses++;
+        record.replay = { status: 'miss', actions: 0, reason: 'earlier steps of this test kept values, which a replay cannot use' };
+        emit({ type: 'replay', index, ...record.replay });
+      }
       promise = (replays ? replayThenLive(planned, index, stepSignal, ctx.maxActions, record, live) : live(ctx.maxActions))
         .then((result) => ({ status: result.status, message: result.reason, result }));
     }

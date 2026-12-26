@@ -816,3 +816,11 @@ test('what a step keeps adds up over its turns; blanks, placeholders and repeats
   assert.equal(res.status, 'passed', res.reason);
   assert.equal(res.keep, 'TITLE=Team sync\nTIME=18:42');
 });
+
+test('a value kept again becomes the latest one, and "nothing to keep" adds nothing', async () => {
+  const turn = (keep: string, status: 'act' | 'done') => reply({ ...base, keep, decision: status === 'done' ? { status, reason: 'ok' } : { status, action: { type: 'wait', seconds: 0.01 } } });
+  const { llm } = fakeLlm({ planner: [turn('BADGE=1', 'act'), turn('BADGE=2', 'act'), turn('Nothing to keep.', 'act'), turn('Not applicable', 'act'), turn('BADGE=1', 'done')] });
+  const res = await runFlashStep({ goal: 'g', driver: new FakeDriver([login()]), llm, signal: new AbortController().signal, maxActions: 10 });
+  assert.equal(res.status, 'passed', res.reason);
+  assert.equal(res.keep, 'BADGE=2\nBADGE=1');
+});

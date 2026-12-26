@@ -31,7 +31,7 @@ const plannerFields = {
   ),
   // Separate from `notes`: only this reaches later steps, and a step that keeps something is not replayed.
   keep: z.preprocess((v) => v ?? '', z.string()).describe(
-    'For the later steps of this test, which see none of your screens: what the Goal asks you to remember, and the name of an item you picked or made that the Goal does not name, each with a name and the exact value. Empty ("") adds nothing.',
+    'For the later steps of this test, which see none of your screens: what the Goal asks you to remember, and the name of an item you picked or made that the Goal does not name, each with a name and the exact value. Empty ("") adds nothing. It is not shown back to you: a value this step itself still needs goes in notes too.',
   ),
 };
 
@@ -118,8 +118,21 @@ const NOTHING_NEW_MAX = 40;
  */
 export function keepsNotes(notes: string): boolean {
   const text = notes.trim();
-  if (text.length > NOTHING_NEW_MAX) return false;
-  return NOTHING_NEW.has(text.toLowerCase().replace(/^["'`“”‘’([]+|["'`“”‘’)\].!]+$/g, '').trim());
+  return text.length <= NOTHING_NEW_MAX && NOTHING_NEW.has(plain(text));
+}
+
+/** A placeholder as it is compared: lower case, without surrounding quotes, brackets or full stops. */
+const plain = (text: string): string => text.toLowerCase().replace(/^["'`“”‘’([]+|["'`“”‘’)\].!]+$/g, '').trim();
+
+/** What a model writes in `keep` for "nothing to keep", on top of the placeholders for notes. */
+const NOTHING_KEPT = new Set([
+  'nothing to keep', 'nothing to remember', 'nothing kept', 'nothing to add', 'not applicable', 'no values to keep', 'no new values',
+]);
+
+/** Whether a reply's `keep` adds nothing for later steps. */
+export function keepsNothing(keep: string): boolean {
+  const text = keep.trim();
+  return keepsNotes(text) || (text.length <= NOTHING_NEW_MAX && NOTHING_KEPT.has(plain(text)));
 }
 
 /**
@@ -238,7 +251,9 @@ export function trimEarlier(earlier: EarlierSteps, scrub: Scrub = (t) => t, step
   while (steps.length && size(steps) > stepsChars) steps = steps.slice(1);
 
   let kept = earlier.kept.map((k) => ({ ...k, text: scrub(k.text) }));
-  while (kept.length && kept.length * EARLIER_KEPT_MIN_CHARS > keptChars && size(kept) > keptChars) {
+  /** The room the entries need when each is cut as short as it may be. */
+  const least = (list: readonly { text: string }[]): number => list.reduce((n, e) => n + Math.min(e.text.length, EARLIER_KEPT_MIN_CHARS) + 2, 0);
+  while (kept.length && size(kept) > keptChars && least(kept) > keptChars) {
     const long = Math.max(kept.findIndex((k) => k.text.length > EARLIER_KEPT_MIN_CHARS), 0);
     kept = kept.filter((_, i) => i !== long);
   }

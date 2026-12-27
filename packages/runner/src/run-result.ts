@@ -112,8 +112,9 @@ export function runResultJson(run: RunResultSource, options: RunResultOptions): 
   const { summary } = run;
   const shown = (file: string): string => shownPath(file, options.cwd);
   const problems = [...run.problems.map((p) => resultProblem(p, scrub)), ...stopProblems(run)];
+  // Without `noDevice`: a test skipped for its platform did not fail this run. --last-failed runs it again all the same.
   const notPassed = summary.tests
-    .filter((t) => didNotPass(t, options.strict))
+    .filter((t) => didNotPass({ status: t.status, type: t.type }, options.strict))
     .map((t): RunResultNotPassed => ({
       id: t.id,
       file: t.file,

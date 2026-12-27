@@ -27,7 +27,10 @@ test('a step\'s phase is where runTest plans it: setup, steps, the check, expect
     expected_state: [action('The cart is empty'), check('id=total')],
     teardown: [action('Log out')],
   });
-  assert.deepEqual([0, 1, 2, 3, 4, 5].map((i) => stepPhase(full, i)), ['setup', 'steps', 'steps', 'expected', 'teardown', 'after']);
+  // The last step is not an action, so the expected_state text is judged in a step of its own.
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 6].map((i) => stepPhase(full, i)), ['setup', 'steps', 'steps', 'check', 'expected', 'teardown', 'after']);
+  const last = compiled({ steps: [action('Open the cart')], expected_state: [action('The cart is empty')] });
+  assert.deepEqual([0, 1].map((i) => stepPhase(last, i)), ['steps', 'after']);
   // With no action step, the expected_state text is judged in a step of its own, before the asserts.
   const checkOnly = compiled({ steps: [check('text=Home')], expected_state: [action('The home screen is shown'), check('id=logo')] });
   assert.deepEqual([0, 1, 2, 3].map((i) => stepPhase(checkOnly, i)), ['steps', 'check', 'expected', 'after']);

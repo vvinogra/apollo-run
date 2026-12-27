@@ -352,6 +352,16 @@ function envBaseUrl(kind: ProviderKind, name: string, env: Env): string | undefi
   }
 }
 
+/** A base URL as a message may show it: scheme, host and path, never the user, password, query or fragment. */
+export function shownBaseUrl(url: string): string {
+  try {
+    const { protocol, host, pathname } = new URL(url);
+    return `${protocol}//${host}${pathname === '/' ? '' : pathname}`;
+  } catch {
+    return '(not a URL)';
+  }
+}
+
 /** Resolve the model for a role: role config, then the default model. */
 export function resolveRoleModel(role: Role, cfg: ProvidersConfig, env: Env = process.env): ModelRef {
   const rc = withSpeed(role, cfg.roles[role] ?? {}, cfg);

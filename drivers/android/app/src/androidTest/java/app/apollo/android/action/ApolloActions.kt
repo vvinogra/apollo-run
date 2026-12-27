@@ -260,11 +260,10 @@ object ApolloActions {
                 return field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
             }
 
-            override fun type(text: String) {
-                // Setting a field's text restarts its keyboard connection: wait for it, or keys are lost again.
-                awaitTextInputReady()
-                retype(text)
-            }
+            // The keyboard may still be up from before, so this is mostly the wait for the app to go idle.
+            override fun settle() = awaitTextInputReady()
+
+            override fun type(text: String) = retype(text)
         }
         checkTypedText(typed, expected, ::debugLog)
     }

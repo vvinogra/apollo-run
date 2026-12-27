@@ -3,7 +3,7 @@ On Android, `input_text` of `qa@example.com` left `q@example.com` in the field o
 
 ## What Changes
 - Android: a field that was empty before typing and holds only some of the typed characters, in their order, is noticed wherever they are missing from.
-- A missing end and keys out of order are set whole, as before. Characters missing before the end are typed once more first: `ACTION_SET_TEXT` gets past a field's key rules (`android:digits`, a numeric keyboard), so it is used only when the field does not drop the same characters again.
+- Keys out of order are set whole, as before. Missing characters, the end included, are typed once more first: `ACTION_SET_TEXT` gets past a field's key rules (`android:digits`, a numeric keyboard), so it is used only when the field does not drop the same characters again.
 - The sample app can lose a key or refuse a character on request (`lose_a_key`, `refuse_a`), and on-device tests cover both.
 
 Out of scope: fields that already held text, and password fields (their text is masked), which are still not checked; the iOS driver.

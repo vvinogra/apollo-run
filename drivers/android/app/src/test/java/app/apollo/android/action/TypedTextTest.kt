@@ -17,15 +17,25 @@ class TypedTextTest {
      * A field that reads [reads] in turn after the keys: the first is what the typing before the check
      * left, each next one what another [type] leaves. What is done to it is recorded in [done].
      */
-    private class FakeField(vararg reads: String?, override val maxLength: Int = -1, val refuses: Boolean = false) : TypedField {
+    private class FakeField(
+        vararg reads: String?,
+        override val maxLength: Int = -1,
+        /** Which texts the field refuses to have set. */
+        val refuses: (String) -> Boolean = { false },
+        /** The app moves focus away when the field is emptied, as code boxes do. */
+        val focusMoves: Boolean = false,
+    ) : TypedField {
         private val left = ArrayDeque(reads.toList())
         val done = mutableListOf<String>()
         val logged = mutableListOf<String>()
 
-        override fun read(expected: String): String? = left.removeFirst()
+        // Read for "" only to see that the emptied field still has focus.
+        override fun read(expected: String): String? =
+            if (expected.isEmpty()) (if (focusMoves) null else "") else left.removeFirst()
+
         override fun set(text: String): Boolean {
             done.add("set $text")
-            return !refuses
+            return !refuses(text)
         }
 
         override fun type(text: String) { done.add("type $text") }
@@ -92,7 +102,7 @@ class TypedTextTest {
 
     @Test
     fun aFieldThatCannotBeClearedIsNotTypedIntoAgain() {
-        val field = FakeField("q@example.com", refuses = true)
+        val field = FakeField("q@example.com", refuses = { true })
         field.check(email)
         assertEquals(listOf("set "), field.done)
     }
@@ -106,12 +116,61 @@ class TypedTextTest {
     }
 
     @Test
-    fun aMissingEndOrAWrongOrderIsSetAtOnce() {
-        for (actual in listOf("qa@exam", "qxa@eample.com")) {
-            val field = FakeField(actual)
-            field.check(email)
-            assertEquals(listOf("set $email"), field.done)
-        }
+    fun aWrongOrderIsSetAtOnce() {
+        val field = FakeField("qxa@eample.com")
+        field.check(email)
+        assertEquals(listOf("set $email"), field.done)
+    }
+
+    @Test
+    fun aLostEndIsTypedAgain() {
+        val field = FakeField("qa@exam", email)
+        field.check(email)
+        assertEquals(listOf("set ", "type $email"), field.done)
+    }
+
+    @Test
+    fun charactersRefusedAtTheEndStayRefused() {
+        val field = FakeField("123", "123")
+        field.check("123abc")
+        assertEquals(listOf("set ", "type 123abc"), field.done)
+    }
+
+    @Test
+    fun nothingIsTypedOnceFocusHasMoved() {
+        val field = FakeField("q@example.com", focusMoves = true)
+        val error = assertThrows(IllegalStateException::class.java) { field.check(email) }
+        assertEquals("13 of the 14 characters arrived, and emptying the field to type again moved focus", error.message)
+        assertEquals(listOf("set "), field.done)
+    }
+
+    @Test
+    fun aLengthLimitMetOnTheSecondTryFails() {
+        // The first try lost "2", so what the limit cut was not the start of the text.
+        val field = FakeField("134567", "123456", maxLength = 6)
+        val error = assertThrows(IllegalStateException::class.java) { field.check("1234567890") }
+        assertEquals("the field kept only the first 6 of the 10 characters typed (it allows 6)", error.message)
+        assertEquals(listOf("set ", "type 1234567890"), field.done)
+    }
+
+    @Test
+    fun aSecondTryTheAppFormatsIsLeftAlone() {
+        val field = FakeField("55123", "(555) 123")
+        field.check("555123")
+        assertEquals(listOf("set ", "type 555123"), field.done)
+    }
+
+    @Test
+    fun aSecondTryThatLosesEverythingIsSet() {
+        val field = FakeField("q@example.com", "")
+        field.check(email)
+        assertEquals(listOf("set ", "type $email", "set $email"), field.done)
+    }
+
+    @Test
+    fun aTextThatCannotBeSetFails() {
+        val field = FakeField("qxa@eample.com", refuses = { it == email })
+        assertThrows(IllegalStateException::class.java) { field.check(email) }
     }
 
     @Test

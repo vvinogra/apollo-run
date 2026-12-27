@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Typed text arrives whole
-On Android, an `input_text` action into an empty field SHALL leave in it what the app makes of the whole text, or fail. A long text SHALL NOT be typed key by key. A lost end or a wrong order SHALL be put right by setting the text once. Characters missing before the end SHALL be typed once more; the ones a field drops both times are its own rule and stay out. A field that declares a length limit and kept only the start SHALL fail the action with how many characters it kept, without the text.
+On Android, an `input_text` action into an empty field SHALL leave in it what the app makes of the whole text, or fail. A long text SHALL NOT be typed key by key. A wrong order SHALL be put right by setting the text once. Missing characters SHALL be typed once more; the ones a field drops both times are its own rule and stay out. A field that declares a length limit and kept only the start SHALL fail the action with how many characters it kept, without the text.
 
 #### Scenario: Long text
 - **WHEN** the agent types a 109-character text into an empty field
@@ -14,6 +14,10 @@ On Android, an `input_text` action into an empty field SHALL leave in it what th
 #### Scenario: The field refuses a character
 - **WHEN** the agent types `qa@example.com` into an empty field that refuses every typed `a`
 - **THEN** the field holds `q@exmple.com` and the text is not set past the field's rule
+
+#### Scenario: Emptying the field moves focus
+- **WHEN** characters are missing and the field moves focus away when it is emptied to type again
+- **THEN** the action fails, and nothing is typed into the other field
 
 #### Scenario: The app formats the text
 - **WHEN** the field adds or changes characters as they are typed, as a phone number mask does

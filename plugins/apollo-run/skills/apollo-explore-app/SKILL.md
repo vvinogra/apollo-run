@@ -73,12 +73,14 @@ Call `list_tests` if you have it, so you know which bugs already have a test.
 Keep a map as you go, and write it in your reply text so it survives a long session:
 
 ```text
-Home            seen   -> Search, Cart, Profile
-Search          seen   -> Product
+Home            seen, log ok, requests ok   -> Search, Cart, Profile
+Search          seen, log ok, requests ok   -> Product
 Product         open
-Cart            seen   BUG 1 (total wrong after removing an item)
-Profile         signed out only
+Cart            seen, log ok, requests ok   BUG 1 (total wrong after removing an item)
+Profile         seen, log ok, requests -    signed out only
 ```
+
+A screen counts as seen only once you read both its log and its requests; `-` means still to do.
 
 A screen is the same one when its title and main controls are the same, whatever data it holds: a
 hundred product pages are one screen. Repeat until the map has no `open` screen or the limit is
@@ -153,7 +155,9 @@ As soon as something looks like a bug:
    the bug. If they are all `true`, the test would pass with the bug in the app: fix the text.
 6. **Make it pass after the fix, too, on every run.** Leave out every check that depends on what
    earlier runs left behind: a count ("Orders: 3"), a total, a list that grows. One check about the
-   bug is enough. If the steps add something, prefer a name no other test uses.
+   bug is enough. Before a `not_visible` check, put a `visible` one for the
+   screen's title, or the test also passes on the wrong screen. If the steps add or change something,
+   type a value no other test uses, and add steps that remove an old copy or set another value first.
 7. Read the YAML, then save it without `dryRun` under `bugs/`, for example
    `bugs/cart-total-after-remove.yaml`. Leave out steps that typed a credential: only env secrets are
    masked. Never pass `overwrite`.
@@ -163,7 +167,8 @@ requests, a layout problem, or a failure you caused with `set_network_faults` (a
 replay the fault) would give a test that passes today. Don't save one; report the bug with its
 evidence.
 
-After a crash, start the app again and go on with the map. If the app cannot start any more, stop and report.
+After a crash, `launch_app` first: with the app closed, every other action is refused, `kill_app` too.
+Then go on with the map. If the app cannot start any more, stop and report.
 
 ### 6. Finish
 

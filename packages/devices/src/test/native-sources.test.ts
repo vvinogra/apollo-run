@@ -189,3 +189,14 @@ test('both drivers make the taps of a repeat themselves, a short gap apart, and 
   // Later than the lift before it: at the lift, XCTest adds a zero-length touch and no double tap is seen.
   assert.match(server, /offset: TimeInterval\(tap\) \* \(touch \+ 0\.08\)/);
 });
+
+test('Android: every Home key and every injected gesture or key goes through AppSwitchGuard', () => {
+  const actions = read(android, 'action/DeviceActions.kt');
+  const gestures = read(android, 'action/ApolloActions.kt');
+  assert.doesNotMatch(actions, /uiDevice\.press(KeyCode|Home|Back)\(/, 'DeviceActions presses keys through ApolloActions.pressKeyCode');
+  for (const name of ['longPress', 'swipe', 'drag', 'pinch']) {
+    const body = new RegExp(`fun ${name}\\([\\s\\S]*?\\n    }`).exec(gestures)?.[0] ?? '';
+    const guard = body.indexOf('appSwitchGuard.beforeInput(');
+    assert.ok(guard > 0 && guard < body.indexOf('inject('), `${name} waits before its first event`);
+  }
+});

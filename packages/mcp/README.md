@@ -170,7 +170,7 @@ The order is the one `tools/list` uses: the two always-on tools, then the `tests
 | --- | --- | --- | --- |
 | `get_server_info` | always | Server and Node.js version, the tool interface version (`apiVersion`: 4 since the tools got names that say what they act on; 3 since `observe_device` no longer sends a screenshot with every call; 2 in 0.2.0), the exposed tool names, `groups` (each tool group, whether it is enabled, its tools), the workspace found (or why none was) | read-only, idempotent, closed-world |
 | `diagnose_setup` | always | What testing on this machine needs: each check `ok`, `warn`, `fail` or `skip`, with a fix | read-only, idempotent, closed-world |
-| `list_tests` | tests | The workspace's tests (id, name, file, tags, platforms, device roles, params rows), suite names, files that do not compile | read-only, idempotent, closed-world |
+| `list_tests` | tests | The workspace's tests (id, name, file, tags, platforms, device roles, params rows), suite names, problems (tests that do not compile; unfiltered, also suite, flow and env files that do not load) | read-only, idempotent, closed-world |
 | `run_tests` | tests | Start a run of a suite by name, of tests (files, ids, directories or globs), or of every test; with both `suite` and `tests`, `tests` narrows the suite. Returns its run id at once | destructive, open-world |
 | `get_run` | tests | A run's state, progress, per-test verdicts, cost, problems, artifacts dir and log; `waitS` waits for it to end | read-only, idempotent, closed-world |
 | `answer_run` | tests | Answer the question a run waits on when the calling agent is its model; returns the next question or the end | destructive, open-world |
@@ -806,8 +806,9 @@ working directory, HOME, environment and user config) and returns `schemaVersion
 report's version: `apollo-run doctor --json` has the same) and `checks` in a fixed order, each
 `{ id, title, platform, status, summary, fix }`, plus `ok` (no check failed), `counts` and `next`.
 `platform` keeps that platform's checks and the common ones. The checks are `runDoctor` from
-`@apollo-run/runner` (`src/doctor.ts`); this tool adds `mcp-config`. `apollo-run doctor` runs the
-same checks from a shell (`--json` prints the report as JSON), without `mcp-config`.
+`@apollo-run/runner` (`src/doctor.ts`); this tool reports the user config's `limits:` and `allow:`
+with this server's own limits, as `mcp-config`. `apollo-run doctor` runs the same checks from a
+shell (`--json` prints the report as JSON), with `user-config` in place of `mcp-config`.
 
 | Check | Fails or warns when, and the fix names |
 | --- | --- |

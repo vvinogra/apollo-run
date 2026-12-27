@@ -42,6 +42,12 @@ private fun isSubsequence(part: String, whole: String): Boolean {
     return next == part.length
 }
 
+/**
+ * Whether an emptied field that reads [text] is empty. Before API 26 ([tellsHint] false) an empty
+ * field reads its hint, which is what it read [before] anything was typed.
+ */
+fun readsAsEmpty(text: String, before: String, tellsHint: Boolean): Boolean = text.isEmpty() || (!tellsHint && text == before)
+
 /** The field that was empty before typing, as [checkTypedText] reads and changes it. */
 interface TypedField {
     /** The length limit the field declares, -1 for none. */
@@ -96,6 +102,14 @@ fun checkTypedText(field: TypedField, expected: String, log: (String) -> Unit) {
             // Emptying a field can move focus (code boxes), and the keys would go into another one.
             val emptied = checkNotNull(field.read("")) {
                 "${actual.length} of the ${expected.length} characters arrived, and emptying the field to type again moved focus"
+            }
+            // Reading as before, the field may have ignored the clear, and may ignore a set as well.
+            if (emptied == actual) {
+                log("typed text: the field reads the same once cleared; setting the text")
+                check(field.set(expected) && field.read(expected) != actual) {
+                    "${actual.length} of the ${expected.length} characters arrived, and the field did not take a change"
+                }
+                return
             }
             if (emptied.isNotEmpty()) {
                 "characters are missing and the field does not stay empty"

@@ -116,6 +116,24 @@ class TypedTextTest {
     }
 
     @Test
+    fun aClearThatChangedNothingFails() {
+        // The field says yes to every set and keeps what it had.
+        val field = FakeField("q@example.com", "q@example.com", emptied = "q@example.com")
+        val error = assertThrows(IllegalStateException::class.java) { field.check(email) }
+        assertEquals("13 of the 14 characters arrived, and the field did not take a change", error.message)
+        assertEquals(listOf("set ", "set $email"), field.done)
+    }
+
+    @Test
+    fun anEmptyFieldReadsItsHintBeforeApi26() {
+        assertTrue(readsAsEmpty("Amount", before = "Amount", tellsHint = false))
+        assertTrue(readsAsEmpty("", before = "Amount", tellsHint = false))
+        // Something else is a value the field put back, and from API 26 a hint already reads as "".
+        assertFalse(readsAsEmpty("x", before = "Amount", tellsHint = false))
+        assertFalse(readsAsEmpty("x", before = "x", tellsHint = true))
+    }
+
+    @Test
     fun charactersTheFieldRefusesStayRefused() {
         // android:digits without "a": setting the text would put in what no user can type.
         val field = FakeField("q@exmple.com", "q@exmple.com")

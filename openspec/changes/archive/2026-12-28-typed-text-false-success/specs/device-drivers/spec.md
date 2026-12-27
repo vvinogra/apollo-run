@@ -24,7 +24,7 @@ On Android, an `input_text` action into an empty field SHALL leave in it what th
 - **THEN** the driver sets the whole text and types nothing on top of the default
 
 #### Scenario: The field cannot be cleared
-- **WHEN** characters are missing and the field refuses to be emptied
+- **WHEN** characters are missing and the field refuses to be emptied, or claims to be emptied and then set and changes nothing
 - **THEN** the action fails with how many characters arrived
 
 #### Scenario: The app formats the text

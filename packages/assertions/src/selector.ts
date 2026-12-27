@@ -5,7 +5,7 @@
  * this package's README.
  */
 import type { UiNode } from '@apollo-run/devices';
-import { SelectorSyntaxError, parseSelector, type Selector } from '@apollo-run/spec';
+import { SelectorSyntaxError, parseSelector, roleMatches, type Selector } from '@apollo-run/spec';
 
 export { SelectorSyntaxError, parseSelector };
 export type { Selector };
@@ -62,7 +62,7 @@ function textValues(node: UiNode): string[] {
 
 function matchesExceptPlain(node: UiNode, sel: Selector): boolean {
   if (sel.id !== undefined && !idMatches(node.id, sel.id)) return false;
-  if (sel.role !== undefined && node.role.toLowerCase() !== sel.role.toLowerCase()) return false;
+  if (sel.role !== undefined && !roleMatches(node.role, sel.role)) return false;
   if (sel.text !== undefined && !textValues(node).includes(norm(sel.text)!)) return false;
   if (sel.contains !== undefined) {
     const want = norm(sel.contains)!.toLowerCase();

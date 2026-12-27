@@ -47,8 +47,11 @@ export type RoleName = z.infer<typeof RoleName>;
 export const DeviceRole = z.strictObject({ platform: Platform.optional() });
 export type DeviceRole = z.infer<typeof DeviceRole>;
 
-/** `on: <role>`: the device a step runs on, in a test that declares `devices:`. */
-const On = { on: RoleName.optional() };
+/**
+ * What every object step takes: `on: <role>`, the device it runs on in a test that declares
+ * `devices:`, and `platform:`, the one platform it runs on.
+ */
+const On = { on: RoleName.optional(), platform: Platform.optional() };
 
 export const AssertStep = z.strictObject({ ...On, assert: Assertion });
 export type AssertStep = z.infer<typeof AssertStep>;
@@ -186,6 +189,12 @@ export const TestCase = z.strictObject({
   /** Device actions for the whole test (a running total across its steps); the runner clamps it by its cap. */
   max_actions: z.number().int().positive().optional(),
   retries: z.number().int().min(0).max(MAX_RETRIES, { error: `retries must be at most ${MAX_RETRIES}` }).default(0),
+  /** How long `assert:` and `remember` steps wait. */
+  assert_timeout_s: z.number().positive().max(600).optional(),
+  /** The time teardown may take, in place of the run's default. */
+  teardown_timeout_s: z.number().positive().max(600).optional(),
+  /** Device actions each step may take, in place of the run's default; `max_actions` still bounds the test. */
+  max_actions_per_step: z.number().int().positive().optional(),
   setup: z.array(Step).default([]),
   steps: z.array(Step).min(1),
   expected_state: z.array(Expectation).default([]),

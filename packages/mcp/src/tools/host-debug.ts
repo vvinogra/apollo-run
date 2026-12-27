@@ -112,7 +112,7 @@ export const saveAsTestTool = defineTool({
     'Write what this session did as an apollo YAML test, to keep a reproduced bug or a checked flow as a regression test. Each action ' +
     'that ran becomes a plain-language step, its target described from the screen ("Tap the \\"Sign in\\" button"); set_network and ' +
     'biometric become device: steps. `steps` picks recorded steps by number (dryRun lists them) and `assert` adds checks at the ' +
-    'end. The file goes inside the workspace tests directory, never over an existing one unless overwrite. Values that were ' +
+    'end; `assertsHold` says which hold on the latest observation (a test of a bug still on the screen needs one that does not). The file goes inside the workspace tests directory, never over an existing one unless overwrite. Values that were ' +
     `masked stay *** and are listed in warnings: put \${secrets.*} placeholders there.${has('run_tests') ? ' Run the test with run_tests.' : ''}`,
   input: z.object({
     session: SessionArg,
@@ -136,6 +136,8 @@ export const saveAsTestTool = defineTool({
     written: z.boolean(),
     yaml: z.string(),
     warnings: z.array(z.string()),
+    /** Whether each `assert` holds on the latest observation, in order. */
+    assertsHold: z.array(z.boolean()).optional(),
     /** Every recorded step, numbered. */
     recorded: z.array(z.string()),
   }),

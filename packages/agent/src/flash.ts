@@ -837,6 +837,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   if (!Number.isInteger(maxActions) || maxActions < 1) throw new RangeError(`maxActions must be a positive integer, got ${maxActions}`);
   const policy = flashPolicy(input);
   const allowedApps = policy.appIds ?? [];
+  const unsupported = driver.unsupportedActions?.length ? { unsupported: driver.unsupportedActions } : {};
   const pro = (input.profile ?? 'flash') === 'pro';
   const usage = zeroUsage();
   const actions: ResolvedAction[] = [];
@@ -970,6 +971,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         // Fit the prompt to the context budget before it is built for the call; an over-budget prompt is never sent.
         const fit = fitPlannerPrompt({
           goal, observation: current, policy, scrub,
+          ...unsupported,
           ...(previous ? { previousObservation: previous } : {}),
           ...(lastPlan ? { lastPlan } : {}),
           ...(notes ? { notes } : {}),
@@ -985,6 +987,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         try {
           planned = await timed('plan', () => plan({
             llm, goal, observation: current, signal, policy,
+            ...unsupported,
             ...fit.value,
             ...(maxBatch > 1 ? { maxBatch } : {}),
             ...(input.platform ? { platform: input.platform } : {}),

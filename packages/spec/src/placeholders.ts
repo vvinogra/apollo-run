@@ -83,6 +83,12 @@ export function printable(text: string): string {
   return text.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, '?');
 }
 
+/**
+ * A real reference built around another, such as `${secrets.${params.x}}` once the inner one is
+ * blanked: `substitute` reports what it joins into.
+ */
+const AROUND_REFERENCE = /^\$\{(?:variables|secrets|params|memory)\.[A-Za-z0-9_\0-]*\}/;
+
 /** Longest text quoted in a problem. */
 const MAX_QUOTED_REFERENCE = 60;
 
@@ -104,8 +110,7 @@ export function misspelledReferences(text: string): string[] {
   for (const m of rest.matchAll(/\$\{\s*([A-Za-z]+)([^{}\n\0]*)\}?/g)) {
     const like = namespaceLike(m[1]!);
     const tail = m[2]!;
-    // A reference inside another is a joined reference, which `substitute` reports itself.
-    if (!like || rest[m.index + m[0].length] === '\0') continue;
+    if (!like || AROUND_REFERENCE.exec(rest.slice(m.index))?.[0].includes('\0')) continue;
     // A word that only resembles a namespace needs the `.name` that makes it a reference.
     if (!/^\s*\./.test(tail) && !(like.exact && /^($|[\s:[/])/.test(tail))) continue;
     if (m[0].endsWith('}')) {
@@ -116,13 +121,15 @@ export function misspelledReferences(text: string): string[] {
       flag(lead ? m[0].slice(0, m[0].length - tail.length + lead[0].length) : m[0], like.ns, lead?.[1]);
     }
   }
-  // `{secrets.x}`: the `$` is missing.
-  for (const m of rest.matchAll(/(?<![$\0])\{\s*(variables|secrets|params|memory)\s*\.\s*([A-Za-z0-9_-]+)\s*\}?/gi)) {
-    flag(m[0], m[1]!.toLowerCase() as Namespace, m[2]);
+  // `{secrets.x}`: the `$` is missing. A word that only resembles a namespace needs the `}` too.
+  for (const m of rest.matchAll(/(?<!\$)\{\s*([A-Za-z]+)\s*\.\s*([A-Za-z0-9_-]+)\s*\}?/g)) {
+    const like = namespaceLike(m[1]!);
+    if (like && (like.exact || m[0].endsWith('}'))) flag(m[0], like.ns, m[2]);
   }
   // `$secrets.x`: the braces are missing.
-  for (const m of rest.matchAll(/\$(variables|secrets|params|memory)\.([A-Za-z0-9_-]+)/gi)) {
-    flag(m[0], m[1]!.toLowerCase() as Namespace, m[2]);
+  for (const m of rest.matchAll(/\$([A-Za-z]+)\.([A-Za-z0-9_-]+)/g)) {
+    const like = namespaceLike(m[1]!);
+    if (like) flag(m[0], like.ns, m[2]);
   }
   return [...found];
 }
@@ -136,7 +143,7 @@ export function misspelledReferences(text: string): string[] {
  * inserted value stays a placeholder and is validated and recorded like one written directly.
  */
 export function substitute(text: string, bindings: Bindings): SubstitutionResult {
-  const problems: string[] = bindings.prose ? [] : misspelledReferences(text);
+  const problems: string[] = [];
   const secrets: string[] = [];
   const memory: string[] = [];
   const remembered = (match: string, key: string, via?: string): void => {
@@ -169,13 +176,17 @@ export function substitute(text: string, bindings: Bindings): SubstitutionResult
   });
   // A value can join the text around it into a reference that was not in the source, e.g.
   // `${params.p}{secrets.x}` with p = "$" gives `${secrets.x}`. Never accept those.
+  let joined = false;
   for (const m of out.matchAll(REFERENCE_PATTERN)) {
     const from = m.index;
     const to = from + m[0].length;
     if (boundaries.some((b) => b > from && b < to)) {
+      joined = true;
       problems.push(`${m[0]} is formed by joining a substituted value with the text next to it; it is not a reference in the source and is not allowed`);
     }
   }
+  // A joined reference already says what is wrong with the text around a value.
+  if (!bindings.prose && !joined) problems.push(...misspelledReferences(text));
   return { text: out, problems, secrets, memory };
 
   function resolve(match: string, ns: string, key: string): string {

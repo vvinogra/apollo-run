@@ -67,8 +67,41 @@ test('a near miss of a reference fails the load and names the one meant', async 
   );
 });
 
+test('a near miss right before or after a reference, or with an alias in any shape, is found', () => {
+  const bindings = { secrets: new Set(['password', 'pin']), variables: { domain: 'd', user: 'ann' }, params: { f: '1', g: '2' } };
+  const cases: [written: string, meant: string][] = [
+    ['${variable.user}${variables.domain}', '${variables.user}'],
+    ['${secret.password}${secrets.pin}', '${secrets.password}'],
+    ['${param.f}${params.g}', '${params.f}'],
+    ['${secret.password${secrets.pin}', '${secrets.password}'],
+    ['${variables.domain}{secret.password}', '${secrets.password}'],
+    ['${variables.domain}{secrets.password}', '${secrets.password}'],
+    ['{secret.password}', '${secrets.password}'],
+    ['{variable.user}', '${variables.user}'],
+    ['{Secrts.password}', '${secrets.password}'],
+    ['$secret.password', '${secrets.password}'],
+    ['$vars.user', '${variables.user}'],
+  ];
+  for (const [written, meant] of cases) {
+    const { problems } = substitute(`Type ${written} now`, bindings);
+    assert.equal(problems.length, 1, `${written}: ${problems.join('; ')}`);
+    assert.match(problems[0]!, /is not a reference/, written);
+    assert.ok(problems[0]!.includes(`did you mean ${meant}?`), `${written}: ${problems[0]}`);
+  }
+});
+
+test('a reference built around another is reported once, as joined', () => {
+  for (const written of ['${variables.x_${params.f}}', '${secrets.${params.f}}']) {
+    const { problems } = substitute(written, { params: { f: '1' }, variables: { x_1: 'v' }, secrets: new Set(['1']) });
+    assert.equal(problems.length, 1, `${written}: ${problems.join('; ')}`);
+    assert.match(problems[0]!, /formed by joining/, written);
+  }
+});
+
 test('text that only looks a little like a reference is left as written, and so is a description', async () => {
-  const texts = ['${user.name}', '${HOME}', '${memory_size}', '${env}', '$5.00', '$${variables.user}', '{ "params": 1 }', 'a ${x}{y} b'];
+  const texts = ['${user.name}', '${HOME}', '${memory_size}', '${env}', '$5.00', '$${variables.user}', '{ "params": 1 }', 'a ${x}{y} b',
+    // An alias counts only in a complete shape: an unclosed brace or a full stop is not one.
+    'run({env.prod && x)', 'set $vars. Then', '{user.name}', '$me.com', '${variables.user}{user.name}'];
   for (const text of texts) assert.deepEqual(substitute(text, { variables: { user: 'ann' } }).problems, [], text);
   const [tc] = await compile(['name: T', 'description: "Write ${secret.x} in docs"', 'steps: [Tap]']);
   assert.equal(tc!.description, 'Write ${secret.x} in docs');

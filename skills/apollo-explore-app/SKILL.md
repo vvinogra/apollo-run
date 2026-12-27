@@ -140,10 +140,10 @@ As soon as something looks like a bug:
    ones from that last `kill_app` on (`steps: [...]`), with the `kill_app` and `launch_app` steps: without
    them the test starts wherever the last one stopped.
 4. Add `assert` checks for what **should** be there, so the test fails now and passes after the
-   fix: `[{ "visible": "Order history" }]` for the screen a crash kept you from,
-   followed by `{ "app_in_foreground": "<app id>" }`, so the test fails on a crash whatever the model
-   that runs it makes of a closed app,
-   `[{ "not_visible": "Something went wrong" }]` for an error. An assert matches an element's whole
+   fix. For an error: `[{ "not_visible": "Something went wrong" }]`. For a crash, the screen it kept
+   you from and then the app itself: `[{ "visible": "Order history" }, { "app_in_foreground": "<app id>" }]`.
+   The second one fails on a crash whatever the model that runs the test makes of a closed app.
+   An assert matches an element's whole
    text or label, so copy it letter by letter from the element list, without the role: for
    `[7] ProgressBar "Loading"` write `Loading`, not `Loading spinner`. Assert only what you know is right.
    If you would have to guess the expected behaviour, ask the user instead.

@@ -3,7 +3,7 @@ import type { Driver, Observation, Platform } from '@apollo-run/devices';
 import { UNKNOWN_APP_VERSION, stepKeys, type CacheScope, type CachedStep, type StepEntryInput } from '@apollo-run/replay';
 import { usdOver, usdReached, type CostMeter, type Role } from '@apollo-run/providers';
 import { addTiming, type PhaseTimings } from './timings.js';
-import { containsSecretPlaceholder, type Assertion, type CompiledTest, type DeviceStepAction, type ResolvedStep, type SecretVault, type SourceRef } from '@apollo-run/spec';
+import { containsSecretPlaceholder, type Assertion, type CompiledTest, type DeviceStepAction, type ResolvedStep, type SecretVault, type SourceRef, testForPlatforms } from '@apollo-run/spec';
 import { checkAssertionDuration, createAssertionRunner, createTextReader, type AssertionDiff, type AssertionRunner, type TextReader } from './assertion-runner.js';
 import { MemoryError, redactDeep, TestMemory } from './memory.js';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
@@ -799,7 +799,14 @@ interface StepRun {
  * ignores the signal. See the top of this file for verdicts, actions, teardown and secrets.
  */
 export async function runTest(input: RunTestInput): Promise<TestResult> {
-  const { test, budget, sink } = input;
+  const { budget, sink } = input;
+  // Steps limited to another platform (`platform:`) are no part of this attempt.
+  const test = testForPlatforms(input.test, (role) => {
+    const device = role === undefined ? input : input.devices?.[role];
+    return device?.platform ?? device?.driver.device?.platform;
+  });
+  /** The test's own wait (`assert_timeout_s`) wins over the run's. */
+  const assertionTimeoutMs = test.assert_timeout_s !== undefined ? Math.max(1, Math.round(test.assert_timeout_s * 1000)) : input.assertionTimeoutMs;
   if (input.assertionTimeoutMs !== undefined) {
     try {
       checkAssertionDuration('assertionTimeoutMs', input.assertionTimeoutMs, true);
@@ -853,15 +860,19 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   /** Shared memory of this attempt: values `remember` steps read, filled into later steps. */
   const memory = input.memory ?? new TestMemory();
   const textReader = input.textReader
-    ?? createTextReader(input.assertionTimeoutMs !== undefined ? { timeoutMs: input.assertionTimeoutMs } : {});
+    ?? createTextReader(assertionTimeoutMs !== undefined ? { timeoutMs: assertionTimeoutMs } : {});
   /** No replay cache for a multi-device test or one with memory (see the top of this file). */
   const cacheInput = multi || test.memory ? undefined : input.cache;
   const signal = budget.signal;
   const graceMs = input.graceMs ?? DEFAULT_GRACE_MS;
-  const teardownTimeoutMs = input.teardownTimeoutMs ?? DEFAULT_TEARDOWN_TIMEOUT_MS;
+  // The test's own teardown time replaces the default; a caller that asks for more (the keyless MCP host) keeps it.
+  const ownTeardownMs = budget.limits.teardownTimeoutMs;
+  const teardownTimeoutMs = ownTeardownMs === undefined
+    ? input.teardownTimeoutMs ?? DEFAULT_TEARDOWN_TIMEOUT_MS
+    : Math.max(ownTeardownMs, input.teardownTimeoutMs ?? 0);
   const profile = input.profile ?? 'flash';
   const assertionRunner = input.assertions
-    ?? createAssertionRunner(input.assertionTimeoutMs !== undefined ? { timeoutMs: input.assertionTimeoutMs } : {});
+    ?? createAssertionRunner(assertionTimeoutMs !== undefined ? { timeoutMs: assertionTimeoutMs } : {});
   // A test that saves one-time codes runs on its own scoped vault: the codes live (and are
   // scrubbed) only there, and are gone with this attempt.
   let runtimeVault: SecretVault | undefined;

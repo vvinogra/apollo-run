@@ -3,7 +3,7 @@ import type { Driver, Platform } from '@apollo-run/devices';
 import type { CostMeter } from '@apollo-run/providers';
 import path from 'node:path';
 import { safeJoin } from '@apollo-run/security';
-import { MAX_RETRIES, type CompiledTest, type SkippedTest } from '@apollo-run/spec';
+import { MAX_RETRIES, testForPlatforms, type CompiledTest, type SkippedTest } from '@apollo-run/spec';
 import {
   BudgetConfigError,
   RunBudget,
@@ -802,18 +802,23 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         return { kind: 'not-run', problem: 'no-device', message: `not run: no device: ${messageOf(acquired.error)}` };
       }
       const { lease } = acquired;
+      // What runs on the devices this attempt got: the budget, the sink and runTest see only that.
+      const planned = testForPlatforms(test, (role) => {
+        const device = role === undefined ? lease : lease.devices?.[role];
+        return device?.platform ?? device?.driver.device?.platform;
+      });
       let reset = false;
       try {
         let budget: TestBudget;
         try {
-          budget = rb.startTest({ ...test, id: budgetId });
+          budget = rb.startTest({ ...planned, id: budgetId });
         } catch (err) {
           if (err instanceof RunBudgetExhaustedError) return { kind: 'not-started', why: err.reason };
           return { kind: 'not-run', problem: 'config', message: `not run: ${messageOf(err)}` };
         }
         let sink: ArtifactSink | undefined;
         try {
-          sink = input.sink?.(test, dir());
+          sink = input.sink?.(planned, dir());
         } catch (err) {
           budget.dispose();
           return { kind: 'not-run', problem: 'sink', message: `not run: artifact sink could not be created: ${messageOf(err)}` };
@@ -835,7 +840,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         let networkCapture: NetworkCaptureHook | undefined;
         if (input.networkCapture) {
           try {
-            networkCapture = input.networkCapture(test, dir());
+            networkCapture = input.networkCapture(planned, dir());
           } catch (err) {
             networkCapture = { start: () => Promise.reject(err instanceof Error ? err : new Error(String(err))) };
           }
@@ -860,9 +865,9 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
             ...(networkCapture ? { networkCapture } : {}),
             ...(artifactsDir !== undefined ? { artifactsDir } : {}),
             memory,
-            test,
+            test: planned,
             driver: lease.driver,
-            llm: (meter, hooks) => input.llm(meter, test, hooks),
+            llm: (meter, hooks) => input.llm(meter, planned, hooks),
             budget,
             sink: tracked,
             ...(lease.platform ? { platform: lease.platform } : {}),

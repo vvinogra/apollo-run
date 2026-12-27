@@ -73,6 +73,8 @@ export interface ReportSkipped {
   reason: string;
   file?: string;
   params?: Readonly<Record<string, string>>;
+  /** Skipped because no usable device of its platform was connected, not for the run's platform. */
+  noDevice?: boolean;
 }
 
 /** summary.json's `type` for a test skipped for the run's platform (ReportSkipped). */
@@ -545,6 +547,7 @@ export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): R
       cache: null,
       artifacts: [],
       flakyFailures: [],
+      ...(t.noDevice ? { noDevice: true } : {}),
     })),
   ];
   return {

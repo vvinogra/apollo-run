@@ -113,7 +113,7 @@
         "platformSkipped": {
           "type": "integer",
           "minimum": 0,
-          "description": "Of the skipped tests, those skipped for their platform. They never change the exit code."
+          "description": "Of the skipped tests, those skipped for their platform, the run's or one with no connected device. They never change the exit code."
         },
         "notFinished": {
           "description": "Of the skipped tests, those with type `not-finished`: without a result yet when the file was written. 0 once `state` is `done`. In every file `apollo-run run` writes.",
@@ -440,6 +440,10 @@
             "type": "string"
           },
           "description": "The messages of the attempts before the reported one, oldest first, secrets masked: for a `flaky` test the failures it recovered from, for a `failed` one its earlier failures. Empty when not retried."
+        },
+        "noDevice": {
+          "description": "True for a test skipped because no usable device of its platform was connected. `apollo-run run --last-failed` runs it again. Absent otherwise, also for a test skipped for the platform the run asked for.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -467,7 +471,7 @@
       "properties": {
         "kind": {
           "type": "string",
-          "description": "What went wrong: `spec` (a test, flow, suite or env file, or a selection that leaves no test), `config` (a models, limits or allow config, or a run setting), `no-device`, `device` (a release, reset or install), `sink` (a test's artifacts), `reports`, `network` (a test's capture) or `retry` (a retry that ended in an error, so the earlier failed result stands). New values may be added."
+          "description": "What went wrong: `spec` (a test, flow, suite or env file, or a selection that leaves no test), `config` (a models, limits or allow config, or a run setting), `no-device`, `device` (a release, reset or install), `sink` (a test's artifacts), `reports`, `network` (a test's capture), `retry` (a retry that ended in an error, so the earlier failed result stands) or `teardown` (a test's teardown did not pass). New values may be added."
         },
         "testId": {
           "description": "The test it happened in. Null for a problem of the run.",
@@ -482,7 +486,7 @@
         },
         "warning": {
           "type": "boolean",
-          "description": "true: the run recovered (a device set aside after its reset failed), and the exit code did not change for it. false: it is counted in the exit code."
+          "description": "true: the run recovered (a device set aside after its reset failed) or the test's result stands (a failed teardown), and the exit code did not change for it. false: it is counted in the exit code."
         }
       },
       "required": [

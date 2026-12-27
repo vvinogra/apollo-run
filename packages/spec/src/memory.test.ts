@@ -83,16 +83,15 @@ test('setup can store values for steps; remember in a flow stores for the caller
   assert.deepEqual(tc!.memory, ['user']);
 });
 
-test('expected_state text is judged with the last action step: a value remembered after it is not there yet', async () => {
-  assert.match(
-    await compileError(t('name: X', 'steps:', '  - Tap Done', '  - remember: { as: code, text_of: "id:c" }', 'expected_state: ["Shows ${memory.code}"]')),
-    /\$\{memory\.code\} is used in expected_state text \(judged with the last action step\) before any remember step stores "code"/,
-  );
-  // Remembered before the last action: fine. An expected_state assert runs after all steps: fine.
-  await compile(t('name: X', 'steps:', '  - remember: { as: code, text_of: "id:c" }', '  - Tap Done', 'expected_state: ["Shows ${memory.code}"]'));
+test('expected_state text is judged after the steps: it may use a value remembered by any of them', async () => {
+  // Also one remembered after the last action.
+  await compile(t('name: X', 'steps:', '  - Tap Done', '  - remember: { as: code, text_of: "id:c" }', 'expected_state: ["Shows ${memory.code}"]'));
   await compile(t('name: X', 'steps:', '  - Tap Done', '  - remember: { as: code, text_of: "id:c" }', 'expected_state: [{ assert: { visible: "${memory.code}" } }]'));
-  // No action step in steps: the check runs after all steps.
   await compile(t('name: X', 'steps:', '  - remember: { as: code, text_of: "id:c" }', 'expected_state: ["Shows ${memory.code}"]'));
+  assert.match(
+    await compileError(t('name: X', 'steps: [Tap Done]', 'expected_state: ["Shows ${memory.code}"]')),
+    /\$\{memory\.code\} is used in expected_state text \(judged after the steps\) before any remember step stores "code"/,
+  );
 });
 
 test('remember is not allowed in teardown or expected_state', async () => {

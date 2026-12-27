@@ -4,10 +4,11 @@ import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, 
 import { CostMeter, LlmClient } from '@apollo-run/providers';
 import { fakeFactory, type FakeStep } from '@apollo-run/providers/testing';
 import { DriverActionError } from '@apollo-run/devices';
+import { stepKeys } from '@apollo-run/replay';
 import { totp } from '@apollo-run/otp';
 import { SecretVault, type CompiledTest, type DeviceStepAction, type ResolvedStep } from '@apollo-run/spec';
 import { RunBudget, type Clock } from './budget.js';
-import { cacheStepText, chainKeys } from './recorder.js';
+import { cacheStepText } from './recorder.js';
 import { runTest, type ArtifactSink, type RunTestInput, type TestEvent, type TestResult } from './run-test.js';
 
 const PLANNER = 'anthropic/fake-planner';
@@ -212,12 +213,19 @@ test('email otp: the newest matching code from the inbox; a missing email fails 
   assert.match(res2.steps[0]!.message, /device email_otp/);
 });
 
-test('device steps stay out of the replay key chain', () => {
+test('a device step is part of the replay key chain: changing it changes the keys of the steps after it', () => {
   const scope = { testId: 't', platform: 'android' as const, appVersion: '1', screen: { width: 1, height: 1 } };
   const a = act('Open the next page');
-  const plain = chainKeys(scope, [cacheStepText(a)]);
-  const withDevice = chainKeys(scope, [cacheStepText(dev({ type: 'image', file: '/home/me/qr.png', to: 'camera' })), cacheStepText(a)]);
-  assert.equal(withDevice[1], plain[0], 'a device step does not change the keys after it');
+  const keyAfter = (...before: ResolvedStep[]) => stepKeys(scope, [...before, a].map((s) => cacheStepText(s))).at(-1);
+  const network = (mode: 'offline' | 'online') => dev({ type: 'network', mode });
+  assert.notEqual(keyAfter(network('offline')), keyAfter(network('online')));
+  assert.notEqual(keyAfter(network('offline')), keyAfter(), 'adding or removing a device step counts too');
+  assert.notEqual(keyAfter(dev({ type: 'biometric', result: 'match' })), keyAfter(dev({ type: 'biometric', result: 'no_match' })));
+  assert.equal(keyAfter(network('offline')), keyAfter(network('offline')));
+  // An image is keyed by the path as the test writes it, so two checkouts of a test share keys.
+  const image = (root: string, written: string) => dev({ type: 'image', file: `${root}/tests/${written}`, written, to: 'camera' });
+  assert.equal(keyAfter(image('/home/me/app', 'fixtures/qr.png')), keyAfter(image('/ci/work/app', 'fixtures/qr.png')));
+  assert.notEqual(keyAfter(image('/ci/work/app', 'fixtures/qr.png')), keyAfter(image('/ci/work/app', 'fixtures/other.png')));
 });
 
 test('an otp test still refuses the seed and undeclared secrets in agent steps', async () => {

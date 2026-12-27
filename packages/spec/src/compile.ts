@@ -42,7 +42,7 @@ export type DeviceStepAction =
   | { type: 'biometric'; result: 'enroll' | 'match' | 'no_match' }
   | { type: 'network'; mode?: 'offline' | 'online'; speed?: string; delay?: string }
   | { type: 'push'; title: string; body: string; data?: Record<string, string>; androidAction?: string }
-  | { type: 'image'; file: string; to: 'camera' | 'gallery' }
+  | { type: 'image'; file: string; written?: string; to: 'camera' | 'gallery' }
   | { type: 'totp'; secret: string; digits?: number; period?: number; algorithm?: 'SHA1' | 'SHA256' | 'SHA512'; saveAs: string }
   | { type: 'email_otp'; inbox: string; to?: string; subject?: string; pattern?: string; timeoutS?: number; saveAs: string };
 
@@ -351,8 +351,9 @@ function memoryUses(step: ResolvedStep): string[] {
 
 /**
  * Check memory in run order: every `${memory.x}` must name a value an earlier `remember` stores.
- * The runner's order is setup, steps (the expected_state text is judged with the last action step
- * of steps, or right after the steps when there is none), expected_state asserts, teardown.
+ * The runner's order is setup, steps, the expected_state text (with the last step when that is a
+ * plain-language one, so it may use what every earlier step stored), expected_state asserts,
+ * teardown.
  * `remember` is not allowed in expected_state (the schema) or teardown. Teardown may use any
  * name stored in setup or steps: one whose step did not run fails at run time. A name stored
  * twice holds the last value read. Returns the names stored.
@@ -365,21 +366,13 @@ function checkMemory(test: CompiledTest, report: (i: SpecIssue) => void): string
       if (!known.has(name)) issue(step, `\${memory.${name}} is used ${what}before any remember step stores "${name}"${stored.size ? ` (stored so far: ${[...stored].sort().join(', ')})` : ''}`);
     }
   };
-  const expectedText = test.expected_state.filter((s) => s.kind === 'action');
-  const checkExpected = (): void => {
-    for (const s of expectedText) use(s, stored, 'in expected_state text (judged with the last action step) ');
-  };
-  const main = [...test.setup, ...test.steps];
-  const lastInSteps = test.steps.findLastIndex((s) => s.kind === 'action');
-  const hasAction = lastInSteps >= 0;
-  const lastAction = hasAction ? test.setup.length + lastInSteps : -1;
-  for (const [i, step] of main.entries()) {
+  for (const step of [...test.setup, ...test.steps]) {
     use(step, stored, '');
-    if (i === lastAction) checkExpected();
     if (step.kind === 'remember') stored.add(step.as);
   }
-  if (!hasAction) checkExpected();
-  for (const step of test.expected_state) if (step.kind !== 'action') use(step, stored, '');
+  for (const step of test.expected_state) {
+    use(step, stored, step.kind === 'action' ? 'in expected_state text (judged after the steps) ' : '');
+  }
   for (const step of test.teardown) {
     if (step.kind === 'remember') issue(step, 'remember is not allowed in teardown: nothing after it could use the value');
     else use(step, stored, 'in teardown ');
@@ -554,7 +547,7 @@ class Expander {
       }
       if (!isWithin(await realpath(root).catch(() => root), real)) return issue(['image', 'file'], `image ${written} must be inside the project (${root})`);
       if (!/\.(png|jpe?g)$/i.test(real)) return issue(['image', 'file'], `image ${written} must be a .png, .jpg or .jpeg file`);
-      return { type: 'image', file: real, to: d.image.to };
+      return { type: 'image', file: real, written, to: d.image.to };
     }
     if (d.otp !== undefined) {
       const saveAs = d.otp.save_as;

@@ -586,6 +586,16 @@ test('--version, --help and usage errors work with no other package installed', 
   assert.equal(withStack.code, 2);
 });
 
+test('the all-skipped exit code is stated for both cases: 3 for no connected device, 2 for the platform asked for', async () => {
+  const readme = readFileSync(path.join(REPO, 'packages/cli/README.md'), 'utf8');
+  for (const [where, text] of [['help exit-codes', HELP_TOPICS['exit-codes'].text], ['README', readme]] as const) {
+    const flat = text.replace(/\s+/g, ' ');
+    assert.doesNotMatch(flat, /a run whose every test was skipped has no tests and exits 3/, where);
+    assert.match(flat, /skipped for lack of a connected device exits 3/, where);
+    assert.match(flat, /`?--platform`? or `?--device`? leaves no test to run exits 2/, where);
+  }
+});
+
 test('list warns about a section of apollo.config.yaml that is not read, keeping stdout as it is', async (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'apollo-config-warn-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

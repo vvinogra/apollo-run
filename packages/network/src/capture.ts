@@ -466,7 +466,6 @@ export class NetworkCapture {
     }
   }
 
-  /** stderr may still be in flight when exit is seen; wait (bounded) for the stream to end. */
   /** Waits for the exited process's last output (at most 1 s per stream). */
   private async drainOutput(child: ChildHandle): Promise<void> {
     await Promise.all([child.stdout, child.stderr].map(async (stream) => {

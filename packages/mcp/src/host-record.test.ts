@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ActionIntent } from '@apollo-run/agent';
 import type { UiNode } from '@apollo-run/devices';
-import { describeTarget, recordIntent, stepOf, testYaml, type RecordedAct } from './host-record.js';
+import { describeTarget, recordIntent, stepOf, stepsOf, testYaml, type RecordedAct } from './host-record.js';
 
 const node = (o: Partial<UiNode>): UiNode => ({ index: 1, role: 'android.widget.Button', bounds: { x: 0, y: 0, width: 10, height: 10 }, enabled: true, children: [], ...o });
 const rec = (intent: ActionIntent, targets: RecordedAct['targets'] = [], extra: Partial<RecordedAct> = {}): RecordedAct => ({ n: 7, intent, targets, maskedFields: [], sessionApps: ['a.b'], ...extra });
@@ -20,6 +20,17 @@ test('describeTarget: text, label, hint or id, a kind of element, and masking', 
   const masked = describeTarget(node({ text: 'code 123456' }), undefined, (t) => t.replace('123456', '***'));
   assert.equal(masked.text, 'code ***');
   assert.equal(masked.masked, true);
+});
+
+test('stepsOf: stopping an app and launching it again right after is one step, else each act is its own', () => {
+  const kill = rec({ type: 'kill_app', appId: 'a.b' });
+  const launch = rec({ type: 'launch_app', appId: 'a.b' });
+  const back = rec({ type: 'back' });
+  assert.deepEqual(stepsOf([kill, launch, back]).steps, ['Stop the app and launch it again', 'Go back']);
+  assert.deepEqual(stepsOf([back, kill, rec({ type: 'launch_app', appId: 'a.b', clearState: true })]).steps, ['Go back', 'Stop the app and launch it again with its data cleared']);
+  assert.deepEqual(stepsOf([rec({ type: 'kill_app', appId: 'c.d' }), launch]).steps, ['Stop the app "c.d"', 'Launch the app'], 'another app');
+  assert.deepEqual(stepsOf([kill, back, launch]).steps, ['Stop the app', 'Go back', 'Launch the app']);
+  assert.deepEqual(stepsOf([launch, kill]).steps, ['Launch the app', 'Stop the app']);
 });
 
 test('stepOf words each action and makes device steps for network and biometrics', () => {

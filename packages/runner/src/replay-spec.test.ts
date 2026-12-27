@@ -99,6 +99,7 @@ import type { Platform, UiNode } from '@apollo-run/devices';
 import { RunBudget, type Clock } from './budget.js';
 import type { TestCacheOptions } from './recorder.js';
 import { runTest, type RunTestInput, type TestEvent, type TestResult } from './run-test.js';
+import { driveClock } from './testing/drive-clock.js';
 
 class FakeClock implements Clock {
   t = 0;
@@ -200,13 +201,7 @@ async function run(t: CompiledTest, planner: FakeStep[], cache: TestCacheOptions
   const pending = runTest({
     test: t, driver: app, llm, budget, sink: { onEvent: (e) => events.push(e), finish: () => {} }, appIds: [SHOP_APP], platform: 'android', graceMs: 50, cache, ...extra,
   });
-  let settled = false;
-  void pending.then(() => { settled = true; }, () => { settled = true; });
-  for (let i = 0; i < 2_000 && !settled; i++) {
-    await new Promise((r) => setImmediate(r));
-    if (!settled) clock.advance(100);
-  }
-  return { res: await pending, calls, events, app };
+  return { res: await driveClock(clock, pending, 100), calls, events, app };
 }
 
 const taps = (app: FakeApp) => app.performed.filter((a) => a.type === 'tap');

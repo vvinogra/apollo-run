@@ -90,6 +90,15 @@ test('a near miss right before or after a reference, or with an alias in any sha
   }
 });
 
+test('a reference built around one that is not joined into a reference is a near miss', () => {
+  const bindings = { secrets: new Set(['password']), variables: { user: 'ann' }, params: { f: 'a b' }, memory: true };
+  for (const written of ['${secrets.${memory.a}}', '${variables.${secrets.password}}', '${variables.${params.f}}', '${secret.${memory.a}}']) {
+    const { problems } = substitute(written, bindings);
+    assert.equal(problems.length, 1, `${written}: ${problems.join('; ')}`);
+    assert.match(problems[0]!, /is not a reference/, written);
+  }
+});
+
 test('a reference built around another is reported once, as joined', () => {
   for (const written of ['${variables.x_${params.f}}', '${secrets.${params.f}}']) {
     const { problems } = substitute(written, { params: { f: '1' }, variables: { x_1: 'v' }, secrets: new Set(['1']) });

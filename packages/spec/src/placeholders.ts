@@ -83,12 +83,6 @@ export function printable(text: string): string {
   return text.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, '?');
 }
 
-/**
- * A real reference built around another, such as `${secrets.${params.x}}` once the inner one is
- * blanked: `substitute` reports what it joins into.
- */
-const AROUND_REFERENCE = /^\$\{(?:variables|secrets|params|memory)\.[A-Za-z0-9_\0-]*\}/;
-
 /** Longest text quoted in a problem. */
 const MAX_QUOTED_REFERENCE = 60;
 
@@ -110,7 +104,7 @@ export function misspelledReferences(text: string): string[] {
   for (const m of rest.matchAll(/\$\{\s*([A-Za-z]+)([^{}\n\0]*)\}?/g)) {
     const like = namespaceLike(m[1]!);
     const tail = m[2]!;
-    if (!like || AROUND_REFERENCE.exec(rest.slice(m.index))?.[0].includes('\0')) continue;
+    if (!like) continue;
     // A word that only resembles a namespace needs the `.name` that makes it a reference.
     if (!/^\s*\./.test(tail) && !(like.exact && /^($|[\s:[/])/.test(tail))) continue;
     if (m[0].endsWith('}')) {

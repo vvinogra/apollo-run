@@ -14,10 +14,10 @@ import { isAbsolute, join } from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
 import { driverRoot } from '../core/driver-root.js';
 import { InstallPolicy, assertDeepLink } from '@apollo-run/security';
-import type { AppDataEntry, AppDataRead, AppPerf, BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState, RecordingStop } from '../types.js';
+import type { AppDataEntry, AppDataRead, AppPerf, BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PerformResult, PermissionState, RecordingStop } from '../types.js';
 import { iosListAppData, iosReadAppData } from './app-data.js';
 import { AppDataError, DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
-import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
+import { GrpcDriverBase, type BaseDriverOptions, type Restore } from '../core/base-driver.js';
 import { CaptureProcess, RecordingSlot, ScreenRecording } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
@@ -194,10 +194,11 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     return { appId: meta.bundleId, version: meta.version, build: meta.build };
   }
 
-  override async perform(action: DriverAction, signal?: AbortSignal): Promise<void> {
-    await super.perform(action, signal);
+  override async perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void> {
+    const result = await super.perform(action, signal);
     // A launch can install or reveal apps the runner has not been told about.
     if (action.type === 'launch_app') await this.syncAppIds(signal);
+    return result;
   }
 
   private async awaitReady(signal: AbortSignal, timeoutMs: number): Promise<void> {
@@ -266,19 +267,27 @@ export class IosSimulatorDriver extends GrpcDriverBase {
         return true;
       case 'set_location':
         assertCoordinates(action.lat, action.lon);
+        // simctl cannot report a simulated location, so there is none to put back: it is cleared.
+        await this.restoreAtDispose('location', async () => async (s) => { await this.simctl.checked(['location', u, 'clear'], { signal: s }); });
         await this.hostAction('set_location', ['location', u, 'set', `${action.lat},${action.lon}`], signal);
         return true;
       case 'set_appearance':
+        await this.restoreAtDispose('appearance', () => this.readAppearance(signal), signal);
         await this.hostAction('set_appearance', ['ui', u, 'appearance', action.mode], signal);
         return true;
       case 'set_locale': {
         assertLocale(action.locale);
+        await this.restoreAtDispose('language', () => this.readLanguage(signal), signal);
+        await this.restoreLanguageOfApps((app) => this.simctl.terminate(u, app));
         const lang = action.locale.split(/[-_]/)[0]!;
         await this.hostAction('set_locale', ['spawn', u, 'defaults', 'write', '-g', 'AppleLanguages', '-array', action.locale.replace('_', '-'), lang], signal);
         await this.hostAction('set_locale', ['spawn', u, 'defaults', 'write', '-g', 'AppleLocale', '-string', action.locale.replace('-', '_')], signal);
         // The driver also passes -AppleLanguages/-AppleLocale to apps it launches next.
         return false;
       }
+      case 'rotate':
+        await this.restoreByDriver('orientation', async (s) => { await this.write('setOrientation', { orientation: 'ORIENTATION_UNSPECIFIED' }, s); });
+        return false;
       case 'set_permissions':
         await this.applyPermissions(action.appId, action.permissions, signal);
         return true;
@@ -331,18 +340,53 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   private async biometric(result: BiometricResult, signal?: AbortSignal): Promise<void> {
     const notify = (args: string[]) => this.hostAction('biometric', ['spawn', this.udid, 'notifyutil', ...args], signal);
     if (result === 'enroll') {
+      await this.restoreAtDispose('biometric enrollment', async () => {
+        if (await this.biometricEnrolled(signal)) return async () => {};
+        return async (s) => {
+          await this.simctl.checked(['spawn', this.udid, 'notifyutil', '-s', 'com.apple.BiometricKit.enrollmentChanged', '0'], { signal: s });
+          await this.simctl.checked(['spawn', this.udid, 'notifyutil', '-p', 'com.apple.BiometricKit.enrollmentChanged'], { signal: s });
+        };
+      }, signal);
       await notify(['-s', 'com.apple.BiometricKit.enrollmentChanged', '1']);
       await notify(['-p', 'com.apple.BiometricKit.enrollmentChanged']);
       return;
     }
     // A match on a simulator without enrolled biometrics does nothing: check first, like Android.
-    const state = await this.simctl.run(['spawn', this.udid, 'notifyutil', '-g', 'com.apple.BiometricKit.enrollmentChanged'], { signal });
-    if (state.code !== 0) throw new DriverActionError('biometric', `cannot read biometric enrollment: ${state.stderr.trim().slice(0, 200)}`);
-    if (!/\s1\s*$/.test(state.stdout)) {
+    if (!(await this.biometricEnrolled(signal))) {
       throw new DriverActionError('biometric', 'no Face ID / Touch ID is enrolled on this simulator: run `device: { biometric: enroll }` first');
     }
     const outcome = result === 'match' ? 'match' : 'nomatch';
     for (const kind of ['pearl', 'fingerTouch']) await notify(['-p', `com.apple.BiometricKit_Sim.${kind}.${outcome}`]);
+  }
+
+  private async biometricEnrolled(signal?: AbortSignal): Promise<boolean> {
+    const state = await this.simctl.run(['spawn', this.udid, 'notifyutil', '-g', 'com.apple.BiometricKit.enrollmentChanged'], { signal });
+    if (state.code !== 0) throw new DriverActionError('biometric', `cannot read biometric enrollment: ${state.stderr.trim().slice(0, 200)}`);
+    return /\s1\s*$/.test(state.stdout);
+  }
+
+  private async readAppearance(signal?: AbortSignal): Promise<Restore> {
+    const before = (await this.simctl.checked(['ui', this.udid, 'appearance'], { signal })).trim();
+    if (before !== 'light' && before !== 'dark') throw new Error(`simctl reports the appearance as ${JSON.stringify(before)}`);
+    return async (s) => { await this.simctl.checked(['ui', this.udid, 'appearance', before], { signal: s }); };
+  }
+
+  /** The simulator's preferred languages and locale, either of which may not be set at all. */
+  private async readLanguage(signal?: AbortSignal): Promise<Restore> {
+    const read = async (key: string): Promise<string | undefined> => {
+      const r = await this.simctl.run(['spawn', this.udid, 'defaults', 'read', '-g', key], { signal });
+      if (r.code === 0) return r.stdout.trim();
+      if (/does not exist/.test(r.stderr)) return undefined;
+      throw new Error(`defaults read ${key} failed: ${r.stderr.trim().slice(0, 200)}`);
+    };
+    const list = await read('AppleLanguages');
+    const languages = list === undefined ? undefined : parseDefaultsArray(list);
+    const locale = await read('AppleLocale');
+    return async (s) => {
+      const defaults = ['spawn', this.udid, 'defaults'];
+      await this.simctl.checked([...defaults, ...(languages ? ['write', '-g', 'AppleLanguages', '-array', ...languages] : ['delete', '-g', 'AppleLanguages'])], { signal: s });
+      await this.simctl.checked([...defaults, ...(locale !== undefined ? ['write', '-g', 'AppleLocale', '-string', locale] : ['delete', '-g', 'AppleLocale'])], { signal: s });
+    };
   }
 
   /**
@@ -435,12 +479,20 @@ export class IosSimulatorDriver extends GrpcDriverBase {
 
   private async applyPermissions(appId: string, perms: Record<string, PermissionState>, signal?: AbortSignal): Promise<void> {
     assertAppId(appId);
+    // All names are checked first, so a list with one that iOS does not have changes nothing.
+    const unknown = Object.keys(perms).filter((name) => !SIMCTL_PRIVACY[name]);
+    if (unknown.length) {
+      throw new DriverActionError('set_permissions', `permission ${unknown.join(', ')} cannot be set on the iOS simulator: use ${Object.keys(SIMCTL_PRIVACY).sort().join(', ')}`);
+    }
     const errors: string[] = [];
     for (const [name, state] of Object.entries(perms)) {
-      const service = SIMCTL_PRIVACY[name];
-      if (!service) { errors.push(`permission ${name} cannot be set on the iOS simulator`); continue; }
+      const service = SIMCTL_PRIVACY[name]!;
       // `reset` returns the service to "not determined", so the app prompts again.
       const verb = state === 'grant' ? 'grant' : state === 'unset' ? 'reset' : 'revoke';
+      // simctl cannot report a permission: what the session set goes back to "not determined".
+      await this.restoreAtDispose(`permission ${name} of ${appId}`, async () => async (s) => {
+        await this.simctl.checked(['privacy', this.udid, 'reset', service, appId], { signal: s });
+      });
       const r = await this.simctl.run(['privacy', this.udid, verb, service, appId], { signal });
       if (r.code !== 0) errors.push(`${name}: ${r.stderr.trim().slice(0, 200)}`);
     }
@@ -501,4 +553,11 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     this.logs = null;
     await this.cleanup.runOne('sim-log');
   }
+}
+
+/** The items of a `defaults read` array: `(\n    "en-US",\n    uk\n)`. */
+export function parseDefaultsArray(text: string): string[] {
+  const items = /^\(([^()]*)\)$/.exec(text.trim())?.[1]?.split(',').map((item) => item.trim().replace(/^"(.*)"$/, '$1')).filter(Boolean);
+  if (!items?.length || !items.every((item) => /^[A-Za-z0-9_-]+$/.test(item))) throw new Error(`not a list of languages: ${text.slice(0, 200)}`);
+  return items;
 }

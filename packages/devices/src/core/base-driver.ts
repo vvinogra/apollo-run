@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
-  DeviceInfo, DisposeOptions, Driver, DriverAction, Observation, PermissionState, RecordingStop, StableObservation, WaitForStableOptions,
+  DeviceInfo, DisposeOptions, Driver, DriverAction, Observation, PerformResult, PermissionState, RecordingStop, StableObservation, WaitForStableOptions,
 } from '../types.js';
 import { DeviceResetError, DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
 import type { Ack, DriverRpc, ObserveWhenStableResponse, RpcMap, RpcMethod, ScreenshotResponse } from '../grpc/messages.js';
@@ -35,6 +35,9 @@ export interface BaseDriverOptions {
 /** gRPC status codes that mean the driver process is gone, not that the action failed. */
 const DRIVER_GONE = new Set([14 /* UNAVAILABLE */, 1 /* CANCELLED by server shutdown */]);
 
+/** iOS reads the language when an app starts, so the change does not show in a running one. */
+const IOS_LOCALE_NOTE = 'the new language applies to apps launched from now on: an app that is already running keeps its language until it is launched again';
+
 /**
  * Shared behaviour of the Android and iOS adapters: one action mapping, one
  * observation path, one lifecycle. Platform classes add setup and the
@@ -43,12 +46,17 @@ const DRIVER_GONE = new Set([14 /* UNAVAILABLE */, 1 /* CANCELLED by server shut
  */
 /** How long a reset (stopping the session's apps, going home) may take. */
 const RESET_TIMEOUT_MS = 30_000;
+/** How long putting one changed setting back may take. */
+const RESTORE_TIMEOUT_MS = 20_000;
 /** How long one screenshot-and-hierarchy read may take. */
 const OBSERVE_TIMEOUT_MS = 60_000;
 /** Driver capability: ObserveWhenStable (settle and observe in one call). */
 const OBSERVE_WHEN_STABLE = 'observe_when_stable';
 /** The driver makes all the taps of a `repeat` itself. One without it taps once, whatever the request says. */
 const TAP_REPEAT = 'tap_repeat';
+
+/** Puts one changed setting back; `signal` bounds how long it may take. */
+export type Restore = (signal: AbortSignal) => Promise<void>;
 
 export abstract class GrpcDriverBase implements Driver {
   readonly device: DeviceInfo;
@@ -76,6 +84,10 @@ export abstract class GrpcDriverBase implements Driver {
   private capabilities = new Set<string>();
   /** Apps launched through this driver; a reset (`dispose({ reset: true })`) stops them. */
   private readonly launchedApps = new Set<string>();
+  /** Settings this session changed, each with the restore registered for it (restoreAtDispose). */
+  private readonly restores = new Map<string, Promise<void>>();
+  /** Apps launched since the session changed the language on iOS (restoreLanguageOfApps). */
+  private inNewLanguage: Set<string> | undefined;
   /**
    * Per-driver secret passed to the on-device driver at launch and sent as
    * gRPC metadata on every call. The driver rejects calls without it, so
@@ -194,6 +206,62 @@ export abstract class GrpcDriverBase implements Driver {
   }
 
   /**
+   * Call before changing a setting. The first call for `what` reads how to put it back and
+   * registers that for dispose, ahead of the change, so that a change which fails half way is
+   * undone too. Later calls do nothing: what comes back is the value from before the session.
+   * A value that cannot be read does not stop the change; dispose then reports it as left changed.
+   * Nothing is restored after a lost lease, as the device belongs to someone else.
+   */
+  protected restoreAtDispose(what: string, read: () => Promise<Restore>, signal?: AbortSignal): Promise<void> {
+    let registered = this.restores.get(what);
+    if (!registered) {
+      registered = this.registerRestore(what, read, signal);
+      this.restores.set(what, registered);
+      // Only a cancelled read rejects: the next change reads again.
+      registered.catch(() => this.restores.delete(what));
+    }
+    return registered;
+  }
+
+  private async registerRestore(what: string, read: () => Promise<Restore>, signal: AbortSignal | undefined): Promise<void> {
+    let restore: Restore;
+    try {
+      restore = await read();
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      const why = e instanceof Error ? e.message : String(e);
+      restore = () => Promise.reject(new Error(`left changed: the value from before could not be read (${why})`));
+    }
+    this.cleanup.add(`restore ${what}`, async () => {
+      if (this.leaseSignal?.aborted) return;
+      await restore(AbortSignal.timeout(RESTORE_TIMEOUT_MS));
+    });
+  }
+
+  /** A setting whose old value the on-device driver keeps: a driver that was restarted has forgotten it. */
+  protected restoreByDriver(what: string, restore: Restore): Promise<void> {
+    return this.restoreAtDispose(what, async () => {
+      const generation = this.generation;
+      return async (signal) => {
+        if (generation !== this.generation) throw new Error('left changed: the driver restarted and no longer knows the value from before');
+        await restore(signal);
+      };
+    });
+  }
+
+  /** An app keeps the language it was launched in: those launched after a change are stopped at dispose. */
+  protected restoreLanguageOfApps(stop: (appId: string, signal: AbortSignal) => Promise<void>): Promise<void> {
+    return this.restoreAtDispose('apps launched in the changed language', async () => {
+      const apps = (this.inNewLanguage = new Set<string>());
+      return async (signal) => {
+        const failed: string[] = [];
+        for (const app of apps) await stop(app, signal).catch((e: unknown) => failed.push(`${app}: ${e instanceof Error ? e.message : String(e)}`));
+        if (failed.length) throw new Error(failed.join('; '));
+      };
+    });
+  }
+
+  /**
    * Platform reset after the driver stopped: stop `apps` and bring the device to its home screen.
    * Runs with host tools only (adb, simctl); the on-device driver is gone by then.
    */
@@ -287,7 +355,7 @@ export abstract class GrpcDriverBase implements Driver {
     return { ...obs, stable: res.stable, waitedMs: res.waitedMs, polls: res.polls, observeMs: Math.max(0, totalMs - res.waitedMs), totalMs };
   }
 
-  async perform(action: DriverAction, signal?: AbortSignal): Promise<void> {
+  async perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void> {
     signal = this.withLease(signal);
     if (signal?.aborted) throw abortError(signal);
     // Recorded before the launch (one that failed half way may still be running), but only once
@@ -295,6 +363,7 @@ export abstract class GrpcDriverBase implements Driver {
     if (action.type === 'launch_app') {
       this.assertLaunchable(action.appId);
       this.launchedApps.add(action.appId);
+      this.inNewLanguage?.add(action.appId);
     }
     if (await this.performOnHost(action, signal)) return;
     switch (action.type) {
@@ -346,7 +415,9 @@ export abstract class GrpcDriverBase implements Driver {
       case 'set_appearance':
         await this.write('setAppearance', { appearance: action.mode === 'dark' ? 'APPEARANCE_DARK' : 'APPEARANCE_LIGHT' }, signal);
         return;
-      case 'set_locale': await this.write('setLocale', { locale: action.locale }, signal); return;
+      case 'set_locale':
+        await this.write('setLocale', { locale: action.locale }, signal);
+        return this.device.platform === 'ios' ? { note: IOS_LOCALE_NOTE } : undefined;
       case 'set_permissions':
         await this.write('setPermissions', { packageName: action.appId, permissions: toProtoPermissions(action.permissions) }, signal);
         return;

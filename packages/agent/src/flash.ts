@@ -1172,6 +1172,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       let failure: string | undefined;
       /** The action the driver refused: attempted on the device, so it counts for the guard as for `maxActions`. */
       let failed: StepAction | undefined;
+      /** What the driver said about effects that do not show on the screen yet. */
+      const driverNotes: string[] = [];
       const performStarted = Date.now();
       for (const action of steps) {
         input.onEvent?.({ type: 'act', action });
@@ -1188,7 +1190,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
             if (text) for (const secret of literals!(text)) input.onEvent?.({ type: 'secret-literal', secret });
             signal.throwIfAborted();
             sent = true;
-            await untilAborted(driver.perform(resolved, signal), signal);
+            const performed = await untilAborted(driver.perform(resolved, signal), signal);
+            if (performed?.note) driverNotes.push(performed.note);
           }
           done.push(action);
         } catch (err) {
@@ -1226,7 +1229,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       const screen = changed ? '' : progress ? `, screen unchanged (${progress})` : ', screen unchanged';
       const outcome = failure ? `FAILED: ${failure}${screen}` : `done${screen}`;
       // The loop's rules for the next turn: a hint, kept whole when long history lines are cut.
-      const hints: string[] = [];
+      const hints: string[] = [...driverNotes];
       if (stuck) hints.push(`${stuck.reason}; no more actions are allowed: answer done or failed`);
       // Once stuck no action may follow, so outside the app the planner is told that done cannot pass instead.
       if (outside) {

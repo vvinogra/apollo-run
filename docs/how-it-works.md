@@ -68,9 +68,10 @@ teardown:
 | `- remember: {as: code, text_of: "Invite code"}` | Reads the text of the one matching element into `${memory.code}` for later steps. |
 | `- flow: login` with `with: {...}` | Inlines a sub-flow with parameters. Flows can call flows; cycles are an error. |
 
-`expected_state` text entries are judged together with the last action step of `steps` (by the
-planner, or by the independent verifier in the `pro` profile), and its `assert:` entries are checked
-deterministically.
+`expected_state` text entries are judged after every step of `steps` has run, by the planner, or by
+the independent verifier in the `pro` profile: together with the last step when that is a
+plain-language one, else in a step of their own that only looks. Its `assert:` entries are checked
+deterministically after that.
 
 References: `${variables.x}` and `${params.x}` are filled in when the file loads. `${secrets.x}` is
 never filled in at load time: prompts, logs and reports only ever hold the placeholder, and the
@@ -271,7 +272,9 @@ whole total, so a long task written as one goal is not cut off at 25. Each tap c
 (a repeated tap once per tap), and typing right after a single tap counts with it: tapping a field
 and typing into it is one action.
 
-Teardown runs under its own budget. Spend against each limit is in the reports.
+Teardown runs under its own budget, and every step of it runs, also after one that failed. A
+failed teardown does not change the test's verdict or the exit code; it is a warning on stderr and
+in the reports. Spend against each limit is in the reports.
 
 ## 7. Replay cache and self-heal
 
@@ -283,7 +286,7 @@ that chains the step texts with the test, platform, screen size and the sha256 o
   label and hint), and every action must pass the same action policy as a live one.
 - When a target is gone or renamed, that step runs live from the current screen. If it passes, only
   that step's entry is rewritten. This is the self-heal.
-- Editing a step's text invalidates that step and the steps after it.
+- Editing a step invalidates that step and the steps after it, a `device:` step included.
 - A step that kept a value for later steps, and every step after it in the test, runs live every
   time and is not stored: a replay calls no model, so it would keep nothing and could not use what
   was kept.
@@ -405,7 +408,9 @@ counted, not listed; `summary.json` has every test.
 the same code, and prints the plan: the workspace and env, the selected and the skipped tests, the
 model of each role, the limits, the devices and whether each test has a usable one now. It leases
 no device, installs nothing, calls no model and writes nothing, and it exits with the code the run
-would end with before its first test (0, 2 or 3). With `--json` the plan is one JSON document.
+would end with before its first test (0, 2 or 3). It also reads the app builds the run would
+install and checks that the artifacts directory can be written, and exits 3 when not. With
+`--json` the plan is one JSON document.
 
 Every failure outside a test's own result has a stable `code` with a `message`, a `hint` and a
 `retryable` flag: in the result's and the plan's `problems`, and in the error document
@@ -440,8 +445,10 @@ the result. To follow a run from a script while it goes, read `summary.json` ([8
 
 **Rerunning failures.** `apollo-run run --last-failed` runs only the tests that did not pass in
 the previous run, which it reads from `summary.json` in the artifacts directory (`--artifacts`):
-the failed and errored ones, the ones a killed or stopped run never finished or started, and with
-`--strict` the flaky ones. Paths, `--suite`, `--tag` and `--exclude-tag` narrow it further. The
+the failed and errored ones, the ones a killed or stopped run never finished or started, the ones
+skipped for lack of a connected device, and with `--strict` the flaky ones. A test that had not
+passed is not skipped for a missing device in the rerun: it is an error. Rows of `params` are found
+by their values, so reordering them does not rerun the wrong one. Paths, `--suite`, `--tag` and `--exclude-tag` narrow it further. The
 rerun writes its own reports, so the next `--last-failed` reruns what still does not pass; when
 nothing is left it says so and exits 0 without touching the reports. With no usable `summary.json`
 (none, or one another version wrote) it is an error (exit 2, code `no_previous_run`). A test that

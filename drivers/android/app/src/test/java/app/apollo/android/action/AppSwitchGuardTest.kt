@@ -56,7 +56,7 @@ class AppSwitchGuardTest {
     @Test
     fun `a Home key that throws still counts`() {
         assertThrows(IllegalStateException::class.java) { guard.homeKey { error("refused") } }
-        guard.beforeInput(400)
+        guard.beforeInput(600)
         assertEquals(10_600L, clock)
     }
 }

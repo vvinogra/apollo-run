@@ -1222,7 +1222,7 @@ interface Devices {
  * A pool of named fake devices: a test leases a free one, or waits for a release (like
  * LocalDevicePool). `perform(test, action, signal)` replaces the driver's perform when given.
  */
-function devices(names: string[], perform?: (test: string, run: () => Promise<void>, signal?: AbortSignal) => Promise<void>): Devices {
+function devices(names: string[], perform?: (test: string, run: () => Promise<unknown>, signal?: AbortSignal) => Promise<void>): Devices {
   const free = [...names];
   const busy = new Set<string>();
   const waiting: (() => void)[] = [];

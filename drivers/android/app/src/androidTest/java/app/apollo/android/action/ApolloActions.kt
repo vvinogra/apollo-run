@@ -366,19 +366,21 @@ object ApolloActions {
      * configuration through ActivityManager (a hidden API; on devices that
      * block it this reports a failure instead of pretending it worked).
      */
-    fun setLocale(tag: String) {
-        require(Regex("^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})*$").matches(tag)) { "invalid locale: $tag" }
+    fun setLocale(tags: String) {
+        // One tag, or the comma-separated list the host puts back after a session.
+        require(tags.split(',').all { Regex("^[A-Za-z]{2,3}([-_][A-Za-z0-9]{1,8})*$").matches(it) }) { "invalid locale: $tags" }
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) { "set_locale needs Android 10 or newer" }
         val automation = DeviceCache.uiAutomation
-        automation.adoptShellPermissionIdentity("android.permission.CHANGE_CONFIGURATION")
+        // updatePersistentConfiguration also checks WRITE_SETTINGS (seen on Android 14).
+        automation.adoptShellPermissionIdentity("android.permission.CHANGE_CONFIGURATION", "android.permission.WRITE_SETTINGS")
         try {
             val am = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null)
                 ?: throw IllegalStateException("ActivityManager service unavailable")
             val config = am.javaClass.getMethod("getConfiguration").invoke(am) as Configuration
-            config.setLocales(LocaleList.forLanguageTags(tag.replace('_', '-')))
+            config.setLocales(LocaleList.forLanguageTags(tags.replace('_', '-')))
             Configuration::class.java.getField("userSetLocale").setBoolean(config, true)
             am.javaClass.getMethod("updatePersistentConfiguration", Configuration::class.java).invoke(am, config)
-            debugLog("SetLocale: system locale set to $tag")
+            debugLog("SetLocale: system locale set to $tags")
         } finally {
             automation.dropShellPermissionIdentity()
         }

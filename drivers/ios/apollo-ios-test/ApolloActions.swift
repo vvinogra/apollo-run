@@ -14,6 +14,9 @@ enum ApolloActions {
 
     /// Locale requested through SetLocale; passed to apps launched afterwards.
     static var pendingLocale: String?
+    /// What the appearance and orientation were before this runner first changed them.
+    static var appearanceBefore: XCUIDevice.Appearance?
+    static var orientationBefore: UIDeviceOrientation?
 
     static func foregroundApp() -> XCUIApplication {
         XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds)
@@ -102,10 +105,20 @@ enum ApolloActions {
 
     static func setAppearance(dark: Bool) -> (Bool, String) {
         if #available(iOS 17.0, *) {
+            if appearanceBefore == nil { appearanceBefore = XCUIDevice.shared.appearance }
             XCUIDevice.shared.appearance = dark ? .dark : .light
             return (true, "")
         }
         return (false, "SetAppearance needs iOS 17+; the host uses `simctl ui appearance` instead")
+    }
+
+    static func restoreAppearance() -> (Bool, String) {
+        guard let before = appearanceBefore else { return (true, "") }
+        guard #available(iOS 17.0, *), before != .unspecified else {
+            return (false, "the appearance from before is not known")
+        }
+        XCUIDevice.shared.appearance = before
+        return (true, "")
     }
 
     /// Simulated device location for every app (XCUIDevice.location, iOS 16.4+; the runner

@@ -187,3 +187,31 @@ test('both drivers make the taps of a repeat themselves, a short gap apart, and 
   // Later than the lift before it: at the lift, XCTest adds a zero-length touch and no double tap is seen.
   assert.match(server, /offset: TimeInterval\(tap\) \* \(touch \+ 0\.08\)/);
 });
+
+test('iOS: input_text clear removes the old text before typing, and erase_text without a count clears the field', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  assert.match(server, /if request\.shouldEraseText \{[\s\S]{0,200}clearFocusedField\(\)[\s\S]{0,100}if !erased\.0 \{ return erased \}/);
+  assert.match(server, /request\.hasCount && request\.count > 0 \? performDeleteSync\(count: Int\(request\.count\)\) : clearFocusedField\(\)/);
+  assert.doesNotMatch(server, /Int\(request\.count\) : 100/);
+  // Select all then delete, so the cursor position does not matter; an empty field is checked for.
+  assert.match(server, /performShortcutSync\("a", modifiers: \.command\)/);
+  assert.match(server, /cannot clear: the field still holds/);
+});
+
+test('iOS: back taps a navigation back button, never whichever button is first', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  assert.doesNotMatch(server, /navigationBars\.buttons\.element\(boundBy: 0\)/);
+  assert.match(server, /button\.identifier == "BackButton" \|\| button\.label == "Back" \|\| flush/);
+});
+
+test('iOS: UNSPECIFIED puts back the orientation and appearance from before the first change', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  assert.match(server, /target = ApolloActions\.orientationBefore/);
+  assert.match(server, /request\.appearance == \.unspecified\s*\n\s*\? ApolloActions\.restoreAppearance\(\)/);
+  assert.match(read(ios, 'ApolloActions.swift'), /if appearanceBefore == nil \{ appearanceBefore = XCUIDevice\.shared\.appearance \}/);
+});
+
+test('Android: set_locale borrows the permissions that changing the system configuration needs', () => {
+  assert.match(read(android, 'action/ApolloActions.kt'),
+    /adoptShellPermissionIdentity\("android\.permission\.CHANGE_CONFIGURATION", "android\.permission\.WRITE_SETTINGS"\)/);
+});

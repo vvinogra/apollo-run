@@ -152,6 +152,28 @@ Leases use lock files, so two `apollo-run` processes on one machine never drive 
 test that stopped part-way (a timeout, a cancel, an error) resets its device when it gives it
 back; a device whose reset fails is not used again in that run.
 
+What a test changes is also put back when it gives the device back, whether it passed or not: the
+appearance, language, rotation and app permissions, and on the iOS simulator a location set with
+`set_location` and a Face ID / Touch ID enrollment made with `biometric: enroll`. A setting the test did
+not change is not read or written, and one that cannot be restored is a warning. Three limits: the iOS
+simulator cannot report a permission, so a changed one goes back to "never asked" (also one a script had
+granted before: grant it in the test's `launch_app`); the Android mock location is not restored; and a
+process that is killed outright restores nothing.
+
+Permission names (the `set_permissions` action) mean the same on both platforms where the platform has
+the permission. A name it lacks fails the action and lists the names it takes. Real iPhones cannot set
+permissions.
+
+| Name | Android | iOS simulator |
+| --- | --- | --- |
+| `calendar`, `camera`, `contacts`, `medialibrary`, `microphone`, `motion`, `photos` | yes | yes |
+| `location` | precise, approximate and background | always |
+| `location_when_in_use` | precise and approximate | while in use |
+| `reminders`, `siri` | no | yes |
+| `bluetooth`, `notifications`, `phone`, `sms`, `storage` | yes | no |
+
+Android also takes full names such as `android.permission.RECORD_AUDIO`.
+
 apollo installs its driver on the device when it first uses it, with no opt-in.
 Its SHA-256 must match the pinned value before it is installed. Build the drivers with
 `scripts/build-drivers-android.sh` and `scripts/build-drivers-ios.sh`

@@ -236,6 +236,11 @@ export interface AppPerf {
   notes: string[];
 }
 
+/** What a caller should know about an action that went through, such as an effect that does not show yet. */
+export interface PerformResult {
+  note?: string;
+}
+
 export interface Driver {
   readonly device: DeviceInfo;
   observe(signal?: AbortSignal): Promise<Observation>;
@@ -248,7 +253,7 @@ export interface Driver {
   observeAtQuality?(quality: number, signal?: AbortSignal): Promise<Observation>;
   /** Wait until consecutive screenshots stop changing, or the cap is hit. */
   waitForStable(opts?: WaitForStableOptions): Promise<StableObservation>;
-  perform(action: DriverAction, signal?: AbortSignal): Promise<void>;
+  perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void>;
   /**
    * Network capture: route the device's HTTP(S) traffic through a proxy listening on this host's
    * loopback `port`. Android: `adb reverse tcp:<port>` and `http_proxy 127.0.0.1:<port>` (a stale

@@ -33,7 +33,7 @@ import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
 import { defaultSpawner, LineRing, attachRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
 import { assertLocale } from '../core/quote.js';
 import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
-import { Adb, ANDROID_DRIVER_PACKAGE, ANDROID_HELPER_PACKAGES, ANDROID_KEYCODES, ANDROID_PERMISSIONS, ANDROID_TEST_PACKAGE } from './adb.js';
+import { Adb, ANDROID_DRIVER_PACKAGE, ANDROID_HELPER_PACKAGES, ANDROID_KEYCODES, ANDROID_PERMISSIONS, ANDROID_TEST_PACKAGE, type TaskActivity } from './adb.js';
 
 export { ANDROID_DRIVER_PACKAGE, ANDROID_TEST_PACKAGE };
 
@@ -401,6 +401,24 @@ export class AndroidDriver extends GrpcDriverBase {
     await this.startOnFreePort(signal, true);
   }
 
+  /**
+   * `pm clear` removes the app's tasks, and Android then kills every process the package has
+   * ("remove task"): once their screens are gone, or 1 s later. Returning before that would let
+   * the kill take the process launched next, so nothing may still be closing.
+   */
+  private async clearAppState(appId: string, signal?: AbortSignal): Promise<void> {
+    const s = this.serial;
+    // User 0 is the one `pm clear` clears.
+    const ofApp = (a: TaskActivity): boolean => a.user === 0 && a.pkg === appId;
+    const tasks = new Set((await this.adb.taskActivities(s, signal))?.filter(ofApp).map((a) => a.task));
+    // Its own screens first: one that loses its process while it closes leaves the 1 s timer running.
+    await this.adb.forceStop(s, appId, signal);
+    await this.adb.waitForActivitiesGone(s, ofApp, undefined, undefined, signal, this.clock);
+    await this.adb.clearData(s, appId, signal);
+    // Its task can hold another app's screen (a permission dialog, a picker), which only this closes.
+    if (tasks.size > 0) await this.adb.waitForActivitiesGone(s, (a) => tasks.has(a.task), undefined, undefined, signal, this.clock);
+  }
+
   protected async performOnHost(action: DriverAction, signal?: AbortSignal): Promise<boolean> {
     const s = this.serial;
     switch (action.type) {
@@ -454,7 +472,9 @@ export class AndroidDriver extends GrpcDriverBase {
         assertPackageName(action.appId);
         this.assertInsideLock('launch_app', action.appId);
         if (action.clearState) {
-          try { await this.adb.clearData(s, action.appId, signal); } catch (e) { throw new DriverActionError('launch_app', `clear state: ${(e as Error).message}`, { cause: e }); }
+          try {
+            await this.clearAppState(action.appId, signal);
+          } catch (e) { throw new DriverActionError('launch_app', `clear state: ${(e as Error).message}`, { cause: e }); }
         }
         if (action.permissions) await this.applyPermissions(action.appId, action.permissions, signal);
         await this.write('launchApp', {

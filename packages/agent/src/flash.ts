@@ -837,6 +837,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   if (!Number.isInteger(maxActions) || maxActions < 1) throw new RangeError(`maxActions must be a positive integer, got ${maxActions}`);
   const policy = flashPolicy(input);
   const allowedApps = policy.appIds ?? [];
+  const unsupported = driver.unsupportedActions?.length ? { unsupported: driver.unsupportedActions } : {};
   const pro = (input.profile ?? 'flash') === 'pro';
   const usage = zeroUsage();
   const actions: ResolvedAction[] = [];
@@ -970,6 +971,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         // Fit the prompt to the context budget before it is built for the call; an over-budget prompt is never sent.
         const fit = fitPlannerPrompt({
           goal, observation: current, policy, scrub,
+          ...unsupported,
           ...(previous ? { previousObservation: previous } : {}),
           ...(lastPlan ? { lastPlan } : {}),
           ...(notes ? { notes } : {}),
@@ -985,6 +987,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         try {
           planned = await timed('plan', () => plan({
             llm, goal, observation: current, signal, policy,
+            ...unsupported,
             ...fit.value,
             ...(maxBatch > 1 ? { maxBatch } : {}),
             ...(input.platform ? { platform: input.platform } : {}),
@@ -1172,6 +1175,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       let failure: string | undefined;
       /** The action the driver refused: attempted on the device, so it counts for the guard as for `maxActions`. */
       let failed: StepAction | undefined;
+      /** What the driver said about effects that do not show on the screen yet. */
+      const driverNotes: string[] = [];
       const performStarted = Date.now();
       for (const action of steps) {
         input.onEvent?.({ type: 'act', action });
@@ -1188,7 +1193,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
             if (text) for (const secret of literals!(text)) input.onEvent?.({ type: 'secret-literal', secret });
             signal.throwIfAborted();
             sent = true;
-            await untilAborted(driver.perform(resolved, signal), signal);
+            const performed = await untilAborted(driver.perform(resolved, signal), signal);
+            if (performed?.note) driverNotes.push(performed.note);
           }
           done.push(action);
         } catch (err) {
@@ -1226,7 +1232,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       const screen = changed ? '' : progress ? `, screen unchanged (${progress})` : ', screen unchanged';
       const outcome = failure ? `FAILED: ${failure}${screen}` : `done${screen}`;
       // The loop's rules for the next turn: a hint, kept whole when long history lines are cut.
-      const hints: string[] = [];
+      const hints: string[] = [...driverNotes];
       if (stuck) hints.push(`${stuck.reason}; no more actions are allowed: answer done or failed`);
       // Once stuck no action may follow, so outside the app the planner is told that done cannot pass instead.
       if (outside) {

@@ -48,7 +48,8 @@ run them, **apollo-use-cli**.
    several apps). Its result's `allowed` lists the user's opt-ins for this session. Pass
    `captureNetwork: true` when the bug may involve the backend: a wrong value, an error banner, a
    spinner that never ends, an empty list. It routes the device through a local proxy for the
-   session. On iOS it needs the user's `ios-network-capture` opt-in and, on a real iPhone, manual
+   session. On Android only plain HTTP requests are recorded: HTTPS passes through untouched, and
+   `get_network_requests` warnings name the servers. On iOS it needs the user's `ios-network-capture` opt-in and, on a real iPhone, manual
    setup: point the user to docs/ios-network-capture.md and give them the steps from the result.
 4. If the report names a build you do not have on the device, `install_app { file }` (an .apk,
    .app or .ipa inside the workspace; without `file`, the session env's `app_file` for the device's

@@ -173,6 +173,12 @@ export const ERROR_CODES = {
     retryable: false,
     hint: 'Check that the app build (app_file in the env file) fits the device, or pass --no-install when the app is installed already.',
   },
+  app_file_invalid: {
+    meaning: 'A dry run found an app build it cannot install: the file is missing, is not a build, or is another app.',
+    exitCode: 3,
+    retryable: false,
+    hint: 'Fix app_file (and app) in the env file, or pass --no-install when the app is installed already.',
+  },
   device_release_failed: {
     meaning: 'A device could not be released or reset after a test.',
     exitCode: 3,
@@ -210,6 +216,14 @@ export const ERROR_CODES = {
     exitCode: 3,
     retryable: true,
     hint: 'Run the command again with --last-failed to give the test another attempt.',
+  },
+
+  // Teardown (kind `teardown`).
+  teardown_failed: {
+    meaning: 'A warning: a test\'s teardown did not pass; the test\'s own result stands.',
+    exitCode: null,
+    retryable: false,
+    hint: 'Read the teardown steps of the test in events.jsonl, and check what they should have cleaned up.',
   },
 
   // A stopped run.

@@ -3,7 +3,7 @@ import type { Driver, Platform } from '@apollo-run/devices';
 import type { CostMeter } from '@apollo-run/providers';
 import path from 'node:path';
 import { safeJoin } from '@apollo-run/security';
-import { MAX_RETRIES, type CompiledTest, type SkippedTest } from '@apollo-run/spec';
+import { MAX_RETRIES, testForPlatforms, type CompiledTest, type SkippedTest } from '@apollo-run/spec';
 import {
   BudgetConfigError,
   RunBudget,
@@ -195,6 +195,8 @@ export interface DriverLease {
    */
   release(options: { reset: boolean }): void | ReleaseOutcome | Promise<void | ReleaseOutcome>;
   platform?: Platform;
+  /** The app ids of the leased device's platform (none: an empty list), instead of `testOptions.appIds`. */
+  appIds?: readonly string[];
   /** A multi-device test's devices, one per role (`RunTestInput.devices`); a role's `appIds` override `testOptions.appIds`. */
   devices?: Readonly<Record<string, RoleDevice>>;
 }
@@ -206,6 +208,9 @@ export type SuiteTestOptions = Pick<
   | 'recordVideo' | 'recordingTimeoutMs'
 >;
 
+/** A test left out before the run: `noDevice` when no device of its platform was connected (the summary says so). */
+export type RunSkippedTest = SkippedTest & { noDevice?: boolean };
+
 export interface RunSuiteInput {
   /** The JUnit suite name and summary heading. */
   suiteName: string;
@@ -214,7 +219,7 @@ export interface RunSuiteInput {
    * Tests skipped for the run's platform (planRun's `skipped`): never run, listed in the reports as
    * skipped with their reason (scrubbed with `testOptions.vault`), never in the exit code.
    */
-  skipped?: readonly SkippedTest[];
+  skipped?: readonly RunSkippedTest[];
   /**
    * Lease a device for `test`. `signal` is the run's cancel signal. A throw makes the test an `infra`
    * error ("no device"; a DeviceSetupError gives its own message).
@@ -642,7 +647,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
       ...entries.flatMap((e) => (e.limits ? [testBudgetReport(e.result, e.limits)] : [])),
       ...notStarted,
     ];
-    const skipped = (input.skipped ?? []).map(({ test, reason }): ReportSkipped => ({ testId: test.id, reason: scrub(reason), ...where(test) }));
+    const skipped = (input.skipped ?? []).map(({ test, reason, noDevice }): ReportSkipped => ({ testId: test.id, reason: scrub(reason), ...where(test), ...(noDevice ? { noDevice } : {}) }));
     const budget: RunBudgetReport = {
       ...runBudgetReport(budgetEntries, run ?? { maxCostUsd: input.budget?.maxCostUsdPerRun ?? Infinity }),
       ...(skipped.length ? { platformSkipped: skipped.length } : {}),
@@ -797,18 +802,23 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         return { kind: 'not-run', problem: 'no-device', message: `not run: no device: ${messageOf(acquired.error)}` };
       }
       const { lease } = acquired;
+      // What runs on the devices this attempt got: the budget, the sink and runTest see only that.
+      const planned = testForPlatforms(test, (role) => {
+        const device = role === undefined ? lease : lease.devices?.[role];
+        return device?.platform ?? device?.driver.device?.platform;
+      });
       let reset = false;
       try {
         let budget: TestBudget;
         try {
-          budget = rb.startTest({ ...test, id: budgetId });
+          budget = rb.startTest({ ...planned, id: budgetId });
         } catch (err) {
           if (err instanceof RunBudgetExhaustedError) return { kind: 'not-started', why: err.reason };
           return { kind: 'not-run', problem: 'config', message: `not run: ${messageOf(err)}` };
         }
         let sink: ArtifactSink | undefined;
         try {
-          sink = input.sink?.(test, dir());
+          sink = input.sink?.(planned, dir());
         } catch (err) {
           budget.dispose();
           return { kind: 'not-run', problem: 'sink', message: `not run: artifact sink could not be created: ${messageOf(err)}` };
@@ -830,7 +840,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         let networkCapture: NetworkCaptureHook | undefined;
         if (input.networkCapture) {
           try {
-            networkCapture = input.networkCapture(test, dir());
+            networkCapture = input.networkCapture(planned, dir());
           } catch (err) {
             networkCapture = { start: () => Promise.reject(err instanceof Error ? err : new Error(String(err))) };
           }
@@ -855,12 +865,13 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
             ...(networkCapture ? { networkCapture } : {}),
             ...(artifactsDir !== undefined ? { artifactsDir } : {}),
             memory,
-            test,
+            test: planned,
             driver: lease.driver,
-            llm: (meter, hooks) => input.llm(meter, test, hooks),
+            llm: (meter, hooks) => input.llm(meter, planned, hooks),
             budget,
             sink: tracked,
             ...(lease.platform ? { platform: lease.platform } : {}),
+            ...(lease.appIds ? { appIds: lease.appIds } : {}),
             ...(lease.devices ? { devices: lease.devices } : {}),
           });
         } catch (err) {
@@ -900,8 +911,14 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         } catch (err) {
           sinkProblem(i, test, err);
         }
+        const attempt = budgetId === test.id ? '' : ` (attempt ${budgetId.slice(test.id.length + 1)})`;
         if (result.network?.problem !== undefined) {
-          slots[i]!.problems.push({ kind: 'network', code: 'network_capture_incomplete', testId: test.id, message: scrub(`network capture of test ${test.id}${budgetId === test.id ? '' : ` (attempt ${budgetId.slice(test.id.length + 1)})`}: ${result.network.problem}`) });
+          slots[i]!.problems.push({ kind: 'network', code: 'network_capture_incomplete', testId: test.id, message: scrub(`network capture of test ${test.id}${attempt}: ${result.network.problem}`) });
+        }
+        // A teardown that ran and did not pass: the verdict stands, and the run says so. A cancel alone is not a failure.
+        const { teardown } = result;
+        if (teardown && teardown.status !== 'passed' && !teardown.skipped && (teardown.reason !== 'cancelled' || teardown.stepFailed)) {
+          slots[i]!.problems.push({ kind: 'teardown', code: 'teardown_failed', testId: test.id, message: scrub(`teardown of test ${test.id}${attempt} failed; its result stands: ${teardown.message}`), warning: true });
         }
         reset = needsDeviceReset(result);
         return { kind: 'ran', result, artifacts: [...(artifacts ?? [])], saved };
@@ -1008,8 +1025,13 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         // run's cost limit is reached. The failed attempt's result then stands.
         if (n > 1 && !run.canStartTest()) break;
         const segments = test.id.split('/');
-        const dir = (): string =>
-          n === 1 ? safeJoin(path.join(input.artifactsDir, 'tests'), ...segments) : safeJoin(path.join(input.artifactsDir, 'attempts', String(n)), ...segments);
+        const dir = (): string => {
+          const root = n === 1 ? path.join(input.artifactsDir, 'tests') : path.join(input.artifactsDir, 'attempts', String(n));
+          // safeJoin only checks that the test's dir stays inside: it answers with the real path, and
+          // behind a symlink (/var on macOS) that would give reports paths outside the artifacts dir as named.
+          safeJoin(root, ...segments);
+          return path.join(root, ...segments);
+        };
         const before = TestMemory.union(done.map((d) => d.saved.memory));
         const previous = ran.at(-1);
         const starting = (lease: DriverLease, budget: TestBudget): void => {

@@ -138,12 +138,16 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
     private fun typeIntoEmptyField(value: String) {
         if (value.isEmpty()) return
         val field = ApolloActions.focusedField()
-        if (field != null && value.length > DeviceActions.INPUT_TEXT_MAX_CHARS) {
-            ApolloActions.setFieldText(field, value)
-        } else {
-            DeviceActions.enterText(value, false, 0)
+        // Also how a second try goes in: a long text is then not pasted, so it stays off the clipboard.
+        val enter = { text: String ->
+            if (field != null && text.length > DeviceActions.INPUT_TEXT_MAX_CHARS) {
+                ApolloActions.setFieldText(field, text)
+            } else {
+                DeviceActions.enterText(text, false, 0)
+            }
         }
-        ApolloActions.repairTypedText(field, value)
+        enter(value)
+        ApolloActions.repairTypedText(field, value, enter)
     }
 
     override fun eraseText(request: EraseTextRequest, responseObserver: StreamObserver<ActionResponse>) {
@@ -159,14 +163,6 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
         } catch (e: Exception) {
             sendErrorResponse(responseObserver, "EraseText failed: ${e.message}")
         }
-    }
-
-    override fun copyText(request: CopyTextRequest, responseObserver: StreamObserver<ActionResponse>) {
-        sendErrorResponse(responseObserver, "CopyText not implemented in Android driver")
-    }
-
-    override fun pasteText(request: PasteTextRequest, responseObserver: StreamObserver<ActionResponse>) {
-        sendErrorResponse(responseObserver, "PasteText not implemented in Android driver")
     }
 
     override fun back(request: BackRequest, responseObserver: StreamObserver<ActionResponse>) {

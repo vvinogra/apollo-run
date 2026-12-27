@@ -17,6 +17,7 @@ import { driverRoot } from '../core/driver-root.js';
 import {
   APOLLO_INSTRUMENTATION_CLASS, APOLLO_INSTRUMENTATION_RUNNER, AdbShellPolicy, InstallPolicy,
   EMULATOR_DELAY_PRESETS, EMULATOR_SPEED_PRESETS, assertDeepLink, assertPackageName, assertVirtualSceneImagePath, isEmulatorSerial,
+  type RunResult,
 } from '@apollo-run/security';
 import type { AppDataEntry, AppDataRead, AppPerf, BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState, RecordingStop } from '../types.js';
 import { androidAppPerf, androidListAppData, androidReadAppData } from './app-data.js';
@@ -25,15 +26,15 @@ import { AppMetadataError } from '../ios/app-metadata.js';
 import { assertPushContent } from '../core/push.js';
 import { ImageStage } from '../core/image.js';
 import { DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
-import { GrpcDriverBase, toProtoPermissions, type BaseDriverOptions } from '../core/base-driver.js';
+import { GrpcDriverBase, toProtoPermissions, type BaseDriverOptions, type Restore } from '../core/base-driver.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { CaptureProcess, RecordingSlot, ScreenRecording } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
 import { defaultSpawner, LineRing, attachRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
-import { assertLocale } from '../core/quote.js';
+import { assertCoordinates, assertLocale } from '../core/quote.js';
 import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
-import { Adb, ANDROID_DRIVER_PACKAGE, ANDROID_HELPER_PACKAGES, ANDROID_KEYCODES, ANDROID_PERMISSIONS, ANDROID_TEST_PACKAGE } from './adb.js';
+import { Adb, ANDROID_DRIVER_PACKAGE, ANDROID_HELPER_PACKAGES, ANDROID_KEYCODES, ANDROID_PERMISSIONS, ANDROID_TEST_PACKAGE, type TaskActivity } from './adb.js';
 
 export { ANDROID_DRIVER_PACKAGE, ANDROID_TEST_PACKAGE };
 
@@ -51,6 +52,10 @@ const DEVICE_PORT_TAKEN = /EADDRINUSE|BindException|Address already in use|IoBri
 class DevicePortTakenError extends DriverNotReadyError {}
 /** A fully qualified Android permission, passed through as is. */
 const ANDROID_PERMISSION_NAME = /^android\.permission\.[A-Z][A-Z0-9_]*$/;
+/** Keys after which Android may drop input that is still going on 500 ms later (see AppSwitchGuard.kt). */
+const APP_SWITCH_KEYCODES: ReadonlySet<string> = new Set(['KEYCODE_HOME', 'KEYCODE_APP_SWITCH']);
+/** The 500 ms, plus the time a busy device takes to notice. */
+const APP_SWITCH_CLEAR_MS = 600;
 
 export interface AndroidDriverArtifacts {
   driverApk: string;
@@ -93,6 +98,8 @@ export function resolveAndroidArtifacts(env: NodeJS.ProcessEnv = process.env): A
 }
 
 export class AndroidDriver extends GrpcDriverBase {
+  /** Fingerprint simulation is an emulator console command. */
+  readonly unsupportedActions: readonly DriverAction['type'][];
   private readonly baseAdb: Adb;
   private adb: Adb;
   private readonly spawn: Spawner;
@@ -120,6 +127,7 @@ export class AndroidDriver extends GrpcDriverBase {
   constructor(opts: AndroidDriverOptions) {
     if (opts.device.platform !== 'android') throw new TypeError('AndroidDriver needs an android device');
     super({ ...opts, rpc: opts.rpc ?? new GrpcDriverClient() });
+    this.unsupportedActions = isEmulatorSerial(opts.device.id) ? [] : ['biometric'];
     this.baseAdb = opts.adb ?? new Adb();
     this.adb = this.baseAdb;
     this.spawn = opts.spawn ?? defaultSpawner;
@@ -132,6 +140,9 @@ export class AndroidDriver extends GrpcDriverBase {
   }
 
   private get serial(): string { return this.device.id; }
+
+  /** `<app> <permission>` pairs whose state from before this session is already kept. */
+  private readonly keptPermissions = new Set<string>();
 
   /** The app every device command is locked to, if any. */
   get lockedPackage(): string | undefined { return this.adb.policy.lockedPackage; }
@@ -211,8 +222,8 @@ export class AndroidDriver extends GrpcDriverBase {
       if (signal.aborted) throw e;
       throw new DriverNotReadyError('install_failed', e instanceof Error ? e.message : String(e), { cause: e });
     }
-    // Mock locations for SetLocation; failure here only affects that action.
-    await this.adb.shell(this.serial, ['appops', 'set', ANDROID_DRIVER_PACKAGE, 'android:mock_location', 'allow'], { signal });
+    // Mock locations for SetLocation; failure here only affects that action, which checks it again.
+    await this.allowMockLocation(signal);
 
     this.cleanup.add('port', () => this.ports.release(this.serial));
     // Registered before any forward exists, so an abort mid-command still removes it.
@@ -394,6 +405,45 @@ export class AndroidDriver extends GrpcDriverBase {
     await this.startOnFreePort(signal, true);
   }
 
+  private async allowMockLocation(signal?: AbortSignal): Promise<RunResult> {
+    return this.adb.shell(this.serial, ['appops', 'set', ANDROID_DRIVER_PACKAGE, 'android:mock_location', 'allow'], { signal });
+  }
+
+  private async mockLocationAllowed(signal?: AbortSignal): Promise<boolean> {
+    const r = await this.adb.shell(this.serial, ['appops', 'get', ANDROID_DRIVER_PACKAGE, 'android:mock_location'], { signal });
+    return /^\s*MOCK_LOCATION: allow\b/m.test(r.stdout);
+  }
+
+  /**
+   * Android ignores the mock calls of an app whose mock location app-op is `ignore` or `default`
+   * without an error, so the app-op is read back before each location is set.
+   */
+  private async assertMockLocationAllowed(signal?: AbortSignal): Promise<void> {
+    if (await this.mockLocationAllowed(signal)) return;
+    const set = await this.allowMockLocation(signal);
+    if (await this.mockLocationAllowed(signal)) return;
+    const why = (set.stderr || set.stdout).trim().slice(0, 500) || '`appops get` still does not report allow';
+    throw new DriverActionError('set_location', `the driver could not be allowed to mock locations: ${why} (on some phones, also turn on "USB debugging (Security settings)" in Developer options)`);
+  }
+
+  /**
+   * `pm clear` removes the app's tasks, and Android then kills every process the package has
+   * ("remove task"): once their screens are gone, or 1 s later. Returning before that would let
+   * the kill take the process launched next, so nothing may still be closing.
+   */
+  private async clearAppState(appId: string, signal?: AbortSignal): Promise<void> {
+    const s = this.serial;
+    // User 0 is the one `pm clear` clears.
+    const ofApp = (a: TaskActivity): boolean => a.user === 0 && a.pkg === appId;
+    const tasks = new Set((await this.adb.taskActivities(s, signal))?.filter(ofApp).map((a) => a.task));
+    // Its own screens first: one that loses its process while it closes leaves the 1 s timer running.
+    await this.adb.forceStop(s, appId, signal);
+    await this.adb.waitForActivitiesGone(s, ofApp, undefined, undefined, signal, this.clock);
+    await this.adb.clearData(s, appId, signal);
+    // Its task can hold another app's screen (a permission dialog, a picker), which only this closes.
+    if (tasks.size > 0) await this.adb.waitForActivitiesGone(s, (a) => tasks.has(a.task), undefined, undefined, signal, this.clock);
+  }
+
   protected async performOnHost(action: DriverAction, signal?: AbortSignal): Promise<boolean> {
     const s = this.serial;
     switch (action.type) {
@@ -409,14 +459,25 @@ export class AndroidDriver extends GrpcDriverBase {
         const code = ANDROID_KEYCODES[action.key.toLowerCase().replace(/[\s-]/g, '_')];
         if (!code) throw new DriverActionError('press_key', `key not supported on Android: ${action.key}`);
         await this.adb.shellChecked(s, ['input', 'keyevent', code], { signal });
+        // The on-device driver does not see this key, so it cannot keep the next gesture clear of it.
+        if (APP_SWITCH_KEYCODES.has(code)) await this.clock.sleep(APP_SWITCH_CLEAR_MS, signal);
         return true;
       }
       case 'set_appearance':
+        await this.restoreAtDispose('appearance', () => this.readNightMode(signal), signal);
         await this.adb.shellChecked(s, ['cmd', 'uimode', 'night', action.mode === 'dark' ? 'yes' : 'no'], { signal });
         return true;
+      case 'set_location':
+        assertCoordinates(action.lat, action.lon);
+        await this.assertMockLocationAllowed(signal);
+        return false; // the driver mocks the GPS provider
       case 'set_locale':
         assertLocale(action.locale);
+        await this.restoreAtDispose('system locales', () => this.readLocales(signal), signal);
         return false; // the driver changes the configuration through UiAutomation's shell identity
+      case 'rotate':
+        await this.restoreAtDispose('rotation', () => this.readRotation(signal), signal);
+        return false;
       case 'set_permissions':
         await this.applyPermissions(action.appId, action.permissions, signal);
         return true;
@@ -440,7 +501,9 @@ export class AndroidDriver extends GrpcDriverBase {
         assertPackageName(action.appId);
         this.assertInsideLock('launch_app', action.appId);
         if (action.clearState) {
-          try { await this.adb.clearData(s, action.appId, signal); } catch (e) { throw new DriverActionError('launch_app', `clear state: ${(e as Error).message}`, { cause: e }); }
+          try {
+            await this.clearAppState(action.appId, signal);
+          } catch (e) { throw new DriverActionError('launch_app', `clear state: ${(e as Error).message}`, { cause: e }); }
         }
         if (action.permissions) await this.applyPermissions(action.appId, action.permissions, signal);
         await this.write('launchApp', {
@@ -603,6 +666,10 @@ export class AndroidDriver extends GrpcDriverBase {
    * for it. A loopback `http_proxy` already on the device (or parked by offline) whose matching
    * `adb reverse` exists is a leftover of a crashed run: both are cleared first. A failed attach
    * puts everything back.
+   *
+   * `opts.caCertPath` is not used: adb cannot install a certificate an app trusts (user
+   * certificates need the app's network security config, system ones root). The capture therefore
+   * passes TLS through undecrypted, or the app's HTTPS would fail while the proxy is set.
    */
   async attachProxy(opts: { port: number; caCertPath?: string }, signal?: AbortSignal): Promise<void> {
     const port = opts.port;
@@ -811,12 +878,86 @@ export class AndroidDriver extends GrpcDriverBase {
     const expanded: Record<string, PermissionState> = {};
     for (const [name, state] of Object.entries(perms)) {
       const targets = ANDROID_PERMISSIONS[name] ?? (ANDROID_PERMISSION_NAME.test(name) ? [name] : undefined);
-      if (!targets) { errors.push(`unknown permission ${name}`); continue; }
+      if (!targets) {
+        errors.push(`unknown permission ${name} on Android: use ${Object.keys(ANDROID_PERMISSIONS).sort().join(', ')}, or a full name such as android.permission.CAMERA`);
+        continue;
+      }
       for (const perm of targets) expanded[perm] = state;
     }
     if (errors.length) throw new DriverActionError('set_permissions', errors.join('; '));
     if (Object.keys(expanded).length === 0) return;
+    await this.keepPermissions(appId, Object.keys(expanded), signal);
     await this.write('setPermissions', { packageName: appId, permissions: toProtoPermissions(expanded) }, signal, 30_000);
+  }
+
+  private async readNightMode(signal?: AbortSignal): Promise<Restore> {
+    const out = await this.adb.shellChecked(this.serial, ['cmd', 'uimode', 'night'], { signal });
+    const mode = /Night mode:\s*(yes|no|auto|custom_schedule|custom_bedtime|custom)\b/.exec(out)?.[1];
+    if (!mode) throw new Error(`cmd uimode reports ${JSON.stringify(out.trim().slice(0, 100))}`);
+    return async (s) => { await this.baseAdb.shellChecked(this.serial, ['cmd', 'uimode', 'night', mode], { signal: s }); };
+  }
+
+  /** Auto-rotate and the user's rotation; rotating through UiAutomation changes both. */
+  private async readRotation(signal?: AbortSignal): Promise<Restore> {
+    const before: [string, string][] = [];
+    // Restored in this order: turning auto-rotate back on comes last.
+    for (const key of ['user_rotation', 'accelerometer_rotation']) {
+      const value = (await this.adb.shellChecked(this.serial, ['settings', 'get', 'system', key], { signal })).trim();
+      if (value !== 'null' && !/^[0-3]$/.test(value)) throw new Error(`setting ${key} is ${JSON.stringify(value.slice(0, 100))}`);
+      before.push([key, value]);
+    }
+    return async (s) => {
+      for (const [key, value] of before) {
+        await this.baseAdb.shellChecked(this.serial, value === 'null' ? ['settings', 'delete', 'system', key] : ['settings', 'put', 'system', key, value], { signal: s });
+      }
+    };
+  }
+
+  /** The system's locale list. Put back through the driver: writing the setting alone changes nothing. */
+  private async readLocales(signal?: AbortSignal): Promise<Restore> {
+    const stored = async (adb: Adb, s?: AbortSignal): Promise<string> =>
+      (await adb.shellChecked(this.serial, ['settings', 'get', 'system', 'system_locales'], { signal: s })).trim();
+    const before = await stored(this.adb, signal);
+    const locales = (before !== 'null' && before)
+      || await this.adb.getprop(this.serial, 'persist.sys.locale', { signal })
+      || await this.adb.getprop(this.serial, 'ro.product.locale', { signal });
+    if (!locales) throw new Error('the device reports no locale');
+    return async (s) => {
+      // The change may have failed, or set what was there already: then nothing is written.
+      if (await stored(this.baseAdb, s) === before) return;
+      await this.write('setLocale', { locale: locales }, s);
+    };
+  }
+
+  /** Before the first change of each permission of an app: its grant and whether the user chose it. */
+  private async keepPermissions(appId: string, permissions: string[], signal?: AbortSignal): Promise<void> {
+    const fresh = permissions.filter((p) => !this.keptPermissions.has(`${appId} ${p}`));
+    if (fresh.length === 0) return;
+    await this.restoreAtDispose(`permissions of ${appId} (${fresh.join(', ')})`, () => this.readPermissions(appId, fresh, signal), signal);
+    for (const p of fresh) this.keptPermissions.add(`${appId} ${p}`);
+  }
+
+  private async readPermissions(appId: string, permissions: string[], signal?: AbortSignal): Promise<Restore> {
+    // Read with the base policy: the lock guards what a test may do, and this only reads.
+    const dump = await this.baseAdb.shellChecked(this.serial, ['dumpsys', 'package', appId], { signal });
+    const now = runtimePermissions(dump);
+    const before: Record<string, PermissionState> = {};
+    let sdk: number | undefined;
+    for (const permission of permissions) {
+      const state = now.get(permission);
+      if (!state) continue; // not requested by the app: the driver sets nothing
+      if (state.granted) before[permission] = 'grant';
+      else if (state.flags.includes('USER_SET') || state.flags.includes('USER_FIXED')) before[permission] = 'deny';
+      else {
+        sdk ??= Number(await this.baseAdb.getprop(this.serial, 'ro.build.version.sdk', { signal }));
+        // Clearing the user's choice needs Android 11; older ones only revoke.
+        before[permission] = sdk >= 30 ? 'unset' : 'deny';
+      }
+    }
+    return async (s) => {
+      if (Object.keys(before).length === 0) return;
+      await this.write('setPermissions', { packageName: appId, permissions: toProtoPermissions(before) }, s);
+    };
   }
 
   protected assertLaunchable(appId: string): void {
@@ -947,4 +1088,18 @@ function stripUndefined<T extends object>(o: T): Partial<T> {
  */
 export function isWirelessAdbSerial(serial: string): boolean {
   return /:\d+$/.test(serial) || /\._adb(-tls-connect)?\._tcp\.?$/.test(serial);
+}
+
+/** Runtime permissions as `dumpsys package` lists them: `NAME: granted=false, flags=[ USER_SET|USER_FIXED]`. */
+export function runtimePermissions(dump: string): Map<string, { granted: boolean; flags: string[] }> {
+  const out = new Map<string, { granted: boolean; flags: string[] }>();
+  let runtime = false;
+  for (const line of dump.split('\n')) {
+    const text = line.trim();
+    if (text.endsWith('permissions:')) { runtime = text === 'runtime permissions:'; continue; }
+    const m = runtime ? /^([A-Za-z0-9_.]+): granted=(true|false)(?:, flags=\[\s*([^\]]*)\])?/.exec(text) : null;
+    // The first user listed is the one `pm` changes by default.
+    if (m && !out.has(m[1]!)) out.set(m[1]!, { granted: m[2] === 'true', flags: (m[3] ?? '').split('|').map((f) => f.trim()).filter(Boolean) });
+  }
+  return out;
 }

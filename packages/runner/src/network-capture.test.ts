@@ -1,5 +1,5 @@
 // Network capture in runTest and runSuite (openspec/specs/network-capture, "HAR per test"):
-// the hook starts before the first step on the default device, finishes after teardown with the
+// the hook starts before the first step with the test's device (every role's), finishes after teardown with the
 // test's scrub, and its summary or problem reaches the result and the run's problems.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -136,11 +136,12 @@ const SUMMARY: NetworkSummary = { har: 'network.har', total: 2, failed: 1, slowe
 
 /** A capture hook that logs to `log` and returns `summary` (or runs `onFinish`). */
 function fakeCapture(log: string[], opts: { startError?: Error; onFinish?: (scrub: (t: string) => string) => Promise<NetworkSummary> } = {}) {
-  const seen: { driver?: Driver; signal?: AbortSignal; scrub?: (t: string) => string } = {};
+  const seen: { driver?: Driver; devices?: readonly { role: string; driver: Driver }[]; signal?: AbortSignal; scrub?: (t: string) => string } = {};
   const hook: NetworkCaptureHook = {
-    start: async (driver, signal) => {
+    start: async (driver, signal, devices) => {
       log.push('capture-start');
       seen.driver = driver;
+      if (devices) seen.devices = devices;
       seen.signal = signal;
       if (opts.startError) throw opts.startError;
       return {
@@ -162,6 +163,21 @@ function logActions(driver: FakeDriver, log: string[]): void {
 }
 
 const STEPS = { setup: [dev({ type: 'biometric', result: 'match' })], steps: [dev({ type: 'network', mode: 'online' })], teardown: [dev({ type: 'biometric', result: 'no_match' })] };
+
+test('a multi-device test hands the capture every role\'s device', async () => {
+  const cap = fakeCapture([]);
+  const h = harness([], compiled({ devices: [{ role: 'alice' }, { role: 'bob' }], steps: [dev({ type: 'network', mode: 'online' }, 'bob')] }));
+  const bob = new FakeDriver('emulator-5556');
+  const res = await runTest(h.input({ networkCapture: cap.hook, devices: { alice: { driver: h.driver }, bob: { driver: bob } } }));
+  assert.equal(res.status, 'passed', res.message);
+  assert.deepEqual(cap.seen.devices?.map((d) => [d.role, d.driver.device?.id]), [['alice', 'emulator-5554'], ['bob', 'emulator-5556']]);
+  assert.equal(cap.seen.driver, cap.seen.devices?.[0]?.driver, 'the first role\'s device is the default one');
+
+  const one = fakeCapture([]);
+  const h2 = harness([], compiled({ steps: [dev({ type: 'network', mode: 'online' })] }));
+  await runTest(h2.input({ networkCapture: one.hook }));
+  assert.equal(one.seen.devices, undefined);
+});
 
 test('capture starts before setup on the default device and finishes after teardown with the test scrub', async () => {
   const vault = new SecretVault({ api_key: 'sk-live-123456' });

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { adbShellArgs } from '@apollo-run/security';
 import { AndroidDriver } from '../android/AndroidDriver.js';
 import type { Driver, Observation, UiNode } from '../types.js';
 
@@ -40,6 +41,12 @@ async function observeUntil(driver: Driver, check: (obs: Observation) => boolean
   return obs;
 }
 
+/** The driver's and the keyboard's last log lines about typing, for a field that did not get its text. */
+async function typingLog(): Promise<string> {
+  const { stdout } = await run('adb', ['-s', serial!, 'logcat', '-d', '-v', 'time', '-s', 'ApolloAndroid:D', 'ImeTracker:I', 'GoogleInputMethodService:I', 'InputDispatcher:W'], { maxBuffer: 32 * 1024 * 1024 });
+  return stdout.split('\n').filter((l) => /EnterText|awaitTextInputReady|typed text:|Ime|InputMethod|InputDispatcher/.test(l)).slice(-80).join('\n');
+}
+
 test('sample app on Android: launch, read the screen, type and tap', { skip }, async () => {
   await run('adb', ['-s', serial!, 'install', '-r', '-g', sampleApk!]);
   const driver = await new AndroidDriver({
@@ -71,6 +78,7 @@ test('sample app on Android: launch, read the screen, type and tap', { skip }, a
     await driver.perform({ type: 'input_text', text: 'qa@example.com' });
     await driver.perform({ type: 'hide_keyboard' }).catch(() => undefined);
     obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email' && n.text === 'qa@example.com'));
+    if (byId(obs, 'email').text !== 'qa@example.com') console.error(await typingLog());
     assert.equal(byId(obs, 'email').text, 'qa@example.com');
     await driver.perform({ type: 'tap', target: centre(byId(obs, 'sign_in')) });
     obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'status' && n.text?.startsWith('Welcome') === true));
@@ -117,6 +125,55 @@ test('sample app on Android: input_text with clear replaces the text while the k
     await driver.perform({ type: 'input_text', text: 'qa@example.com', clear: true });
     obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email' && n.text === 'qa@example.com'));
     assert.equal(byId(obs, 'email').text, 'qa@example.com');
+  } finally {
+    await driver.dispose();
+  }
+});
+
+/**
+ * Starts the sample app with one of its test switches. Not `launch_app` with `args`: the Android
+ * driver drops those (appolo-1vc).
+ */
+async function startSampleWith(extra: string): Promise<void> {
+  const start = adbShellArgs(['am', 'start', '-S', '-W', '-n', `${SAMPLE}/.MainActivity`, '--es', extra, 'true']);
+  await run('adb', ['-s', serial!, ...start], { timeout: 120_000 });
+}
+
+test('sample app on Android: a key lost in the middle of input_text is put right', { skip }, async () => {
+  await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: {},
+  }).start();
+  try {
+    // The app drops the second key typed, so the field reads "q@example.com" after the keys (seen on
+    // a CI emulator, where the driver reported success).
+    await startSampleWith('lose_a_key');
+    let obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
+    await driver.perform({ type: 'tap', target: centre(byId(obs, 'email')) });
+    await driver.perform({ type: 'input_text', text: 'qa@example.com' });
+    obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email' && n.text === 'qa@example.com'));
+    assert.equal(byId(obs, 'status').text, 'A key was lost', 'the app did drop a key');
+    assert.equal(byId(obs, 'email').text, 'qa@example.com');
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('sample app on Android: characters a field refuses are not forced into it', { skip }, async () => {
+  await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: {},
+  }).start();
+  try {
+    await startSampleWith('refuse_a');
+    let obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
+    await driver.perform({ type: 'tap', target: centre(byId(obs, 'email')) });
+    // No user can type an "a" here: setting the whole text would get past the field's rule.
+    await driver.perform({ type: 'input_text', text: 'qa@example.com' });
+    obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email' && n.text === 'q@exmple.com'));
+    assert.equal(byId(obs, 'email').text, 'q@exmple.com');
   } finally {
     await driver.dispose();
   }
@@ -272,6 +329,25 @@ test('sample app on Android: dispose({ reset: true }) stops the launched app and
   assert.doesNotMatch(resumed, new RegExp(SAMPLE.replace(/\./g, '\\.')), 'the sample app is still in front');
 });
 
+test('Android: a swipe right after Home is not refused', { skip }, async () => {
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: {},
+  }).start();
+  try {
+    const screen = (await driver.observe()).screen ?? { width: 1080, height: 2400 };
+    const x = Math.round(screen.width / 2);
+    // Android can drop a touch that lands 500 ms after the Home key, so the swipe must not be going on then.
+    for (let i = 0; i < 15; i++) {
+      await driver.perform({ type: 'home' });
+      await driver.perform({ type: 'swipe', from: { x, y: Math.round(screen.height * 0.75) }, to: { x, y: Math.round(screen.height * 0.3) }, durationMs: 600 });
+    }
+    await driver.perform({ type: 'home' });
+  } finally {
+    await driver.dispose();
+  }
+});
+
 test('sample app on Android: a screenshot taken right after a screen opens or closes shows the screen its elements are from', { skip }, async (t) => {
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({
@@ -314,8 +390,7 @@ test('sample app on Android: a screenshot taken right after a screen opens or cl
     t.diagnostic(`${mixed.length} of ${times.length} mixed; settle and read: median ${times[times.length >> 1]} ms, longest ${times[times.length - 1]} ms`);
     assert.deepEqual(mixed, []);
   } finally {
-    // Back to the home screen: the smoke test swipes there next, and a swipe while the app is
-    // still leaving is refused.
+    // Back to the home screen: the smoke test starts there.
     await driver.dispose({ reset: true });
   }
 });

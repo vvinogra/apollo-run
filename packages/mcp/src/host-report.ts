@@ -205,11 +205,13 @@ async function gather(host: HostSessions, session: HostSession, req: ExportRepor
     try {
       const net = await host.network(session, { since: 'session', failedOnly: true, max: MAX_REPORT_REQUESTS }, ctx);
       if (net.capture !== null) warnings.push(`network capture: ${net.capture}`);
+      warnings.push(...net.https);
       section(
         'Failed requests',
         net.requests.length === 0
-          ? 'No request failed (status 400 and above, or no response).'
+          ? [`No ${net.https.length > 0 ? 'captured ' : ''}request failed (status 400 and above, or no response).`, ...net.https].join('\n\n')
           : [
+              ...net.https.flatMap((note) => [note, '']),
               ...(net.matched > net.requests.length ? [`The last ${net.requests.length} of ${net.matched}.`, ''] : []),
               ...(net.requests.some((r) => r.faulted) ? ['Requests marked "injected" failed because a set_network_faults rule made them fail, not the server.', ''] : []),
               '| Time | Method | URL | Status | ms | Faulted |',

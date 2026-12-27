@@ -110,11 +110,27 @@ differs from the expected one or is not a valid app id.
 - **THEN** the install is refused with a message to build a universal APK
 
 ### Requirement: Typed text arrives whole
-On Android, an `input_text` action into an empty field SHALL leave the field holding the whole text, or fail. A long text SHALL NOT be typed key by key. When the field focused before typing holds only the start of the text afterwards, the driver SHALL set the whole text once; when that field declares a length limit and kept only the start, the action SHALL fail with how many of the characters it kept, and the message SHALL NOT contain the text.
+On Android, an `input_text` action into an empty field SHALL leave in it what the app makes of the whole text, or fail. A long text SHALL NOT be typed key by key. A wrong order SHALL be put right by setting the text once. Missing characters SHALL be typed once more; the ones a field drops both times are its own rule and stay out. A field that declares a length limit and kept only the start SHALL fail the action with how many characters it kept, without the text.
 
 #### Scenario: Long text
 - **WHEN** the agent types a 109-character text into an empty field
 - **THEN** the field holds all 109 characters
+
+#### Scenario: A key is lost
+- **WHEN** the second key typed into an empty field does not arrive, so that `qa@example.com` reads `q@example.com`
+- **THEN** the field holds `qa@example.com`
+
+#### Scenario: The field refuses a character
+- **WHEN** the agent types `qa@example.com` into an empty field that refuses every typed `a`
+- **THEN** the field holds `q@exmple.com` and the text is not set past the field's rule
+
+#### Scenario: Emptying the field moves focus
+- **WHEN** characters are missing and the field moves focus away when it is emptied to type again
+- **THEN** the action fails, and nothing is typed into the other field
+
+#### Scenario: The app formats the text
+- **WHEN** the field adds or changes characters as they are typed, as a phone number mask does
+- **THEN** the driver leaves the field as the app made it
 
 #### Scenario: Field limits the length
 - **WHEN** the agent types 10 characters into an empty field that allows at most 6
@@ -214,3 +230,103 @@ The iOS driver SHALL settle on the device (`observe_when_stable`), SHALL look th
 #### Scenario: Permission alert
 - **WHEN** SpringBoard shows a permission alert
 - **THEN** the alert is in the hierarchy as before
+
+### Requirement: Input clear of the Home key's deadline
+The Android driver SHALL NOT have a gesture, tap or key going on 500 ms after a Home key that it pressed, because Android may drop input at that moment. It SHALL wait only when the input would overlap that moment.
+
+#### Scenario: Swipe right after Home
+- **WHEN** a swipe is requested right after Home
+- **THEN** the driver starts it once the deadline has passed, and Android does not refuse it
+
+#### Scenario: Swipe after an observation
+- **WHEN** a swipe is requested more than 600 ms after Home
+- **THEN** it starts at once
+
+### Requirement: Session settings are restored
+A driver SHALL restore, when it is released, the appearance, language, rotation and app permissions its session changed, whether the test passed, failed or was interrupted. It SHALL NOT touch a setting the session did not change, or a device whose lease was lost. A setting that cannot be restored SHALL be reported as a release warning.
+
+#### Scenario: Dark mode in one test
+- **WHEN** a test switches the device to dark mode and passes
+- **THEN** the appearance it had before the test is set again before the next test uses the device
+
+#### Scenario: Language and rotation
+- **WHEN** a test changes the language and rotates the device, then fails
+- **THEN** the earlier languages and rotation are set again, and on iOS an app launched with the test's language is stopped
+
+#### Scenario: Permission on Android
+- **WHEN** a test grants a permission the app did not have
+- **THEN** release returns it to its earlier state, granted or not and asked or never asked
+
+#### Scenario: Permission on the iOS simulator
+- **WHEN** a test grants or denies a permission
+- **THEN** release resets it to not asked, since the simulator cannot report the earlier state
+
+#### Scenario: Nothing changed
+- **WHEN** a test changes no setting
+- **THEN** release reads and writes none
+
+### Requirement: iOS text clearing
+On iOS, `input_text` with `clear` and `erase_text` without a count SHALL remove all text of the focused field, whatever its length and cursor position, and SHALL fail when they cannot confirm the field is empty. `input_text` with `clear` SHALL NOT type when clearing failed. A given `count` SHALL delete exactly that many characters before the cursor.
+
+#### Scenario: Retype with clear
+- **WHEN** a field holds `wrong@example.com` and the test types `right@example.com` with `clear`
+- **THEN** the field holds `right@example.com`
+
+#### Scenario: Long text
+- **WHEN** `erase_text` without a count runs on a field with more than 100 characters
+- **THEN** the field is empty
+
+#### Scenario: No field has focus
+- **WHEN** `erase_text` without a count runs while no field has the keyboard
+- **THEN** the action fails and says so
+
+### Requirement: iOS back navigation
+On iOS, `back` SHALL tap only a navigation bar's back button, and SHALL fail without tapping anything when none is on screen.
+
+#### Scenario: Pushed screen
+- **WHEN** `back` runs on a screen pushed onto a navigation stack
+- **THEN** the previous screen is shown
+
+#### Scenario: Other button first in the bar
+- **WHEN** the navigation bar's first button is Cancel, Menu or a button on the right, and there is no back button
+- **THEN** nothing is tapped and the action fails
+
+### Requirement: Deferred effects are reported
+When a driver accepts an action that takes effect only later, the result given to the agent and to an MCP host SHALL say so.
+
+#### Scenario: iOS language change
+- **WHEN** `set_locale` runs on iOS while the app is running
+- **THEN** the step history and the `act_on_device` result say the app shows the language once it is launched again
+
+### Requirement: Launch after clearing state
+The Android driver SHALL NOT launch an app after clearing its data for `launch_app` with `clearState` while Android is still taking the app's task down, because the end of that kills the app's processes. It SHALL stop the app and wait until no task holds an activity of it, clear the data, and then wait until the tasks that held the app hold no activity, each wait for at most 10 s.
+
+#### Scenario: Cleared while the app was open
+- **WHEN** `launch_app` with `clearState` follows a step that left the app open
+- **THEN** the driver closes the app before it clears the data, and the launched app stays in front
+
+#### Scenario: Cleared while another app's screen was on top
+- **WHEN** the app's task also holds a screen of another app, such as a permission dialog or a picker
+- **THEN** the driver waits until that screen has closed before it launches the app
+
+#### Scenario: Cleared while the app was closed
+- **WHEN** no task holds an activity of the app
+- **THEN** the driver clears and launches without waiting
+
+### Requirement: Location mocking failures are reported
+On Android, `set_location` SHALL fail with `DriverActionError` when the device did not accept the mock location, naming the reason, and SHALL NOT report success.
+
+#### Scenario: Mock location not allowed
+- **WHEN** the driver app is not allowed to mock locations and a test sets a location
+- **THEN** the action fails and says the driver could not be allowed to mock locations
+
+#### Scenario: Mocking allowed
+- **WHEN** the driver app is allowed to mock locations
+- **THEN** the action succeeds after the first mock location was posted
+
+### Requirement: No unimplemented clipboard calls
+The driver protocol SHALL NOT declare a clipboard call, since no driver implements one.
+
+#### Scenario: Protocol
+- **WHEN** `proto/apollo/driver.proto` is read
+- **THEN** it declares neither `CopyText` nor `PasteText`

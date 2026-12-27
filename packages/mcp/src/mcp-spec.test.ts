@@ -569,6 +569,17 @@
 //   packages/mcp/src/host-batch.test.ts > act actions: a later swipe at a point runs while its scroll container is in place; a tap on the moved row does not
 // Scenario: Swipe after the window was laid out again
 //   packages/mcp/src/host-batch.test.ts > act actions: a later swipe runs on a root view that was laid out again; a tap there does not
+// Requirement: Host capture on Android records plain HTTP
+// Scenario: HTTPS in a captured session
+//   packages/mcp/src/host.test.ts > get_network_requests: a captureNetwork session lists the requests since the last act_on_device call, redacted; the proxy is reset at release; off without it
+// Scenario: A rule for HTTPS
+//   packages/mcp/src/host-network-fault.test.ts > set_network_faults: refused without the network-faults opt-in (naming it), without capture, and for invalid rules
+// Scenario: A rule without a scheme for an HTTPS server
+//   packages/mcp/src/host-network-fault.test.ts > set_network_faults: on Android a rule for a server seen only over HTTPS is refused; http:// is always taken
+// Scenario: A bug report of a session with HTTPS traffic
+//   packages/mcp/src/host-report.test.ts > export_bug_report: a captureNetwork session lists its failed requests, redacted
+// Scenario: Waiting for an HTTPS request
+//   packages/mcp/src/host.test.ts > get_network_requests: a captureNetwork session lists the requests since the last act_on_device call, redacted; the proxy is reset at release; off without it
 //
 // Requirement text with no scenario of its own: SIGHUP and SIGINT (stdio.test.ts > ${signal} shuts the
 // server down gracefully), no secret value in results (runs.test.ts > secrets: env secret values never

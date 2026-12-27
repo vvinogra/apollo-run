@@ -16,6 +16,7 @@ import { MAX_RETRIES } from '@apollo-run/spec';
 import { ALLOW_FLAG_NAMES } from './allow.js';
 import {
   ALLOW_NAMES_HELP,
+  HOST_ONLY_ALLOW_NAMES,
   COMMANDS,
   DEVICES_USAGE,
   DOCS_URL,
@@ -389,6 +390,7 @@ test('Environment: the public variables of docs/how-it-works.md, the provider ke
 
 test('the lists the help copies from other packages match them', () => {
   assert.deepEqual([...ALLOW_NAMES_HELP], Object.keys(ALLOW_NAMES));
+  assert.deepEqual([...HOST_ONLY_ALLOW_NAMES], Object.entries(ALLOW_NAMES).filter(([, field]) => field === null).map(([name]) => name));
   assert.equal(ALLOW_NAMES_HELP.join(', '), ALLOW_FLAG_NAMES);
   for (const name of ALLOW_NAMES_HELP) {
     assert.ok(RUN_USAGE.includes(name), `run --help names ${name}`);
@@ -582,6 +584,16 @@ test('--version, --help and usage errors work with no other package installed', 
   assert.match(withStack.err, /apollo-run: unexpected error: .*Cannot find package '@apollo-run\/[^]*\n\s+at /);
   assert.doesNotMatch(withStack.err, /Run it again with --debug/);
   assert.equal(withStack.code, 2);
+});
+
+test('the all-skipped exit code is stated for both cases: 3 for no connected device, 2 for the platform asked for', async () => {
+  const readme = readFileSync(path.join(REPO, 'packages/cli/README.md'), 'utf8');
+  for (const [where, text] of [['help exit-codes', HELP_TOPICS['exit-codes'].text], ['README', readme]] as const) {
+    const flat = text.replace(/\s+/g, ' ');
+    assert.doesNotMatch(flat, /a run whose every test was skipped has no tests and exits 3/, where);
+    assert.match(flat, /skipped for lack of a connected device exits 3/, where);
+    assert.match(flat, /`?--platform`? or `?--device`? leaves no test to run exits 2/, where);
+  }
 });
 
 test('list warns about a section of apollo.config.yaml that is not read, keeping stdout as it is', async (t) => {

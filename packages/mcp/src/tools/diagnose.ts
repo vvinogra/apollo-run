@@ -77,7 +77,8 @@ export const diagnoseSetupTool = defineTool({
       runDoctor({ ...ctx.runs.doctorOptions(), ...(input.platform ? { platform: input.platform } : {}), signal: ctx.signal }),
       mcpConfigCheck(ctx),
     ]);
-    const checks = [...report.checks, mcp];
+    // Doctor's `user-config` reads the same file: `mcp-config` says it with this server's own limits.
+    const checks = [...report.checks.filter((c) => c.id !== 'user-config'), mcp];
     const counts: Record<DoctorStatus, number> = { ok: 0, warn: 0, fail: 0, skip: 0 };
     for (const c of checks) counts[c.status]++;
     const failed = checks.filter((c) => c.status === 'fail').map((c) => c.id);

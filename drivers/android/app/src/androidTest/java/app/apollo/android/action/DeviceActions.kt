@@ -56,6 +56,8 @@ object DeviceActions {
     /** apollo-run: a repeated tap. The gap is well over the 40 ms under which GestureDetector drops the second tap. */
     private const val TAP_GAP_MS = 80L
     private const val MAX_TAPS = 100
+    /** At most this long for one click: UiDevice holds it for 100 ms. */
+    private const val TAP_MS = 250L
     private const val MAX_TAP_GAP_MS = 5_000
     /** What getLauncherPackageName() returns when there is no real launcher to wait for. */
     private val NOT_A_LAUNCHER = setOf("android", "com.android.settings")
@@ -270,8 +272,11 @@ object DeviceActions {
         require(repeat <= MAX_TAPS && delayMs <= MAX_TAP_GAP_MS) {
             "repeat must be at most $MAX_TAPS and delay at most $MAX_TAP_GAP_MS ms"
         }
+        // Once for all the clicks: a wait between two of them would break a double tap.
+        val clicks = maxOf(repeat, 1)
+        ApolloActions.appSwitchGuard.beforeInput(clicks * (TAP_MS + if (delayMs > 0) delayMs.toLong() else TAP_GAP_MS))
         var clicked = true
-        for (i in 0 until maxOf(repeat, 1)) {
+        for (i in 0 until clicks) {
             if (i > 0) SystemClock.sleep(if (delayMs > 0) delayMs.toLong() else TAP_GAP_MS)
             clicked = uiDevice.clickNoSync(x, y) && clicked
         }
@@ -312,6 +317,7 @@ object DeviceActions {
      * UiDevice.pressKeyCode does) made a 14-character input slower than one `input text` process.
      */
     private fun injectKeys(events: List<KeyEvent>) {
+        ApolloActions.appSwitchGuard.beforeInput(AppSwitchGuard.ANY_LENGTH)
         events.forEachIndexed { i, event ->
             val timed = KeyEvent.changeTimeRepeat(event, SystemClock.uptimeMillis(), 0)
             check(uiAutomation.injectInputEvent(timed, i == events.lastIndex)) { "key injection was refused" }
@@ -540,69 +546,74 @@ object DeviceActions {
         uiDevice.setOrientationNatural()
     }
 
+    /** Throws when the device refuses the mock location, so that the host is told. */
     fun setLocation(request: SetLocationAction) {
-        try {
-            locationCounter++
-            val version = locationCounter
+        locationCounter++
+        val version = locationCounter
 
-            geoHandler.removeCallbacksAndMessages(null)
+        geoHandler.removeCallbacksAndMessages(null)
 
-            val latitude = request.lat
-            val longitude = request.long
-            val accuracy = 1F
+        val latitude = request.lat
+        val longitude = request.long
+        val accuracy = 1F
 
-            val locMgr = InstrumentationRegistry.getInstrumentation()
-                .context
-                .getSystemService(LOCATION_SERVICE) as LocationManager
+        val locMgr = InstrumentationRegistry.getInstrumentation()
+            .context
+            .getSystemService(LOCATION_SERVICE) as LocationManager
 
-            locMgr.addTestProvider(
+        locMgr.addTestProvider(
+            LocationManager.GPS_PROVIDER,
+            false,
+            true,
+            false,
+            false,
+            true,
+            false,
+            false,
+            Criteria.POWER_LOW,
+            Criteria.ACCURACY_FINE
+        )
+
+        val newLocation = Location(LocationManager.GPS_PROVIDER)
+
+        newLocation.latitude = latitude
+        newLocation.longitude = longitude
+        newLocation.accuracy = accuracy
+        newLocation.altitude = 0.0
+        locMgr.setTestProviderEnabled(LocationManager.GPS_PROVIDER, true)
+
+        fun publishLocation() {
+            newLocation.time = System.currentTimeMillis()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
+                newLocation.elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+            }
+            locMgr.setTestProviderStatus(
                 LocationManager.GPS_PROVIDER,
-                false,
-                true,
-                false,
-                false,
-                true,
-                false,
-                false,
-                Criteria.POWER_LOW,
-                Criteria.ACCURACY_FINE
+                LocationProvider.AVAILABLE,
+                null, System.currentTimeMillis()
             )
 
-            val newLocation = Location(LocationManager.GPS_PROVIDER)
-
-            newLocation.latitude = latitude
-            newLocation.longitude = longitude
-            newLocation.accuracy = accuracy
-            newLocation.altitude = 0.0
-            locMgr.setTestProviderEnabled(LocationManager.GPS_PROVIDER, true)
-
-            fun postLocation() {
-                geoHandler.postDelayed({
-                    if (locationCounter != version) {
-                        return@postDelayed
-                    }
-
-                    newLocation.time = System.currentTimeMillis()
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
-                        newLocation.elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
-                    }
-                    locMgr.setTestProviderStatus(
-                        LocationManager.GPS_PROVIDER,
-                        LocationProvider.AVAILABLE,
-                        null, System.currentTimeMillis()
-                    )
-
-                    locMgr.setTestProviderLocation(LocationManager.GPS_PROVIDER, newLocation)
-
-                    postLocation()
-                }, 1000)
-            }
-
-            postLocation()
-
-        } catch (t: Throwable) {
-            errorLog("Failed to set mock location: ${t.message}")
+            locMgr.setTestProviderLocation(LocationManager.GPS_PROVIDER, newLocation)
         }
+
+        fun repeatLocation() {
+            geoHandler.postDelayed({
+                if (locationCounter != version) {
+                    return@postDelayed
+                }
+                // Thrown here, on the main thread, it would take the whole driver down.
+                try {
+                    publishLocation()
+                    repeatLocation()
+                } catch (e: Exception) {
+                    errorLog("Stopped mocking the location: ${e.message}")
+                }
+            }, 1000)
+        }
+
+        // Once before returning: a refusal reaches the host, and the app sees the fix at once.
+        publishLocation()
+        repeatLocation()
     }
 
     /**
@@ -615,13 +626,13 @@ object DeviceActions {
      * the front, so Home reports failure there.
      */
     fun goToHomeScreen(): Boolean {
-        if (!uiDevice.pressKeyCode(KeyEvent.KEYCODE_HOME)) return false
+        if (!ApolloActions.pressKeyCode(KeyEvent.KEYCODE_HOME)) return false
         val launcher = uiDevice.launcherPackageName
         if (launcher == null || launcher in NOT_A_LAUNCHER) return true
         return uiDevice.wait(Until.hasObject(By.pkg(launcher).depth(0)), HOME_TIMEOUT_MS) == true
     }
 
-    fun pressBackButton(): Boolean = uiDevice.pressKeyCode(KeyEvent.KEYCODE_BACK)
+    fun pressBackButton(): Boolean = ApolloActions.pressKeyCode(KeyEvent.KEYCODE_BACK)
 
     fun waitForAppLaunch(targetPackage: String, timeoutMs: Long): Boolean {
         return uiDevice.wait(Until.hasObject(By.pkg(targetPackage).depth(0)), timeoutMs)

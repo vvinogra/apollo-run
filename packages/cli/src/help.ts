@@ -9,6 +9,9 @@
 export const DOCS_URL = 'https://github.com/vvinogra/apollo-run/blob/main/docs/how-it-works.md';
 export const ISSUES_URL = 'https://github.com/vvinogra/apollo-run/issues';
 
+/** The `--allow` names only the MCP server's host mode reads: a run gets nothing from them (null in ALLOW_NAMES). */
+export const HOST_ONLY_ALLOW_NAMES = ['other-apps', 'network-faults', 'ios-network-capture'] as const;
+
 /** `--allow`'s names, in ALLOW_NAMES order (@apollo-run/runner). */
 export const ALLOW_NAMES_HELP = ['clear-state', 'device-settings', 'biometrics', 'deep-links', 'set-permissions', 'leave-app', 'other-apps', 'network-faults', 'ios-network-capture'] as const;
 /** `mcp install --client`'s values, in CLIENT_IDS order (@apollo-run/mcp). */
@@ -78,12 +81,14 @@ export const ERROR_CODES_HELP: readonly (readonly [code: string, exitCode: numbe
   ['device_listing_failed', 3, false, 'The devices could not be listed (adb, simctl or devicectl failed).'],
   ['device_unavailable', 3, true, 'A retry of a test could not lease a device: it dropped or is busy.'],
   ['device_setup_failed', 3, false, 'A leased device could not be prepared for a retry: the app build did not install.'],
+  ['app_file_invalid', 3, false, 'A dry run found an app build it cannot install: the file is missing, is not a build, or is another app.'],
   ['device_release_failed', 3, true, 'A device could not be released or reset after a test.'],
   ['device_quarantined', null, true, 'A warning: a device was set aside after its reset failed, and the run went on with the others.'],
   ['artifacts_write_failed', 3, false, 'A test\'s events or artifacts could not be written.'],
   ['reports_write_failed', 3, false, 'The reports (junit.xml, summary.md, summary.json) could not be written.'],
   ['network_capture_incomplete', 3, true, 'A test\'s network capture is incomplete or missing; the test\'s own result stands.'],
   ['retry_incomplete', 3, true, 'A retry of a failed test ended in an error, not a verdict, so the failed result stands. Exit 4 when the retry was stopped with the run.'],
+  ['teardown_failed', null, false, 'A warning: a test\'s teardown did not pass; the test\'s own result stands.'],
   ['cancelled_by_signal', 4, true, 'The run was cancelled (Ctrl-C or SIGTERM) before it finished.'],
   ['cost_limit_reached', 4, false, 'The run reached its cost limit before it finished.'],
 ];
@@ -269,8 +274,8 @@ waiting for the run, once the device pool has released its devices (at most 2 se
     summary: "apollo-run run's exit codes",
     text: `${EXIT_CODES_HELP}
 A test that passes on a retry is flaky and counts as passed; --strict counts it as failed. A
-skipped test never changes the exit code, but a run whose every test was skipped has no tests and
-exits 3.
+skipped test never changes the exit code. A run whose every test was skipped for lack of a
+connected device exits 3, and a run where --platform or --device leaves no test to run exits 2.
 
 Why a command failed outside a test has a code of its own, each with its exit code: apollo-run
 help json lists them.
@@ -386,9 +391,11 @@ Which tests:
                            wins over --tag
   --last-failed            Only the tests that did not pass in the previous run, read from summary.json
                            in the artifacts dir: failed or errored, never finished or never started,
-                           and with --strict the flaky ones. Paths, --suite, --tag and --exclude-tag
-                           narrow it. The rerun writes new reports, so the next --last-failed reruns
-                           what still does not pass
+                           skipped for lack of a connected device, and with --strict the flaky ones.
+                           A test that ran and did not pass is not skipped for a missing device: it is
+                           an error. Params rows are found by their values. Paths, --suite, --tag and
+                           --exclude-tag narrow it. The rerun writes new reports,
+                           so the next --last-failed reruns what still does not pass
   --env <name>             Env name or file (default: dev, or the only env)
 
 Which devices:
@@ -409,6 +416,8 @@ The agent:
                            off: do not read or write the cache (.apollo/cache)
   --allow <list>           Let the agent do what it may not by default, comma-separated (repeat to add):
                            ${wrapList(ALLOW_NAMES_HELP, ' '.repeat(27))}
+                           ${HOST_ONLY_ALLOW_NAMES.join(', ')} change nothing in a run:
+                           only the MCP server's host mode reads them
 
 Limits and retries:
   --retries <n>            Retry a failed test up to n times, at most 10 (overrides each test's
@@ -424,8 +433,9 @@ Limits and retries:
 Output:
   --artifacts <dir>        Reports and per-test artifacts (default ./artifacts)
   --record-video           Record each device's screen per test attempt, for the report viewer
-  --capture-network        Record each test's HTTP(S) traffic (Android) into a redacted network.har
-                           in its artifacts; needs mitmdump 10.1 or newer (pipx install mitmproxy)
+  --capture-network        Record each test's plain HTTP traffic (Android) into a redacted
+                           network.har in its artifacts. HTTPS passes through undecrypted and is not
+                           recorded. Needs mitmdump 10.1 or newer (pipx install mitmproxy)
   --json                   Print one JSON document on stdout when the run ends, and nothing else
                            there: the outcome, the exit code, the totals, the tests that did not pass,
                            the problems with their codes, the report paths and what to do next.
@@ -435,8 +445,9 @@ Output:
                            skipped, the env, the model of each role, the limits, the devices, and
                            whether each test has a usable device now. No device is leased, nothing is
                            installed, no model is called and no file is written. Exits 0, or with the
-                           code and the errors the run would stop on before its first test (2 or 3).
-                           With --json, the plan is one JSON document
+                           code and the errors the run would stop on before its first test (2 or 3),
+                           or 3 for an app build it cannot install or an artifacts dir it cannot
+                           write. With --json, the plan is one JSON document
   -q, --quiet              No progress lines, no informational lines (models:, allow:, skipped ...) and
                            no next steps; warnings, errors, the totals and the report paths stay
   --debug                  Diagnostic lines on stderr, each starting with "debug:" and the elapsed time:
@@ -503,9 +514,9 @@ Exit codes: 0 done, 1 a file could not be written, 2 usage error or a directory 
 export const DOCTOR_USAGE = `Usage: apollo-run doctor [--platform android|ios] [--json] [--debug]
 
 Check what running tests on this machine needs, and say how to fix each problem: Node.js, the
-workspace and its env files, the models config and provider keys (variable names only), adb,
-the Android SDK and devices, the driver builds, scrcpy, Xcode, iOS
-simulators and devices, and mitmdump. Nothing is changed: every check is a version or list call.
+workspace and its env files, the models config and provider keys (variable names only), the user
+config's limits: and allow:, adb, the Android SDK and devices, the driver builds, scrcpy, Xcode,
+iOS simulators and devices, and mitmdump. Nothing is changed: every check is a version or list call.
 
   --platform android|ios  Only the checks for this platform, plus the common ones
   --json                  Print the report as one JSON document on stdout; when the checks cannot
@@ -523,16 +534,26 @@ Examples:
 Exit codes: 0 no check failed (warnings allowed), 1 a check failed, 2 usage error or the checks could not run.
 `;
 
-export const LIST_USAGE = `Usage: apollo-run list [paths...] [--tag <list>] [--platform android|ios] [--env <name>] [--json]
-       [--debug]
+export const LIST_USAGE = `Usage: apollo-run list [paths...] [--suite <name|file>] [--tag <list>] [--exclude-tag <list>]
+       [--platform android|ios] [--env <name|file>] [--json] [--debug]
 
 List the workspace's tests as "apollo-run run" would compile them: id, file, tags, platforms and
-device roles, plus the suites. Runs nothing and reads no secret. A file that does not compile is
-listed with its error.
+device roles, plus the suites with their names and descriptions. Paths, --suite, --tag,
+--exclude-tag and --platform select as they do for run, so this shows what that run would run.
+Runs nothing, takes no device or model, and reads no secret.
 
+A test file that does not compile is listed with its error, and so are two files with one test id.
+With no paths, --suite, --tag, --exclude-tag or --platform, every suite, flow and env file is
+checked too.
+
+  --suite <name|file>     Only what a run of this suite runs: a name in the suites dir, or a suite
+                          file path relative to the current directory; paths and tags narrow it
   --tag <list>            Only tests with one of these tags, comma-separated (repeat to add)
+  --exclude-tag <list>    Leave out tests with any of these tags, comma-separated (repeat to add);
+                          wins over --tag
   --platform android|ios  Only tests that can run on this platform
-  --env <name>            Env name or file the tests are compiled with (default: dev, or the only env)
+  --env <name|file>       Env name, or an env file path relative to the current directory, the
+                          tests are compiled with (default: dev, or the only env)
   --json                  Print the listing as one JSON document on stdout; when there is none
                           to print (no workspace), {"error": {...}} with a stable code (apollo-run
                           help json)
@@ -541,11 +562,13 @@ listed with its error.
   -h, --help              Show this help
 
 Examples:
-  apollo-run list                          Every test and suite
-  apollo-run list auth --tag smoke         The smoke tests under auth/
-  apollo-run list --platform ios --json    What can run on iOS, as JSON
+  apollo-run list                                     Every test and suite, all files checked
+  apollo-run list auth --tag smoke                    The smoke tests under auth/
+  apollo-run list --suite smoke --exclude-tag slow    What that run would run
+  apollo-run list --platform ios --json               What can run on iOS, as JSON
 
-Exit codes: 0 listed, 2 usage error, no workspace, or a file that does not compile.
+Exit codes: 0 listed; 2 usage error, no workspace, a suite or selection that cannot be used, or a
+file with a problem.
 `;
 
 export const DEVICES_USAGE = `Usage: apollo-run devices [--platform android|ios] [--json] [--debug]

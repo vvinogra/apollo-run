@@ -164,3 +164,51 @@ A selector list SHALL split at commas, except commas inside a brace group or a c
 #### Scenario: Row that does not exist
 - **WHEN** a run selects `auth/rows[9]` and the test has two rows
 - **THEN** the run fails with exit code 2 and names the rows it has
+
+### Requirement: Each device is given its own platform's app
+Every step on a leased device SHALL use the app id of that device's platform (`app.<platform>`, or the id read from `app_file.<platform>`), whether or not the run names a platform. The id of the other platform SHALL NOT be used; a step that needs an id the platform does not have SHALL fail and name the env file key.
+
+#### Scenario: Push with both ids and no --platform
+- **WHEN** the env file sets `app.android` and `app.ios`, and a `device: push` step runs on an iOS device without `--platform`
+- **THEN** the notification goes to `app.ios`
+
+#### Scenario: No id for the platform
+- **WHEN** only `app.android` is set and a `device: push` step runs on an iOS device
+- **THEN** the step fails saying to set `app.ios`, and nothing is sent
+
+### Requirement: Expected state is judged after the steps
+The text entries of `expected_state` SHALL be judged after every step of `steps` has run: together with the last step when that is a plain-language step, else by a check-only step after the steps, which runs also when the steps used every action of the test. The `assert:` entries SHALL run after that.
+
+#### Scenario: A device step at the end
+- **WHEN** `steps` ends with `device: { network: offline }` and `expected_state` says the offline banner is shown
+- **THEN** the banner is judged after the network was turned off
+
+### Requirement: Steps limited to one platform
+A step written as an object (`do`, `assert`, `remember`, `device`, `flow`) MAY carry `platform: android|ios`. It SHALL run only on a device of that platform and be left out of the attempt otherwise; on a `flow` call it limits every step of the flow. The load-time checks of a limited step SHALL use its platform.
+
+#### Scenario: Android-only step in a cross-platform test
+- **WHEN** a test has `{device: {network: offline}, platform: android}` and runs on an iOS simulator
+- **THEN** the step is not run and the rest of the test is
+
+#### Scenario: Step that can never run
+- **WHEN** a step written in the test says `platform: ios` and the test or its device role only runs on Android
+- **THEN** loading fails and names the step
+
+#### Scenario: Flow shared between platforms
+- **WHEN** a flow holds an iOS-only step and an Android-only test calls it
+- **THEN** the test loads and that step is left out
+
+#### Scenario: Nothing left to run
+- **WHEN** every step of `steps` is limited to one platform and the test can also run on the other
+- **THEN** loading fails and says to list `platforms`
+
+#### Scenario: Value saved on one platform only
+- **WHEN** a `remember` step is limited to Android and a step that runs on both uses the value
+- **THEN** loading fails
+
+### Requirement: Per-test waits and limits
+A test MAY set `assert_timeout_s` (how long its `assert:` and `remember` steps wait, at most 600), `teardown_timeout_s` (the time its teardown may take, at most 600) and `max_actions_per_step`. Unset values SHALL keep the run's defaults.
+
+#### Scenario: Slow screen
+- **WHEN** a test sets `assert_timeout_s: 30` and the element appears after 20 seconds
+- **THEN** the assertion passes

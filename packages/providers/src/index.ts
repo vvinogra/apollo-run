@@ -14,6 +14,7 @@ export {
   fileSpelling,
   parseModelId,
   resolveRoleModel,
+  shownBaseUrl,
   SPEEDS,
   SPEED_PRESETS,
   type Speed,

@@ -388,3 +388,31 @@ test('Android set_location: out-of-range or non-finite coordinates never reach t
   assert.equal(sent(), 1);
   await a.driver.dispose();
 });
+
+test('Android set_location fails when the driver may not mock locations: Android would drop it without an error', async () => {
+  const host = new FakeHost();
+  let mode = 'allow';
+  let settable = false;
+  host.hooks.push((call) => {
+    const line = call.args.join(' ');
+    if (line.includes('appops get app.apollo.android android:mock_location')) return { code: 0, stdout: `MOCK_LOCATION: ${mode}; time=+1s ago\n`, stderr: '' };
+    if (line.includes('appops set app.apollo.android android:mock_location allow')) {
+      if (!settable) return { code: 255, stdout: '', stderr: 'java.lang.SecurityException: uid 2000 does not have android.permission.MANAGE_APP_OPS_MODES' };
+      mode = 'allow';
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    return undefined;
+  });
+  const a = makeAndroid({ host });
+  await a.driver.start();
+  const sent = (): number => a.rpc.methods().filter((m) => m === 'setLocation').length;
+  mode = 'ignore';
+  await assert.rejects(a.driver.perform({ type: 'set_location', lat: 52.5, lon: 13.4 }),
+    (e: Error) => e.name === 'DriverActionError' && /could not be allowed to mock locations.*MANAGE_APP_OPS_MODES/s.test(e.message));
+  assert.equal(sent(), 0, 'nothing sent to the driver');
+  // Where the shell can set it, it is put back and the location goes through.
+  settable = true;
+  await a.driver.perform({ type: 'set_location', lat: 52.5, lon: 13.4 });
+  assert.equal(sent(), 1);
+  await a.driver.dispose();
+});

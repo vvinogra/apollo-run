@@ -25,7 +25,7 @@ test('Android: clearing a field without a count uses ACTION_SET_TEXT, not 100 ke
   const impl = read(android, 'grpc/DriverServiceImpl.kt');
   assert.doesNotMatch(impl, /request\.eraseCount else 100/);
   assert.match(impl, /ApolloActions\.clearFocusedField\(\)\s*\n\s*typeIntoEmptyField\(request\.value\)/);
-  assert.match(impl, /\} else \{\s*\n\s*DeviceActions\.enterText\(value, false, 0\)/);
+  assert.match(impl, /\} else \{\s*\n\s*DeviceActions\.enterText\(text, false, 0\)/);
 });
 
 test('Android: clearing finds the input-focused text field, never a node in the keyboard window (appolo-gsv)', () => {
@@ -45,15 +45,18 @@ test('Android: long text goes in whole, and a cut-off text is put right or repor
   assert.match(device, /val pasteLong = text\.length > INPUT_TEXT_MAX_CHARS && Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.N/);
   const impl = read(android, 'grpc/DriverServiceImpl.kt');
   // An empty field gets a long text with ACTION_SET_TEXT, and the field focused before typing is checked.
-  assert.match(impl, /val field = ApolloActions\.focusedField\(\)\s*\n\s*if \(field != null && value\.length > DeviceActions\.INPUT_TEXT_MAX_CHARS\)/);
-  assert.match(impl, /ApolloActions\.repairTypedText\(field, value\)/);
+  assert.match(impl, /val field = ApolloActions\.focusedField\(\)[\s\S]{0,300}if \(field != null && text\.length > DeviceActions\.INPUT_TEXT_MAX_CHARS\)/);
+  // The same way in both times, so a second try does not paste what was set the first time.
+  assert.match(impl, /enter\(value\)\s*\n\s*ApolloActions\.repairTypedText\(field, value, enter\)/);
   assert.doesNotMatch(impl, /debugLog\([^)]*request\.value\}/, 'the typed text is not logged');
   const actions = read(android, 'action/ApolloActions.kt');
   assert.match(actions, /if \(node != field \|\| node\.isPassword\) return null/, 'focus moved: not checked');
-  assert.match(actions, /prefix && limit in 0 until expected\.length && actual\.length >= limit/, 'reported only for a declared length limit');
-  assert.match(actions, /val cutOff = prefix && actual\.isNotEmpty\(\)/);
+  // What the field holds is judged in TypedText.kt, which the driver's JVM unit tests cover.
+  assert.match(actions, /checkTypedText\(typed, expected, ::debugLog\)/);
+  const judge = read(root, 'drivers/android/app/src/main/java/app/apollo/android/action/TypedText.kt');
+  assert.match(judge, /prefix && maxLength in 0 until expected\.length && actual\.length >= maxLength/, 'reported only for a declared length limit');
   // Counts only: the typed text may be a secret.
-  assert.doesNotMatch(actions, /(IllegalStateException|debugLog)\([^)]*\$\{?expected(?!\.length)/);
+  for (const source of [actions, judge]) assert.doesNotMatch(source, /(IllegalStateException|debugLog|log)\([^)]*\$\{?(expected|actual|again)(?!\.length)/);
 });
 
 test('Android: session token interceptor, device id echoed, keyboard check sees windows, unset permission', () => {
@@ -186,4 +189,56 @@ test('both drivers make the taps of a repeat themselves, a short gap apart, and 
   assert.match(server, /let records = delayMs > 0 \? count : 1/);
   // Later than the lift before it: at the lift, XCTest adds a zero-length touch and no double tap is seen.
   assert.match(server, /offset: TimeInterval\(tap\) \* \(touch \+ 0\.08\)/);
+});
+
+test('iOS: input_text clear removes the old text before typing, and erase_text without a count clears the field', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  assert.match(server, /if request\.shouldEraseText \{[\s\S]{0,200}clearFocusedField\(\)[\s\S]{0,100}if !erased\.0 \{ return erased \}/);
+  assert.match(server, /request\.hasCount && request\.count > 0 \? performDeleteSync\(count: Int\(request\.count\)\) : clearFocusedField\(\)/);
+  assert.doesNotMatch(server, /Int\(request\.count\) : 100/);
+  // Select all then delete, so the cursor position does not matter; an empty field is checked for.
+  assert.match(server, /performShortcutSync\("a", modifiers: \.command\)/);
+  assert.match(server, /cannot clear: the field still holds/);
+  // Only a value of "" is taken as empty without deleting: typed text can equal the placeholder.
+  assert.match(server, /if before\.value == "" \{ return \(true, ""\) \}/);
+  // The field is waited for, and one that went away fails instead of reading as empty.
+  assert.match(server, /field\.waitForExistence\(timeout: 2\)/);
+  assert.match(server, /guard let snapshot = try\? field\.snapshot\(\) else \{ return nil \}/);
+});
+
+test('iOS: back taps a navigation back button, never whichever button is first', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  assert.doesNotMatch(server, /navigationBars\.buttons\.element\(boundBy: 0\)/);
+  assert.match(server, /button\.identifier == "BackButton" \|\| button\.label == "Back" \|\| flush/);
+});
+
+test('iOS: UNSPECIFIED puts back the orientation and appearance from before the first change', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  assert.match(server, /target = ApolloActions\.orientationBefore/);
+  assert.match(server, /request\.appearance == \.unspecified\s*\n\s*\? ApolloActions\.restoreAppearance\(\)/);
+  assert.match(read(ios, 'ApolloActions.swift'), /if appearanceBefore == nil \{ appearanceBefore = XCUIDevice\.shared\.appearance \}/);
+});
+
+test('Android: set_locale borrows the permissions that changing the system configuration needs', () => {
+  assert.match(read(android, 'action/ApolloActions.kt'),
+    /adoptShellPermissionIdentity\("android\.permission\.CHANGE_CONFIGURATION", "android\.permission\.WRITE_SETTINGS"\)/);
+});
+
+test('Android: every Home key and every injected gesture or key goes through AppSwitchGuard', () => {
+  const actions = read(android, 'action/DeviceActions.kt');
+  const gestures = read(android, 'action/ApolloActions.kt');
+  assert.doesNotMatch(actions, /uiDevice\.press(KeyCode|Home|Back)\(/, 'DeviceActions presses keys through ApolloActions.pressKeyCode');
+  for (const name of ['longPress', 'swipe', 'drag', 'pinch']) {
+    const body = new RegExp(`fun ${name}\\([\\s\\S]*?\\n    }`).exec(gestures)?.[0] ?? '';
+    const guard = body.indexOf('appSwitchGuard.beforeInput(');
+    assert.ok(guard > 0 && guard < body.indexOf('inject('), `${name} waits before its first event`);
+  }
+});
+
+test('the protocol declares no clipboard call: no driver implements one', () => {
+  for (const [file, pattern] of [
+    [read(root, 'proto/apollo/driver.proto'), /CopyText|PasteText/],
+    [read(android, 'grpc/DriverServiceImpl.kt'), /CopyTextRequest|PasteTextRequest/],
+    [read(ios, 'GrpcDriverServer.swift'), /APCopyTextRequest|APPasteTextRequest/],
+  ] as const) assert.doesNotMatch(file, pattern);
 });

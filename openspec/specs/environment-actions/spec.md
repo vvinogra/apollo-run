@@ -112,5 +112,38 @@ A `device:` step SHALL run without a model call and SHALL accept exactly one act
 - **THEN** loading the test fails with an unknown-secret error naming that step
 
 #### Scenario: Device steps and the replay cache
-- **WHEN** a test with a `device:` step records or replays the cache
-- **THEN** the device step is not part of the cache key chain: adding, removing or changing it does not change the keys of the steps after it
+- **WHEN** a `device:` step of a recorded test is changed, added or removed
+- **THEN** the steps before it replay and the steps after it run live
+
+### Requirement: Simulated location and enrollment are undone
+On an iOS simulator, a driver that set a location SHALL clear it on release, and one that enrolled Face ID or Touch ID on a simulator without enrollment SHALL remove the enrollment on release.
+
+#### Scenario: Location in one test
+- **WHEN** a test sets the location and ends
+- **THEN** the simulator has no simulated location for the next test
+
+#### Scenario: Enrollment that was already there
+- **WHEN** a test runs `biometric: enroll` on a simulator that is already enrolled
+- **THEN** the simulator stays enrolled after release
+
+### Requirement: Portable permission names
+Permission names SHALL mean the same on both platforms where the platform has the permission. A name a platform cannot set SHALL fail naming the ones it can, and the docs SHALL list which names work where.
+
+#### Scenario: Name one platform lacks
+- **WHEN** a test grants `notifications` on an iOS simulator
+- **THEN** the step fails and lists the names the simulator takes
+
+#### Scenario: Shared name
+- **WHEN** a test grants `location_when_in_use` on Android
+- **THEN** the fine and coarse location permissions are granted, and background location is not
+
+### Requirement: A push step says how it was delivered
+The message of a passed push step SHALL say the notification was sent to the app only when it was delivered to the app. On Android without `android_action` it SHALL say the shell posted a notification that does not reach the app.
+
+#### Scenario: Android shell notification
+- **WHEN** an Android push step has no `android_action`
+- **THEN** the step's message says the notification was posted by the shell, not delivered to the app, and names `android_action`
+
+#### Scenario: Delivered push
+- **WHEN** a push goes to an iOS simulator, or to an Android receiver named by `android_action`
+- **THEN** the step's message says it was sent to the app id

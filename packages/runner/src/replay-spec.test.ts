@@ -70,6 +70,8 @@
 //   runner/src/replayer.test.ts > a different screen size misses everywhere (it is in the key)
 //   runner/src/replay-spec.test.ts > New app build or screen: another app version, build hash or platform misses every step
 //   cli/src/cli.test.ts > replay cache: a second run replays the passing test with no model calls and prints the counts
+// Scenario: Edited device step
+//   runner/src/device-step.test.ts > a device step is part of the replay key chain: changing it changes the keys of the steps after it
 // Scenario: Corrupt cache file
 //   replay/src/store.test.ts > file: corrupt, unknown version, wrong test and oversized files read as a miss with one warning
 //   runner/src/replay-spec.test.ts > Corrupt cache file: its steps run live with one warning, the next green run rewrites it, and the run after replays

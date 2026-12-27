@@ -139,9 +139,13 @@ export function targetsOf(intent: ActionIntent): TargetRef[] {
   return 'target' in intent && intent.target ? [intent.target] : [];
 }
 
+/** The variants a planner is offered: all, less the actions its device cannot do. */
+export const offeredVariants = (unsupported: readonly string[] = []): (typeof ACTION_VARIANTS)[number][] =>
+  ACTION_VARIANTS.filter((variant) => !unsupported.includes(variant.shape.type.value));
+
 /** Markdown action catalog for the planner prompt, generated from the schema. */
-export function actionCatalog(): string {
-  return ACTION_VARIANTS.map((variant) => {
+export function actionCatalog(unsupported?: readonly string[]): string {
+  return offeredVariants(unsupported).map((variant) => {
     const fields = Object.entries(variant.shape)
       .filter(([k]) => k !== 'type')
       .map(([k, s]) => (s.safeParse(undefined).success ? `${k}?` : k));

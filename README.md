@@ -53,7 +53,7 @@ Your agent can work in two ways, and it picks whichever fits the task. In host m
 | `wait_for_condition` | Waits up to 60 s for a log line, a request, or an element to appear or go away |
 | `get_app_logs` | Returns the app's own log lines, with crashes and ANRs pulled out and secrets masked |
 | `get_ui_tree` | Returns the full view hierarchy |
-| `get_network_requests` | Lists the app's HTTP(S) requests |
+| `get_network_requests` | Lists the app's requests (on Android, plain HTTP only) |
 | `set_network_faults` | Makes matching requests fail or slow down (opt-in) |
 | `get_app_state` | Reads the app's stored files, preferences and SQLite data, without writing anything |
 | `get_app_performance` | Reports frame timings and memory use |

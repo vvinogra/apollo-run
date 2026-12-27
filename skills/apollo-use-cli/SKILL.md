@@ -119,7 +119,7 @@ apollo-run report                                 # open the last run's reports 
 | `--no-install` | Do not install the env's `app_file` (the app is already installed) |
 | `--allow <list>` | Let the agent do what it may not by default, comma-separated: `clear-state`, `device-settings`, `biometrics`, `deep-links`, `set-permissions`, `leave-app` (added to the user config's `allow:`) |
 | `--record-video` | Record each device's screen per test attempt, for the report viewer |
-| `--capture-network` | Record each test's HTTP(S) traffic (Android) into a redacted `network.har`; needs `mitmdump` |
+| `--capture-network` | Record each test's plain HTTP traffic (Android; HTTPS passes through unrecorded) into a redacted `network.har`; needs `mitmdump` |
 | `--last-failed` | Only the tests that did not pass in the previous run (read from `summary.json` in the artifacts dir); paths, `--suite` and tags narrow it |
 | `--dry-run` | Resolve and print the plan; lease, install, call and write nothing |
 | `--json` | stdout is one JSON document when the command ends; everything else goes to stderr |

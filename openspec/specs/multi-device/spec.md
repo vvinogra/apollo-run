@@ -82,7 +82,7 @@ A `remember` step SHALL wait for exactly one element matching its selector with 
 
 #### Scenario: Expected state uses a value remembered after the last action
 - **WHEN** `steps` ends with an action and then a `remember` of `code`, and `expected_state` text uses `${memory.code}`
-- **THEN** compiling the test fails, since that text is judged with the last action step
+- **THEN** the test compiles, and the text is judged after the `remember` step with the value it read
 
 #### Scenario: Retry starts empty
 - **WHEN** a test that remembered `code` fails and is retried
@@ -194,3 +194,10 @@ The runner SHALL replace every value a `remember` step stored in any attempt of 
 #### Scenario: Short value
 - **WHEN** the remembered value has fewer than 3 characters
 - **THEN** it is not masked, since masking it would garble ordinary text; matching is exact (case and spacing included)
+
+### Requirement: Secrets in a remember selector
+A `${secrets.x}` in a `remember` selector SHALL be resolved for the read only, as in an assertion's selector. Messages and records SHALL keep the placeholder.
+
+#### Scenario: A secret in the selector
+- **WHEN** a step is `remember: { as: name, text_of: "${secrets.who}" }` and the screen shows that secret's value
+- **THEN** the value is remembered, and the step's message shows `${secrets.who}`

@@ -4,7 +4,9 @@
  * `runDoctor`. Nothing here changes the machine or a device: every host command is a
  * version or list call, run through the injected Runner (`@apollo-run/security` run by default:
  * argument arrays, no shell) with a timeout and the caller's signal; adb shell commands go through
- * the Adb class and its shell allowlist. Results name environment variables, never their values.
+ * the Adb class and its shell allowlist. The one program started is mitmdump, on 127.0.0.1 with a
+ * private temp directory, and it is stopped and the directory removed at once. Results name
+ * environment variables, never their values.
  */
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -26,11 +28,13 @@ import {
   type Platform,
   type Runner,
 } from '@apollo-run/devices';
-import { MITMDUMP_INSTALL_HINT, preflightMitmdump } from '@apollo-run/network';
+import { MITMDUMP_INSTALL_HINT, preflightMitmdump, RunNetworkCapture } from '@apollo-run/network';
 import { createLlmClient, type Env } from '@apollo-run/providers';
 import type { RunResult } from '@apollo-run/security';
 import { findWorkspace, listEnvNames, loadEnvFile, type Workspace } from '@apollo-run/spec';
+import { ALLOW_NAMES, loadAllowConfig } from './allow.js';
 import { tracedRunner, type DebugLog } from './debug.js';
+import { LIMIT_KEYS, loadUserLimits } from './limits.js';
 import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
 
 export type DoctorStatus = 'ok' | 'warn' | 'fail' | 'skip';
@@ -73,7 +77,7 @@ export interface DoctorOptions {
   home?: string;
   /** The environment apollo runs in (keys, SDK paths). Only names are reported. */
   env: Env;
-  /** The user-level config (models). Default: as `apollo-run run` finds it. */
+  /** The user-level config (models, limits:, allow:). Default: as `apollo-run run` finds it. */
   userConfigPath?: string;
   /** Runs every host command. Default: `@apollo-run/security` run. */
   run?: Runner;
@@ -81,6 +85,11 @@ export interface DoctorOptions {
   hostPlatform?: NodeJS.Platform;
   /** Default: `process.versions.node`. */
   nodeVersion?: string;
+  /**
+   * Starts mitmdump and stops it again, as a run with `--capture-network` does before its first
+   * test. Default: a real start, only with the default `run` (a caller's Runner starts no program).
+   */
+  mitmdumpStart?: (signal: AbortSignal | undefined) => Promise<void>;
   /** Checksum rule for the driver helpers. Default: from `env` (helperInstallFromEnv). */
   helperInstall?: HelperInstallOptions;
   /** Time limit of each host command. Default DOCTOR_COMMAND_TIMEOUT_MS. */
@@ -116,6 +125,12 @@ const duration = (ms: number): string => (ms < 1000 ? `${ms} ms` : `${Math.round
 const ADB_INSTALL =
   'Install the Android SDK platform-tools (Android Studio > Settings > Android SDK > SDK Tools, or `sdkmanager "platform-tools"`; ' +
   '`brew install --cask android-platform-tools` on macOS, `sudo apt install adb` on Debian/Ubuntu), then put platform-tools on PATH or set ANDROID_HOME to the SDK.';
+
+/** A real start and stop of mitmdump, in a private directory that is removed again. */
+async function startMitmdump(env: NodeJS.ProcessEnv, readyTimeoutMs: number, signal: AbortSignal | undefined): Promise<void> {
+  const capture = await RunNetworkCapture.open({ env, capture: { readyTimeoutMs }, ...(signal ? { signal } : {}) });
+  await capture.dispose();
+}
 
 /** A host command's outcome: its result, or why it could not run. */
 type Ran = { ok: true; result: RunResult } | { ok: false; missing: boolean; error: string };
@@ -168,6 +183,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorReport> {
     group('node', 'Node.js', null, (out) => out.push(ctx.node())),
     group('workspace', 'Workspace', null, (out) => ctx.workspaceChecks(out)),
     group('models', 'Models', null, async (out) => out.push(await ctx.models())),
+    group('user-config', 'User config', null, async (out) => out.push(await ctx.userConfig())),
     ...(android ? [group('android', 'Android', 'android', (out) => ctx.androidChecks(out))] : []),
     ...(ios ? [group('ios', 'iOS', 'ios', (out) => ctx.iosChecks(out))] : []),
     group('mitmdump', 'mitmdump', null, async (out) => out.push(await ctx.mitmdump())),
@@ -352,15 +368,50 @@ class Doctor {
     return checks;
   }
 
+  /** The workspace of the cwd; undefined without one that loads (the workspace checks say why). */
+  private async loadedWorkspace(): Promise<Workspace | undefined> {
+    return findWorkspace(this.opts.cwd, this.opts.home !== undefined ? { home: this.opts.home } : {}).catch(() => undefined);
+  }
+
+  /** The `limits:` section and `allow:` list of the user-level config, read by the loaders a run uses. */
+  async userConfig(): Promise<DoctorCheck> {
+    const base = { id: 'user-config', title: 'User config (limits:, allow:)', platform: null };
+    const workspace = await this.loadedWorkspace();
+    const userConfigPath = this.opts.userConfigPath ?? defaultUserConfigPath(this.env, this.opts.home);
+    const from = { cwd: this.opts.cwd, ...(this.opts.home !== undefined ? { home: this.opts.home } : {}) };
+    const [limits, allow] = await Promise.allSettled([
+      loadUserLimits(userConfigPath, workspace, from),
+      loadAllowConfig({ ...(userConfigPath !== undefined ? { userConfigPath } : {}), ...(workspace ? { workspace } : {}), from }),
+    ]);
+    if (limits.status === 'rejected' || allow.status === 'rejected') {
+      // A file that does not parse fails both readers with one message.
+      const errors = new Set([limits, allow].flatMap((r) => (r.status === 'rejected' ? [messageOf(r.reason)] : [])));
+      return {
+        ...base,
+        status: 'fail',
+        summary: [...errors].join('; '),
+        fix: `Fix ${userConfigPath} as the message says (limits: keys: ${LIMIT_KEYS.join(', ')}; allow: names: ${Object.keys(ALLOW_NAMES).join(', ')}).`,
+      };
+    }
+    const ignored = [...limits.value.ignored, ...allow.value.ignored];
+    const summary =
+      `${Object.keys(limits.value.limits).length ? `limits: from ${limits.value.source}` : 'no limits: set'}; ` +
+      `${allow.value.names.length ? `allow: ${allow.value.names.join(', ')}` : 'no allow: grants'}`;
+    if (ignored.length) {
+      return {
+        ...base,
+        status: 'warn',
+        summary: `${summary}; ${ignored.join('; ')}`,
+        fix: 'Put limits: and allow: in the user-level config, outside the workspace and its git checkout.',
+      };
+    }
+    return { ...base, status: 'ok', summary, fix: null };
+  }
+
   /** The models config, and whether each role's provider has its credentials (names only). */
   async models(): Promise<DoctorCheck> {
     const base = { id: 'models', title: 'Models and provider keys', platform: null };
-    let workspace: Workspace | undefined;
-    try {
-      workspace = await findWorkspace(this.opts.cwd, this.opts.home !== undefined ? { home: this.opts.home } : {});
-    } catch {
-      workspace = undefined;
-    }
+    const workspace = await this.loadedWorkspace();
     const userConfigPath = this.opts.userConfigPath ?? defaultUserConfigPath(this.env, this.opts.home);
     let loaded: Awaited<ReturnType<typeof loadModelsConfig>>;
     try {
@@ -699,14 +750,27 @@ class Doctor {
 
   async mitmdump(): Promise<DoctorCheck> {
     const base = { id: 'mitmdump', title: 'mitmdump (network capture)', platform: null };
+    const optional = '(optional: only tests that capture network traffic need it)';
+    let version: string;
     try {
       const v = await preflightMitmdump({ run: this.run, timeoutMs: this.timeoutMs, ...(this.opts.signal ? { signal: this.opts.signal } : {}) });
-      return { ...base, status: 'ok', summary: `mitmdump ${v.major}.${v.minor}.${v.patch}`, fix: null };
+      version = `${v.major}.${v.minor}.${v.patch}`;
     } catch (err) {
       this.opts.signal?.throwIfAborted();
       const message = messageOf(err).replace(` ${MITMDUMP_INSTALL_HINT}`, '');
-      return { ...base, status: 'warn', summary: `${message} (optional: only tests that capture network traffic need it)`, fix: MITMDUMP_INSTALL_HINT };
+      return { ...base, status: 'warn', summary: `${message} ${optional}`, fix: MITMDUMP_INSTALL_HINT };
     }
+    // A version says nothing about whether it runs: start it as a run would.
+    const start = this.opts.mitmdumpStart
+      ?? (this.opts.run ? undefined : (signal: AbortSignal | undefined) => startMitmdump(this.env as NodeJS.ProcessEnv, this.timeoutMs, signal));
+    try {
+      await start?.(this.opts.signal);
+    } catch (err) {
+      this.opts.signal?.throwIfAborted();
+      const why = firstLine(messageOf(err).replace(` ${MITMDUMP_INSTALL_HINT}`, ''));
+      return { ...base, status: 'warn', summary: `mitmdump ${version} is installed but does not start: ${why} ${optional}`, fix: `Run \`mitmdump\` in a terminal to see why. ${MITMDUMP_INSTALL_HINT}` };
+    }
+    return { ...base, status: 'ok', summary: `mitmdump ${version}`, fix: null };
   }
 
   /**

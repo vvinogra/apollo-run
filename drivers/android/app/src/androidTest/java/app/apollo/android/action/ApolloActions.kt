@@ -33,8 +33,13 @@ import kotlin.math.min
  */
 object ApolloActions {
     private const val FRAME_MS = 16L
+    /** At most this long from injecting a key press until Android has handled it. */
+    private const val KEY_MS = 150L
 
     private fun now() = SystemClock.uptimeMillis()
+
+    /** Every Home key goes through it, and every gesture and key asks it before it starts. */
+    val appSwitchGuard = AppSwitchGuard(::now, SystemClock::sleep)
 
     private fun inject(event: MotionEvent) {
         try {
@@ -54,6 +59,13 @@ object ApolloActions {
         return MotionEvent.obtain(downTime, now(), action, 1, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
     }
 
+    /** UiDevice.pressKeyCode, clear of the Home key's deadline (see [AppSwitchGuard]). */
+    fun pressKeyCode(code: Int): Boolean {
+        if (code == KeyEvent.KEYCODE_HOME) return appSwitchGuard.homeKey { DeviceCache.uiDevice.pressKeyCode(code) }
+        appSwitchGuard.beforeInput(KEY_MS)
+        return DeviceCache.uiDevice.pressKeyCode(code)
+    }
+
     private fun checkOnScreen(vararg points: Pair<Int, Int>) {
         val w = getScreenWidth(); val h = getScreenHeight()
         for ((x, y) in points) {
@@ -63,6 +75,7 @@ object ApolloActions {
 
     fun longPress(x: Int, y: Int, durationMs: Int) {
         checkOnScreen(x to y)
+        appSwitchGuard.beforeInput(AppSwitchGuard.ANY_LENGTH)
         val down = now()
         inject(singleTouch(down, MotionEvent.ACTION_DOWN, x.toFloat(), y.toFloat()))
         SystemClock.sleep(durationMs.toLong())
@@ -75,6 +88,7 @@ object ApolloActions {
      */
     fun swipe(startX: Int, startY: Int, endX: Int, endY: Int, durationMs: Int) {
         checkOnScreen(startX to startY, endX to endY)
+        appSwitchGuard.beforeInput(AppSwitchGuard.ANY_LENGTH)
         val down = now()
         inject(singleTouch(down, MotionEvent.ACTION_DOWN, startX.toFloat(), startY.toFloat()))
         val steps = max(2, (durationMs / FRAME_MS).toInt())
@@ -89,6 +103,7 @@ object ApolloActions {
     /** Press at start, hold so the target picks the item up, move in frames, release at end. */
     fun drag(startX: Int, startY: Int, endX: Int, endY: Int, durationMs: Int, holdMs: Int) {
         checkOnScreen(startX to startY, endX to endY)
+        appSwitchGuard.beforeInput(AppSwitchGuard.ANY_LENGTH)
         val down = now()
         inject(singleTouch(down, MotionEvent.ACTION_DOWN, startX.toFloat(), startY.toFloat()))
         SystemClock.sleep(holdMs.toLong())
@@ -119,6 +134,7 @@ object ApolloActions {
             down, now(), action, count, props, coords(r), 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
         )
         val pointer1 = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+        appSwitchGuard.beforeInput(AppSwitchGuard.ANY_LENGTH)
         val down = now()
         inject(event(down, MotionEvent.ACTION_DOWN, 1, r0))
         inject(event(down, MotionEvent.ACTION_POINTER_DOWN or pointer1, 2, r0))
@@ -166,6 +182,7 @@ object ApolloActions {
 
     fun hideKeyboard() {
         if (!keyboardShown()) return
+        appSwitchGuard.beforeInput(KEY_MS)
         DeviceCache.uiDevice.pressBack()
         val deadline = now() + 2_000
         while (keyboardShown() && now() < deadline) SystemClock.sleep(100)
@@ -186,11 +203,16 @@ object ApolloActions {
      */
     fun awaitTextInputReady() {
         val start = now()
+        var keyboard = false
         while (now() - start < 2_000) {
-            val focused = focusedTextField() != null
-            if (focused && (keyboardShown() || now() - start >= 1_000)) break
+            if (focusedTextField() != null) {
+                keyboard = keyboardShown()
+                if (keyboard || now() - start >= 1_000) break
+            }
             SystemClock.sleep(100)
         }
+        // Logged to explain keys lost later: typing may have started before the keyboard was up.
+        debugLog("awaitTextInputReady: keyboard ${if (keyboard) "shown" else "not shown"} after ${now() - start} ms")
         DeviceCache.uiDevice.waitForIdle(500)
     }
 
@@ -221,32 +243,29 @@ object ApolloActions {
     }
 
     /**
-     * After typing into the empty [field] (the one focused before typing), waits for it to read
-     * [expected] (1 s, more for long text). Two kinds of keyboard trouble are put right with one
-     * ACTION_SET_TEXT: the same characters in another order (keys delivered out of order) and a
-     * missing end (keys dropped at the end of the text). A field that declares a length limit and
-     * kept only the start of [expected] throws instead, so the agent hears that the value was cut
-     * off. The message gives counts only (the text may be a secret). Nothing is checked once focus
-     * has moved to another field (auto-advance), in a password field, or when [field] is null, and
-     * any other difference (a formatter, a filter) is the app's doing and is left alone.
+     * After typing into the empty [field] (the one focused before typing), checks what arrived and
+     * puts keyboard trouble right: see [checkTypedText]. It waits for the field to read the text (1 s,
+     * more for long text), and types again with [retype]. Nothing is checked once focus has moved to
+     * another field (auto-advance), in a password field, or when [field] is null.
      */
-    fun repairTypedText(field: AccessibilityNodeInfo?, expected: String) {
+    fun repairTypedText(field: AccessibilityNodeInfo?, expected: String, retype: (String) -> Unit) {
         if (field == null) return
-        val actual = awaitFieldText(field, expected, 1_000L + minOf(2_000L, expected.length * 10L)) ?: return
-        if (actual == expected) return
-        val prefix = actual.length < expected.length && expected.startsWith(actual)
-        val limit = field.maxTextLength // -1: none declared (TextView reports its LengthFilter)
-        if (prefix && limit in 0 until expected.length && actual.length >= limit) {
-            throw IllegalStateException(
-                "the field kept only the first ${actual.length} of the ${expected.length} characters typed (it allows $limit)"
-            )
+        val typed = object : TypedField {
+            override val maxLength get() = field.maxTextLength // -1: none declared (TextView reports its LengthFilter)
+
+            override fun read(expected: String) = awaitFieldText(field, expected, 1_000L + minOf(2_000L, expected.length * 10L))
+
+            override fun set(text: String): Boolean {
+                val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+                return field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            }
+
+            // The keyboard may still be up from before, so this is mostly the wait for the app to go idle.
+            override fun settle() = awaitTextInputReady()
+
+            override fun type(text: String) = retype(text)
         }
-        val reordered = actual.length == expected.length && actual.toList().sorted() == expected.toList().sorted()
-        val cutOff = prefix && actual.isNotEmpty()
-        if (!reordered && !cutOff) return
-        debugLog("repairTypedText: ${if (reordered) "keys arrived out of order" else "the end of the text was lost"} (${actual.length} of ${expected.length} characters); setting the text")
-        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, expected) }
-        field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        checkTypedText(typed, expected, ::debugLog)
     }
 
     /**
@@ -276,7 +295,7 @@ object ApolloActions {
     fun pressKey(key: String) {
         val code = KEYS[key.lowercase().replace(' ', '_').replace('-', '_')]
             ?: throw IllegalArgumentException("key not supported: $key")
-        check(DeviceCache.uiDevice.pressKeyCode(code)) { "pressKeyCode($code) returned false" }
+        check(pressKeyCode(code)) { "pressKeyCode($code) returned false" }
     }
 
     /**
@@ -366,19 +385,21 @@ object ApolloActions {
      * configuration through ActivityManager (a hidden API; on devices that
      * block it this reports a failure instead of pretending it worked).
      */
-    fun setLocale(tag: String) {
-        require(Regex("^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})*$").matches(tag)) { "invalid locale: $tag" }
+    fun setLocale(tags: String) {
+        // One tag, or the comma-separated list the host puts back after a session.
+        require(tags.split(',').all { Regex("^[A-Za-z]{2,3}([-_][A-Za-z0-9]{1,8})*$").matches(it) }) { "invalid locale: $tags" }
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) { "set_locale needs Android 10 or newer" }
         val automation = DeviceCache.uiAutomation
-        automation.adoptShellPermissionIdentity("android.permission.CHANGE_CONFIGURATION")
+        // updatePersistentConfiguration also checks WRITE_SETTINGS (seen on Android 14).
+        automation.adoptShellPermissionIdentity("android.permission.CHANGE_CONFIGURATION", "android.permission.WRITE_SETTINGS")
         try {
             val am = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null)
                 ?: throw IllegalStateException("ActivityManager service unavailable")
             val config = am.javaClass.getMethod("getConfiguration").invoke(am) as Configuration
-            config.setLocales(LocaleList.forLanguageTags(tag.replace('_', '-')))
+            config.setLocales(LocaleList.forLanguageTags(tags.replace('_', '-')))
             Configuration::class.java.getField("userSetLocale").setBoolean(config, true)
             am.javaClass.getMethod("updatePersistentConfiguration", Configuration::class.java).invoke(am, config)
-            debugLog("SetLocale: system locale set to $tag")
+            debugLog("SetLocale: system locale set to $tags")
         } finally {
             automation.dropShellPermissionIdentity()
         }

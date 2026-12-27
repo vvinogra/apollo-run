@@ -124,6 +124,8 @@ test('ios biometric: BiometricKit notifications through simctl spawn notifyutil'
     await driver.perform({ type: 'biometric', result: 'match' });
     await driver.perform({ type: 'biometric', result: 'no_match' });
     assert.deepEqual(host.calls.slice(before).filter((c) => c.file === 'xcrun').map((c) => c.args.join(' ')), [
+      // Read before enrolling, so that release undoes only an enrollment this session made.
+      'simctl spawn AAAA-BBBB notifyutil -g com.apple.BiometricKit.enrollmentChanged',
       'simctl spawn AAAA-BBBB notifyutil -s com.apple.BiometricKit.enrollmentChanged 1',
       'simctl spawn AAAA-BBBB notifyutil -p com.apple.BiometricKit.enrollmentChanged',
       'simctl spawn AAAA-BBBB notifyutil -g com.apple.BiometricKit.enrollmentChanged',
@@ -135,6 +137,7 @@ test('ios biometric: BiometricKit notifications through simctl spawn notifyutil'
     ]);
     host.hooks.unshift((c) => (c.file === 'xcrun' && c.args.includes('notifyutil') ? { code: 1, stdout: '', stderr: 'Unable to lookup in current state: Shutdown' } : undefined));
     await assert.rejects(driver.perform({ type: 'biometric', result: 'match' }), (e: unknown) => e instanceof DriverActionError && /Shutdown/.test(e.message));
+    host.hooks.shift(); // the simulator is back, so release can undo the enrollment
   } finally {
     await driver.dispose();
   }

@@ -95,7 +95,7 @@ Heals SHALL be written after the test's result is reported, in the same bounded 
 - **THEN** the heal is written
 
 ### Requirement: Invalidation
-Editing a step's text SHALL invalidate that step's cache entry and the entries after it.
+Editing a step SHALL invalidate that step's cache entry and the entries after it, whatever its kind: the text of a plain-language step, an `assert:`, a `remember` or a `device:` step. An image a `device:` step names SHALL count by the path the test writes, so that two checkouts of a test share entries.
 
 #### Scenario: Edited step 3
 - **WHEN** step 3 changes
@@ -104,6 +104,10 @@ Editing a step's text SHALL invalidate that step's cache entry and the entries a
 #### Scenario: New app build or screen
 - **WHEN** the app version, platform or screen size differs from the recorded run
 - **THEN** no cached entry matches and every step runs live
+
+#### Scenario: Edited device step
+- **WHEN** `device: { network: offline }` is changed to `online`
+- **THEN** the steps after it run live
 
 ### Requirement: Safe cache store
 The cache SHALL store one file per test and platform under `.apollo/cache/`, written atomically and never through a symlink at the file, `.apollo` or `.apollo/cache`. A missing, corrupt or unknown-version file SHALL read as a miss with a warning; a failed write SHALL warn, never an error. A step with a non-replayable action or a resolved secret value SHALL NOT be stored.

@@ -67,7 +67,7 @@ test('the tests of the previous run that did not pass, in its order, with their 
   const last = await readLastFailed(dir);
   assert.deepEqual(last.tests, [
     { id: 'broken', file: '.apollo/tests/broken.yaml', status: 'failed', type: 'step' },
-    { id: 'rows[1]', file: '.apollo/tests/rows.yaml', status: 'error', type: 'infra' },
+    { id: 'rows[1]', file: '.apollo/tests/rows.yaml', status: 'error', type: 'infra', params: { n: '1' } },
     { id: 'over-budget', file: '.apollo/tests/later.yaml', status: 'skipped', type: 'budget' },
     { id: 'cancelled', file: null, status: 'skipped', type: 'cancelled' },
     { id: 'aborted', file: null, status: 'skipped', type: 'aborted' },

@@ -76,7 +76,14 @@ export async function runDeviceStep(action: DeviceStepAction, ctx: DeviceStepCon
           ...(data ? { data } : {}),
           ...(action.androidAction ? { androidAction: resolveText(action.androidAction, ctx) } : {}),
         });
-        return { status: 'passed', message: `push notification sent to ${appId}` };
+        // Without android_action an Android push is a notification the shell posts, which never reaches the app.
+        const byShell = !action.androidAction && (ctx.platform ?? ctx.driver.device?.platform) === 'android';
+        return {
+          status: 'passed',
+          message: byShell
+            ? `push notification posted by the shell, not delivered to ${appId} (set android_action to send it to the app)`
+            : `push notification sent to ${appId}`,
+        };
       }
       case 'image':
         await perform(ctx, { type: 'inject_image', path: action.file, to: action.to });

@@ -203,11 +203,16 @@ object ApolloActions {
      */
     fun awaitTextInputReady() {
         val start = now()
+        var keyboard = false
         while (now() - start < 2_000) {
-            val focused = focusedTextField() != null
-            if (focused && (keyboardShown() || now() - start >= 1_000)) break
+            if (focusedTextField() != null) {
+                keyboard = keyboardShown()
+                if (keyboard || now() - start >= 1_000) break
+            }
             SystemClock.sleep(100)
         }
+        // Logged to explain keys lost later: typing may have started before the keyboard was up.
+        debugLog("awaitTextInputReady: keyboard ${if (keyboard) "shown" else "not shown"} after ${now() - start} ms")
         DeviceCache.uiDevice.waitForIdle(500)
     }
 
@@ -238,32 +243,29 @@ object ApolloActions {
     }
 
     /**
-     * After typing into the empty [field] (the one focused before typing), waits for it to read
-     * [expected] (1 s, more for long text). Two kinds of keyboard trouble are put right with one
-     * ACTION_SET_TEXT: the same characters in another order (keys delivered out of order) and a
-     * missing end (keys dropped at the end of the text). A field that declares a length limit and
-     * kept only the start of [expected] throws instead, so the agent hears that the value was cut
-     * off. The message gives counts only (the text may be a secret). Nothing is checked once focus
-     * has moved to another field (auto-advance), in a password field, or when [field] is null, and
-     * any other difference (a formatter, a filter) is the app's doing and is left alone.
+     * After typing into the empty [field] (the one focused before typing), checks what arrived and
+     * puts keyboard trouble right: see [checkTypedText]. It waits for the field to read the text (1 s,
+     * more for long text), and types again with [retype]. Nothing is checked once focus has moved to
+     * another field (auto-advance), in a password field, or when [field] is null.
      */
-    fun repairTypedText(field: AccessibilityNodeInfo?, expected: String) {
+    fun repairTypedText(field: AccessibilityNodeInfo?, expected: String, retype: (String) -> Unit) {
         if (field == null) return
-        val actual = awaitFieldText(field, expected, 1_000L + minOf(2_000L, expected.length * 10L)) ?: return
-        if (actual == expected) return
-        val prefix = actual.length < expected.length && expected.startsWith(actual)
-        val limit = field.maxTextLength // -1: none declared (TextView reports its LengthFilter)
-        if (prefix && limit in 0 until expected.length && actual.length >= limit) {
-            throw IllegalStateException(
-                "the field kept only the first ${actual.length} of the ${expected.length} characters typed (it allows $limit)"
-            )
+        val typed = object : TypedField {
+            override val maxLength get() = field.maxTextLength // -1: none declared (TextView reports its LengthFilter)
+
+            override fun read(expected: String) = awaitFieldText(field, expected, 1_000L + minOf(2_000L, expected.length * 10L))
+
+            override fun set(text: String): Boolean {
+                val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+                return field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            }
+
+            // The keyboard may still be up from before, so this is mostly the wait for the app to go idle.
+            override fun settle() = awaitTextInputReady()
+
+            override fun type(text: String) = retype(text)
         }
-        val reordered = actual.length == expected.length && actual.toList().sorted() == expected.toList().sorted()
-        val cutOff = prefix && actual.isNotEmpty()
-        if (!reordered && !cutOff) return
-        debugLog("repairTypedText: ${if (reordered) "keys arrived out of order" else "the end of the text was lost"} (${actual.length} of ${expected.length} characters); setting the text")
-        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, expected) }
-        field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        checkTypedText(typed, expected, ::debugLog)
     }
 
     /**

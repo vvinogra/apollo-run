@@ -85,7 +85,7 @@ function translate(pattern: string): string {
  * The `{a,b{c,d}}` group starting at `start`: its top-level alternatives and the index of its
  * closing brace, counting nested braces. `undefined` when the brace is never closed.
  */
-function braceGroup(pattern: string, start: number): { alternatives: string[]; end: number } | undefined {
+export function braceGroup(pattern: string, start: number): { alternatives: string[]; end: number } | undefined {
   let depth = 0;
   let from = start + 1;
   const alternatives: string[] = [];

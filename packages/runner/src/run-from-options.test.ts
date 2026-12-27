@@ -612,3 +612,22 @@ test('--last-failed is narrowed further by paths and tags', async (t) => {
 function escape(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
+
+test('limits: in a --models file and sections apollo does not read are warned about, in a run and a dry run', async (t) => {
+  const files = {
+    'models.yaml': 'default: anthropic/claude-sonnet-5-5\nlimits:\n  max_run_cost_usd: 1\n',
+    'apollo.config.yaml': 'path:\n  tests: e2e\nlimits:\n  max_run_cost_usd: 1\n',
+  };
+  for (const mode of ['run', 'dry'] as const) {
+    const w = await world(t, files);
+    await w[mode]({ models: 'models.yaml' });
+    const config = escape(path.join(w.root, 'apollo.config.yaml'));
+    assert.match(w.stderr.text, new RegExp(`^warning: ${config}:1: unknown section path: is ignored \\(did you mean paths:\\?\\)$`, 'm'), mode);
+    assert.match(w.stderr.text, new RegExp(`^warning: ${config}:3: limits: is ignored here`, 'm'), mode);
+    assert.match(w.stderr.text, new RegExp(`^warning: ${escape(path.join(w.root, 'models.yaml'))}: limits: is ignored in a --models file`, 'm'), mode);
+  }
+  // Without limits: there, nothing is said.
+  const quiet = await world(t, { 'models.yaml': 'default: anthropic/claude-sonnet-5-5\n' });
+  assert.equal((await quiet.run({ models: 'models.yaml' })).exitCode, 0, quiet.stderr.text);
+  assert.doesNotMatch(quiet.stderr.text, /limits:|unknown section/);
+});

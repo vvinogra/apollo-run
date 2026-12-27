@@ -2,6 +2,7 @@ export * from './schema.js';
 export * from './errors.js';
 export { YamlSource, type Position } from './yamlSource.js';
 export * from './placeholders.js';
+export * from './selector.js';
 export * from './secrets.js';
 export * from './workspace.js';
 export * from './env.js';

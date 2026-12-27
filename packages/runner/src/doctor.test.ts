@@ -367,3 +367,11 @@ test('doctor: a hung getprop gets the signal and a timeout, and the deadline ret
   assert.equal(byId.mitmdump!.status, 'ok', 'other groups finished');
   assert.equal(report.ok, false);
 });
+
+test('doctor: a section of apollo.config.yaml that is not read is a warning', async (t) => {
+  const dir = tempDir(t);
+  writeFileSync(path.join(dir, 'apollo.config.yaml'), 'path:\n  tests: e2e\n');
+  const { byId } = await doctor(t, adb({ 'emulator-5554': 'device' }), { cwd: dir });
+  assert.equal(byId.workspace!.status, 'warn');
+  assert.match(byId.workspace!.summary, /workspace at .*unknown section path: is ignored \(did you mean paths:\?\)/);
+});

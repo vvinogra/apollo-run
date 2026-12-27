@@ -1,10 +1,12 @@
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { MAX_PUSH_PAYLOAD_BYTES, apnsPayloadJson, pushContentProblem, type PushContent } from '@apollo-run/security';
 import { SpecError, formatIssue, type FieldPath, type SpecIssue } from './errors.js';
 import { FlowLibrary, bindFlowParams } from './flows.js';
 import type { LoadedEnv } from './env.js';
-import { memoryNames, substitute, type Bindings } from './placeholders.js';
-import { TestCase, type Assertion, type DeviceAction, type Expectation, type Platform, type Step } from './schema.js';
+import { REFERENCE_PATTERN, memoryNames, substitute, type Bindings } from './placeholders.js';
+import { TestCase, assertionSelector, type Assertion, type DeviceAction, type Expectation, type Platform, type Step } from './schema.js';
+import { SelectorSyntaxError, parseSelector } from './selector.js';
 import { isWithin, testIdFromPath, toPosix, type Workspace } from './workspace.js';
 import { YamlSource } from './yamlSource.js';
 
@@ -185,7 +187,7 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
       name: names[i]!,
       file: source.file,
       relativePath,
-      description: test.description === undefined ? undefined : ctx.text(test.description, ['description'], { ...bindings, memory: false }),
+      description: test.description === undefined ? undefined : ctx.text(test.description, ['description'], { ...bindings, memory: false, prose: true }),
       tags: [...test.tags],
       platforms: test.platforms ? [...test.platforms] : undefined,
       ...(devices ? { devices: devices.map((d) => ({ ...d })) } : {}),
@@ -204,6 +206,7 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
     compiled.secrets = [...ctx.secrets].sort();
     if (ctx.runtime.size) compiled.runtimeSecrets = [...ctx.runtime].sort();
     if (ctx.deviceSecrets.size) compiled.deviceSecrets = [...ctx.deviceSecrets].sort();
+    checkSteps(compiled, report);
     const memory = checkMemory(compiled, report);
     if (memory.length) compiled.memory = memory;
     out.push(compiled);
@@ -256,6 +259,88 @@ function checkDevicePlatforms(test: TestCase, source: YamlSource, report: (i: Sp
   }
 }
 
+/**
+ * Reject what no run of a step could get past, so it fails here instead of after a device is
+ * leased: a selector that cannot be parsed, a missing app id, push content the drivers refuse,
+ * and a device action the only platform the step can run on does not support.
+ */
+function checkSteps(test: CompiledTest, report: (i: SpecIssue) => void): void {
+  const phases = [['setup', test.setup], ['steps', test.steps], ['expected_state', test.expected_state], ['teardown', test.teardown]] as const;
+  for (const [phase, steps] of phases) {
+    for (const step of steps) {
+      const role = test.devices?.find((d) => d.role === step.device)?.platform;
+      const platforms: readonly Platform[] = role ? [role] : (test.platforms ?? ['android', 'ios']);
+      for (const message of stepProblems(step, platforms)) issueAt(step, message, report);
+      // A teardown failure never changes the verdict, so a test that relies on that still loads.
+      if (phase !== 'teardown' && platforms.length === 1) {
+        for (const message of platformProblems(step, platforms[0]!)) issueAt(step, message, report);
+      }
+    }
+  }
+}
+
+function issueAt(step: ResolvedStep, message: string, report: (i: SpecIssue) => void): void {
+  report({ file: step.source.file, ...(step.source.line !== undefined ? { line: step.source.line } : {}), message: withFlows(message, step) });
+}
+
+/**
+ * A push's content as far as loading knows it: each `${secrets.x}` or `${memory.x}` left for the
+ * run counts as one character, so a length check cannot refuse what the value would pass.
+ */
+function pushContent(action: Extract<DeviceStepAction, { type: 'push' }>): PushContent {
+  const { title, body, data, androidAction } = action;
+  const known = (text: string): string => text.replace(REFERENCE_PATTERN, 'x');
+  return {
+    title: known(title),
+    body: known(body),
+    ...(data ? { data: Object.fromEntries(Object.entries(data).map(([k, v]) => [k, known(v)])) } : {}),
+    ...(androidAction !== undefined && !androidAction.includes('${') ? { androidAction } : {}),
+  };
+}
+
+function stepProblems(step: ResolvedStep, platforms: readonly Platform[]): string[] {
+  const selector = (what: string, value: string): string[] => {
+    try {
+      parseSelector(value);
+      return [];
+    } catch (err) {
+      if (!(err instanceof SelectorSyntaxError)) throw err;
+      return [`${what}: ${err.message}`];
+    }
+  };
+  if (step.kind === 'remember') return selector('remember text_of', step.selector);
+  if (step.kind === 'device') {
+    const problem = step.action.type === 'push' ? pushContentProblem(pushContent(step.action)) : undefined;
+    return problem ? [`device push: ${problem}`] : [];
+  }
+  if (step.kind !== 'assert') return [];
+  const a = step.assert;
+  if (!('app_in_foreground' in a)) return selector(`assert ${Object.keys(a)[0]}`, assertionSelector(a)!);
+  const want = a.app_in_foreground;
+  if (typeof want === 'string') return want.trim() ? [] : ['assert app_in_foreground: the app id is empty'];
+  return platforms.filter((p) => !want[p]?.trim()).map(
+    (p) => `assert app_in_foreground: no app id for ${p}, which this step can run on; add ${p}: <app id>, or list the test's platforms`,
+  );
+}
+
+function platformProblems(step: ResolvedStep, platform: Platform): string[] {
+  if (step.kind !== 'device') return [];
+  const action = step.action;
+  if (platform === 'ios') {
+    if (action.type === 'network') return ['device network: iOS devices cannot change the network (Android only)'];
+    if (action.type === 'image' && action.to === 'camera') return ['device image: iOS has no camera to inject into; use to: gallery'];
+    if (action.type !== 'push') return [];
+    if (action.androidAction !== undefined) return ['device push: android_action applies to Android only'];
+    const bytes = Buffer.byteLength(apnsPayloadJson(pushContent(action)));
+    return bytes > MAX_PUSH_PAYLOAD_BYTES ? [`device push: the payload is ${bytes} bytes; APNs allows ${MAX_PUSH_PAYLOAD_BYTES}`] : [];
+  }
+  if (action.type !== 'push' || action.androidAction !== undefined) return [];
+  if (action.data && Object.keys(action.data).length) return ['device push: data needs android_action: a notification posted by the shell cannot carry data to the app'];
+  return action.title.startsWith('-') || action.body.startsWith('-')
+    ? ['device push: without android_action, a title or body cannot start with "-"']
+    : [];
+}
+
 /** Every `${memory.x}` a step uses (text, assertion fields, remember selector). */
 function memoryUses(step: ResolvedStep): string[] {
   if (step.kind === 'action') return memoryNames(step.text);
@@ -274,9 +359,7 @@ function memoryUses(step: ResolvedStep): string[] {
  */
 function checkMemory(test: CompiledTest, report: (i: SpecIssue) => void): string[] {
   const stored = new Set<string>();
-  const issue = (step: ResolvedStep, message: string): void => {
-    report({ file: step.source.file, ...(step.source.line !== undefined ? { line: step.source.line } : {}), message: withFlows(message, step) });
-  };
+  const issue = (step: ResolvedStep, message: string): void => issueAt(step, message, report);
   const use = (step: ResolvedStep, known: ReadonlySet<string>, what: string): void => {
     for (const name of memoryUses(step)) {
       if (!known.has(name)) issue(step, `\${memory.${name}} is used ${what}before any remember step stores "${name}"${stored.size ? ` (stored so far: ${[...stored].sort().join(', ')})` : ''}`);
@@ -492,6 +575,11 @@ class Expander {
         if (!inbox) {
           const names = Object.keys(this.deviceContext.env?.inboxes ?? {});
           return issue(['otp', 'email', 'inbox'], `unknown inbox "${e.inbox}"; ${names.length ? `the env file declares ${names.join(', ')}` : 'declare it under inboxes: in the env file'}`);
+        }
+        const broken = this.deviceContext.env?.inboxProblems?.[e.inbox];
+        if (broken) {
+          const line = source.locate(at)?.line;
+          this.report({ ...broken, message: `${broken.message} (read by ${toPosix(path.relative(this.deviceContext.root, source.file))}${line === undefined ? '' : `:${line}`})` });
         }
         for (const ref of [inbox.api_key, inbox.password, inbox.username]) {
           const name = ref && /^\$\{secrets\.([A-Za-z0-9_-]+)\}$/.exec(ref)?.[1];

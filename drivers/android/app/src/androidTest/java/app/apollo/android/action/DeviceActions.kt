@@ -53,7 +53,7 @@ object DeviceActions {
     /** apollo-run: longer text is set or pasted in one go instead of typed key by key with `input text`. */
     const val INPUT_TEXT_MAX_CHARS = 40
 
-    /** apollo-run: a repeated tap. The gap is well over the 40 ms under which Android and Flutter drop the second tap. */
+    /** apollo-run: a repeated tap. The gap is well over the 40 ms under which GestureDetector drops the second tap. */
     private const val TAP_GAP_MS = 80L
     private const val MAX_TAPS = 100
     private const val MAX_TAP_GAP_MS = 5_000
@@ -263,8 +263,8 @@ object DeviceActions {
 
     /**
      * apollo-run: [repeat] clicks at one point, [delayMs] from one lift to the next touch (0: [TAP_GAP_MS];
-     * a [repeat] of 0 is one click). Made here, not by one request each: a slow round trip between two
-     * requests is too long for a double tap.
+     * a [repeat] of 0 is one click). Made here, not by one request each: two requests can land under 40 ms
+     * apart, or far too late, and neither is a double tap.
      */
     fun tap(x: Int, y: Int, repeat: Int = 0, delayMs: Int = 0): Boolean {
         require(repeat <= MAX_TAPS && delayMs <= MAX_TAP_GAP_MS) {

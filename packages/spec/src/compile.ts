@@ -216,7 +216,7 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
     compiled.secrets = [...ctx.secrets].sort();
     if (ctx.runtime.size) compiled.runtimeSecrets = [...ctx.runtime].sort();
     if (ctx.deviceSecrets.size) compiled.deviceSecrets = [...ctx.deviceSecrets].sort();
-    checkPlatformLimits(compiled, source, report);
+    checkPlatformLimits(compiled, ctx.limitedCalls, source, report);
     checkSteps(compiled, report);
     const memory = checkMemory(compiled, report);
     if (memory.length) compiled.memory = memory;
@@ -294,7 +294,7 @@ const phasesOf = (test: CompiledTest): (readonly [string, ResolvedStep[]])[] =>
 const BOTH: readonly Platform[] = ['android', 'ios'];
 
 /** The platforms the step's device can have: its role names one, or the test's `platforms` do. */
-function devicePlatforms(test: CompiledTest, step: ResolvedStep): readonly Platform[] {
+function devicePlatforms(test: CompiledTest, step: { device?: string | undefined }): readonly Platform[] {
   const role = test.devices?.find((d) => d.role === step.device)?.platform;
   return role ? [role] : (test.platforms ?? BOTH);
 }
@@ -303,12 +303,21 @@ function devicePlatforms(test: CompiledTest, step: ResolvedStep): readonly Platf
 const stepPlatforms = (test: CompiledTest, step: ResolvedStep): readonly Platform[] =>
   (step.platform ? [step.platform] : devicePlatforms(test, step));
 
+/** A `flow:` call of the test itself with a `platform:`: its steps carry the flow, not the call. */
+interface LimitedCall {
+  source: SourceRef;
+  platform: Platform;
+  device: string | undefined;
+  steps: readonly ResolvedStep[];
+}
+
 /**
- * `platform:` against where the test can run. A step written in the test that can never run is an
- * error; one from a flow is left out, since flows are shared between tests. Every platform the
- * test can run on must keep a step of `steps`, so that no run passes having done nothing.
+ * `platform:` against where the test can run. A step or `flow:` call written in the test that can
+ * never run is an error; a step inside a flow is left out, since flows are shared between tests.
+ * Every platform the test can run on must keep a step of `steps`, so that no run passes having
+ * done nothing.
  */
-function checkPlatformLimits(test: CompiledTest, source: YamlSource, report: (i: SpecIssue) => void): void {
+function checkPlatformLimits(test: CompiledTest, calls: readonly LimitedCall[], source: YamlSource, report: (i: SpecIssue) => void): void {
   const runs = (step: ResolvedStep): boolean => !step.platform || devicePlatforms(test, step).includes(step.platform);
   for (const [, steps] of phasesOf(test)) {
     for (const step of steps) {
@@ -316,6 +325,11 @@ function checkPlatformLimits(test: CompiledTest, source: YamlSource, report: (i:
         issueAt(step, `this step is limited to ${step.platform}, but it can only run on ${devicePlatforms(test, step).join(' and ')} (platforms: and devices:)`, report);
       }
     }
+  }
+  for (const { source: at, platform, device, steps } of calls) {
+    const can = devicePlatforms(test, { device });
+    if (can.includes(platform) || steps.some(runs)) continue;
+    report({ file: at.file, ...(at.line !== undefined ? { line: at.line } : {}), message: `this flow call is limited to ${platform}, but it can only run on ${can.join(' and ')} (platforms: and devices:)` });
   }
   // With no step to begin with, another error already says why.
   const written = test.steps.length;
@@ -393,58 +407,84 @@ function platformProblems(step: ResolvedStep, platform: Platform): string[] {
 }
 
 /** Every `${memory.x}` a step uses (text, assertion fields, remember selector). */
-function memoryUses(step: ResolvedStep): string[] {
-  if (step.kind === 'action') return memoryNames(step.text);
-  if (step.kind === 'remember') return memoryNames(step.selector);
-  if (step.kind === 'device') return memoryNames(JSON.stringify(step.action));
-  return memoryNames(JSON.stringify(step.assert));
+/** The step's own text, where references to saved values appear. */
+function referring(step: ResolvedStep): string {
+  if (step.kind === 'action') return step.text;
+  if (step.kind === 'remember') return step.selector;
+  return JSON.stringify(step.kind === 'device' ? step.action : step.assert);
 }
 
+/** The value a step saves: `memory.x` of a `remember`, `secrets.x` of an `otp` step. */
+function savedBy(step: ResolvedStep): string | undefined {
+  if (step.kind === 'remember') return `memory.${step.as}`;
+  if (step.kind !== 'device' || (step.action.type !== 'totp' && step.action.type !== 'email_otp')) return undefined;
+  return `secrets.${step.action.saveAs}`;
+}
+
+type Saved = 'memory' | 'secrets';
+
 /**
- * Check memory in run order: every `${memory.x}` must name a value an earlier `remember` stores.
- * The runner's order is setup, steps (the expected_state text is judged with the last action step
- * of steps, or right after the steps when there is none), expected_state asserts, teardown.
- * `remember` is not allowed in expected_state (the schema) or teardown. Teardown may use any
- * name stored in setup or steps: one whose step did not run fails at run time. A name stored
- * twice holds the last value read. Returns the names stored.
+ * Check saved values in run order: every `${memory.x}` must name a value an earlier `remember`
+ * stores, on each platform the step runs on. The runner's order is setup, steps (the
+ * expected_state text is judged with the last action step of steps, or right after the steps when
+ * there is none), expected_state asserts, teardown. `remember` is not allowed in expected_state
+ * (the schema) or teardown. Teardown may use any name stored in setup or steps: one whose step did
+ * not run fails at run time. A name stored twice holds the last value read. A code an `otp` step
+ * saves is checked for its platforms the same way; that it is saved first is checked as the steps
+ * compile. Returns the memory names stored.
  */
 function checkMemory(test: CompiledTest, report: (i: SpecIssue) => void): string[] {
-  /** Where each name has been stored so far: in every run (`*`), or on a role's platform. */
+  /** Where each value has been saved so far: in every run (`*`), or on a role's platform. */
   const stored = new Map<string, Set<string>>();
   const on = (step: ResolvedStep, platform: Platform): string => `${step.device ?? ''}:${platform}`;
   // A limit the device's platform already implies hides the step from no run.
-  const storedBy = (step: ResolvedStep): string =>
-    step.platform && devicePlatforms(test, step).length > 1 ? on(step, step.platform) : '*';
+  const always = (step: ResolvedStep): boolean => !step.platform || devicePlatforms(test, step).length === 1;
+  const memoryStored = (): string[] => [...stored.keys()].filter((k) => k.startsWith('memory.')).map((k) => k.slice('memory.'.length)).sort();
   const issue = (step: ResolvedStep, message: string): void => issueAt(step, message, report);
-  const use = (step: ResolvedStep, what: string): void => {
-    for (const name of memoryUses(step)) {
-      const have = stored.get(name);
-      const missing = have?.has('*') ? [] : stepPlatforms(test, step).filter((p) => !have?.has(on(step, p)));
+  const use = (step: ResolvedStep, kind: Saved, what = '', platforms = stepPlatforms(test, step)): void => {
+    const text = referring(step);
+    const names = kind === 'memory' ? memoryNames(text) : (test.runtimeSecrets ?? []).filter((name) => text.includes(`\${secrets.${name}}`));
+    for (const name of names) {
+      const have = stored.get(`${kind}.${name}`);
+      const missing = have?.has('*') ? [] : platforms.filter((p) => !have?.has(on(step, p)));
       if (!missing.length) continue;
-      const where = stored.has(name) ? ` on ${missing.join(' and ')}` : '';
-      issue(step, `\${memory.${name}} is used ${what}before any remember step stores "${name}"${where}${stored.size && !where ? ` (stored so far: ${[...stored.keys()].sort().join(', ')})` : ''}`);
+      // Name the platforms when the value is only missing on some.
+      const where = have || missing.length < stepPlatforms(test, step).length ? ` on ${missing.join(' and ')}` : '';
+      const before = kind === 'memory' ? `any remember step stores "${name}"` : `any otp step saves "${name}"`;
+      const others = kind === 'memory' && !where && memoryStored().length ? ` (stored so far: ${memoryStored().join(', ')})` : '';
+      issue(step, `\${${kind}.${name}} is used ${what}before ${before}${where}${others}`);
     }
   };
-  const expectedText = test.expected_state.filter((s) => s.kind === 'action');
-  const checkExpected = (): void => {
-    for (const s of expectedText) use(s, 'in expected_state text (judged with the last action step) ');
-  };
   const main = [...test.setup, ...test.steps];
-  const lastInSteps = test.steps.findLastIndex((s) => s.kind === 'action');
-  const hasAction = lastInSteps >= 0;
-  const lastAction = hasAction ? test.setup.length + lastInSteps : -1;
+  const expectedText = test.expected_state.filter((s) => s.kind === 'action');
+  // The action step the expected_state text joins, on each platform: the last of `steps` sure to run there.
+  const joins = expectedText.flatMap((expected) => stepPlatforms(test, expected).map((platform) => {
+    const at = test.steps.findLastIndex((s) => s.kind === 'action' && (always(s) || (s.device === expected.device && s.platform === platform)));
+    return { expected, platform, at: at < 0 ? main.length : test.setup.length + at };
+  }));
+  const checkExpected = (at: number): void => {
+    for (const join of joins) {
+      if (join.at === at) use(join.expected, 'memory', 'in expected_state text (judged with the last action step) ', [join.platform]);
+    }
+  };
+  const all = (step: ResolvedStep, what = ''): void => {
+    use(step, 'memory', what);
+    use(step, 'secrets', what);
+  };
   for (const [i, step] of main.entries()) {
-    use(step, '');
-    if (i === lastAction) checkExpected();
-    if (step.kind === 'remember') stored.set(step.as, (stored.get(step.as) ?? new Set<string>()).add(storedBy(step)));
+    all(step);
+    checkExpected(i);
+    const key = savedBy(step);
+    if (key) stored.set(key, (stored.get(key) ?? new Set<string>()).add(always(step) ? '*' : on(step, step.platform!)));
   }
-  if (!hasAction) checkExpected();
-  for (const step of test.expected_state) if (step.kind !== 'action') use(step, '');
+  checkExpected(main.length);
+  for (const step of expectedText) use(step, 'secrets');
+  for (const step of test.expected_state) if (step.kind !== 'action') all(step);
   for (const step of test.teardown) {
     if (step.kind === 'remember') issue(step, 'remember is not allowed in teardown: nothing after it could use the value');
-    else use(step, 'in teardown ');
+    else all(step, 'in teardown ');
   }
-  return [...stored.keys()].sort();
+  return memoryStored();
 }
 
 function withFlows(message: string, step: ResolvedStep): string {
@@ -494,6 +534,8 @@ interface Frame {
 /** Substitutes text and inlines flows for one test case. */
 class Expander {
   readonly secrets = new Set<string>();
+  /** The test's own limited `flow:` calls (checkPlatformLimits). */
+  readonly limitedCalls: LimitedCall[] = [];
   /** `save_as:` names, in the order their steps compiled. */
   readonly runtime = new Set<string>();
   /** Env secrets only device steps read (seeds, inbox credentials). */
@@ -583,7 +625,9 @@ class Expander {
           ...on,
         });
       } else {
-        out.push(...(await this.#flow(item, at, bindings, source, stack, device, platform)));
+        const inner = await this.#flow(item, at, bindings, source, stack, device, platform);
+        if (own && !stack.length) this.limitedCalls.push({ source: ref(), platform: own, device, steps: inner });
+        out.push(...inner);
       }
     }
     return out;

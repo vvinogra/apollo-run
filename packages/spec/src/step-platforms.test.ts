@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { test } from 'node:test';
 import { compileTestFile, type CompiledTest, type ResolvedStep } from './compile.js';
+import { loadEnvFile } from './env.js';
 import { SpecError } from './errors.js';
 import { testForPlatforms } from './step-platforms.js';
 import { makeTree, yaml } from './test-helpers.js';
@@ -118,4 +119,38 @@ test('a role name one typo from a known one fails the load; other names are acce
   for (const fine of ['button', 'CheckBox', 'check_box', 'text_view', 'image_button', 'story_ring_view', 'chip', 'tab', 'element_99', 'compose_view']) {
     await compile(steps(`{ assert: { visible: "role:${fine}" } }`));
   }
+});
+
+test('a flow call the test limits to a platform it cannot run on fails the load', async () => {
+  const flows = { '.apollo/flows/login.yaml': yaml('steps:', '  - Sign in') };
+  assert.match(
+    await rejected(['name: T', 'platforms: [android]', 'setup:', '  - { flow: login, platform: ios }', 'steps: [Tap]'], flows),
+    /t\.yaml:4: this flow call is limited to ios, but it can only run on android/,
+  );
+});
+
+test('expected_state text is checked against the last action step of each platform', async () => {
+  const lines = [
+    'name: T',
+    'steps:',
+    '  - Open',
+    '  - { remember: { as: code, text_of: "id:code" } }',
+    '  - { do: Confirm, platform: android }',
+    'expected_state:',
+    '  - "Shows ${memory.code}"',
+  ];
+  assert.match(await rejected(lines), /\$\{memory\.code\} is used in expected_state text.*"code" on ios/s);
+  await compile(['name: T', 'platforms: [android]', ...lines.slice(1)]);
+});
+
+test('a code saved on one platform only cannot be used on the other', async () => {
+  const save = '{ device: { otp: { totp: seed, save_as: code } }, platform: android }';
+  const load = async (...list: string[]): Promise<unknown> => {
+    const root = await makeTree({ '.apollo/tests/t.yaml': yaml(...steps(...list)), 'dev.yaml': yaml('secrets:', '  seed: ${SEED}') });
+    const env = await loadEnvFile(path.join(root, 'dev.yaml'), { processEnv: { SEED: 'JBSWY3DPEHPK3PXP' } });
+    return compileTestFile(path.join(root, '.apollo/tests/t.yaml'), { workspace: workspaceAt(root), env });
+  };
+  await assert.rejects(load(save, '"Type ${secrets.code}"'), /\$\{secrets\.code\} is used before any otp step saves "code" on ios/);
+  await load(save, '{ do: "Type ${secrets.code}", platform: android }', 'Done');
+  await load(save, save.replace('android', 'ios'), '"Type ${secrets.code}"');
 });

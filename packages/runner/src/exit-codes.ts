@@ -114,7 +114,9 @@ export type RunProblemKind =
   /** A test's network capture is incomplete or missing (`TestResult.network.problem`). */
   | 'network'
   /** A retry of a failed test ended in an error that is not a test failure (exit 3 or 4); the failed result stands. */
-  | 'retry';
+  | 'retry'
+  /** A test's teardown did not pass; its result stands. Always a warning. */
+  | 'teardown';
 
 export interface RunProblem {
   kind: RunProblemKind;
@@ -148,6 +150,7 @@ const KIND_CODES: Record<RunProblemKind, ErrorCode> = {
   reports: 'reports_write_failed',
   network: 'network_capture_incomplete',
   retry: 'retry_incomplete',
+  teardown: 'teardown_failed',
 };
 
 /** A problem's code: its own, else its kind's general one (a quarantine warning: `device_quarantined`). */

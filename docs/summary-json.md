@@ -42,7 +42,10 @@ run leaves `summary.json` (`state: running`) and no `junit.xml` or `summary.md`.
 
 `apollo-run run --last-failed` reads this file to pick the tests to run again: the ones with status
 `failed` or `error`, the skipped ones whose type is not `platform` (not finished, or not started),
-and with `--strict` the `flaky` ones.
+those with `noDevice: true` (no device of their platform was connected), and with `--strict` the
+`flaky` ones. Under `--last-failed` a test listed for another reason than `noDevice` is not skipped
+for a missing device: it ends as `not run: no device`. A row of `params` is found by its `params`,
+not by the number in its `id`.
 
 **A run whose configuration fails writes nothing.** No `summary.json`, `junit.xml` or `summary.md`,
 no artifacts directory, and nothing is deleted: reports of an earlier run stay as they were. The
@@ -232,7 +235,7 @@ All are whole numbers, 0 or more.
 | `failed` | Tests with status `failed`. |
 | `errors` | Tests with status `error`. |
 | `skipped` | Tests with status `skipped`: those the run did not start (they make the exit code 4), the `notFinished` ones and the `platformSkipped` ones. |
-| `platformSkipped` | Of the skipped tests, those skipped for their platform. They never change the exit code. |
+| `platformSkipped` | Of the skipped tests, those skipped for their platform, the run's or one with no connected device. They never change the exit code. |
 | `notFinished` | Of the skipped tests, those with type `not-finished`: without a result yet when the file was written. 0 once `state` is `done`. Added with `state`; absent from a file of an older apollo-run. |
 
 ### `tests[]`
@@ -257,6 +260,7 @@ One entry per test, or per params row of a test with `params`.
 | `cache` | object or null | The test's replay-cache counts over every attempt; null when it did not read the cache. |
 | `artifacts` | array of strings | The files the test left, every attempt's in order: `events.jsonl`, screenshots, video, `network.har`. Paths are relative to the directory the run was started in. |
 | `flakyFailures` | array of strings | The messages of the attempts before the reported one, oldest first: for a `flaky` test the failures it recovered from, for a `failed` one its earlier failures. Empty when not retried. |
+| `noDevice` | boolean | `true` for a test skipped because no usable device of its platform was connected (`--last-failed` runs it again); absent otherwise. |
 
 `type` by status:
 

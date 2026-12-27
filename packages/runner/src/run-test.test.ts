@@ -574,13 +574,41 @@ test('teardown actions stay in teardown.steps and are not added to actionsUsed',
 
 test('teardown runs after a failure; a teardown failure annotates without changing the verdict', async () => {
   const t = compiled(['one'], { teardown: [action('Log out'), action('Clear data')] });
-  const s = setup([failed(), failed()], { test: t });
+  const s = setup([failed(), failed(), done()], { test: t });
   const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
   assert.equal(res.status, 'failed');
   assert.match(res.message, /^step 1 \(one\)/);
   assert.equal(res.teardown?.status, 'failed');
   assert.match(res.teardown!.message, /teardown step 1 \(Log out\): error banner shown/);
-  assert.equal(res.teardown?.steps.length, 1, 'teardown stops at its first failure');
+});
+
+test('a failing teardown step does not skip the rest of teardown', async () => {
+  const t = compiled(['one'], { teardown: [action('Log out'), action('Clear data'), action('Close')] });
+  const s = setup([done(), failed(), done(), failed()], { test: t });
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
+  assert.equal(res.status, 'passed');
+  assert.equal(res.teardown?.status, 'failed');
+  assert.deepEqual(res.teardown?.steps.map((r) => [r.text, r.status]), [['Log out', 'failed'], ['Clear data', 'passed'], ['Close', 'failed']]);
+  assert.match(res.teardown!.message, /^teardown step 1 \(Log out\): error banner shown; teardown step 3 \(Close\): error banner shown/);
+});
+
+test('expected_state text is judged after the steps that follow the last action', async () => {
+  const offline: ResolvedStep = { kind: 'device', action: { type: 'network', mode: 'offline' }, source };
+  for (const profile of ['flash', 'pro'] as const) {
+    const t = compiled(['Tap Refresh'], { steps: [action('Tap Refresh'), offline], expected_state: [action('The offline banner is shown')] });
+    const pro = profile === 'pro';
+    const verdict = reply({ verdict: 'pass', reason: 'shown', evidence: 'banner' });
+    const s = setup(pro ? [done(), verdict, done(), verdict] : [done(), done()], { test: t });
+    // The device step runs before any model call that is shown the expected state.
+    let callsBefore = -1;
+    const perform = s.driver.perform.bind(s.driver);
+    s.driver.perform = async (a) => { callsBefore = s.calls.length; await perform(a); };
+    const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink, profile });
+    assert.equal(res.status, 'passed', `${profile}: ${res.message}`);
+    assert.deepEqual(res.steps.map((r) => r.kind), ['action', 'device', 'action'], profile);
+    const judged = s.calls.findIndex((c) => promptText(c).includes('The offline banner is shown'));
+    assert.ok(callsBefore >= 0 && judged >= callsBefore, `${profile}: judged by call ${judged + 1}, the device step ran after ${callsBefore} calls`);
+  }
 });
 
 test('a teardown failure after a pass leaves the test passed', async () => {

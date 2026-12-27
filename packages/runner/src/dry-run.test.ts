@@ -254,3 +254,53 @@ test('the texts of a plan are scrubbed with the env\'s secrets', async (t) => {
   assert.equal(plan.tests[0]!.id, '${secrets.password}');
   assert.equal(plan.tests[0]!.file, '.apollo/tests/${secrets.password}.yaml');
 });
+
+// ---- What a dry run checks of the app build and the artifacts dir ----
+
+const withBuild = (platform: 'android' | 'ios', file: string, appId = 'com.example.shop'): Record<string, string> => ({
+  '.apollo/env/dev.yaml': `app:\n  ${platform}: ${appId}\napp_file:\n  ${platform}: ${file}\n`,
+  '.apollo/tests/a.yaml': TEST_YAML('A'),
+});
+const PLIST = (bundleId: string): string => `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>${bundleId}</string></dict></plist>\n`;
+
+test('a dry run is not ready when the app build a run would install is missing, broken or another app', async (t) => {
+  const cases: { name: string; files: Record<string, string>; devices: DeviceInfo[]; problem: RegExp }[] = [
+    { name: 'no such file', files: withBuild('android', 'builds/missing.apk'), devices: [EMU], problem: /app_file\.android cannot be installed: .*missing\.apk: file not found/ },
+    { name: 'not an APK', files: { ...withBuild('android', 'junk.apk'), '.apollo/env/junk.apk': 'junk' }, devices: [EMU], problem: /app_file\.android cannot be installed: .*not a valid APK/ },
+    { name: 'another app', files: { ...withBuild('ios', 'Other.app'), '.apollo/env/Other.app/Info.plist': PLIST('com.example.other') }, devices: [SIM], problem: /app_file\.ios cannot be installed: .*com\.example\.other.*app\.ios is com\.example\.shop/ },
+  ];
+  for (const c of cases) {
+    const w = await runWorld(t, c.files, c.devices);
+    const before = await snapshot(w.dir);
+    const { plan, exitCode } = await w.dryRun();
+    assert.equal(exitCode, 3, `${c.name}: ${JSON.stringify(plan.problems)}`);
+    assert.equal(plan.ready, false, c.name);
+    assert.deepEqual(plan.problems.map((p) => p.code), ['app_file_invalid'], c.name);
+    assert.match(plan.problems[0]!.message, c.problem, c.name);
+    assert.deepEqual(await snapshot(w.dir), before, c.name);
+    // --no-install does not read the build.
+    assert.equal((await w.dryRun({ install: false })).exitCode, 0, c.name);
+  }
+});
+
+test('a dry run is ready with a readable build, and does not read one no selected test would install', async (t) => {
+  const good = await runWorld(t, { ...withBuild('ios', 'Shop.app'), '.apollo/env/Shop.app/Info.plist': PLIST('com.example.shop') }, [SIM]);
+  assert.deepEqual((await good.dryRun()).plan.problems, []);
+  // The iOS build is missing, but only an Android device would be used.
+  const other = await runWorld(t, {
+    '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\napp_file:\n  ios: builds/Missing.app\n',
+    '.apollo/tests/a.yaml': TEST_YAML('A'),
+  }, [EMU]);
+  assert.equal((await other.dryRun()).exitCode, 0);
+});
+
+test('a dry run is not ready when the artifacts dir cannot be made', async (t) => {
+  const w = await runWorld(t, { '.apollo/tests/a.yaml': TEST_YAML('A'), artifacts: 'a file, not a directory' });
+  for (const artifacts of ['artifacts', 'artifacts/nested']) {
+    const { plan, exitCode } = await w.dryRun({ artifacts });
+    assert.equal(exitCode, 3, `${artifacts}: ${JSON.stringify(plan.problems)}`);
+    assert.deepEqual(plan.problems.map((p) => p.code), ['reports_write_failed']);
+    assert.match(plan.problems[0]!.message, /is not a directory/);
+  }
+  assert.equal((await w.dryRun({ artifacts: 'not/there/yet' })).exitCode, 0);
+});

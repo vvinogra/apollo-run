@@ -78,12 +78,14 @@ export const ERROR_CODES_HELP: readonly (readonly [code: string, exitCode: numbe
   ['device_listing_failed', 3, false, 'The devices could not be listed (adb, simctl or devicectl failed).'],
   ['device_unavailable', 3, true, 'A retry of a test could not lease a device: it dropped or is busy.'],
   ['device_setup_failed', 3, false, 'A leased device could not be prepared for a retry: the app build did not install.'],
+  ['app_file_invalid', 3, false, 'A dry run found an app build it cannot install: the file is missing, is not a build, or is another app.'],
   ['device_release_failed', 3, true, 'A device could not be released or reset after a test.'],
   ['device_quarantined', null, true, 'A warning: a device was set aside after its reset failed, and the run went on with the others.'],
   ['artifacts_write_failed', 3, false, 'A test\'s events or artifacts could not be written.'],
   ['reports_write_failed', 3, false, 'The reports (junit.xml, summary.md, summary.json) could not be written.'],
   ['network_capture_incomplete', 3, true, 'A test\'s network capture is incomplete or missing; the test\'s own result stands.'],
   ['retry_incomplete', 3, true, 'A retry of a failed test ended in an error, not a verdict, so the failed result stands. Exit 4 when the retry was stopped with the run.'],
+  ['teardown_failed', null, false, 'A warning: a test\'s teardown did not pass; the test\'s own result stands.'],
   ['cancelled_by_signal', 4, true, 'The run was cancelled (Ctrl-C or SIGTERM) before it finished.'],
   ['cost_limit_reached', 4, false, 'The run reached its cost limit before it finished.'],
 ];
@@ -269,8 +271,8 @@ waiting for the run, once the device pool has released its devices (at most 2 se
     summary: "apollo-run run's exit codes",
     text: `${EXIT_CODES_HELP}
 A test that passes on a retry is flaky and counts as passed; --strict counts it as failed. A
-skipped test never changes the exit code, but a run whose every test was skipped has no tests and
-exits 3.
+skipped test never changes the exit code. A run whose every test was skipped for lack of a
+connected device exits 3, and a run where --platform or --device leaves no test to run exits 2.
 
 Why a command failed outside a test has a code of its own, each with its exit code: apollo-run
 help json lists them.
@@ -386,9 +388,11 @@ Which tests:
                            wins over --tag
   --last-failed            Only the tests that did not pass in the previous run, read from summary.json
                            in the artifacts dir: failed or errored, never finished or never started,
-                           and with --strict the flaky ones. Paths, --suite, --tag and --exclude-tag
-                           narrow it. The rerun writes new reports, so the next --last-failed reruns
-                           what still does not pass
+                           skipped for lack of a connected device, and with --strict the flaky ones.
+                           A test that ran and did not pass is not skipped for a missing device: it is
+                           an error. Params rows are found by their values. Paths, --suite, --tag and
+                           --exclude-tag narrow it. The rerun writes new reports,
+                           so the next --last-failed reruns what still does not pass
   --env <name>             Env name or file (default: dev, or the only env)
 
 Which devices:
@@ -433,8 +437,9 @@ Output:
                            skipped, the env, the model of each role, the limits, the devices, and
                            whether each test has a usable device now. No device is leased, nothing is
                            installed, no model is called and no file is written. Exits 0, or with the
-                           code and the errors the run would stop on before its first test (2 or 3).
-                           With --json, the plan is one JSON document
+                           code and the errors the run would stop on before its first test (2 or 3),
+                           or 3 for an app build it cannot install or an artifacts dir it cannot
+                           write. With --json, the plan is one JSON document
   -q, --quiet              No progress lines, no informational lines (models:, allow:, skipped ...) and
                            no next steps; warnings, errors, the totals and the report paths stay
   --debug                  Diagnostic lines on stderr, each starting with "debug:" and the elapsed time:

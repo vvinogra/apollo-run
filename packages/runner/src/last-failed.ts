@@ -10,8 +10,9 @@ import { SUMMARY_SCHEMA_VERSION } from './summary-schema.js';
  *
  * A test did not pass when its status is `failed` or `error`, `flaky` with `--strict` (a flaky test
  * fails a strict run), or `skipped` for any reason but its platform: a test a killed run never
- * finished (`not-finished`, in a summary whose `state` is still `running`) and one a stopped run
- * did not start (`budget`, `cancelled`, `aborted`). A test skipped for its platform did not fail.
+ * finished (`not-finished`, in a summary whose `state` is still `running`), one a stopped run did
+ * not start (`budget`, `cancelled`, `aborted`), and one skipped because no device of its platform
+ * was connected (`noDevice`). A test skipped for the platform the run asked for did not fail.
  *
  * Nothing is kept beside the summary: the rerun writes its own, so the next `--last-failed` reads
  * what still does not pass.
@@ -24,7 +25,14 @@ export interface LastFailedTest {
   file: string | null;
   status: string;
   type: string | null;
+  /** The params row it ran with; absent for a test without params. */
+  params?: Readonly<Record<string, string>>;
+  /** It was skipped only because no device of its platform was connected. */
+  noDevice?: boolean;
 }
+
+/** A params row the previous run listed, whatever its outcome. */
+export type LastRow = Required<Pick<LastFailedTest, 'id' | 'params'>>;
 
 export interface LastFailed {
   /** The summary that was read, as given (`shown`, else its path). */
@@ -35,6 +43,8 @@ export interface LastFailed {
   unfinished: boolean;
   /** The tests that did not pass, in the summary's order. */
   tests: LastFailedTest[];
+  /** Every params row the run listed: what tells an edited row from one that did not fail. Default: those of `tests`. */
+  rows?: LastRow[];
 }
 
 /**
@@ -52,17 +62,23 @@ const AGAIN = 'Run the tests once without --last-failed to write a new one.';
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** Whether a summary's test is run again by `--last-failed`. */
-export function didNotPass(test: { status: string; type?: string | null }, strict: boolean): boolean {
+export function didNotPass(test: { status: string; type?: string | null; noDevice?: boolean | undefined }, strict: boolean): boolean {
   if (test.status === 'failed' || test.status === 'error') return true;
   if (test.status === 'flaky') return strict;
-  return test.status === 'skipped' && test.type !== PLATFORM_SKIP_TYPE;
+  return test.status === 'skipped' && (test.type !== PLATFORM_SKIP_TYPE || test.noDevice === true);
+}
+
+/** A summary's `params`: an object of strings, else none. */
+function paramsOf(value: unknown): Readonly<Record<string, string>> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  return Object.values(value).every((v) => typeof v === 'string') ? value as Record<string, string> : undefined;
 }
 
 /**
  * The tests of the previous run that did not pass, from `summary.json` in `artifactsDir`. Throws a
  * LastFailedError (message and hint) when there is none, it cannot be read, it is not JSON, it is not a summary, or
  * its `schemaVersion` is not this version's. Reads only what it needs of each test (`id`, `status`,
- * `type`, `file`), so a summary with fields added later is still read. `shown` is how messages name
+ * `type`, `file`, `params`, `noDevice`), so a summary with fields added later is still read. `shown` is how messages name
  * the file (default: its path). Writes nothing.
  */
 export async function readLastFailed(artifactsDir: string, options: { strict?: boolean; shown?: string } = {}): Promise<LastFailed> {
@@ -96,13 +112,23 @@ export async function readLastFailed(artifactsDir: string, options: { strict?: b
   }
   if (!Array.isArray(summary.tests)) throw new LastFailedError(`--last-failed cannot use ${from}: it has no list of tests`, AGAIN);
   const tests: LastFailedTest[] = [];
+  const rows: LastRow[] = [];
   for (const [i, raw] of (summary.tests as unknown[]).entries()) {
-    const t = raw as { id?: unknown; status?: unknown; type?: unknown; file?: unknown } | null;
+    const t = raw as { id?: unknown; status?: unknown; type?: unknown; file?: unknown; params?: unknown; noDevice?: unknown } | null;
     if (typeof t !== 'object' || t === null || typeof t.id !== 'string' || t.id === '' || typeof t.status !== 'string') {
       throw new LastFailedError(`--last-failed cannot use ${from}: tests[${i}] has no id or status`, AGAIN);
     }
-    const test: LastFailedTest = { id: t.id, file: typeof t.file === 'string' ? t.file : null, status: t.status, type: typeof t.type === 'string' ? t.type : null };
+    const params = paramsOf(t.params);
+    const test: LastFailedTest = {
+      id: t.id,
+      file: typeof t.file === 'string' ? t.file : null,
+      status: t.status,
+      type: typeof t.type === 'string' ? t.type : null,
+      ...(params ? { params } : {}),
+      ...(t.noDevice === true ? { noDevice: true } : {}),
+    };
+    if (params) rows.push({ id: t.id, params });
     if (didNotPass(test, options.strict ?? false)) tests.push(test);
   }
-  return { from, total: summary.tests.length, unfinished: summary.state === 'running', tests };
+  return { from, total: summary.tests.length, unfinished: summary.state === 'running', tests, ...(rows.length ? { rows } : {}) };
 }

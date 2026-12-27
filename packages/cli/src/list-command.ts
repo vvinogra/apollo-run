@@ -5,7 +5,7 @@
  */
 import type { DeviceInfo } from '@apollo-run/devices';
 import type { TestListing } from '@apollo-run/spec';
-import { EXIT_USAGE, UsageError, commandError, parseFlags, usageError, wantsJson } from './args.js';
+import { EXIT_USAGE, UsageError, commandError, nonEmpty, parseFlags, tagList, usageError, wantsJson } from './args.js';
 import { DEVICES_USAGE, LIST_USAGE } from './help.js';
 
 export { DEVICES_USAGE, LIST_USAGE };
@@ -42,6 +42,9 @@ function platformOf(raw: string | undefined): 'android' | 'ios' | undefined {
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+/** A `name:` or `description:` as one cell of a table. */
+const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
 /** Fixed-width columns, the last one unpadded. */
 function table(rows: readonly (readonly string[])[]): string {
   const widths = rows[0]!.map((_, i) => Math.max(...rows.map((r) => r[i]!.length)));
@@ -61,6 +64,12 @@ export function formatListing(listing: TestListing): string {
       ]),
     ]);
   }
+  if (listing.suiteDetails.length) {
+    text += `${text ? '\n' : ''}${table([
+      ['SUITE', 'NAME', 'DESCRIPTION'],
+      ...listing.suiteDetails.map((s) => [s.id, oneLine(s.name), oneLine(s.description ?? '') || '-']),
+    ])}`;
+  }
   text += `\n${listing.tests.length} test${listing.tests.length === 1 ? '' : 's'} in ${listing.testsDir} (env ${listing.env ?? 'not loaded'})`;
   text += listing.suites.length ? `; suites: ${listing.suites.join(', ')}\n` : '\n';
   for (const p of listing.problems) text += `problem: ${p.file ? `${p.file}: ` : ''}${p.message}\n`;
@@ -70,16 +79,20 @@ export function formatListing(listing: TestListing): string {
 export async function listCommand(args: readonly string[], deps: ListCommandDeps): Promise<number> {
   // With --json stdout is one JSON document, also for an error (a mistyped flag among them).
   const json = wantsJson(args) ? deps.stdout : undefined;
-  let values: { tag?: string[]; platform?: string; env?: string; json?: boolean; debug?: boolean; help?: boolean };
+  let values: { suite?: string; tag?: string[]; 'exclude-tag'?: string[]; platform?: string; env?: string; json?: boolean; debug?: boolean; help?: boolean };
   let positionals: string[];
   let platform: 'android' | 'ios' | undefined;
+  let tags: string[] | undefined;
+  let excludeTags: string[] | undefined;
   try {
     ({ values, positionals } = parseFlags({
       args: [...args],
       allowPositionals: true,
       strict: true,
       options: {
+        suite: { type: 'string' },
         tag: { type: 'string', multiple: true },
+        'exclude-tag': { type: 'string', multiple: true },
         platform: { type: 'string' },
         env: { type: 'string' },
         json: { type: 'boolean' },
@@ -88,6 +101,10 @@ export async function listCommand(args: readonly string[], deps: ListCommandDeps
       },
     }));
     platform = platformOf(values.platform);
+    nonEmpty('suite', values.suite);
+    tags = tagList('tag', values.tag);
+    excludeTags = tagList('exclude-tag', values['exclude-tag']);
+    nonEmpty('env', values.env);
   } catch (err) {
     if (!(err instanceof UsageError)) throw err;
     return usageError(deps.stderr, 'list', err.message, 'list', json);
@@ -96,19 +113,23 @@ export async function listCommand(args: readonly string[], deps: ListCommandDeps
     deps.stdout.write(LIST_USAGE);
     return 0;
   }
-  const tags = values.tag?.flatMap((t) => t.split(',')).map((t) => t.trim()).filter(Boolean);
   let listing: TestListing;
   // Loaded here, after the flags are checked: a usage error does not wait for the test compiler.
-  const { findWorkspace, listWorkspaceTests } = await import('@apollo-run/spec');
-  let stage: 'workspace' | 'plan' = 'workspace';
+  const { findWorkspace, listWorkspaceTests, loadSuite } = await import('@apollo-run/spec');
+  let stage: 'workspace' | 'suite' | 'plan' = 'workspace';
   try {
     const ws = await findWorkspace(deps.cwd, { home: deps.home });
     deps.debug?.(`list: workspace ${ws.root} (tests ${ws.testsDir}, suites ${ws.suitesDir}, env ${ws.envDir}, config ${ws.configPath ?? 'none'}), found from ${deps.cwd}`);
     for (const warning of ws.configWarnings) deps.stderr.write(`warning: ${warning}\n`);
+    stage = 'suite';
+    const suite = values.suite !== undefined ? await loadSuite(ws, values.suite, deps.cwd) : undefined;
     stage = 'plan';
     listing = await listWorkspaceTests(ws, {
+      cwd: deps.cwd,
       ...(positionals.length ? { tests: positionals } : {}),
-      ...(tags?.length ? { tags } : {}),
+      ...(suite ? { suite } : {}),
+      ...(tags ? { tags } : {}),
+      ...(excludeTags ? { excludeTags } : {}),
       ...(platform ? { platform } : {}),
       ...(values.env !== undefined ? { env: values.env } : {}),
     });
@@ -116,13 +137,22 @@ export async function listCommand(args: readonly string[], deps: ListCommandDeps
     // The code a run gives the same error (no workspace, a path that names no test): the catalogue
     // is one small module, loaded only now.
     const { loaderError } = await import('@apollo-run/runner/error-codes');
-    return commandError({ stderr: deps.stderr, json, debug: deps.debug }, 'list', loaderError(stage, err), EXIT_USAGE);
+    const { sanitizeForTerminal } = await import('@apollo-run/security');
+    const error = loaderError(stage, err);
+    // The message can quote a workspace file (a suite's name).
+    return commandError({ stderr: deps.stderr, json, debug: deps.debug }, 'list', { ...error, message: sanitizeForTerminal(error.message) }, EXIT_USAGE);
   }
   if (deps.debug) {
     const files = new Set(listing.tests.map((t) => t.file));
     deps.debug(`list: read ${files.size} test file${files.size === 1 ? '' : 's'} under ${listing.testsDir} with env ${listing.env ?? 'not loaded'}: ${listing.tests.length} tests, ${listing.suites.length} suites, ${listing.problems.length} problems`);
   }
-  deps.stdout.write(values.json ? `${JSON.stringify({ schemaVersion: LIST_SCHEMA_VERSION, ...listing }, null, 2)}\n` : formatListing(listing));
+  if (values.json) {
+    deps.stdout.write(`${JSON.stringify({ schemaVersion: LIST_SCHEMA_VERSION, ...listing }, null, 2)}\n`);
+  } else {
+    // Names, descriptions, tags and messages come from the repository's files.
+    const { sanitizeForTerminal } = await import('@apollo-run/security');
+    deps.stdout.write(sanitizeForTerminal(formatListing(listing)));
+  }
   return listing.problems.length ? EXIT_LIST_PROBLEMS : 0;
 }
 

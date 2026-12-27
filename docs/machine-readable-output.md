@@ -515,14 +515,21 @@ The tests and suites `run` would select, without running anything or reading a s
     }
   ],
   "omittedTests": 0,
-  "suites": [],
+  "suites": ["smoke"],
+  "suiteDetails": [
+    { "id": "smoke", "file": ".apollo/suites/smoke.yaml", "name": "Smoke", "description": null }
+  ],
   "problems": []
 }
 ```
 
-`platforms` null means any platform; `devices` lists the roles of a multi-device test; `problems`
-has each file that does not compile (`file`, `message`) and an env that could not be loaded. With
-any problem the listing is still printed and the command exits 2.
+`platforms` null means any platform; `devices` lists the roles of a multi-device test. `suites`
+names every suite file; `suiteDetails` has the `name` and `description` of each one that loads.
+`problems` (`file`, `message`; `file` is null for the env the tests were compiled with) has each
+test file the selection takes that does not compile, two files with one test id, and an env that
+could not be loaded; without paths, `--suite`, `--tag`, `--exclude-tag` or `--platform`, also every
+suite, flow and env file that does not load and every suite that names no test. With any problem
+the listing is still printed and the command exits 2.
 
 ### `devices --json`
 

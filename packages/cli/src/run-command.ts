@@ -5,6 +5,7 @@
 import { SignalCleanup } from '@apollo-run/devices';
 import path from 'node:path';
 import {
+  ALLOW_NAMES,
   LastFailedError,
   MAX_SHARDS,
   codedError,
@@ -25,7 +26,7 @@ import {
 } from '@apollo-run/runner';
 import { MAX_RETRIES } from '@apollo-run/spec';
 import { parseAllowFlag } from './allow.js';
-import { EXIT_USAGE, UsageError, codeLine, commandError, errorText, parseFlags, type CodedShownError } from './args.js';
+import { EXIT_USAGE, UsageError, codeLine, commandError, errorText, nonEmpty, parseFlags, tagList, type CodedShownError } from './args.js';
 import type { CliDeps, CliPool } from './main.js';
 import { createRunOutput, type DebugLog } from './output.js';
 import { defaultCreatePool } from './pool.js';
@@ -71,14 +72,6 @@ function positiveNumber(flag: string, raw: string | undefined, integer = false):
   return n;
 }
 
-/** `--tag a,b --tag c`: every tag once, in order. An empty tag is a usage error. */
-function tagList(flag: string, raw: readonly string[] | undefined): string[] | undefined {
-  if (raw === undefined) return undefined;
-  const tags = raw.flatMap((v) => v.split(',')).map((t) => t.trim());
-  if (tags.some((t) => t === '')) throw new UsageError(`--${flag} takes tag names, comma-separated; got "${raw.join('", "')}"`);
-  return [...new Set(tags)];
-}
-
 function retryCount(flag: string, raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined;
   const n = Number(raw);
@@ -109,10 +102,6 @@ function oneOf<T extends string>(flag: string, raw: string | undefined, allowed:
 /** Parse `apollo-run run` arguments. Throws UsageError, with a message fit to print after `apollo-run run: `. */
 export function parseRunArgs(args: readonly string[]): RunOptions {
   const { values, positionals } = parseFlags({ args: [...args], options: RUN_FLAGS, allowPositionals: true, strict: true });
-  const nonEmpty = (flag: string, v: string | undefined): string | undefined => {
-    if (v !== undefined && v.trim() === '') throw new UsageError(`--${flag} must not be empty`);
-    return v;
-  };
   const opts: RunOptions = {
     paths: positionals,
     profile: oneOf('profile', values.profile, ['flash', 'pro'] as const) ?? 'flash',
@@ -229,6 +218,9 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
   // is erased before a line is printed and never ends up inside one.
   const output = createRunOutput({ stdout: text, stderr: deps.stderr, env, ...(opts.quiet ? { quiet: true } : {}), ...(debug ? { debug: true } : {}) });
   const { stdout, stderr } = output;
+  // Names only the MCP server's host mode reads: given to a run, they grant nothing.
+  const hostOnly = (opts.allow ?? []).filter((name) => ALLOW_NAMES[name] === null);
+  if (hostOnly.length) stderr.write(`warning: --allow ${hostOnly.join(', ')} changes nothing in a run: only the MCP server's host mode reads it\n`);
   const createPool = deps.createPool ?? defaultCreatePool;
   const controller = new AbortController();
 

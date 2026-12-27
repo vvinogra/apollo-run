@@ -58,7 +58,7 @@ export interface VerifyInput {
   goal: string;
   /** The outcome the test expects after the step, when it states one apart from the goal. */
   expected?: string;
-  /** What the earlier steps of the test did and noted (never anything of this step's planner). */
+  /** What the earlier steps of the test were told to do and kept (never anything of this step's planner). */
   earlier?: EarlierSteps;
   /** The screen now: the final screen, observed again after stabilisation. */
   observation: Observation;

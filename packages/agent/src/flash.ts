@@ -280,7 +280,7 @@ export interface FlashStepInput {
   goal: string;
   /** The outcome the test expects after the step, when it states one apart from the goal. Pro: shown to the verifier. */
   expected?: string;
-  /** What the earlier steps of the test did and noted: shown to the planner, and in pro to the verifier. */
+  /** What the earlier steps of the test were told to do and kept: shown to the planner, and in pro to the verifier. */
   earlier?: EarlierSteps;
   driver: Driver;
   llm: StructuredLlm;
@@ -842,7 +842,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   const actions: ResolvedAction[] = [];
   /**
    * The planner's notes (PlannerDecision.notes: blank or "nothing new" text keeps them, see keepsNotes;
-   * other text replaces them), kept as written and returned with the step's result for later steps.
+   * other text replaces them), kept as written. They stay within the step: later steps get only `kept`.
    */
   let notes: string | undefined;
   /** What the step keeps for later steps (PlannerDecision.keep), in the order it was written. */

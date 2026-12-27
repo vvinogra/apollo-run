@@ -4,7 +4,8 @@ import { FlowFile } from './schema.js';
 import { isWithin, realpathOr } from './workspace.js';
 import { YamlSource } from './yamlSource.js';
 
-const FLOW_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/;
+/** What a `flow:` value may be: a file name under the flows dir, without its extension. */
+export const FLOW_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/;
 
 export interface LoadedFlow {
   /** The name used in `flow:`, normalised (no extension). */

@@ -52,6 +52,10 @@ const DEVICE_PORT_TAKEN = /EADDRINUSE|BindException|Address already in use|IoBri
 class DevicePortTakenError extends DriverNotReadyError {}
 /** A fully qualified Android permission, passed through as is. */
 const ANDROID_PERMISSION_NAME = /^android\.permission\.[A-Z][A-Z0-9_]*$/;
+/** Keys after which Android may drop input that is still going on 500 ms later (see AppSwitchGuard.kt). */
+const APP_SWITCH_KEYCODES: ReadonlySet<string> = new Set(['KEYCODE_HOME', 'KEYCODE_APP_SWITCH']);
+/** The 500 ms, plus the time a busy device takes to notice. */
+const APP_SWITCH_CLEAR_MS = 600;
 
 export interface AndroidDriverArtifacts {
   driverApk: string;
@@ -434,6 +438,8 @@ export class AndroidDriver extends GrpcDriverBase {
         const code = ANDROID_KEYCODES[action.key.toLowerCase().replace(/[\s-]/g, '_')];
         if (!code) throw new DriverActionError('press_key', `key not supported on Android: ${action.key}`);
         await this.adb.shellChecked(s, ['input', 'keyevent', code], { signal });
+        // The on-device driver does not see this key, so it cannot keep the next gesture clear of it.
+        if (APP_SWITCH_KEYCODES.has(code)) await this.clock.sleep(APP_SWITCH_CLEAR_MS, signal);
         return true;
       }
       case 'set_appearance':

@@ -129,6 +129,71 @@ const TestHeader = z.object({
   devices: z.record(z.string(), z.looseObject({ platform: Platform.optional() })).optional().catch(undefined),
 });
 
+export interface LoadSelectedOptions extends TestFilter {
+  workspace: Workspace;
+  flows: FlowLibrary;
+  env?: LoadedEnv | undefined;
+  /** The suite's `tags` and `exclude_tags` filter too; a test must pass both filters. */
+  suite?: Pick<SuiteFile, 'tags' | 'exclude_tags'> | undefined;
+  signal?: AbortSignal | undefined;
+}
+
+/**
+ * Load the selected files and rows as a run with these filters takes them: tag and platform filters are applied to each
+ * file's validated `tags`/`platforms` before the file is compiled, so an error in a test the run
+ * leaves out does not count. `onError` gets each file that would run and does not load. Shared by
+ * planRun and the listing (list.ts).
+ */
+export async function loadSelected(
+  selection: TestSelection,
+  options: LoadSelectedOptions,
+  onError: (file: string, err: unknown) => void,
+): Promise<FilterResult> {
+  const { workspace, flows, env, suite } = options;
+  const suiteFilter = { tags: suite?.tags, excludeTags: suite?.exclude_tags };
+  const cliFilter = { tags: options.tags, excludeTags: options.excludeTags };
+
+  const result: FilterResult = { selected: [], skipped: [], excluded: [] };
+  const compile = async (source: YamlSource): Promise<CompiledTest[] | SpecError> => {
+    try {
+      return await compileTestSource(source, { workspace, flows, ...(env ? { env } : {}) });
+    } catch (err) {
+      if (err instanceof SpecError) return err;
+      throw err;
+    }
+  };
+  for (const file of selection.files) {
+    options.signal?.throwIfAborted();
+    const chosen = (tests: readonly CompiledTest[]): CompiledTest[] => tests.filter((t) => selection.keeps(file, t.paramsRow));
+    try {
+      const source = await YamlSource.read(path.resolve(file));
+      const header = TestHeader.safeParse(source.data);
+      if (header.success) {
+        const { tags, platforms, devices } = header.data;
+        if (!tagsMatch(tags, suiteFilter) || !tagsMatch(tags, cliFilter)) {
+          // Not reported; compiled only to keep `excluded` informative. Its errors do not count.
+          const compiled = await compile(source);
+          if (!(compiled instanceof SpecError)) result.excluded.push(...chosen(compiled));
+          continue;
+        }
+        const reason = platformSkipReason(platforms, options.platform, rolesOf(devices));
+        if (reason) {
+          const compiled = await compile(source);
+          const tests = compiled instanceof SpecError ? [stubTest(source, workspace, tags, platforms, rolesOf(devices))] : chosen(compiled);
+          result.skipped.push(...tests.map((test) => ({ test, reason })));
+          continue;
+        }
+      }
+      const compiled = await compile(source);
+      if (compiled instanceof SpecError) onError(file, compiled);
+      else result.selected.push(...chosen(compiled));
+    } catch (err) {
+      onError(file, err);
+    }
+  }
+  return result;
+}
+
 /**
  * Select, load and filter the tests for a run.
  * - Tag and platform filters are applied to each file's validated `tags`/`platforms` before the
@@ -143,63 +208,23 @@ export async function planRun(options: PlanOptions): Promise<RunPlan> {
   const env =
     typeof options.env === 'object' ? options.env : await resolveEnv(workspace, options.env, options);
   const suite = options.suite ? await loadSuite(workspace, options.suite, options.cwd) : undefined;
-  const { files, keeps } = await selectForRun(workspace, suite, options.selectors);
-  const flows = new FlowLibrary(workspace.flowsDir);
-  const suiteFilter = { tags: suite?.tags, excludeTags: suite?.exclude_tags };
-  const cliFilter = { tags: options.tags, excludeTags: options.excludeTags };
-
-  const result: FilterResult = { selected: [], skipped: [], excluded: [] };
+  const selection = await selectForRun(workspace, suite, options.selectors);
   const errors: SpecError[] = [];
-  const compile = async (source: YamlSource): Promise<CompiledTest[] | SpecError> => {
-    try {
-      return await compileTestSource(source, { workspace, flows, env });
-    } catch (err) {
-      if (err instanceof SpecError) return err;
-      throw err;
-    }
-  };
-  for (const file of files) {
-    const chosen = (tests: readonly CompiledTest[]): CompiledTest[] => tests.filter((t) => keeps(file, t.paramsRow));
-    let source: YamlSource;
-    try {
-      source = await YamlSource.read(path.resolve(file));
-    } catch (err) {
-      if (err instanceof SpecError) errors.push(err);
-      else throw err;
-      continue;
-    }
-    const header = TestHeader.safeParse(source.data);
-    if (header.success) {
-      const { tags, platforms, devices } = header.data;
-      if (!tagsMatch(tags, suiteFilter) || !tagsMatch(tags, cliFilter)) {
-        // Not reported; compiled only to keep `excluded` informative. Its errors do not count.
-        const compiled = await compile(source);
-        if (!(compiled instanceof SpecError)) result.excluded.push(...chosen(compiled));
-        continue;
-      }
-      const reason = platformSkipReason(platforms, options.platform, rolesOf(devices));
-      if (reason) {
-        const compiled = await compile(source);
-        const tests = compiled instanceof SpecError ? [stubTest(source, workspace, tags, platforms, rolesOf(devices))] : chosen(compiled);
-        result.skipped.push(...tests.map((test) => ({ test, reason })));
-        continue;
-      }
-    }
-    const compiled = await compile(source);
-    if (compiled instanceof SpecError) errors.push(compiled);
-    else result.selected.push(...chosen(compiled));
-  }
+  const result = await loadSelected(selection, { ...options, env, suite, flows: new FlowLibrary(workspace.flowsDir) }, (_file, err) => {
+    if (!(err instanceof SpecError)) throw err;
+    errors.push(err);
+  });
   if (errors.length) throw SpecError.merge(errors);
 
   assertUniqueIds([...result.selected, ...result.skipped.map((s) => s.test)]);
   const neededBy = new Map<string, string[]>();
   for (const test of result.selected) for (const name of [...test.secrets, ...(test.deviceSecrets ?? [])]) neededBy.set(name, [...(neededBy.get(name) ?? []), test.id]);
   requireSecrets(env, neededBy.keys(), neededBy);
-  return { ...result, env, suite, files };
+  return { ...result, env, suite, files: selection.files };
 }
 
 /** The tests of a run: the suite's, the selectors', or (both given) those both select. */
-async function selectForRun(workspace: Workspace, suite: LoadedSuite | undefined, selectors?: readonly string[]): Promise<TestSelection> {
+export async function selectForRun(workspace: Workspace, suite: LoadedSuite | undefined, selectors?: readonly string[]): Promise<TestSelection> {
   const given = (selectors ?? []).some((s) => s.trim() !== '');
   if (!suite) return selectTests(workspace, selectors);
   const ofSuite = await selectTests(workspace, suite.tests);
@@ -225,7 +250,7 @@ async function sharesCase(file: string, a: TestSelection, b: TestSelection): Pro
 }
 
 /** Test ids must be unique across a run; `x.yaml` next to `x.yml` (or `x[0].yaml` next to a params file `x.yaml`) collide. */
-function assertUniqueIds(tests: readonly CompiledTest[]): void {
+export function duplicateIdIssues(tests: readonly CompiledTest[]): SpecIssue[] {
   const byId = new Map<string, CompiledTest[]>();
   for (const t of tests) byId.set(t.id, [...(byId.get(t.id) ?? []), t]);
   const issues: SpecIssue[] = [];
@@ -235,6 +260,11 @@ function assertUniqueIds(tests: readonly CompiledTest[]): void {
       issues.push({ file: files[1]!, message: `test id "${id}" is also used by ${files[0]}; rename one of the files` });
     }
   }
+  return issues;
+}
+
+function assertUniqueIds(tests: readonly CompiledTest[]): void {
+  const issues = duplicateIdIssues(tests);
   if (issues.length) throw new SpecError(issues);
 }
 

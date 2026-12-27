@@ -174,3 +174,16 @@ test('Android: injected touches are a finger (TOOL_TYPE_FINGER), not an unknown 
   assert.match(actions, /private fun singleTouch[\s\S]{0,400}toolType = MotionEvent\.TOOL_TYPE_FINGER/);
   assert.doesNotMatch(actions, /MotionEvent\.obtain\(downTime, now\(\), action, x, y, 0\)/);
 });
+
+test('both drivers make the taps of a repeat themselves, a short gap apart, and advertise it', () => {
+  assert.match(read(android, 'grpc/DriverState.kt'), /"tap_repeat"/);
+  assert.equal(read(android, 'grpc/DriverServiceImpl.kt').match(/tap\([^\n]*, request\.repeat, request\.delay\)/g)?.length, 2, 'tap and tapPercent');
+  assert.match(read(android, 'action/DeviceActions.kt'), /TAP_GAP_MS = 80L[\s\S]*SystemClock\.sleep\(if \(delayMs > 0\)[\s\S]{0,100}uiDevice\.clickNoSync\(x, y\)/);
+  const server = read(ios, 'GrpcDriverServer.swift');
+  assert.match(server, /"tap_repeat",/);
+  assert.equal(server.match(/performTapSync\(x: x, y: y, repeats: request\.repeat, delayMs: request\.delay\)/g)?.length, 2, 'tap and tapPercent');
+  // One record with a path for each tap; only a named delay splits them, since XCTest drops idle time between paths.
+  assert.match(server, /let records = delayMs > 0 \? count : 1/);
+  // Later than the lift before it: at the lift, XCTest adds a zero-length touch and no double tap is seen.
+  assert.match(server, /offset: TimeInterval\(tap\) \* \(touch \+ 0\.08\)/);
+});

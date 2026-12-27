@@ -30,8 +30,9 @@ final class EventRecord: NSObject {
             .takeUnretainedValue() as! NSObject
     }
 
-    func addPointerTouchEvent(at point: CGPoint, touchUpAfter: TimeInterval?) -> Self {
-        var path = PointerEventPath.pathForTouch(at: point)
+    /// `offset`: when the finger touches, in seconds from the start of the record (apollo-run).
+    func addPointerTouchEvent(at point: CGPoint, touchUpAfter: TimeInterval?, offset: TimeInterval = 0) -> Self {
+        var path = PointerEventPath.pathForTouch(at: point, offset: offset)
         path.offset += touchUpAfter ?? Self.defaultTapDuration
         path.liftUp()
         return add(path)

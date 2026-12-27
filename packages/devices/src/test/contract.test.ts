@@ -97,7 +97,20 @@ test('driver-reported failure is an error, never a silent success', async () => 
   await driver.dispose();
 });
 
-test('a repeated tap reaches the driver once for each tap, on both platforms', async () => {
+test('a repeated tap is one request to a driver that repeats taps itself, on both platforms', async () => {
+  for (const make of [makeAndroid, makeIos]) {
+    const { driver, rpc } = make();
+    rpc.on('getDriverInfo', () => ({ success: true, protocolVersion: 'apollo.driver/1', platform: '', osVersion: '', hierarchyReady: true, capabilities: ['tap_repeat'], deviceId: rpc.deviceId ?? '' }));
+    await driver.start();
+    await driver.perform({ type: 'tap', target: { x: 10.4, y: 20 }, repeat: 3 });
+    await driver.perform({ type: 'tap', target: { x: 1, y: 2 } });
+    const taps = rpc.calls.filter((c) => c.method === 'tap').map((c) => c.req);
+    assert.deepEqual(taps, [{ point: { x: 10, y: 20 }, repeat: 3 }, { point: { x: 1, y: 2 } }]);
+    await driver.dispose();
+  }
+});
+
+test('a repeated tap reaches a driver without tap_repeat once for each tap, on both platforms', async () => {
   for (const make of [makeAndroid, makeIos]) {
     const { driver, rpc } = make();
     await driver.start();

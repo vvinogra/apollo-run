@@ -227,10 +227,11 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         let y = Int(request.point.y)
         logRpc("tap", params: "x=\(x), y=\(y)")
         
-        let success = await performTapSync(x: x, y: y)
+        let success = await performTapSync(x: x, y: y, repeats: request.repeat, delayMs: request.delay)
         
         var response = APTapResponse()
         response.success = success
+        if !success { response.message = "tap failed" }
         response.x = request.point.x
         response.y = request.point.y
         logRpc("tap", success: success)
@@ -248,10 +249,11 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             return (x, y)
         }
         
-        let success = await performTapSync(x: x, y: y)
+        let success = await performTapSync(x: x, y: y, repeats: request.repeat, delayMs: request.delay)
 
         var response = APTapResponse()
         response.success = success
+        if !success { response.message = "tap failed" }
         response.x = Int32(x)
         response.y = Int32(y)
         return response
@@ -908,6 +910,8 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         response.capabilities = ["tap", "tap_percent", "long_press", "enter_text", "erase_text", "swipe", "drag",
                                  "pinch", "home", "back", "hide_keyboard", "press_key", "set_orientation",
                                  "open_deep_link", "launch_app", "kill_app", "set_appearance", "set_locale",
+                                 // apollo-run: a tap request's `repeat` and `delay` are honoured.
+                                 "tap_repeat",
                                  // apollo-run: ObserveWhenStable (settle and observe in one call).
                                  "observe_when_stable"]
         return response
@@ -1059,19 +1063,39 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
 
 /// Performs a tap at the given coordinates using EventRecord + async RunnerDaemonProxy
 /// Properly waits for the tap gesture to complete before returning, preventing race conditions with subsequent actions.
+///
+/// apollo-run: `repeats` taps (0: one). With no `delayMs` they are one event record. XCTest drops the
+/// idle time between its pointer paths, so the app gets each touch at the lift before it (XCTest's own
+/// doubleTap does the same), and UIKit and Flutter take the pair as a double tap. With a `delayMs`, each
+/// tap is a record of its own and the driver waits that long between them.
 @MainActor
-private func performTapSync(x: Int, y: Int) async -> Bool {
+private func performTapSync(x: Int, y: Int, repeats: Int32, delayMs: Int32) async -> Bool {
+    guard repeats <= 100, delayMs <= 5_000 else {
+        print("Tap refused: repeat \(repeats) (at most 100), delay \(delayMs) ms (at most 5000)")
+        return false
+    }
+    let count = max(Int(repeats), 1)
+    let records = delayMs > 0 ? count : 1
+    let touch = EventRecord.defaultTapDuration  // 100ms touch duration
     // Use EventRecord + RunnerDaemonProxy.synthesize() which waits for completion
     // This fixes intermittent tap failures caused by the old fire-and-forget approach
     let interfaceOrientation = getCurrentInterfaceOrientation()
-    let eventRecord = EventRecord(orientation: interfaceOrientation)
-    _ = eventRecord.addPointerTouchEvent(
-        at: CGPoint(x: CGFloat(x), y: CGFloat(y)),
-        touchUpAfter: 0.1  // 100ms touch duration
-    )
     
     do {
-        try await RunnerDaemonProxy().synthesize(eventRecord: eventRecord)
+        for record in 0..<records {
+            if record > 0 { try await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000) }
+            let eventRecord = EventRecord(orientation: interfaceOrientation)
+            // One pointer path for each tap. Its offset must be later than the lift before it: at the
+            // lift itself XCTest sends an extra zero-length touch, and no double tap is seen.
+            for tap in 0..<(count / records) {
+                _ = eventRecord.addPointerTouchEvent(
+                    at: CGPoint(x: CGFloat(x), y: CGFloat(y)),
+                    touchUpAfter: touch,
+                    offset: TimeInterval(tap) * (touch + 0.08)
+                )
+            }
+            try await RunnerDaemonProxy().synthesize(eventRecord: eventRecord)
+        }
         return true
     } catch {
         print("Tap failed at (\(x), \(y)): \(error.localizedDescription)")

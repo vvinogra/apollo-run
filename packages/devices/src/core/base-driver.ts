@@ -47,6 +47,8 @@ const RESET_TIMEOUT_MS = 30_000;
 const OBSERVE_TIMEOUT_MS = 60_000;
 /** Driver capability: ObserveWhenStable (settle and observe in one call). */
 const OBSERVE_WHEN_STABLE = 'observe_when_stable';
+/** The driver makes all the taps of a `repeat` itself. One without it taps once, whatever the request says. */
+const TAP_REPEAT = 'tap_repeat';
 
 export abstract class GrpcDriverBase implements Driver {
   readonly device: DeviceInfo;
@@ -298,10 +300,12 @@ export abstract class GrpcDriverBase implements Driver {
     switch (action.type) {
       case 'tap': {
         assertFinite('tap target', action.target.x, action.target.y);
-        // Both drivers tap once per request, whatever `repeat` it carries, so each tap is its own request:
-        // sent back to back, two of them reach the app as a double tap.
         const point = round(action.target);
-        for (let i = 0; i < (action.repeat ?? 1); i++) await this.write('tap', { point }, signal);
+        const repeat = action.repeat ?? 1;
+        // One request, so that the driver spaces the taps and a double tap lands as one. An older
+        // driver would tap once and say it succeeded: it gets a request for each tap instead.
+        if (repeat > 1 && this.capabilities.has(TAP_REPEAT)) await this.write('tap', { point, repeat }, signal);
+        else for (let i = 0; i < repeat; i++) await this.write('tap', { point }, signal);
         return;
       }
       case 'long_press':

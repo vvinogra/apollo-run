@@ -59,9 +59,18 @@ message DeviceAppInfo {
 // Request Messages
 // ============================================================================
 
+// A driver with the capability `tap_repeat` makes all the taps of one request
+// itself, so that they reach the app as a double (triple, ...) tap however long
+// a request takes.
 message TapRequest {
   Point point = 1;
+  // How many taps at the point; unset or 0 is one. At most 100.
   optional int32 repeat = 2;
+  // Milliseconds to wait from one tap's lift to the next tap's touch, at most
+  // 5000. Unset or 0 leaves it to the driver, as close as a double tap allows:
+  // Android waits 80; iOS touches again at the lift, because XCTest drops idle
+  // time between two touches of one gesture. With a delay, iOS sends each tap on
+  // its own, and about 240 ms of sending (on a simulator) come on top of it.
   optional int32 delay = 3;
 }
 

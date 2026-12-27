@@ -62,7 +62,7 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
     override fun tap(request: TapRequest, responseObserver: StreamObserver<TapResponse>) {
         debugLog("gRPC: Processing Tap at x=${request.point.x}, y=${request.point.y}")
         try {
-            tap(request.point.x, request.point.y)
+            tap(request.point.x, request.point.y, request.repeat, request.delay)
             val response = TapResponse.newBuilder()
                 .setSuccess(true)
                 .setX(request.point.x)
@@ -86,7 +86,7 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
         try {
             val (x, y) = getXYPercentOnScreen(request.point.xPercent, request.point.yPercent)
                 ?: throw Exception("Failed to calculate screen coordinates from percentage")
-            tap(x, y)
+            tap(x, y, request.repeat, request.delay)
             val response = TapResponse.newBuilder()
                 .setSuccess(true)
                 .setX(x)

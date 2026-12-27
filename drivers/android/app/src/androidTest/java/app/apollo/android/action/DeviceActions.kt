@@ -52,6 +52,11 @@ object DeviceActions {
     private const val HOME_TIMEOUT_MS = 3_000L
     /** apollo-run: longer text is set or pasted in one go instead of typed key by key with `input text`. */
     const val INPUT_TEXT_MAX_CHARS = 40
+
+    /** apollo-run: a repeated tap. The gap is well over the 40 ms under which Android and Flutter drop the second tap. */
+    private const val TAP_GAP_MS = 80L
+    private const val MAX_TAPS = 100
+    private const val MAX_TAP_GAP_MS = 5_000
     /** What getLauncherPackageName() returns when there is no real launcher to wait for. */
     private val NOT_A_LAUNCHER = setOf("android", "com.android.settings")
 
@@ -256,7 +261,22 @@ object DeviceActions {
     fun getHierarchy() =
         AccessibilityStreamer.getHierarchyForStreaming(getScreenWidth(), getScreenHeight())
 
-    fun tap(x: Int, y: Int): Boolean = uiDevice.clickNoSync(x, y)
+    /**
+     * apollo-run: [repeat] clicks at one point, [delayMs] from one lift to the next touch (0: [TAP_GAP_MS];
+     * a [repeat] of 0 is one click). Made here, not by one request each: a slow round trip between two
+     * requests is too long for a double tap.
+     */
+    fun tap(x: Int, y: Int, repeat: Int = 0, delayMs: Int = 0): Boolean {
+        require(repeat <= MAX_TAPS && delayMs <= MAX_TAP_GAP_MS) {
+            "repeat must be at most $MAX_TAPS and delay at most $MAX_TAP_GAP_MS ms"
+        }
+        var clicked = true
+        for (i in 0 until maxOf(repeat, 1)) {
+            if (i > 0) SystemClock.sleep(if (delayMs > 0) delayMs.toLong() else TAP_GAP_MS)
+            clicked = uiDevice.clickNoSync(x, y) && clicked
+        }
+        return clicked
+    }
 
     fun enterText(text: String, shouldClearText: Boolean, eraseCount: Int) {
         if (shouldClearText) clearTextFromFocusNode(eraseCount)

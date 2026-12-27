@@ -10,3 +10,10 @@
 #### Scenario: Capped teardown
 - **WHEN** a test sets `teardown_timeout_s: 600` and the run caps test time at 60 seconds
 - **THEN** its teardown may take 60 seconds
+
+### Requirement: A misspelled section of the user-level config is refused
+The user-level config SHALL be refused when it has a top-level key apollo does not read beside `models:`, or a near miss of `limits` or `allow` without it, so that a typo never leaves a run on the default limits.
+
+#### Scenario: limit instead of limits
+- **WHEN** the user-level config has `models:` and `limit:`
+- **THEN** the run does not start and names `limit` and the sections apollo reads

@@ -13,5 +13,6 @@ Fixed:
 - Android `set_location` fails when the device does not accept the mock location, instead of reporting success.
 - The agent is no longer offered actions the device cannot do (changing the network on iOS; biometrics on a physical device).
 - A `push` step without `android_action` says that Android posted the notification from the shell and did not deliver it to the app.
+- A misspelled section beside `models:` in the user-level config (`limit:`) is an error; before, the run silently kept the default limits.
 
 Removed: the `CopyText` and `PasteText` calls of the driver protocol, which no driver implemented.

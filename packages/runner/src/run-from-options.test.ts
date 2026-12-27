@@ -182,6 +182,8 @@ const CONFIG_CASES: ConfigCase[] = [
   { name: 'every test skipped for the run\'s platform', opts: { paths: ['ios-only.yaml'], platform: 'android' }, kind: 'spec', code: 'no_test_matched', problem: /no test ran: every selected test was skipped/ },
   { name: 'an invalid limits: section', userConfig: 'limits:\n  max_cost_usd: -1\n', kind: 'config', code: 'user_config_invalid', problem: /max_cost_usd/ },
   { name: 'an unknown allow: name', userConfig: 'allow: [no-such-opt-in]\n', kind: 'config', code: 'user_config_invalid', problem: /no-such-opt-in/ },
+  // Beside models: the models loader never looks at the other keys, so a typo there would set no limit.
+  { name: 'a misspelled section beside models:', userConfig: 'models:\n  default: anthropic/claude-sonnet-5-5\nlimit:\n  max_run_cost_usd: 1\n', kind: 'config', code: 'user_config_invalid', problem: /unknown section limit: apollo reads models, allow, limits/ },
   { name: '--capture-network on iOS', opts: { captureNetwork: true, platform: 'ios', paths: ['ios-only.yaml'] }, kind: 'config', code: 'network_capture_unavailable', problem: /--capture-network works on Android devices only/ },
   { name: '--capture-network without mitmdump', opts: { captureNetwork: true }, kind: 'config', code: 'network_capture_unavailable', problem: /network capture needs mitmdump/ },
   { name: 'shards that are not a positive integer', opts: { shards: 0 }, kind: 'config', code: 'settings_invalid', problem: /shards must be a positive integer/ },

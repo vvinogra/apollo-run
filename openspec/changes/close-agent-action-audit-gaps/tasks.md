@@ -9,4 +9,5 @@
 - [x] 1.7 G34: `assert_timeout_s`, `teardown_timeout_s`, `max_actions_per_step`
 - [x] 1.8 G67: spec says the profile is per run
 - [x] 1.9 Docs, skill, changeset
+- [x] 1.9a A misspelled user-config section beside `models:` is refused
 - [ ] 1.10 Lint, build, tests, spec validation, device checks

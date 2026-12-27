@@ -9,6 +9,7 @@ export * from './env.js';
 export * from './glob.js';
 export * from './selection.js';
 export * from './flows.js';
+export * from './step-platforms.js';
 export * from './compile.js';
 export * from './suite.js';
 export * from './list.js';

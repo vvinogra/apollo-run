@@ -22,7 +22,7 @@ A selector is a string from the test file. One without a known prefix is plain t
 | `text:Sign in` | text or label exactly `Sign in` (trimmed, case-sensitive, no fallback) |
 | `contains:sign` | text or label containing `sign`, case-insensitive |
 | `id:login` | resource id (Android) or accessibility identifier (iOS) equal to `login`; `id:com.app:id/login` is the same as `id:login`, since the parsed hierarchy keeps only the short name |
-| `role:button` | nodes whose role is `button` (case-insensitive) |
+| `role:button` | nodes whose role is `button` (case-insensitive; see [Roles](#roles)) |
 | `role:button "Sign in"` | role `button` and plain-text match on `Sign in` |
 
 `Total: 5` is plain text because `Total` is not a prefix. To match text that starts with a
@@ -39,6 +39,35 @@ Only on-screen nodes match: not reported invisible by the driver (Android `is_vi
 false`), bounds with non-zero width and height and, when the observation carries a screen size
 with both sides above zero, bounds that overlap the screen. Enabled or disabled does not matter.
 Several matches are not an error for `findNodes`, `visible` or `not_visible`.
+
+## Roles
+
+A role is what kind of control a node is. iOS gives its element type (`button`, `switch`,
+`text_field`, `secure_text_field`, `text`, `cell`, ...). Android gives the class name the app
+reports to accessibility, in snake_case (`button`, `switch`, `check_box`, `recycler_view`, or the
+name of a custom view), and `text_field` for any field that can be edited.
+
+These names find the same kind of control on both platforms, in either spelling:
+
+| Written | or | Android | iOS |
+| --- | --- | --- | --- |
+| `checkbox` | `check_box` | `check_box` | `checkbox` |
+| `radio` | `radio_button` | `radio_button` | `radio` |
+| `text` | `text_view` | `text_view` | `text`, `text_view` |
+| `image` | `image_view` | `image_view` | `image` |
+| `slider` | `seek_bar` | `seek_bar` | `slider` |
+| `progress` | `progress_bar` | `progress_bar` | `progress` |
+| `text_field` | `edit_text` | `text_field`, `edit_text` | `text_field` |
+| `toggle` | `toggle_button` | `toggle_button` | `toggle` |
+
+`role:button` also finds an Android `image_button`; `role:image_button` finds only that.
+`button`, `switch` and `cell` are spelled the same, but not every list row is a `cell` on Android,
+and an iOS password field is a `secure_text_field` while Android's is a `text_field`. Where a
+role differs, use `id:`, or limit the step with `platform:`.
+
+A role no element has matches nothing, so `not_visible: role:...` passes on it. Loading a test
+fails on a name one typo from a known role (`role:checkbx`); any other unknown name is accepted,
+since it may be a custom Android view.
 
 ## Assertions
 

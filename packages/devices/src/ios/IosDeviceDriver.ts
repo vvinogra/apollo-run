@@ -137,6 +137,8 @@ const PORT_TAKEN = /address already in use|could not bind|bind\(\) failed|EADDRI
 class PortTakenError extends DriverNotReadyError {}
 
 export class IosDeviceDriver extends GrpcDriverBase {
+  /** See performOnHost and the base class: none of these has a way onto a real device. */
+  readonly unsupportedActions: readonly DriverAction['type'][] = ['set_network', 'set_permissions', 'biometric'];
   private readonly devicectl: Devicectl;
   private readonly spawn: Spawner;
   private readonly ports: PortAllocator;

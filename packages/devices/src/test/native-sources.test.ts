@@ -234,3 +234,11 @@ test('Android: every Home key and every injected gesture or key goes through App
     assert.ok(guard > 0 && guard < body.indexOf('inject('), `${name} waits before its first event`);
   }
 });
+
+test('the protocol declares no clipboard call: no driver implements one', () => {
+  for (const [file, pattern] of [
+    [read(root, 'proto/apollo/driver.proto'), /CopyText|PasteText/],
+    [read(android, 'grpc/DriverServiceImpl.kt'), /CopyTextRequest|PasteTextRequest/],
+    [read(ios, 'GrpcDriverServer.swift'), /APCopyTextRequest|APPasteTextRequest/],
+  ] as const) assert.doesNotMatch(file, pattern);
+});

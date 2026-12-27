@@ -172,6 +172,7 @@ platforms: [android, ios]                # omit for both; other platforms skip t
 timeout_s: 180                           # wall-clock limit for one attempt
 max_cost_usd: 0.30                       # model budget for one attempt
 max_actions: 60                          # device actions for the whole test
+stay_in_app: true                        # rarely needed: the agent may not leave the app (default: it may)
 retries: 1                               # extra attempts after a failure (0 to 10)
 setup:                                   # run first; a failure here fails the test early
   - flow: open-app
@@ -213,9 +214,14 @@ scroll, drag, pinch, go back, hide the keyboard, press keys, wait, and launch or
 test (the env file's `app` ids). Write steps with these verbs: "Tap", "Type ... into the ... field",
 "Scroll down to ...", "Go back", "Wait for the list to load".
 
-The runner refuses, by policy, actions outside the app under test: going to the home screen, other
-apps, deep links, granting permissions, clearing the app's data, and device settings (rotation,
-location, dark mode, locale, network, biometrics). Do not write steps that need them. Reach the
+A step may leave the app: tap "Allow" on a permission dialog, change something in the Settings app, go
+to the home screen and come back. Say how to answer a permission dialog when it matters ("Tap
+\"Take photo\" and allow the camera"). Start another app from the home screen: only the app under test can
+be launched directly.
+
+The runner refuses, by policy, deep links, setting permissions without the dialog, clearing the app's
+data, and changing device settings directly (rotation, location, dark mode, locale, network,
+biometrics). Do not write steps that need them. Reach the
 state you need through the app's own UI, or use a `device:` step:
 
 ```yaml

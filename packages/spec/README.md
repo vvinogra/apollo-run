@@ -44,6 +44,7 @@ platforms: [android, ios]                # omit for both; non-matching devices s
 timeout_s: 180                           # wall-clock limit for one attempt
 max_cost_usd: 0.30                       # LLM budget for one attempt
 max_actions: 60                          # actions for the whole test (clamped by the runner's cap; tapping a field and typing into it is one); a one-step test's step may use them all (else 25 per step)
+stay_in_app: true                        # optional, default false: the agent may not leave the app (no permission dialogs, Settings or home screen; only relaunching the app)
 retries: 1                               # extra attempts after a failure (integer 0 to 10)
 params:                                  # optional: one test case per row
   - { user: ann }

@@ -48,8 +48,10 @@ import { containsSecretPlaceholder } from '@apollo-run/spec';
  *     replayed record; `resolve` (the vault, scoped to the test's declared secrets) fills them in
  *     only for the action handed to `driver.perform`;
  *   - the live agent's action policy applies (`flashPolicy` of the test's app ids, `policyViolation`)
- *     and its outside-app rule: while the foreground app is not a test app, only `launch_app` of
- *     one may follow, and the step cannot end outside the app.
+ *     with only `leaveApp` opted in. While the foreground app is not a test app, only `launch_app`
+ *     of one may follow; with `leaveApp` other actions may too, but one aimed at a point needs a
+ *     selector. Either way a replay that ends outside the app is a miss: the cached path cannot
+ *     tell a step that belongs there from a crash to the home screen, so the live agent judges it.
  *
  * Any of these failing is a miss: the replay stops there (nothing more is sent) and the caller runs
  * the step live from the current screen. A driver failure is a miss too, marked `detoured`, since
@@ -65,6 +67,8 @@ export interface ReplayStepInput {
   maxActions: number;
   /** The test's app ids (policy and outside-app rule). */
   appIds?: readonly string[];
+  /** The test may leave its app (it does not set `stay_in_app`). Default false. */
+  leaveApp?: boolean;
   /**
    * Fills `${secrets.x}` placeholders for the device; throws for a secret the test may not use.
    * Undefined (no vault): an action holding a placeholder is a miss.
@@ -178,7 +182,7 @@ class Miss extends Error {
 /** Replay `input.entry` on the device. Resolves to a hit, a miss (with what was performed) or an abort; never rejects. */
 export async function replayStep(input: ReplayStepInput): Promise<ReplayStepOutcome> {
   const { entry, driver, signal } = input;
-  const policy = flashPolicy({ ...(input.appIds ? { appIds: input.appIds } : {}) });
+  const policy = flashPolicy({ ...(input.appIds ? { appIds: input.appIds } : {}), ...(input.leaveApp ? { allow: { allowLeaveApp: true } } : {}) });
   const allowed = policy.appIds ?? [];
   const actions: ResolvedAction[] = [];
   let used = 0;
@@ -203,7 +207,9 @@ export async function replayStep(input: ReplayStepInput): Promise<ReplayStepOutc
       signal.throwIfAborted();
       const what = `action ${i + 1} (${cached.action.type})`;
       if (outside(obs) && !(cached.action.type === 'launch_app' && allowed.includes(cached.action.appId))) {
-        throw new Miss(`${what}: the foreground app ${JSON.stringify(obs.foregroundApp)} is not a test app`);
+        const app = `the foreground app ${JSON.stringify(obs.foregroundApp)} is not a test app`;
+        if (!input.leaveApp) throw new Miss(`${what}: ${app}`);
+        if (POINTED.has(cached.action.type) && !cached.selector) throw new Miss(`${what}: ${app} and the action has no selector`);
       }
       const problem = cachedActionProblem(cached.action, policy);
       if (problem) throw new Miss(`${what}: ${problem}`);

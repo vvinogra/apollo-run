@@ -18,7 +18,7 @@ import { runTest, type ArtifactSink, type RoleDevice, type TestEvent } from './r
  * read on alice's screen is asserted on bob's through `${memory.entry}`, and teardown checks both.
  * Both emulators show the same Settings entry, so this proves the read, the substitution and the
  * cross-device assertion, not that the value differs per device (unit tests cover that with fakes).
- * A step cannot pass outside the app under test, so closing Settings is the test's own cleanup.
+ * Closing Settings is the test's own cleanup.
  */
 const serials = (process.env['APOLLO_MULTI_ANDROID'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const SETTINGS = 'com.android.settings';

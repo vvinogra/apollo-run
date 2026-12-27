@@ -797,6 +797,8 @@ const needsValidation = (groundings: readonly TargetGrounding[]): boolean => gro
  * step may start on the home screen or follow kill_app with launch_app. But while outside, the
  * only action allowed is `launch_app` of one of the app ids: any other action fails the step
  * before it is performed, and so does a `done` verdict (a step cannot pass outside the app).
+ * With `allow.allowLeaveApp` neither rule applies; when another app comes in front, the history says so
+ * and the rest of a batch is dropped, so the planner looks at that screen before it acts on it.
  *
  * The no-progress guard (`progress`, on by default) watches whether actions change the screen.
  * Every unchanged turn says so in the history with how close the guard is (`screen unchanged (3
@@ -878,6 +880,11 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
     if (allowedApps.includes(obs.foregroundApp)) return undefined;
     return `outside the app under test: ${JSON.stringify(obs.foregroundApp)} is in the foreground ${when} (allowed: ${allowedApps.join(', ')})`;
   };
+  /** With `allowLeaveApp`: says that another app is in front, or undefined when one of the test's is (or it has none). */
+  const otherApp = (obs: Observation): string | undefined => {
+    if (!policy.allowLeaveApp || allowedApps.length === 0 || allowedApps.includes(obs.foregroundApp)) return undefined;
+    return `${obs.foregroundApp ? `${JSON.stringify(obs.foregroundApp)} is` : 'an unknown app is'} in the foreground, not the app under test (${allowedApps.join(', ')})`;
+  };
   const relaunches = (intent: ActionIntent): boolean => intent.type === 'launch_app' && allowedApps.includes(intent.appId);
   // Every driver call checks the signal first: after an abort no new call reaches the device, even
   // when the abort fired during a model call whose reply the loop is still acting on.
@@ -944,6 +951,9 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
     /** Set while the foreground app is outside the app ids: only launch_app of one of them may follow. */
     let outside = outsideApp(current, 'at the start of the step');
     if (outside) note(outside, 'note', `the next action must be launch_app of ${allowedApps.join(' or ')}`);
+    /** With `allowLeaveApp`: set while another app is in front, so that only the change is reported. */
+    let other = otherApp(current);
+    if (other) note(other, 'note');
     for (;;) {
       let before = screenshotHash(current);
       input.onEvent?.({ type: 'observe', observation: current, hash: before });
@@ -1222,6 +1232,9 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       // A hostile screen, a wrong tap or kill_app can leave the app under test: from there only
       // launch_app of a test app may follow (checked on the next planner turn).
       outside = outsideApp(current, `after ${intent.type}`);
+      const others = otherApp(current);
+      const left = other ? undefined : others;
+      other = others;
       const progress = guard?.status();
       const screen = changed ? '' : progress ? `, screen unchanged (${progress})` : ', screen unchanged';
       const outcome = failure ? `FAILED: ${failure}${screen}` : `done${screen}`;
@@ -1234,11 +1247,12 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
           ? `${outside}; a done verdict cannot pass outside the app under test`
           : `${outside}; the next action must be launch_app of ${allowedApps.join(' or ')}`);
       }
-      // The rest of a batch runs only after an action that went through and changed the screen, inside the app.
+      if (left) hints.push(left);
+      // The rest of a batch runs only after an action that went through and changed the screen, and did not leave the app.
       // A tap that changed nothing (a chip or option already selected) keeps the batch: each later
       // action is still checked against the screen before it runs.
-      if (failure || (!changed && intent.type !== 'tap') || stuck || outside) {
-        const dropped = dropQueue(failure ? `${intent.type} failed` : stuck ? 'no progress' : outside ? 'the app under test is not in front' : `${intent.type} did not change the screen`);
+      if (failure || (!changed && intent.type !== 'tap') || stuck || outside || left) {
+        const dropped = dropQueue(failure ? `${intent.type} failed` : stuck ? 'no progress' : outside || left ? 'the app under test is not in front' : `${intent.type} did not change the screen`);
         if (dropped) hints.push(dropped);
       }
       note(historyLine(intent, outcome), failure ? 'failed' : changed ? 'ok' : 'unchanged', hints.join('; ') || undefined);

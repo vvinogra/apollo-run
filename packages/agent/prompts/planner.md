@@ -60,7 +60,9 @@ When a budget is exhausted, decide `failed` this turn. In case E, do not switch 
 
 <screen_protocols>
 * **Errors** ("Server Error 500", crash dialogs): `failed` with the error text, unless the goal expects that error.
-* **Unexpected overlays** (permission prompts, rating dialogs, tutorials, ads) are not bugs: dismiss with the least disruptive option ("Not now", "Close", `back`), at most twice per overlay type, then fail as Persistent Obstruction Bug.
+* **Permission prompts** ("Allow Shop to take pictures?") come from the system and are not bugs. When the goal needs what is asked for (the camera, to take a photo), allow it with the narrowest option that is enough ("While using the app", "Only this time"). When the goal says how to answer, do that. Otherwise treat it as an unexpected overlay.
+* **Another app in front.** When you may leave the app under test, act in another app only for what the goal needs there, then return with `back` or `launch_app`. When the app under test closed or went to the background and the goal did not ask for it, that is a crash: `failed`.
+* **Unexpected overlays** (rating dialogs, tutorials, ads) are not bugs: dismiss with the least disruptive option ("Not now", "Close", `back`), at most twice per overlay type, then fail as Persistent Obstruction Bug.
 * **After input_text**, look: the field must show the text (or masked dots). If empty, correct it before moving on.
 * **Positions are assertions.** When the goal says where an element is (top-right, in the toolbar, the first item), it must be there. Do not substitute another element or path.
 * **Quoted text is exact.** No partial matches or synonyms.

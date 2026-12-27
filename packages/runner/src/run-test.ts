@@ -609,7 +609,8 @@ export interface RunTestInput {
   /**
    * The live agent's opt-ins beyond the test's app ids (ActionPolicy, such as `allowClearState`);
    * default none. Replay keeps the default policy, so a cached action that needs one is a miss and
-   * its step runs live.
+   * its step runs live. `allowLeaveApp` is not read here: a test may leave its app (answer a
+   * permission dialog, open Settings) unless it sets `stay_in_app`, live and replayed alike.
    */
   allow?: Omit<ActionPolicy, 'appIds'>;
   /** Most actions one planner turn may give (FlashStepInput.maxBatch; models config `batch_actions`). Default 1. */
@@ -1089,6 +1090,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       // The expected-state check needs a turn of its own after the replayed actions.
       maxActions: checks ? maxActions - 1 : maxActions,
       ...(input.appIds ? { appIds: input.appIds } : {}),
+      leaveApp: !test.stay_in_app,
       ...(resolve ? { resolve } : {}),
       ...(input.vault ? { scrub } : {}),
       ...(first ? { first } : {}),
@@ -1263,7 +1265,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         ...(dev.appIds ? { appIds: dev.appIds } : {}),
         ...(dev.platform ? { platform: dev.platform } : {}),
         ...(input.stable ? { stable: input.stable } : {}),
-        ...(input.allow ? { allow: input.allow } : {}),
+        allow: { ...input.allow, allowLeaveApp: !test.stay_in_app },
         ...(input.maxBatch !== undefined && input.maxBatch > 1 ? { maxBatch: input.maxBatch } : {}),
         ...(input.vault ? { secrets: { vault: input.vault, testSecrets: test.secrets, ...(runtimeVault ? { scoped: runtimeVault } : {}) } } : {}),
         onEvent: (event) => {

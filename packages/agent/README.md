@@ -19,7 +19,8 @@ its observation format, action schema and policy.
 4. **Act.** `intentToAction` turns the action into driver actions. The action policy
    (`flashPolicy`, `policyViolation`) refuses what needs an opt-in the run did not grant
    (clear-state, device-settings, biometrics, deep-links, set-permissions, leave-app) and anything
-   outside the app under test except relaunching it. Secret placeholders are resolved only for the
+   outside the app under test except relaunching it. The runner grants leave-app to every test that
+   does not set `stay_in_app: true`. Secret placeholders are resolved only for the
    driver (`src/secrets.ts`), and their values are redacted from every text the step keeps.
 
 The loop ends on a verdict, on the step's action limit, or when the no-progress guard

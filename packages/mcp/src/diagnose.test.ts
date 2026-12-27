@@ -118,7 +118,7 @@ test('diagnose_setup: adb missing fails and says how to install it (scenario)', 
   assert.match(out.next, /Fix the failed checks \(adb, android-devices\)/);
   assert.equal(out.checks.filter((c) => c.platform === 'ios').length, 0, 'only the platform asked for');
   assert.equal(byId['mcp-config']!.status, 'ok');
-  assert.match(byId['mcp-config']!.summary, /limits from defaults: .*runs and host-agent actions: the default policy, inside the app \(no allow: grants\)/);
+  assert.match(byId['mcp-config']!.summary, /limits from defaults: .*runs and host-agent actions: the default policy \(no allow: grants\)/);
   assert.equal(out.counts.fail, out.checks.filter((c) => c.status === 'fail').length);
   assert.ok(calls.includes('adb version'));
   assert.ok(!calls.some((c) => c.startsWith('adb devices')), 'devices are not listed without adb');
@@ -215,7 +215,7 @@ test('diagnose_setup: a workspace config that does not load does not make a user
   const i = await diagnose(inside.client);
   assert.match(i.byId.models!.summary, /config\.yaml \(untrusted\)/);
   assert.equal(i.byId['mcp-config']!.status, 'warn');
-  assert.match(i.byId['mcp-config']!.summary, /limits from defaults: .*the default policy, inside the app \(no allow: grants\)/);
+  assert.match(i.byId['mcp-config']!.summary, /limits from defaults: .*the default policy \(no allow: grants\)/);
   assert.match(i.byId['mcp-config']!.summary, /allow: is ignored: no workspace loaded, and this user-level config is inside the directory it would be loaded from or the git checkout of /);
   // Outside the checkout, the same broken workspace changes nothing: trusted, as before.
   const outside = await connect(t, { userConfig, env, workspaceConfig: 'paths: 5\n' });

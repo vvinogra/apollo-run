@@ -208,8 +208,9 @@ Each plain-language step is one goal for the agent (`@apollo-run/agent`). The lo
 3. **Ground.** The action names its target by description and, when one line clearly matches, by
    its `[index]` in the element list. Without an index, the grounder model finds the element or a
    point on the screenshot.
-4. **Act.** The action passes the action policy first: it must stay in the app under test, and
-   actions that need an opt-in (`--allow`) are refused. Typed `${secrets.x}` placeholders are
+4. **Act.** The action passes the action policy first: actions that need an opt-in (`--allow`) are
+   refused. A test may leave the app under test, for example to tap Allow on a permission dialog or
+   to change something in Settings; `stay_in_app: true` in the test file forbids it. Typed `${secrets.x}` placeholders are
    resolved only here, for the device.
 
 **What a step knows about earlier ones.** A step is its own goal, but the agent is also told what

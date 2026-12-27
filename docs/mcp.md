@@ -323,8 +323,9 @@ limits:                            # apollo-run run and the MCP server; flags an
 ```
 
 The opt-in names are `clear-state`, `device-settings`, `biometrics`, `deep-links`,
-`set-permissions` and `leave-app`. Three more are for host mode only: `other-apps` (a session for an
-app no env of the workspace names), and:
+and `set-permissions`. Four more are for host mode only: `leave-app` (tests that `run_tests` runs may
+leave the app without it, unless they set `stay_in_app: true`), `other-apps` (a session for an app no
+env of the workspace names), and:
 
 | Opt-in | Lets the agent | Mind |
 | --- | --- | --- |

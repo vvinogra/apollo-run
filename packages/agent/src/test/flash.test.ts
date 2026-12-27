@@ -419,6 +419,30 @@ test('outside the app under test, a step cannot pass and anything but launch_app
   }
 });
 
+test('allowLeaveApp: the agent answers a permission dialog; the history says another app came in front, once', async () => {
+  const dialog = (): Observation => ({ ...login(), foregroundApp: 'com.android.permissioncontroller' });
+  const tapIt = (description: string) => act({ type: 'tap', target: { description, index: 4 } });
+  const step = async (allowLeaveApp: boolean) => {
+    const { llm, calls } = fakeLlm({ planner: [tapIt('Take photo'), tapIt('Allow'), done('Camera open')] });
+    const driver = new FakeDriver([login(), dialog(), home()]);
+    const res = await runFlashStep({
+      goal: 'Take a photo', driver, llm, signal: new AbortController().signal, maxActions: 5,
+      appIds: ['com.example.app'], allow: { allowLeaveApp },
+    });
+    return { res, driver, calls };
+  };
+  const { res, driver, calls } = await step(true);
+  assert.equal(res.status, 'passed', res.reason);
+  assert.equal(driver.performed.length, 2);
+  const historyOf = (i: number): string => userText(calls[i]!);
+  const said = '"com.android.permissioncontroller" is in the foreground, not the app under test (com.example.app)';
+  assert.ok(historyOf(1).includes(said));
+  assert.equal(historyOf(2).split(said).length, 2, 'said once, not repeated');
+  const refused = await step(false);
+  assert.equal(refused.res.status, 'failed');
+  assert.equal(refused.driver.performed.length, 1);
+});
+
 test('a step that starts outside the app may only launch it first', async () => {
   for (const foregroundApp of ['com.android.chrome', '']) {
     {

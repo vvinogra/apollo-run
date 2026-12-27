@@ -279,7 +279,7 @@ test('each role gets its own app ids; the check-only step runs on the default ro
   assert.equal(r.status, 'passed', r.message);
   assert.equal(r.steps.at(-1)!.device, 'alice');
   // Bob's step is judged against bob's app ids, not alice's.
-  const t2 = compiled({ devices: TWO, steps: [act('Open chat', 'bob')] });
+  const t2 = compiled({ devices: TWO, steps: [act('Open chat', 'bob')], stay_in_app: true });
   const h2 = harness([done()], t2);
   const r2 = await runTest(h2.input({ devices: { alice: { driver: h2.alice, appIds: ['com.example.app'] }, bob: { driver: h2.bob, appIds: ['com.b'] } } }));
   assert.equal(r2.status, 'failed');

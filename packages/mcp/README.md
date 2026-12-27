@@ -323,7 +323,7 @@ tests by paths that stay inside the tests directory.
     max_actions: 200         # optional: cap on each test's device actions
     max_concurrent_runs: 2   # runs at once, 1 to 8
     max_server_cost_usd: 200 # optional: all runs of this server together, up to 10000 (unset: no total)
-  allow: [clear-state, leave-app] # opt-ins for runs and host mode alike (the list `apollo-run run` reads)
+  allow: [clear-state, biometrics] # opt-ins for runs and host mode alike (the list `apollo-run run` reads)
   ```
 
   The section is validated strictly (a typo is an error). A run tool's `maxCostUsd`, `timeoutS` and
@@ -336,8 +336,9 @@ tests by paths that stay inside the tests directory.
   alike, with the names, validation and trust rule of `apollo-run run` (`ALLOW_NAMES`,
   `loadAllowConfig` in `@apollo-run/runner`; see packages/cli/README.md): `clear-state`,
   `device-settings`, `biometrics`, `deep-links`, `set-permissions` (in host mode also more than back
-  on a permission prompt), `leave-app` (in host mode also touches in the system bars, staying
-  outside the app, a session with no app), `other-apps` (host mode only: a session for an app no
+  on a permission prompt), `leave-app` (host mode only: the home screen, touches in the system bars, staying
+  outside the app, a session with no app; a run's tests may leave the app unless they set
+  `stay_in_app: true`), `other-apps` (host mode only: a session for an app no
   workspace env names, a system app or browser, or with no app), `network-faults` (host mode only:
   `set_network_faults`) and `ios-network-capture` (host mode only: `captureNetwork` on iOS). An unknown name is an error for
   runs and sessions alike. An `allow:` in the workspace config or in a user config inside the

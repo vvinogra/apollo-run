@@ -296,7 +296,7 @@ test('--cache off, record and --cache update never read the cache', async () => 
 test('a cached action the policy refuses is a miss and is never sent', async () => {
   const store = newStore();
   await seed(store, ['Tap Next'], { screen: SCOPE.screen!, actions: [{ action: { type: 'home' }, before: 'a', after: 'b' }] });
-  const r = await run(compiled([step('Tap Next')]), [tapNext(), done()], { cache: { store, appVersion: '1' } });
+  const r = await run(compiled([step('Tap Next')], { stay_in_app: true }), [tapNext(), done()], { cache: { store, appVersion: '1' } });
   assert.equal(r.res.status, 'passed', r.res.message);
   assert.equal(r.res.steps[0]!.replay!.status, 'miss');
   assert.match(r.res.steps[0]!.replay!.reason!, /refused by policy: home is not allowed/);
@@ -840,10 +840,45 @@ test('outside-app rule during replay: a foreground switch mid-replay is a miss a
   await seed(store, ['Tap Next twice'], { screen: SCOPE.screen!, actions: [nextTapAction(), nextTapAction()] });
   let switched = false;
   const app = new FakeApp(counterApp(), { afterPerform: (a) => { if (!switched) { switched = true; a.foreground = 'com.android.launcher'; } } });
-  const r = await run(compiled([step('Tap Next twice')]), [act({ type: 'launch_app', appId: SHOP_APP }), done()], { cache: { store, appVersion: '1' } }, app);
+  const r = await run(compiled([step('Tap Next twice')], { stay_in_app: true }), [act({ type: 'launch_app', appId: SHOP_APP }), done()], { cache: { store, appVersion: '1' } }, app);
   assert.equal(r.res.steps[0]!.replay!.status, 'miss');
   assert.match(r.res.steps[0]!.replay!.reason!, /action 2 \(tap\): the foreground app "com.android.launcher" is not a test app/);
   assert.equal(app.performed.filter((a) => a.type === 'tap').length, 1, 'the second cached tap was never sent');
+});
+
+test('a replayed test may answer a permission dialog, by selector only, and never ends outside the app as a hit', async () => {
+  const DIALOG = 'com.android.permissioncontroller';
+  const allow = button(1, { id: 'permission_allow_button', text: 'Allow' });
+  const tapAllow = { action: { type: 'tap' as const, target: { x: 540, y: 670 } }, selector: { id: 'permission_allow_button', text: 'Allow', role: 'button', index: 1 }, before: 'a', after: 'b' };
+  const replay = async (cached: CachedStep['actions'], opts: { leaveApp?: boolean; closes?: boolean }) => {
+    let app = DIALOG;
+    const { driver, performed } = stubDriver([allow]);
+    const observe = driver.waitForStable.bind(driver);
+    const out = await replayStep({
+      entry: entryOf(cached), signal: new AbortController().signal, maxActions: 10, appIds: [SHOP_APP], onEvent: () => {},
+      ...(opts.leaveApp ? { leaveApp: true } : {}),
+      driver: {
+        ...driver,
+        waitForStable: async (o) => ({ ...(await observe(o)), foregroundApp: app }),
+        perform: async (a, s) => { await driver.perform(a, s); if (opts.closes) app = SHOP_APP; },
+      },
+    });
+    return { kind: out.kind, reason: out.kind === 'miss' ? out.reason : '', taps: performed.length };
+  };
+  assert.deepEqual(await replay([tapAllow], { leaveApp: true, closes: true }), { kind: 'hit', reason: '', taps: 1 });
+  // stay_in_app: nothing is sent.
+  const stays = await replay([tapAllow], { closes: true });
+  assert.equal(stays.taps, 0);
+  assert.match(stays.reason, /"com\.android\.permissioncontroller" is not a test app$/);
+  // Raw coordinates in another app are never replayed.
+  const { selector: _selector, ...raw } = tapAllow;
+  const blind = await replay([raw], { leaveApp: true, closes: true });
+  assert.equal(blind.taps, 0);
+  assert.match(blind.reason, /is not a test app and the action has no selector/);
+  // Ending in another app is left to the live agent to judge.
+  const away = await replay([tapAllow], { leaveApp: true });
+  assert.equal(away.kind, 'miss');
+  assert.match(away.reason, /the step ended outside the app under test/);
 });
 
 test('a live check that acts after a replay hit marks the step detoured: its entry is dropped', async () => {

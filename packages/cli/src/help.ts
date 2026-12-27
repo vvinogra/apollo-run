@@ -205,9 +205,12 @@ cannot install expects the app installed already.
 
 By default the agent may not clear the app's data (launch_app with clearState: clear-state),
 change device-wide settings (rotate, location, appearance, locale, network: device-settings),
-answer fingerprint or Face ID prompts (biometrics), open deep links (deep-links), set permissions
-(set-permissions) or leave the app (leave-app). other-apps, network-faults and
-ios-network-capture are for the MCP server's host mode only.
+answer fingerprint or Face ID prompts (biometrics), open deep links (deep-links) or set permissions
+itself (set-permissions). leave-app, other-apps, network-faults and ios-network-capture are for the
+MCP server's host mode only.
+
+A test may leave the app without an opt-in: tap Allow on a permission dialog, open Settings, go to
+the home screen. stay_in_app: true in a test's file keeps that test inside the app.
 
 --allow grants them for the run (comma-separated, repeat to add), and so does an allow: list in
 the user-level config ($XDG_CONFIG_HOME/apollo/config.yaml, default ~/.config/apollo/config.yaml);

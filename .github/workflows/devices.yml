@@ -105,7 +105,6 @@ jobs:
       fail-fast: false
       matrix:
         api-level: [34]
-        run: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -144,18 +143,18 @@ jobs:
           script: |
             mkdir -p device-artifacts
             adb logcat -c || true
-            scripts/ci-temp-repro.sh
+            node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 'packages/devices/dist/test/*.device.test.js'; status=$?; adb logcat -d > device-artifacts/logcat.txt; if [ $status -ne 0 ]; then echo '--- driver log (tail) ---'; grep -iE 'apollo|AndroidRuntime|TestRunner' device-artifacts/logcat.txt | tail -200; echo '--- focus, launches and ANRs ---'; adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true; grep -hE 'ANR in|not responding|ActivityTaskManager: (START|Displayed)|ActivityManager: (Start proc|Killing|Force stopping)' device-artifacts/logcat.txt | tail -60 || true; fi; exit $status
+            scripts/e2e/run-android.sh emulator-5554 "$APOLLO_SAMPLE_APK" device-artifacts/e2e
       - name: Upload device logs
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: android-${{ matrix.api-level }}-${{ matrix.run }}-device-artifacts
+          name: android-${{ matrix.api-level }}-device-artifacts
           path: device-artifacts/
           if-no-files-found: ignore
           retention-days: 7
 
   android-multi-device:
-    if: false
     name: Android multi-device test (two emulators)
     needs: android-driver
     runs-on: ubuntu-latest
@@ -216,7 +215,6 @@ jobs:
           retention-days: 7
 
   ios-simulator:
-    if: false
     name: iOS simulator smoke tests
     # macOS minutes cost 10x Linux minutes on a private repository: this job runs only when the
     # paths above changed, like the Android jobs.

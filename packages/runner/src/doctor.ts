@@ -315,7 +315,9 @@ class Doctor {
       checks.push({ ...base, status: 'fail', summary: `the workspace config does not parse: ${message}`, fix: 'Fix apollo.config.yaml as the message says (its `paths:` section).' });
       return checks;
     }
-    checks.push({ ...base, status: 'ok', summary: `workspace at ${ws.root}`, fix: null });
+    checks.push(ws.configWarnings.length
+      ? { ...base, status: 'warn', summary: `workspace at ${ws.root}; ${ws.configWarnings.join('; ')}`, fix: 'Rename or remove the sections apollo does not read.' }
+      : { ...base, status: 'ok', summary: `workspace at ${ws.root}`, fix: null });
     let envs: { name: string; file: string }[] = [];
     try {
       envs = await listEnvNames(ws);

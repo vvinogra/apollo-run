@@ -395,3 +395,11 @@ test('doctor: the user config’s limits: and allow: are checked as a run reads 
   assert.match(ignored.summary, /not trusted/);
   assert.match(ignored.summary, /allow: is ignored/);
 });
+
+test('doctor: a section of apollo.config.yaml that is not read is a warning', async (t) => {
+  const dir = tempDir(t);
+  writeFileSync(path.join(dir, 'apollo.config.yaml'), 'path:\n  tests: e2e\n');
+  const { byId } = await doctor(t, adb({ 'emulator-5554': 'device' }), { cwd: dir });
+  assert.equal(byId.workspace!.status, 'warn');
+  assert.match(byId.workspace!.summary, /workspace at .*unknown section path: is ignored \(did you mean paths:\?\)/);
+});

@@ -179,16 +179,16 @@ session that only `acquire_device` opens: `--tools debug` alone is refused.
 
 | `--tools` | Tools | What the agent loads | Whole `tools/list` reply | Use it for |
 | --- | --- | --- | --- | --- |
-| `all` (default) | 24 | 38.6 KB, about 9,700 tokens | 85.4 KB, about 21,300 tokens | The agent that works on the app: reproduce, fix, test |
-| `tests,device` | 17 | 29.0 KB, about 7,200 tokens | 68.0 KB, about 17,000 tokens | Running tests and driving the device, without looking inside the app |
-| `device,debug` | 18 | 28.4 KB, about 7,100 tokens | 51.2 KB, about 12,800 tokens | Host mode only: no YAML runs |
-| `device` | 11 | 18.7 KB, about 4,700 tokens | 33.8 KB, about 8,500 tokens | Exploring an app or checking a screen by hand |
+| `all` (default) | 24 | 38.4 KB, about 9,600 tokens | 85.2 KB, about 21,300 tokens | The agent that works on the app: reproduce, fix, test |
+| `tests,device` | 17 | 28.7 KB, about 7,200 tokens | 67.8 KB, about 17,000 tokens | Running tests and driving the device, without looking inside the app |
+| `device,debug` | 18 | 28.2 KB, about 7,000 tokens | 51.0 KB, about 12,700 tokens | Host mode only: no YAML runs |
+| `device` | 11 | 18.5 KB, about 4,600 tokens | 33.6 KB, about 8,400 tokens | Exploring an app or checking a screen by hand |
 | `tests` | 8 | 11.4 KB, about 2,800 tokens | 37.6 KB, about 9,400 tokens | An agent that only runs the suite and reads why a test failed (CI triage) |
 
 "What the agent loads" is each tool's name, description and input schema, at four bytes per token;
 every host sends that to its model. The whole reply adds titles, annotations and output schemas,
 which only some hosts pass on. By group: the two always-on tools take 1.2 KB, `tests` 10.2 KB,
-`device` 17.5 KB (6.6 KB of it `act_on_device`) and `debug` 9.6 KB. A test keeps each of these
+`device` 17.4 KB (6.6 KB of it `act_on_device`) and `debug` 9.6 KB. A test keeps each of these
 under a ceiling, so the numbers stay close to this table.
 
 A tool of a group that is off does not exist for the agent: it is not listed, and calling it is an

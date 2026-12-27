@@ -2,8 +2,8 @@ import path from 'node:path';
 import { listEnvNames, loadEnvFile, resolveEnv, type LoadedEnv } from './env.js';
 import { formatIssue } from './errors.js';
 import { FLOW_NAME, FlowLibrary } from './flows.js';
-import { selectTestFiles } from './selection.js';
-import { duplicateIdIssues, loadSelected, loadSuite, selectFiles, type LoadedSuite } from './suite.js';
+import { normalizeSelectors, selectTestFiles } from './selection.js';
+import { duplicateIdIssues, loadSelected, loadSuite, selectForRun, type LoadedSuite } from './suite.js';
 import { isWithin, isYamlFile, listTestFiles, listYamlFiles, toPosix, type Workspace } from './workspace.js';
 
 export interface ListTestsQuery {
@@ -93,12 +93,12 @@ export async function listWorkspaceTests(ws: Workspace, query: ListTestsQuery = 
   } catch (err) {
     problems.push({ file: null, message: `env: ${messageOf(err)}` });
   }
-  const files = query.suite
-    ? await selectFiles(ws, query.suite, query.tests)
-    : query.tests?.length ? await selectTestFiles(ws, query.tests) : await listTestFiles(ws);
+  const selection = query.suite || query.tests?.length
+    ? await selectForRun(ws, query.suite, query.tests)
+    : { files: await listTestFiles(ws), keeps: () => true };
   const flows = new FlowLibrary(ws.flowsDir);
   const { selected, skipped } = await loadSelected(
-    files,
+    selection,
     { workspace: ws, flows, env, suite: query.suite, tags: query.tags, excludeTags: query.excludeTags, platform: query.platform, signal: query.signal },
     (file, err) => problems.push({ file: rel(file), message: messageOf(err) }),
   );
@@ -106,7 +106,7 @@ export async function listWorkspaceTests(ws: Workspace, query: ListTestsQuery = 
     problems.push({ file: rel(issue.file), message: formatIssue(issue) });
   }
   // Only a listing of everything vouches for the files no selected test reads.
-  const full = !query.suite && !query.tests?.some((t) => t.trim() !== '') && !query.tags?.length && !query.excludeTags?.length && !query.platform;
+  const full = !query.suite && normalizeSelectors(query.tests).length === 0 && !query.tags?.length && !query.excludeTags?.length && !query.platform;
   const { suites, suiteDetails } = await listSuites(ws, full ? problems : undefined, query.signal);
   if (full) {
     await checkFlows(ws, flows, problems, query.signal);

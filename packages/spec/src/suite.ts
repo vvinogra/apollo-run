@@ -6,7 +6,7 @@ import { requireSecrets, resolveEnv, type EnvLoadOptions, type LoadedEnv } from 
 import { SpecError, type SpecIssue } from './errors.js';
 import { FlowLibrary } from './flows.js';
 import { Platform, SuiteFile, TestCase } from './schema.js';
-import { selectTestFiles } from './selection.js';
+import { selectTests, type TestSelection } from './selection.js';
 import { assertRealWithin, isYamlFile, testIdFromPath, toPosix, type Workspace } from './workspace.js';
 import { YamlSource } from './yamlSource.js';
 
@@ -139,13 +139,13 @@ export interface LoadSelectedOptions extends TestFilter {
 }
 
 /**
- * Load `files` as a run with these filters takes them: tag and platform filters are applied to each
+ * Load the selected files and rows as a run with these filters takes them: tag and platform filters are applied to each
  * file's validated `tags`/`platforms` before the file is compiled, so an error in a test the run
  * leaves out does not count. `onError` gets each file that would run and does not load. Shared by
  * planRun and the listing (list.ts).
  */
 export async function loadSelected(
-  files: readonly string[],
+  selection: TestSelection,
   options: LoadSelectedOptions,
   onError: (file: string, err: unknown) => void,
 ): Promise<FilterResult> {
@@ -162,8 +162,9 @@ export async function loadSelected(
       throw err;
     }
   };
-  for (const file of files) {
+  for (const file of selection.files) {
     options.signal?.throwIfAborted();
+    const chosen = (tests: readonly CompiledTest[]): CompiledTest[] => tests.filter((t) => selection.keeps(file, t.paramsRow));
     try {
       const source = await YamlSource.read(path.resolve(file));
       const header = TestHeader.safeParse(source.data);
@@ -172,20 +173,20 @@ export async function loadSelected(
         if (!tagsMatch(tags, suiteFilter) || !tagsMatch(tags, cliFilter)) {
           // Not reported; compiled only to keep `excluded` informative. Its errors do not count.
           const compiled = await compile(source);
-          if (!(compiled instanceof SpecError)) result.excluded.push(...compiled);
+          if (!(compiled instanceof SpecError)) result.excluded.push(...chosen(compiled));
           continue;
         }
         const reason = platformSkipReason(platforms, options.platform, rolesOf(devices));
         if (reason) {
           const compiled = await compile(source);
-          const tests = compiled instanceof SpecError ? [stubTest(source, workspace, tags, platforms, rolesOf(devices))] : compiled;
+          const tests = compiled instanceof SpecError ? [stubTest(source, workspace, tags, platforms, rolesOf(devices))] : chosen(compiled);
           result.skipped.push(...tests.map((test) => ({ test, reason })));
           continue;
         }
       }
       const compiled = await compile(source);
       if (compiled instanceof SpecError) onError(file, compiled);
-      else result.selected.push(...compiled);
+      else result.selected.push(...chosen(compiled));
     } catch (err) {
       onError(file, err);
     }
@@ -207,9 +208,9 @@ export async function planRun(options: PlanOptions): Promise<RunPlan> {
   const env =
     typeof options.env === 'object' ? options.env : await resolveEnv(workspace, options.env, options);
   const suite = options.suite ? await loadSuite(workspace, options.suite, options.cwd) : undefined;
-  const files = await selectFiles(workspace, suite, options.selectors);
+  const selection = await selectForRun(workspace, suite, options.selectors);
   const errors: SpecError[] = [];
-  const result = await loadSelected(files, { ...options, env, suite, flows: new FlowLibrary(workspace.flowsDir) }, (_file, err) => {
+  const result = await loadSelected(selection, { ...options, env, suite, flows: new FlowLibrary(workspace.flowsDir) }, (_file, err) => {
     if (!(err instanceof SpecError)) throw err;
     errors.push(err);
   });
@@ -219,21 +220,33 @@ export async function planRun(options: PlanOptions): Promise<RunPlan> {
   const neededBy = new Map<string, string[]>();
   for (const test of result.selected) for (const name of [...test.secrets, ...(test.deviceSecrets ?? [])]) neededBy.set(name, [...(neededBy.get(name) ?? []), test.id]);
   requireSecrets(env, neededBy.keys(), neededBy);
-  return { ...result, env, suite, files };
+  return { ...result, env, suite, files: selection.files };
 }
 
-/** Files for a run: the suite's, the selectors', or (both given) those both select. */
-export async function selectFiles(workspace: Workspace, suite: LoadedSuite | undefined, selectors?: readonly string[]): Promise<string[]> {
+/** The tests of a run: the suite's, the selectors', or (both given) those both select. */
+export async function selectForRun(workspace: Workspace, suite: LoadedSuite | undefined, selectors?: readonly string[]): Promise<TestSelection> {
   const given = (selectors ?? []).some((s) => s.trim() !== '');
-  if (!suite) return selectTestFiles(workspace, selectors);
-  const suiteFiles = await selectTestFiles(workspace, suite.tests);
-  if (!given) return suiteFiles;
-  const narrowed = new Set(await selectTestFiles(workspace, selectors));
-  const files = suiteFiles.filter((f) => narrowed.has(f));
+  if (!suite) return selectTests(workspace, selectors);
+  const ofSuite = await selectTests(workspace, suite.tests);
+  if (!given) return ofSuite;
+  const narrowed = await selectTests(workspace, selectors);
+  const narrowedFiles = new Set(narrowed.files);
+  const files: string[] = [];
+  for (const file of ofSuite.files.filter((f) => narrowedFiles.has(f))) {
+    // Both may name rows: a file stays only when they share one.
+    if (await sharesCase(file, ofSuite, narrowed)) files.push(file);
+  }
   if (files.length === 0) {
     throw new Error(`no test of suite "${suite.name}" matches ${selectors!.join(', ')}; selectors narrow the suite's tests`);
   }
-  return files;
+  return { files, keeps: (file, row) => ofSuite.keeps(file, row) && narrowed.keeps(file, row) };
+}
+
+async function sharesCase(file: string, a: TestSelection, b: TestSelection): Promise<boolean> {
+  const data = (await YamlSource.read(file).then((s) => s.data, () => undefined)) as { params?: unknown } | null | undefined;
+  // Without rows (or a file that does not load, which compiling reports) both take the whole file.
+  if (!Array.isArray(data?.params)) return true;
+  return data.params.some((_, row) => a.keeps(file, row) && b.keeps(file, row));
 }
 
 /** Test ids must be unique across a run; `x.yaml` next to `x.yml` (or `x[0].yaml` next to a params file `x.yaml`) collide. */

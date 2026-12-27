@@ -107,6 +107,19 @@ test('list --suite and --exclude-tag list what run would run with the same flags
   assert.deepEqual((await w.list(['--suite', 'quick'])).ids, ['login', 'cart']);
 });
 
+test('list takes a params row as run does, alone and narrowing a suite', async (t) => {
+  const w = await world(t, {
+    ...WORKSPACE,
+    '.apollo/tests/find.yaml': 'name: Find ${params.q}\nparams: [{ q: tea }, { q: rice }]\nsteps:\n  - Tap Next\n',
+  });
+  for (const args of [['find[1]'], ['--suite', 'nightly', 'find[1]']]) {
+    const listed = await w.list(args);
+    assert.equal(listed.code, 0, `${args.join(' ')}: ${w.stderr.text}`);
+    assert.deepEqual(listed.ids, ['find[1]'], args.join(' '));
+    assert.deepEqual(await w.planned(args), ['find[1]'], args.join(' '));
+  }
+});
+
 test('list --suite: a suite that does not load, or that matches no test, is an error as in run', async (t) => {
   const w = await world(t);
   assert.equal(await w.cli(['list', '--suite', 'nightlyy']), 2);

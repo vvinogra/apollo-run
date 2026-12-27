@@ -5,31 +5,110 @@
 // a symlink is accepted only when its target is inside the workspace, the same rule listing uses).
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
-import { globToRegExp, hasGlobMagic } from './glob.js';
+import { braceGroup, globToRegExp, hasGlobMagic } from './glob.js';
 import { isWithin, isYamlFile, listTestFiles, nonTestPaths, realpathOr, toPosix, type Workspace } from './workspace.js';
+import { YamlSource } from './yamlSource.js';
+
+/** Split at commas, except those inside a `{a,b}` group or a `[...]` class of a glob. */
+function splitSelectors(text: string): string[] {
+  const out: string[] = [];
+  let from = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '{') {
+      i = braceGroup(text, i)?.end ?? i;
+    } else if (c === '[') {
+      const close = text.indexOf(']', i + 2);
+      if (close !== -1) i = close;
+    } else if (c === ',') {
+      out.push(text.slice(from, i));
+      from = i + 1;
+    }
+  }
+  out.push(text.slice(from));
+  return out;
+}
 
 /** Split comma-separated selectors and drop blanks: `['a.yaml,b.yaml', ' ']` -> `['a.yaml', 'b.yaml']`. */
 export function normalizeSelectors(selectors?: readonly string[]): string[] {
-  return (selectors ?? []).flatMap((s) => s.split(',')).map((s) => s.trim()).filter(Boolean);
+  return (selectors ?? []).flatMap(splitSelectors).map((s) => s.trim()).filter(Boolean);
+}
+
+export interface TestSelection {
+  /** Absolute test file paths, in selector order. */
+  files: string[];
+  /** Whether the case of `file` with params row `row` (undefined: no params) was selected. */
+  keeps(file: string, row: number | undefined): boolean;
 }
 
 /**
- * Resolve selectors to absolute test file paths. A selector is a file, a directory or a glob,
- * relative to the tests directory (or prefixed with the tests directory's path from the root).
- * No selectors selects every test.
+ * Resolve selectors to tests. A selector is a file, a directory or a glob, relative to the tests
+ * directory (or prefixed with the tests directory's path from the root), or a test's id with a
+ * params row (`auth/login[1]`, as `list` prints it). No selectors selects every test.
  */
-export async function selectTestFiles(workspace: Workspace, selectors?: readonly string[]): Promise<string[]> {
+export async function selectTests(workspace: Workspace, selectors?: readonly string[]): Promise<TestSelection> {
   const all = await listTestFiles(workspace);
   const wanted = normalizeSelectors(selectors);
   if (wanted.length === 0) {
     if (all.length === 0) throw new Error(`no YAML tests found under ${workspace.testsDir}`);
-    return all;
+    return { files: all, keeps: () => true };
   }
-  const out = new Set<string>();
+  /** Per selected file: the rows named, or `all`. */
+  const picked = new Map<string, Set<number> | 'all'>();
   for (const selector of wanted) {
-    for (const file of await expandSelector(workspace, selector, all)) out.add(file);
+    const row = await rowSelector(workspace, selector);
+    if (row) {
+      const rows = picked.get(row.file) ?? new Set<number>();
+      if (rows !== 'all') picked.set(row.file, rows.add(row.row));
+      continue;
+    }
+    for (const file of await expandSelector(workspace, selector, all)) picked.set(file, 'all');
   }
-  return [...out];
+  return {
+    files: [...picked.keys()],
+    keeps: (file, row) => {
+      const rows = picked.get(file);
+      return rows === 'all' || (rows !== undefined && row !== undefined && rows.has(row));
+    },
+  };
+}
+
+/** The files `selectTests` selects. */
+export async function selectTestFiles(workspace: Workspace, selectors?: readonly string[]): Promise<string[]> {
+  return (await selectTests(workspace, selectors)).files;
+}
+
+const TEST_EXTENSIONS = ['', '.yaml', '.yml'];
+
+async function existingFile(base: string): Promise<string | undefined> {
+  for (const ext of TEST_EXTENSIONS) {
+    if ((await stat(base + ext).catch(() => undefined))?.isFile()) return base + ext;
+  }
+  return undefined;
+}
+
+/**
+ * `<test>[n]`: the file and params row it names, or undefined when `selector` is not of that form.
+ * No glob ending in digits in brackets can match a `.yaml` path, so nothing else is read this way.
+ */
+async function rowSelector(workspace: Workspace, selector: string): Promise<{ file: string; row: number } | undefined> {
+  const m = /^(.*)\[(\d+)\]$/.exec(selector);
+  if (!m || hasGlobMagic(m[1]!)) return undefined;
+  const testsDir = workspace.testsDir;
+  // A file named with the brackets wins over a row of another.
+  if (await existingFile(path.resolve(testsDir, toTestsRelative(workspace, selector)))) return undefined;
+  const found = await existingFile(path.resolve(testsDir, toTestsRelative(workspace, m[1]!)));
+  if (!found || !isYamlFile(found)) return undefined;
+  const file = await checkExplicitFile(workspace, found, selector);
+  const row = Number(m[2]);
+  // A file that does not load is left for compiling to report.
+  const data = (await YamlSource.read(file).then((s) => s.data, () => undefined)) as { params?: unknown } | null | undefined;
+  const named = `no tests matched "${selector}": ${toPosix(path.relative(testsDir, file))}`;
+  if (data && data.params === undefined) throw new Error(`${named} has no params, so it has no rows`);
+  if (Array.isArray(data?.params) && row >= data.params.length) {
+    throw new Error(`${named} has ${data.params.length === 1 ? 'row [0] only' : `rows [0] to [${data.params.length - 1}]`}`);
+  }
+  return { file, row };
 }
 
 async function expandSelector(workspace: Workspace, selector: string, all: string[]): Promise<string[]> {

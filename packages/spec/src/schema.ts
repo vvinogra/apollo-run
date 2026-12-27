@@ -11,15 +11,33 @@ export type Platform = z.infer<typeof Platform>;
 export const Scalar = z.union([z.string(), z.number(), z.boolean()]);
 export type Scalar = z.infer<typeof Scalar>;
 
+/** `app_in_foreground`: one app id, or one per platform where the builds differ. */
+export const ForegroundApp = z.union([
+  z.string(),
+  z.strictObject({ android: z.string().optional(), ios: z.string().optional() })
+    .refine((a) => a.android !== undefined || a.ios !== undefined, 'app_in_foreground needs android, ios or both'),
+], { error: 'app_in_foreground must be an app id or {android: <id>, ios: <id>}' });
+export type ForegroundApp = z.infer<typeof ForegroundApp>;
+
 /** Deterministic checks the runner evaluates without an LLM. */
 export const Assertion = z.union([
   z.strictObject({ visible: z.string() }),
   z.strictObject({ not_visible: z.string() }),
   z.strictObject({ text_equals: z.strictObject({ target: z.string(), value: z.string() }) }),
-  z.strictObject({ app_in_foreground: z.string() }),
+  z.strictObject({ app_in_foreground: ForegroundApp }),
   z.strictObject({ checked: z.string() }),
-], { error: 'assert must be one of: visible, not_visible, text_equals {target, value}, app_in_foreground, checked' });
+  z.strictObject({ unchecked: z.string() }),
+  z.strictObject({ enabled: z.string() }),
+  z.strictObject({ disabled: z.string() }),
+], { error: 'assert must be one of: visible, not_visible, text_equals {target, value}, app_in_foreground, checked, unchecked, enabled, disabled' });
 export type Assertion = z.infer<typeof Assertion>;
+
+/** The selector an assertion reads; undefined for `app_in_foreground`. */
+export function assertionSelector(a: Assertion): string | undefined {
+  if ('app_in_foreground' in a) return undefined;
+  if ('text_equals' in a) return a.text_equals.target;
+  return Object.values(a)[0] as string;
+}
 
 /** A device role in a multi-device test (`devices:` keys, `on:` values). */
 export const RoleName = z.string().regex(/^[a-z][a-z0-9_-]*$/, 'role names start with a lowercase letter and use a-z, 0-9, _ and -');

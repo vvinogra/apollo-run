@@ -106,7 +106,7 @@ export async function listWorkspaceTests(ws: Workspace, query: ListTestsQuery = 
     problems.push({ file: rel(issue.file), message: formatIssue(issue) });
   }
   // Only a listing of everything vouches for the files no selected test reads.
-  const full = !query.suite && !query.tests?.length && !query.tags?.length && !query.excludeTags?.length && !query.platform;
+  const full = !query.suite && !query.tests?.some((t) => t.trim() !== '') && !query.tags?.length && !query.excludeTags?.length && !query.platform;
   const { suites, suiteDetails } = await listSuites(ws, full ? problems : undefined, query.signal);
   if (full) {
     await checkFlows(ws, flows, problems, query.signal);
@@ -169,9 +169,14 @@ async function listSuites(
 async function checkFlows(ws: Workspace, flows: FlowLibrary, problems: TestListing['problems'], signal: AbortSignal | undefined): Promise<void> {
   // Other folders under the flows dir are not flows; one the flows dir sits in is no reason to skip it.
   const exclude = [ws.envDir, ws.suitesDir, ws.testsDir, ...(ws.configPath ? [ws.configPath] : [])].filter((p) => !isWithin(p, ws.flowsDir));
+  // One file per name, the one the library loads: `x.yaml` before `x.yml`.
+  const byName = new Map<string, string>();
   for (const file of await listYamlFiles(ws.flowsDir, { within: ws.root, exclude })) {
-    signal?.throwIfAborted();
     const name = toPosix(path.relative(ws.flowsDir, file)).replace(/\.ya?ml$/i, '');
+    if (!byName.has(name) || /\.yaml$/i.test(file)) byName.set(name, file);
+  }
+  for (const [name, file] of byName) {
+    signal?.throwIfAborted();
     if (!FLOW_NAME.test(name)) continue;
     try {
       await flows.load(name);

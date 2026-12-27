@@ -353,7 +353,6 @@ class Doctor {
     return checks;
   }
 
-  /** The models config, and whether each role's provider has its credentials (names only). */
   /** The workspace of the cwd; undefined without one that loads (the workspace checks say why). */
   private async loadedWorkspace(): Promise<Workspace | undefined> {
     return findWorkspace(this.opts.cwd, this.opts.home !== undefined ? { home: this.opts.home } : {}).catch(() => undefined);
@@ -394,6 +393,7 @@ class Doctor {
     return { ...base, status: 'ok', summary, fix: null };
   }
 
+  /** The models config, and whether each role's provider has its credentials (names only). */
   async models(): Promise<DoctorCheck> {
     const base = { id: 'models', title: 'Models and provider keys', platform: null };
     const workspace = await this.loadedWorkspace();

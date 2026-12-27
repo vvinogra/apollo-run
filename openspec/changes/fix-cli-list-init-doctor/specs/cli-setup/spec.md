@@ -16,7 +16,7 @@
 ## ADDED Requirements
 
 ### Requirement: List selects what run selects
-With the same paths, `--suite`, `--tag`, `--exclude-tag` and `--env`, `apollo-run list` SHALL list the tests `run` would start. A suite or env given as a file path SHALL be relative to the current directory, as for `run`. A suite that does not load and a selection that names no test SHALL be errors with the code `run` gives them.
+With the same paths, `--suite`, `--tag`, `--exclude-tag` and `--env`, `apollo-run list` SHALL list the tests `run` would start. A suite or env given as a file path SHALL be relative to the current directory, as for `run`. A suite that does not load, and paths or a suite that name no test, SHALL be errors with the code `run` gives them; tag and platform filters that leave nothing SHALL list no tests.
 
 #### Scenario: Preview a suite
 - **WHEN** the user runs `apollo-run list --suite smoke --exclude-tag slow`

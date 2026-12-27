@@ -124,20 +124,28 @@ const isMapping = (v: unknown): v is Record<string, unknown> => typeof v === 'ob
 /**
  * The planner's model as the models config of a run names it, read without loading the providers:
  * the user-level config when there is one, else the workspace's apollo.config.yaml (loadModelsConfig's
- * sources in its order). Undefined when that file names none or does not read.
+ * sources in its order). `model` is undefined when that file names none or does not read. `key` is
+ * where a user-level config takes its default model: without `models:`, a file that holds model
+ * settings is the models config itself, and adding the section would hide them.
  */
-async function modelInFiles(userConfig: string | undefined, workspaceConfig: string | undefined): Promise<string | undefined> {
+async function modelInFiles(
+  userConfig: string | undefined,
+  workspaceConfig: string | undefined,
+): Promise<{ model: string | undefined; key: 'models.default' | 'default' }> {
   const user = userConfig !== undefined && existsSync(userConfig);
   const file = user ? userConfig : workspaceConfig;
-  if (file === undefined || !existsSync(file)) return undefined;
+  const none = { model: undefined, key: 'models.default' } as const;
+  if (file === undefined || !existsSync(file)) return none;
   const { YamlSource } = await import('@apollo-run/spec');
   const data = await YamlSource.read(file).then((source) => source.data, () => undefined);
   // A user-level config without `models:` is the models config itself.
   const models = isMapping(data) && 'models' in data ? data.models : user ? data : undefined;
-  if (!isMapping(models)) return undefined;
+  if (!isMapping(models)) return none;
+  // `allow:` and `limits:` are the file's own settings, not the models config.
+  const bare = isMapping(data) && !('models' in data) && Object.keys(data).some((k) => k !== 'allow' && k !== 'limits');
   const planner = isMapping(models.roles) && isMapping(models.roles.planner) ? models.roles.planner.model : undefined;
   const model = planner ?? models.default;
-  return typeof model === 'string' ? model : undefined;
+  return { model: typeof model === 'string' ? model : undefined, key: bare ? 'default' : 'models.default' };
 }
 
 /** Paths as the file system compares them: case-insensitive on Windows and macOS (by default). */
@@ -282,10 +290,10 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
       } else if (await writeNew(userConfig, userConfigFile(values.model), path.parse(path.resolve(userConfig)).root)) {
         stdout.write(`created ${userConfig} (models.default: ${values.model})\n`);
       } else {
-        const named = await modelInFiles(userConfig, undefined);
+        const { model: named, key } = await modelInFiles(userConfig, undefined);
         stdout.write(
           named === undefined
-            ? `kept    ${userConfig}: set models.default: ${values.model} in it yourself\n`
+            ? `kept    ${userConfig}: set ${key}: ${values.model} in it yourself\n`
             : named === values.model
               ? `kept    ${userConfig} (it already names ${named})\n`
               : `kept    ${userConfig}: it already names a model (${named}); edit it to use ${values.model}\n`,
@@ -298,12 +306,13 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
   }
 
   const inEnv = keptApps ?? (apps.android || apps.ios ? apps : { android: PLACEHOLDER_APP });
-  const named = deps.env.APOLLO_MODEL_PLANNER || deps.env.APOLLO_MODEL || (await modelInFiles(userConfig, workspace.configPath));
+  const inFiles = await modelInFiles(userConfig, workspace.configPath);
+  const named = deps.env.APOLLO_MODEL_PLANNER || deps.env.APOLLO_MODEL || inFiles.model;
   // `init --model` writes only a user config that is not there yet: one that is, is edited by hand.
   const nameModel = !userConfig
     ? 'Name a model: APOLLO_MODEL=... in the environment.'
     : existsSync(userConfig)
-      ? `Name a model: set models.default in ${userConfig}, or APOLLO_MODEL=... in the environment.`
+      ? `Name a model: set ${inFiles.key} in ${userConfig}, or APOLLO_MODEL=... in the environment.`
       : 'Name a model: apollo-run init --model anthropic/claude-sonnet-5-5, or APOLLO_MODEL=... in the environment.';
   const steps = [
     ...(Object.values(inEnv).includes(PLACEHOLDER_APP) ? [`Put your app's id in ${path.relative(cwd, envPath)} (now ${PLACEHOLDER_APP}).`] : []),

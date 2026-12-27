@@ -231,6 +231,29 @@ test('-h inside grouped short flags shows the help and runs nothing', async (t) 
   }
 });
 
+test('list prints nothing from the workspace files that could rewrite the terminal', async (t) => {
+  const w = await world(t, {
+    ...WORKSPACE,
+    '.apollo/suites/sly.yaml': 'name: "Sly\\e[2J"\ndescription: "a\\e]0;owned\\ab\\u202Ec"\ntests: ["**"]\n',
+  });
+  assert.equal(await w.cli(['list']), 0, w.stderr.text);
+  assert.match(w.stdout.text, /sly +Sly +abc/);
+  // eslint-disable-next-line no-control-regex -- matching control characters is the point
+  assert.doesNotMatch(w.stdout.text, /[\x00-\x08\x0b-\x1f\u202E]/);
+});
+
+test('list checks one file per flow name, and a blank path is no selection', async (t) => {
+  const w = await world(t, {
+    ...WORKSPACE,
+    '.apollo/flows/twin.yaml': 'stepz: []\n',
+    '.apollo/flows/twin.yml': 'steps:\n  - Tap Next\n',
+  });
+  for (const args of [[], ['']]) {
+    const listed = await w.list(args);
+    assert.deepEqual([listed.code, listed.problems.map((p) => p.file)], [2, ['.apollo/flows/twin.yaml']], JSON.stringify(args));
+  }
+});
+
 test('run --allow with a host-mode name warns that it changes nothing in a run', async (t) => {
   const w = await world(t);
   assert.equal(await w.cli(['run', '--dry-run', '--allow', 'other-apps,biometrics', '--allow', 'ios-network-capture']), 0, w.stderr.text);

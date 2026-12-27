@@ -14,15 +14,16 @@ export function omittedTestsNotes(omitted: number, limit = MAX_TESTS_LISTED): st
 
 /**
  * Lists the workspace's tests as `apollo-run run` would compile them, without reading any secret: the
- * env file is loaded against an empty environment, so its secrets stay unset placeholders. A file
- * that does not compile is listed in `problems`, not a failure of the call.
+ * env file is loaded against an empty environment, so its secrets stay unset placeholders. What does
+ * not load (a test; with no selection, also a suite, flow or env file) is listed in `problems`, not a
+ * failure of the call.
  */
 export const listTestsTool = defineTool({
   name: 'list_tests',
   title: 'List apollo tests',
   description:
-    'List the workspace\'s tests (id, name, file, tags, platforms, device roles, params rows), its suites, and the files that do ' +
-    'not compile, with the error. Read-only; runs nothing. Pass a test\'s `file`, a directory or a glob as `tests`, or a suite ' +
+    'List the workspace\'s tests (id, name, file, tags, platforms, device roles, params rows), its suites, and the problems: ' +
+    'tests that do not compile and, without tests, tags or platform, suite, flow and env files that do not load. Read-only; runs nothing. Pass a test\'s `file`, a directory or a glob as `tests`, or a suite ' +
     `name as \`suite\`, to run_tests. At most ${MAX_TESTS_LISTED} tests a call: warnings says how to narrow a longer list.`,
   input: z.object({
     tests: z.array(Selector).max(50).optional().describe('Only these (default: every test)'),

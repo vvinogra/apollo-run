@@ -139,6 +139,11 @@ test('init asks to name a model only when none is configured', async (t) => {
   assert.match(await run(), /Name a model: set models\.default in .*config\.yaml, or APOLLO_MODEL=/);
   writeFileSync(b.userConfigPath, 'default: anthropic/claude-sonnet-5-5\n');
   assert.doesNotMatch(await run(), /Name a model/);
+  // A file that is the models config itself takes `default:`: a `models:` section would hide its settings.
+  writeFileSync(b.userConfigPath, 'roles:\n  grounder:\n    model: openai/gpt-5\n');
+  assert.match(await run(), /Name a model: set default in .*config\.yaml/);
+  assert.match(await run({}, ['--model', 'openai/gpt-5']), /set default: openai\/gpt-5 in it yourself/);
+  writeFileSync(b.userConfigPath, 'default: anthropic/claude-sonnet-5-5\n');
   assert.match(await run({}, ['--model', 'openai/gpt-5']), /it already names a model \(anthropic\/claude-sonnet-5-5\); edit it to use openai\/gpt-5/);
 });
 

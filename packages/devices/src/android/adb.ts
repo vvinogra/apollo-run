@@ -277,6 +277,31 @@ export class Adb {
       await clock.sleep(Math.min(pollMs, Math.max(0, capMs - (clock.now() - started))), signal).catch(() => undefined);
     }
   }
+
+  /**
+   * Poll until no task holds an activity of the package (user 0, the one `pm clear` clears):
+   * `am force-stop` returns while a visible activity is still closing. Returns false at the cap,
+   * on abort, or when the device cannot list its activities.
+   */
+  async waitForActivitiesGone(serial: string, pkg: string, capMs = 10_000, pollMs = 100, signal?: AbortSignal, clock: Clock = systemClock): Promise<boolean> {
+    assertPackageName(pkg);
+    // A task's own entries: other lines of the dump can still name an activity that is gone.
+    const inTask = new RegExp(`Hist\\s+#\\d+: ActivityRecord\\{\\S+ u0 ${pkg.replaceAll('.', '\\.')}/`);
+    const started = clock.now();
+    for (;;) {
+      if (signal?.aborted) return false;
+      try {
+        const r = await this.shell(serial, ['dumpsys', 'activity', 'activities'], { timeoutMs: 10_000, signal });
+        if (r.code !== 0) return false;
+        if (!inTask.test(r.stdout)) return true;
+      } catch (e) {
+        if (signal?.aborted) return false;
+        throw e;
+      }
+      if (clock.now() - started >= capMs) return false;
+      await clock.sleep(Math.min(pollMs, Math.max(0, capMs - (clock.now() - started))), signal).catch(() => undefined);
+    }
+  }
 }
 
 function assertPort(port: number): void {

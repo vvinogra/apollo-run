@@ -446,7 +446,15 @@ export class AndroidDriver extends GrpcDriverBase {
         assertPackageName(action.appId);
         this.assertInsideLock('launch_app', action.appId);
         if (action.clearState) {
-          try { await this.adb.clearData(s, action.appId, signal); } catch (e) { throw new DriverActionError('launch_app', `clear state: ${(e as Error).message}`, { cause: e }); }
+          try {
+            // `pm clear` removes the app's task. While an activity in it is still closing, Android
+            // then waits 1 s and kills every process the package has at that point ("remove task"),
+            // the one launched meanwhile included. So close the app first; the clear finds nothing
+            // left to wait for.
+            await this.adb.forceStop(s, action.appId, signal);
+            await this.adb.waitForActivitiesGone(s, action.appId, undefined, undefined, signal, this.clock);
+            await this.adb.clearData(s, action.appId, signal);
+          } catch (e) { throw new DriverActionError('launch_app', `clear state: ${(e as Error).message}`, { cause: e }); }
         }
         if (action.permissions) await this.applyPermissions(action.appId, action.permissions, signal);
         await this.write('launchApp', {

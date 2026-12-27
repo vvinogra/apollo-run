@@ -137,7 +137,7 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * under the same scope and chained key the lookup used, with the step's whole result (replayed
  * actions, then live ones). When `expected_state` has text, the last action step is queued only once
  * the expected-state check (its own or the check-only step) and the expected_state asserts have all
- * passed. Queued heals are written after the test, in the
+ * passed, and not at all if the check-only step acted (waits aside). Queued heals are written after the test, in the
  * recorder's place: after `budget.dispose` and `sink.finish`, in the same write as a green run's
  * recorder (one `put`, bounded by `cache.writeTimeoutMs`), whatever the test's outcome, so a later
  * step failing keeps the heal and a slow write never touches the test's clock or result; a test
@@ -1298,8 +1298,12 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         record.replay = { status: 'miss', actions: 0, reason: 'earlier steps of this test kept values, which a replay cannot use' };
         emit({ type: 'replay', index, ...record.replay });
       }
+      // A check-only step after replayed steps: like a check made on a replayed step, say how to re-record.
+      const hint = (result: StepResult): string => (planned.phase === 'check' && result.status === 'failed' && cacheCount.hits > 0
+        ? scrub(`${result.reason} (earlier steps were replayed from the replay cache without the model, then this check ran live; if the app or a step changed, rerun with --cache update to record them live again)`)
+        : result.reason);
       promise = (replays ? replayThenLive(planned, index, stepSignal, maxActions, record, live) : live(maxActions))
-        .then((result) => ({ status: result.status, message: result.reason, result }));
+        .then((result) => ({ status: result.status, message: hint(result), result }));
     }
 
     // Later steps are told what this one was given (see keepForLater); a step that never started tells nothing.
@@ -1455,6 +1459,13 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           ...(detoured.has(index) ? { detoured: true } : {}),
         };
         recorded.push(noted);
+        // A check-only step that acted (told to observe only) finished the last action step's work, so that
+        // step's own actions are not the path: neither healed nor recorded, as for a check on the step itself.
+        if (planned.phase === 'check' && record.result?.actions.some((a) => a.action.type !== 'wait')) {
+          heldHeal = undefined;
+          const acted = recorded.find((r) => r.index === heldIndex);
+          if (acted) acted.detoured = true;
+        }
         addUsage(usage, record.usage);
         actionsUsed += record.actionsUsed;
         emit({ type: 'step-end', step: record });

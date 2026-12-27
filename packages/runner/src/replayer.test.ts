@@ -1139,6 +1139,37 @@ for (const profile of ['flash', 'pro'] as const) {
   });
 }
 
+test('a check-only step that acts leaves the last action step out of the cache; a wait does not', async () => {
+  const tc = compiled([step('Tap Next'), step('Tap Add ten'), { kind: 'assert', assert: { visible: 'Next' }, source }], { expected_state: [step('The count is 12')] });
+  const stored = async (check: FakeStep[]): Promise<number[]> => {
+    const store = newStore();
+    const r = await run(tc, [tapNext(), done(), tapTen(), done(), ...check], { cache: { store, appVersion: '1' } });
+    assert.equal(r.res.status, 'passed', r.res.message);
+    return cachedSteps(store).map((e) => e.index).sort();
+  };
+  assert.deepEqual(await stored([tapNext(), done()]), [0]);
+  assert.deepEqual(await stored([act({ type: 'wait', seconds: 1 }), done()]), [0, 1]);
+
+  // The same for a self-heal: the check finished the step's work, so the healed actions are not the path.
+  const store = newStore();
+  const cache = { store, appVersion: '1' };
+  assert.equal((await run(tc, [tapNext(), done(), tapTen(), done(), done()], { cache })).res.status, 'passed');
+  const r = await run(tc, [tapTen(), done(), tapNext(), done()], { cache }, new FakeApp(counterApp({ doneText: 'Plus ten' })));
+  assert.equal(r.res.status, 'passed', r.res.message);
+  assert.deepEqual(r.res.cache, { hits: 1, misses: 1, healQueued: 0, healed: 0 });
+});
+
+test('a failing check-only step after replayed steps suggests --cache update', async () => {
+  const store = newStore();
+  const cache = { store, appVersion: '1' };
+  const tc = compiled([step('Tap Next'), { kind: 'assert', assert: { visible: 'Next' }, source }], { expected_state: [step('The count is 1')] });
+  const first = await run(tc, [tapNext(), done(), done()], { cache });
+  assert.equal(first.res.status, 'passed', first.res.message);
+  const r = await run(tc, [reply({ ...base, decision: { status: 'failed', reason: 'the count is 0' } })], { cache });
+  assert.equal(r.res.status, 'failed');
+  assert.match(r.res.message, /the count is 0 .*replayed from the replay cache.*--cache update/);
+});
+
 /** A code field and a Go button whose text can change. */
 function formApp(goText = 'Go'): FakeAppSpec {
   return {

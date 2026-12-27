@@ -471,18 +471,24 @@ function checkMemory(test: CompiledTest, report: (i: SpecIssue) => void): string
     use(step, 'memory', what);
     use(step, 'secrets', what);
   };
+  const keep = (step: ResolvedStep): void => {
+    const key = savedBy(step);
+    if (key) stored.set(key, (stored.get(key) ?? new Set<string>()).add(always(step) ? '*' : on(step, step.platform!)));
+  };
   for (const [i, step] of main.entries()) {
     all(step);
     checkExpected(i);
-    const key = savedBy(step);
-    if (key) stored.set(key, (stored.get(key) ?? new Set<string>()).add(always(step) ? '*' : on(step, step.platform!)));
+    keep(step);
   }
   checkExpected(main.length);
   for (const step of expectedText) use(step, 'secrets');
   for (const step of test.expected_state) if (step.kind !== 'action') all(step);
   for (const step of test.teardown) {
     if (step.kind === 'remember') issue(step, 'remember is not allowed in teardown: nothing after it could use the value');
-    else all(step, 'in teardown ');
+    else {
+      all(step, 'in teardown ');
+      keep(step);
+    }
   }
   return memoryStored();
 }

@@ -153,4 +153,6 @@ test('a code saved on one platform only cannot be used on the other', async () =
   await assert.rejects(load(save, '"Type ${secrets.code}"'), /\$\{secrets\.code\} is used before any otp step saves "code" on ios/);
   await load(save, '{ do: "Type ${secrets.code}", platform: android }', 'Done');
   await load(save, save.replace('android', 'ios'), '"Type ${secrets.code}"');
+  // Teardown saves and uses its own codes.
+  await load('Tap', save.replace(', platform: android', '') + '\nteardown:\n  - { device: { otp: { totp: seed, save_as: bye } } }\n  - "Type ${secrets.bye}"');
 });

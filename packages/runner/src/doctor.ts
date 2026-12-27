@@ -32,7 +32,9 @@ import { MITMDUMP_INSTALL_HINT, preflightMitmdump, RunNetworkCapture } from '@ap
 import { createLlmClient, type Env } from '@apollo-run/providers';
 import type { RunResult } from '@apollo-run/security';
 import { findWorkspace, listEnvNames, loadEnvFile, type Workspace } from '@apollo-run/spec';
+import { ALLOW_NAMES, loadAllowConfig } from './allow.js';
 import { tracedRunner, type DebugLog } from './debug.js';
+import { LIMIT_KEYS, loadUserLimits } from './limits.js';
 import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
 
 export type DoctorStatus = 'ok' | 'warn' | 'fail' | 'skip';
@@ -75,7 +77,7 @@ export interface DoctorOptions {
   home?: string;
   /** The environment apollo runs in (keys, SDK paths). Only names are reported. */
   env: Env;
-  /** The user-level config (models). Default: as `apollo-run run` finds it. */
+  /** The user-level config (models, limits:, allow:). Default: as `apollo-run run` finds it. */
   userConfigPath?: string;
   /** Runs every host command. Default: `@apollo-run/security` run. */
   run?: Runner;
@@ -181,6 +183,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorReport> {
     group('node', 'Node.js', null, (out) => out.push(ctx.node())),
     group('workspace', 'Workspace', null, (out) => ctx.workspaceChecks(out)),
     group('models', 'Models', null, async (out) => out.push(await ctx.models())),
+    group('user-config', 'User config', null, async (out) => out.push(await ctx.userConfig())),
     ...(android ? [group('android', 'Android', 'android', (out) => ctx.androidChecks(out))] : []),
     ...(ios ? [group('ios', 'iOS', 'ios', (out) => ctx.iosChecks(out))] : []),
     group('mitmdump', 'mitmdump', null, async (out) => out.push(await ctx.mitmdump())),
@@ -365,15 +368,50 @@ class Doctor {
     return checks;
   }
 
+  /** The workspace of the cwd; undefined without one that loads (the workspace checks say why). */
+  private async loadedWorkspace(): Promise<Workspace | undefined> {
+    return findWorkspace(this.opts.cwd, this.opts.home !== undefined ? { home: this.opts.home } : {}).catch(() => undefined);
+  }
+
+  /** The `limits:` section and `allow:` list of the user-level config, read by the loaders a run uses. */
+  async userConfig(): Promise<DoctorCheck> {
+    const base = { id: 'user-config', title: 'User config (limits:, allow:)', platform: null };
+    const workspace = await this.loadedWorkspace();
+    const userConfigPath = this.opts.userConfigPath ?? defaultUserConfigPath(this.env, this.opts.home);
+    const from = { cwd: this.opts.cwd, ...(this.opts.home !== undefined ? { home: this.opts.home } : {}) };
+    const [limits, allow] = await Promise.allSettled([
+      loadUserLimits(userConfigPath, workspace, from),
+      loadAllowConfig({ ...(userConfigPath !== undefined ? { userConfigPath } : {}), ...(workspace ? { workspace } : {}), from }),
+    ]);
+    if (limits.status === 'rejected' || allow.status === 'rejected') {
+      // A file that does not parse fails both readers with one message.
+      const errors = new Set([limits, allow].flatMap((r) => (r.status === 'rejected' ? [messageOf(r.reason)] : [])));
+      return {
+        ...base,
+        status: 'fail',
+        summary: [...errors].join('; '),
+        fix: `Fix ${userConfigPath} as the message says (limits: keys: ${LIMIT_KEYS.join(', ')}; allow: names: ${Object.keys(ALLOW_NAMES).join(', ')}).`,
+      };
+    }
+    const ignored = [...limits.value.ignored, ...allow.value.ignored];
+    const summary =
+      `${Object.keys(limits.value.limits).length ? `limits: from ${limits.value.source}` : 'no limits: set'}; ` +
+      `${allow.value.names.length ? `allow: ${allow.value.names.join(', ')}` : 'no allow: grants'}`;
+    if (ignored.length) {
+      return {
+        ...base,
+        status: 'warn',
+        summary: `${summary}; ${ignored.join('; ')}`,
+        fix: 'Put limits: and allow: in the user-level config, outside the workspace and its git checkout.',
+      };
+    }
+    return { ...base, status: 'ok', summary, fix: null };
+  }
+
   /** The models config, and whether each role's provider has its credentials (names only). */
   async models(): Promise<DoctorCheck> {
     const base = { id: 'models', title: 'Models and provider keys', platform: null };
-    let workspace: Workspace | undefined;
-    try {
-      workspace = await findWorkspace(this.opts.cwd, this.opts.home !== undefined ? { home: this.opts.home } : {});
-    } catch {
-      workspace = undefined;
-    }
+    const workspace = await this.loadedWorkspace();
     const userConfigPath = this.opts.userConfigPath ?? defaultUserConfigPath(this.env, this.opts.home);
     let loaded: Awaited<ReturnType<typeof loadModelsConfig>>;
     try {

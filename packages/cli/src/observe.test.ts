@@ -605,14 +605,18 @@ test('every command takes --debug, also before the command: debug lines on stder
   assert.match(doctorLines.at(-1)!, /^doctor: \d+ checks: \d+ ok, \d+ warn, \d+ fail, \d+ skipped$/);
   assert.equal(plainDoctor.err, 'apollo-run doctor: checking this machine (up to a minute)...\n');
 
-  // init: the workspace, the app ids it found, each file written or kept.
+  // init: the workspace, whether app ids are looked for, each file written or kept.
   const init = await cli(['init', '--android', 'com.acme.shop', '--debug']);
   assert.equal(init.code, 0, init.err);
   const initLines = debugLines(init.err);
   assert.ok(initLines.some((l) => /^init: workspace .*proj \(exists, config none; tests .*, env .*\)$/.test(l)), initLines.join('\n'));
-  assert.ok(initLines.some((l) => /^init: app ids found in .*: android \[.*\], ios \[.*\]$/.test(l)));
+  assert.ok(initLines.some((l) => /^init: .*\.apollo\/env\/dev\.yaml is there, so no app ids are looked for$/.test(l)), initLines.join('\n'));
   assert.ok(initLines.some((l) => /^init: kept \(it exists\) .*\.apollo\/env\/dev\.yaml$/.test(l)));
   assert.ok(initLines.some((l) => /^init: wrote .*\.apollo\/tests\/smoke\/app-opens\.yaml$/.test(l)));
+
+  await rm(path.join(w.root, '.apollo/env/dev.yaml'));
+  const fresh = await cli(['init', '--debug']);
+  assert.ok(debugLines(fresh.err).some((l) => /^init: app ids found in .*: android \[.*\], ios \[.*\]$/.test(l)), fresh.err);
 
   // mcp serve: where the workspace is looked for, and the server start, before the server takes over.
   let served: string | undefined;

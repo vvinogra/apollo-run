@@ -23,6 +23,7 @@
     "@apollo-run/providers": "0.0.0",
     "@apollo-run/report-web": "0.0.0",
     "@apollo-run/runner": "0.0.0",
+    "@apollo-run/security": "0.0.0",
     "@apollo-run/spec": "0.0.0"
   }
 }

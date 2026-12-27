@@ -196,6 +196,11 @@ test('iOS: input_text clear removes the old text before typing, and erase_text w
   // Select all then delete, so the cursor position does not matter; an empty field is checked for.
   assert.match(server, /performShortcutSync\("a", modifiers: \.command\)/);
   assert.match(server, /cannot clear: the field still holds/);
+  // Only a value of "" is taken as empty without deleting: typed text can equal the placeholder.
+  assert.match(server, /if before\.value == "" \{ return \(true, ""\) \}/);
+  // The field is waited for, and one that went away fails instead of reading as empty.
+  assert.match(server, /field\.waitForExistence\(timeout: 2\)/);
+  assert.match(server, /guard let snapshot = try\? field\.snapshot\(\) else \{ return nil \}/);
 });
 
 test('iOS: back taps a navigation back button, never whichever button is first', () => {

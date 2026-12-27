@@ -253,7 +253,11 @@ export abstract class GrpcDriverBase implements Driver {
   protected restoreLanguageOfApps(stop: (appId: string, signal: AbortSignal) => Promise<void>): Promise<void> {
     return this.restoreAtDispose('apps launched in the changed language', async () => {
       const apps = (this.inNewLanguage = new Set<string>());
-      return async (signal) => { for (const app of apps) await stop(app, signal); };
+      return async (signal) => {
+        const failed: string[] = [];
+        for (const app of apps) await stop(app, signal).catch((e: unknown) => failed.push(`${app}: ${e instanceof Error ? e.message : String(e)}`));
+        if (failed.length) throw new Error(failed.join('; '));
+      };
     });
   }
 

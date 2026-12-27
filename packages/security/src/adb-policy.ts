@@ -315,7 +315,7 @@ function match(a: readonly string[]): Match | null {
       return null;
     case 'cmd':
       // Without a mode it reports the current one; the other modes are for putting it back.
-      if (sub === 'uimode' && a[2] === 'night' && (n === 3 || (n === 4 && oneOf('yes', 'no', 'auto', 'custom_schedule', 'custom_bedtime')(a[3]!)))) return { pkgs: [] };
+      if (sub === 'uimode' && a[2] === 'night' && (n === 3 || (n === 4 && oneOf('yes', 'no', 'auto', 'custom_schedule', 'custom_bedtime', 'custom')(a[3]!)))) return { pkgs: [] };
       if (sub === 'connectivity' && n === 4 && a[2] === 'airplane-mode' && oneOf('enable', 'disable')(a[3]!)) return { pkgs: [] };
       // The receivers an app-targeted push broadcast would reach (checked before sending it).
       if (sub === 'package' && n === 7 && a[2] === 'query-receivers' && a[3] === '-a' && INTENT_NAME_RE.test(a[4]!)

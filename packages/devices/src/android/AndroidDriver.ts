@@ -839,7 +839,7 @@ export class AndroidDriver extends GrpcDriverBase {
 
   private async readNightMode(signal?: AbortSignal): Promise<Restore> {
     const out = await this.adb.shellChecked(this.serial, ['cmd', 'uimode', 'night'], { signal });
-    const mode = /Night mode:\s*(yes|no|auto|custom_schedule|custom_bedtime)\b/.exec(out)?.[1];
+    const mode = /Night mode:\s*(yes|no|auto|custom_schedule|custom_bedtime|custom)\b/.exec(out)?.[1];
     if (!mode) throw new Error(`cmd uimode reports ${JSON.stringify(out.trim().slice(0, 100))}`);
     return async (s) => { await this.baseAdb.shellChecked(this.serial, ['cmd', 'uimode', 'night', mode], { signal: s }); };
   }

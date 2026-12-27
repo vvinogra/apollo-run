@@ -31,7 +31,7 @@ const allowed: string[][] = [
   ['screencap', '-p'],
   ['cmd', 'uimode', 'night', 'yes'], ['cmd', 'uimode', 'night', 'no'],
   // Reading the mode and putting back the one from before a session.
-  ['cmd', 'uimode', 'night'], ['cmd', 'uimode', 'night', 'auto'], ['cmd', 'uimode', 'night', 'custom_schedule'], ['cmd', 'uimode', 'night', 'custom_bedtime'],
+  ['cmd', 'uimode', 'night'], ['cmd', 'uimode', 'night', 'auto'], ['cmd', 'uimode', 'night', 'custom_schedule'], ['cmd', 'uimode', 'night', 'custom_bedtime'], ['cmd', 'uimode', 'night', 'custom'],
   ['settings', 'delete', 'system', 'user_rotation'], ['settings', 'delete', 'system', 'accelerometer_rotation'],
   ['monkey', '-p', 'com.example.app', '-c', 'android.intent.category.LAUNCHER', '1'],
   ['pidof', 'com.example.app'],

@@ -185,6 +185,24 @@ test('ios simulator: the language list and locale are written back, and apps lau
   assert.ok(!after.includes(`simctl terminate ${UDID} com.example.before`), 'an app launched before the change kept its language');
 });
 
+test('ios simulator: an app that cannot be stopped does not leave the others in the new language', async () => {
+  const { driver, host } = makeIos({ host: iosHost({ 'terminate com.example.one': { code: 1, stdout: '', stderr: 'timed out\n' } }) });
+  await driver.start();
+  await driver.perform({ type: 'set_locale', locale: 'de-DE' });
+  await driver.perform({ type: 'launch_app', appId: 'com.example.one' });
+  await driver.perform({ type: 'launch_app', appId: 'com.example.two' });
+  await assert.rejects(driver.dispose(), /com\.example\.one: .*timed out/);
+  assert.ok(host.simctlCommands().includes(`simctl terminate ${UDID} com.example.two`));
+});
+
+test('android: a custom night mode of an older release is put back', async () => {
+  const { driver, host } = makeAndroid({ host: androidHost({ 'cmd uimode night': 'Night mode: custom\n' }) });
+  await driver.start();
+  await driver.perform({ type: 'set_appearance', mode: 'dark' });
+  await driver.dispose();
+  assert.equal(host.adbCommands().filter((c) => c === 'shell cmd uimode night custom').length, 1);
+});
+
 test('ios simulator: rotation is put back by the runner', async () => {
   const { driver, rpc } = makeIos();
   rpc.on('setOrientation', () => ({ success: true, orientation: 'Landscape' }));

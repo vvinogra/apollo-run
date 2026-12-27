@@ -1215,39 +1215,46 @@ private func clearFocusedField() -> (Bool, String) {
     let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds)
         ?? XCViewHierarchyManager.springboardApplication
     let field = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
-    guard field.exists else {
+    // Right after a tap the focus may still be on its way.
+    guard field.waitForExistence(timeout: 2) else {
         return (false, "cannot clear: no field has the keyboard; tap the field first")
     }
-    func text() -> String {
-        let value = field.value as? String ?? ""
+    // One snapshot a read: querying a field that went away records a test failure and reads as empty.
+    /// The field's value, and the text in it; nil once no field has the keyboard.
+    func read() -> (value: String?, text: String)? {
+        guard let snapshot = try? field.snapshot() else { return nil }
+        let value = snapshot.value as? String
         // An empty field reports its placeholder as the value.
-        return value == field.placeholderValue ? "" : value
+        return (value, value == snapshot.placeholderValue ? "" : value ?? "")
     }
     // The keys can still be arriving when they have been sent: wait until the text stops changing.
-    func settledText() -> String {
-        var last = text()
-        for _ in 0..<20 where !last.isEmpty {
+    func settledText() -> String? {
+        var last = read()?.text
+        for _ in 0..<20 where last?.isEmpty == false {
             Thread.sleep(forTimeInterval: 0.3)
-            let now = text()
+            let now = read()?.text
             if now == last { break }
             last = now
         }
         return last
     }
-    if settledText().isEmpty { return (true, "") }
+    let lost = (false, "cannot clear: the field lost the keyboard, so it cannot be checked")
+    guard let before = read() else { return lost }
+    // Only a value of "" is surely empty: typed text can be the same as the placeholder.
+    if before.value == "" { return (true, "") }
 
     // Select everything and delete it: any length, wherever the cursor is.
     performShortcutSync("a", modifiers: .command)
     var erased = performDeleteSync(count: 1)
     if !erased.0 { return erased }
-    var left = settledText()
+    guard var left = settledText() else { return lost }
 
     // A field that ignores the shortcut: go to its end and delete backwards until nothing moves.
     for _ in 0..<3 where !left.isEmpty {
         performShortcutSync(XCUIKeyboardKey.downArrow.rawValue, modifiers: .command)
         erased = performDeleteSync(count: left.count)
         if !erased.0 { return erased }
-        let now = settledText()
+        guard let now = settledText() else { return lost }
         if now == left { break }
         left = now
     }

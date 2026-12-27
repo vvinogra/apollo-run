@@ -286,6 +286,27 @@ test('each role gets its own app ids; the check-only step runs on the default ro
   assert.match(r2.message, /allowed: com\.b/);
 });
 
+test('stay_in_app holds with platform-limited steps and for the check after a last assert; without it that check is told another app is in front', async () => {
+  // The screen's app is com.example.app; the app under test is another one, as after it closed.
+  const outcome = async (stay: boolean) => {
+    const t = compiled({
+      steps: [{ ...act('Only on iOS'), platform: 'ios' }, check({ visible: 'Next' })], expected_state: [act('The order is saved')],
+      teardown: [check({ visible: 'Next' })], ...(stay ? { stay_in_app: true } : {}),
+    });
+    const h = harness([done()], t);
+    const r = await runTest(h.input({ devices: undefined, platform: 'android', appIds: ['com.b'] }));
+    return { r, prompt: promptText(h.calls[0]!), calls: h.calls.length };
+  };
+  const stays = await outcome(true);
+  assert.equal(stays.r.status, 'failed');
+  assert.match(stays.r.message, /cannot pass while outside the app under test/);
+  assert.equal(stays.r.teardown?.status, 'passed');
+  const free = await outcome(false);
+  assert.equal(free.r.status, 'passed', free.r.message);
+  assert.equal(free.calls, 1, 'the iOS step did not run');
+  assert.ok(free.prompt.replaceAll('\\', '').includes('"com.example.app" is in the foreground, not the app under test (com.b)'));
+});
+
 test('memory is filled into the expected text: flash\'s appended check, pro\'s verifier, and the check-only step', async () => {
   for (const profile of ['flash', 'pro'] as const) {
     const t = compiled({ steps: [remember('n', 'id:n'), act('Open the order')], expected_state: [act('Order ${memory.n} is shown')], memory: ['n'] });
@@ -538,4 +559,20 @@ test('saved events: no memory, no rewrite; a crash before finish leaves the old 
   assert.ok(!raw.includes(CODE));
   assert.deepEqual(observes.map((o) => o.event!.observation!.screenshot), [{ omitted: 'memory', bytes: 5 }, { file: 'screenshot-0002.png', bytes: 5 }]);
   assert.deepEqual((await readdir(ok)).sort(), [EVENTS_FILE, 'screenshot-0002.png']);
+});
+
+test('a remember selector may name a secret, as an assert selector may', async () => {
+  const vault = new SecretVault({ who: 'alice@example.com' });
+  const t = compiled({
+    steps: [remember('name', '${secrets.who}'), act('Open the profile')],
+    memory: ['name'],
+    secrets: ['who'],
+  });
+  const h = harness([done()], t);
+  h.alice.screen = [node({ text: 'alice@example.com' })];
+  const r = await runTest(h.input({ devices: undefined, vault }));
+  assert.equal(r.status, 'passed', r.message);
+  assert.match(r.steps[0]!.message, /remembered name \(17 characters\) from "\$\{secrets\.who\}"/);
+  const seen = JSON.stringify({ result: r, events: h.events });
+  assert.ok(!seen.includes('alice@example.com'), 'the secret value stays out of the records and events');
 });

@@ -146,16 +146,21 @@ same `resolveRun` a run starts with, so the two cannot disagree on a problem): t
 env, the selected and skipped tests, the models, the limits, the devices and whether each test has
 a usable one. It leases no device, installs nothing, calls no model and writes nothing; it exits
 0, or 2 or 3 as the run would before its first test. `run-plan-text.ts` lays the plan out as text;
-with `--json` it is one JSON document.
+with `--json` it is one JSON document. It also reads the `app_file` builds the run would install
+(exit 3, `app_file_invalid`, when one is missing, is not a build or is another app) and checks that
+the artifacts directory can be made and written (`reports_write_failed`).
 
 `summary.json` is written when the run's first test asks for a device and again after every test,
 with `"state": "running"` until the final file (`"done"`); `junit.xml` and `summary.md` are removed
 at that first write and written at the end.
 
 `--last-failed` runs only the tests that did not pass in the previous run, read from `summary.json`
-in the artifacts dir: status `failed` or `error`, `skipped` for any reason but the platform (not
-finished by a killed run, not started by a stopped one), and `flaky` with `--strict`. The other
-selectors narrow it. No usable summary is an error (exit 2, code `no_previous_run`); nothing left to rerun is a line
+in the artifacts dir: status `failed` or `error`, `skipped` except for the platform asked for (not
+finished by a killed run, not started by a stopped one, or no device of its platform connected,
+`noDevice: true`), and `flaky` with `--strict`. A test listed for any other reason than a missing
+device is not skipped for one: it ends as `not run: no device` (exit 3). A params row is found by
+its values, so reordered rows do not rerun another one; when no row has them, the rows the previous
+run did not list run, with a warning. The other selectors narrow it. No usable summary is an error (exit 2, code `no_previous_run`); nothing left to rerun is a line
 on stdout and exit 0, with the previous reports untouched; a test that no longer exists is a
 warning. The rerun's reports replace the previous ones, so the next `--last-failed` reruns what
 still does not pass.
@@ -190,8 +195,9 @@ simulator (Xcode lists every one) or an unauthorized or needs-action device does
 fails on it at once; the reason then names the devices (the first three, by id, never by name) and
 what to do about each (`no usable ios device (sim-1 is shut down: boot it first; phone-2 is
 unauthorized: not paired: unlock the device and tap Trust); connect or boot one, ...`). A skip never
-changes the exit code; a run whose every test was skipped has no tests and exits 3, with a problem
-that names the platforms with no usable device. Ctrl-C while the devices are listed
+changes the exit code. A run whose every test was skipped for lack of a connected device exits 3,
+with a problem that names the platforms with no usable device; one where `--platform` or `--device`
+leaves no test to run exits 2 (`no_test_matched`). Ctrl-C while the devices are listed
 cancels the run without waiting for discovery to time out.
 
 Ctrl-C (or SIGTERM):

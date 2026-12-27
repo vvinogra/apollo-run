@@ -13,6 +13,9 @@ export const MAX_CONFIG_RUN_COST_USD = 1_000;
 export const MAX_CONCURRENT_RUNS = 8;
 export const MAX_CONFIG_SERVER_COST_USD = 10_000;
 
+/** The top-level sections of the user-level config. */
+const USER_SECTIONS: readonly string[] = ['models', 'allow', 'limits'];
+
 /** Unknown keys are an error, so a typo is not ignored. */
 const LimitsSection = z.strictObject({
   /** Each run's cost limit (USD): the default, and the most a flag or tool argument may ask for. */
@@ -69,6 +72,10 @@ export async function loadUserLimits(
   const { data } = await YamlSource.read(userConfigPath);
   if (data === null || data === undefined) return out;
   if (typeof data !== 'object' || Array.isArray(data)) throw new Error(`${userConfigPath}: must be a mapping`);
+  // Beside `models:` nothing else reads the other keys, so a typo would set no limit. Without it the
+  // file is the models config and its loader rejects them, except that `--models` skips that loader.
+  const stray = Object.keys(data).filter((key) => !USER_SECTIONS.includes(key) && ('models' in data || /^(limits?|allows?)$/i.test(key)));
+  if (stray.length) throw new Error(`${userConfigPath}: unknown section ${stray.join(', ')}: apollo reads ${USER_SECTIONS.join(', ')}`);
   const raw = (data as Record<string, unknown>).limits;
   if (raw === undefined || raw === null) return out;
   if (!workspace && !from) {

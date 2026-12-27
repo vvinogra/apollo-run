@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { parseHierarchy, type DeviceInfo, type Driver, type DriverAction, type Observation, type Point, type StableObservation, type UiNode } from '@apollo-run/devices';
+import { parseHierarchy, type DeviceInfo, type Driver, type DriverAction, type Observation, type PerformResult, type Point, type StableObservation, type UiNode } from '@apollo-run/devices';
 
 /**
  * A stateful fake app behind the Driver interface, for end-to-end tests of the agent loop. Each
@@ -182,7 +182,7 @@ export class FakeApp implements Driver {
     }
   }
 
-  async perform(action: DriverAction, signal?: AbortSignal): Promise<void> {
+  async perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void> {
     signal?.throwIfAborted();
     this.performed.push(action);
     this.hooks.beforePerform?.(this, action);

@@ -117,6 +117,18 @@ test('doctor: an unauthorized device fails with the prompt to accept; no device 
   assert.match(mixed.byId.adb!.summary, /adb 1\.0\.41 \(platform-tools 35\.0\.2-12147458\)/);
 });
 
+test('doctor: an installed mitmdump that does not start is a warning, not ok', async (t) => {
+  let starts = 0;
+  const table = { ...adb({ 'emulator-5554': 'device' }), 'mitmdump --version': { stdout: MITM } };
+  const broken = await doctor(t, table, { mitmdumpStart: async () => { throw new Error('mitmdump did not report that it listens on 127.0.0.1:50123 within 15000 ms\nTraceback'); } });
+  assert.equal(broken.byId.mitmdump!.status, 'warn');
+  assert.equal(broken.byId.mitmdump!.summary, 'mitmdump 11.0.2 is installed but does not start: mitmdump did not report that it listens on 127.0.0.1:50123 within 15000 ms (optional: only tests that capture network traffic need it)');
+  assert.match(broken.byId.mitmdump!.fix!, /^Run `mitmdump` in a terminal/);
+  const works = await doctor(t, table, { mitmdumpStart: async () => { starts++; } });
+  assert.equal(works.byId.mitmdump!.status, 'ok');
+  assert.equal(starts, 1);
+});
+
 test('doctor: mitmdump and scrcpy missing are warnings with install hints', async (t) => {
   const { byId, report } = await doctor(t, adb({ 'emulator-5554': 'device' }));
   assert.equal(byId.mitmdump!.status, 'warn');

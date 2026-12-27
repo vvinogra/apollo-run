@@ -137,6 +137,9 @@ Android:
   `ACTION_SET_TEXT ""` instead of 100 `input keyevent 67` commands. The field is
   the text field with input focus (the system's input-focus lookup); nodes in the
   on-screen keyboard's window are never used, even when one of them is focused.
+- `SetLocale` borrows the shell's `WRITE_SETTINGS` as well as
+  `CHANGE_CONFIGURATION` (Android 14 refuses the change without it), and takes a
+  comma-separated list, which is what the host sends to put the languages back.
 - No `java.time` (API 26+): the device time is formatted with
   `SimpleDateFormat`, so the driver runs on its minSdk 23.
 - `Home` and `Back` send the key with `pressKeyCode` and succeed when it is
@@ -158,7 +161,9 @@ Android:
   action if a permission or flag did not change. The host sends every Android permission
   change (`set_permissions`, `launch_app` permissions) through this RPC after
   its app-lock check, expanding portable names such as `camera` to Android
-  permissions; on the iOS simulator `unset` is `simctl privacy reset`.
+  permissions (the names are listed in
+  [docs/how-it-works.md](../docs/how-it-works.md#3-devices-and-drivers)); on the
+  iOS simulator `unset` is `simctl privacy reset`.
 
 iOS:
 
@@ -171,6 +176,17 @@ iOS:
   `EraseText.count`; `HideKeyboard` and `Back` (navigation bar back button)
   implemented; `KillApp` now reports whether the app really stopped.
   `SetPermissions` returns "unsupported": the host uses `simctl privacy`.
+- `EnterText` with `should_erase_text`, and `EraseText` without a count, empty the
+  whole field that has the keyboard: Command-A and delete, and for a field that
+  ignores the shortcut, delete from its end. They read the field back and fail,
+  typing nothing, when it is not empty or no field has the keyboard.
+- `Back` taps a navigation bar's back button only: `BackButton` (iOS 26), else a
+  button flush with a side of its bar (earlier versions give the back button no
+  identifier and inset every other item) or one labelled "Back". With none of
+  these it fails.
+- `SetOrientation` and `SetAppearance` with `UNSPECIFIED` put back what was there
+  before the runner first changed it; the host sends them when it releases the
+  device.
 - Streaming fps uses floating-point division.
 - Empty hierarchy or missing screenshot is a failure (see Android).
 - The gRPC server binds 127.0.0.1 (was 0.0.0.0) and checks the session token.

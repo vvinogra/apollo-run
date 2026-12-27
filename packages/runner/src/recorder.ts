@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { ResolvedAction } from '@apollo-run/agent';
 import type { Platform } from '@apollo-run/devices';
 import { UNKNOWN_APP_VERSION, stepKeys, toCachedStep, type CacheScope, type PutResult, type ReplayCache, type StepEntryInput } from '@apollo-run/replay';
@@ -78,12 +79,16 @@ export function canonicalJson(value: unknown): string {
 /**
  * The text a step contributes to the key chain: `action:<compiled step text>` (plus, for the step
  * that carries the expected-state check, `\0expected:<expected>`, so editing expected_state text
- * invalidates it) or `assert:<canonical JSON>`. Built from the compiled step, never from the goal a
- * profile sends, so flash and pro give the same keys.
+ * invalidates it), `assert:`, `remember:` or `device:<canonical JSON>`. Built from the compiled
+ * step, never from the goal a profile sends, so flash and pro give the same keys. An image counts
+ * by the path the test writes, not by where this checkout is.
  */
 export function cacheStepText(step: ResolvedStep, expected?: string): string {
-  // Not part of the chain (see chainKeys): its settings and files are not the agent's context.
-  if (step.kind === 'device') return '';
+  if (step.kind === 'device') {
+    const { action } = step;
+    if (action.type !== 'image') return `device:${canonicalJson(action)}`;
+    return `device:${canonicalJson({ type: action.type, file: action.written ?? path.basename(action.file), to: action.to })}`;
+  }
   if (step.kind === 'assert') return `assert:${canonicalJson(step.assert)}`;
   if (step.kind === 'remember') return `remember:${step.as}\0${step.selector}`;
   return `action:${step.text}${expected !== undefined ? `\0expected:${expected}` : ''}`;
@@ -139,25 +144,9 @@ const warnedNoScreen = new WeakSet<ReplayCache>();
 
 const warnerOf = (cache: TestCacheOptions) => cache.warn ?? ((m: string) => process.emitWarning(m, 'ApolloReplayCache'));
 
-/**
- * Keys over a test's steps in order, where a step with empty text (a `device:` step, see
- * cacheStepText) is left out of the chain: it gets the key of the step before it and does not
- * change the keys after it. Device steps hold absolute file paths and environment settings, and
- * they are never cached themselves.
- */
-export function chainKeys(scope: CacheScope, texts: readonly string[]): string[] {
-  const kept = texts.filter((t) => t !== '');
-  const keys = stepKeys(scope, kept);
-  let k = -1;
-  return texts.map((t) => {
-    if (t !== '') k++;
-    return k >= 0 ? keys[k]! : '';
-  });
-}
-
 /** The recorder's entries for a passed test: one per cacheable step, keyed by the chain over every executed step. */
 function recordEntries(scope: CacheScope, input: Pick<RecordInput, 'profile' | 'steps'>): StepEntryInput[] {
-  const keys = chainKeys(scope, input.steps.map((s) => s.text));
+  const keys = stepKeys(scope, input.steps.map((s) => s.text));
   return input.steps.flatMap((s, i) => (s.cacheable
     ? [{
       index: s.index, key: keys[i]!, profile: input.profile, ...(s.screen ? { screen: s.screen } : {}),

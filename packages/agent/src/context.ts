@@ -238,8 +238,8 @@ export type PlannerFitted = Pick<PlanInput, 'history' | 'historyStart' | 'histor
  */
 export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly HistoryTurn[], ctx?: ContextOptions): Fit<PlannerFitted> {
   const budget = budgetOf(ctx);
-  const system = plannerSystemPrompt(input.platform, input.maxBatch);
-  const schema = plannerSchema(input.maxBatch);
+  const system = plannerSystemPrompt(input.platform, input.maxBatch, input.unsupported);
+  const schema = plannerSchema(input.maxBatch, input.unsupported);
   const goalOnly = estimatePrompt(system, [{ type: 'text', text: input.goal }], schema, ctx?.imageTokens);
   if (goalOnly > budget) {
     return { ok: false, tokens: goalOnly, budget, reason: `planner prompt is over the context budget: the system prompt and the goal alone are about ${goalOnly} tokens (the goal is never cut), ${budgetNote(budget)}` };

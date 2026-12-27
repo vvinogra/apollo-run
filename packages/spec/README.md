@@ -48,6 +48,9 @@ timeout_s: 180                           # wall-clock limit for one attempt
 max_cost_usd: 0.30                       # LLM budget for one attempt
 max_actions: 60                          # actions for the whole test (clamped by the runner's cap; tapping a field and typing into it is one); a one-step test's step may use them all (else 25 per step)
 stay_in_app: true                        # optional, default false: the agent may not leave the app (no permission dialogs, Settings or home screen; only relaunching the app)
+max_actions_per_step: 40                 # actions one step may use (default as above; clamped by the runner's cap)
+assert_timeout_s: 20                     # how long an assert: or a remember: waits (default 5, at most 600)
+teardown_timeout_s: 90                   # time for the whole teardown (default 30, at most 600, and at most --timeout-s)
 retries: 1                               # extra attempts after a failure (integer 0 to 10)
 params:                                  # optional: one test case per row
   - { user: ann }
@@ -92,12 +95,33 @@ If an `assert:` fails, the test fails, whatever the model says.
 | `- remember: { as: code, text_of: "Invite code" }` | keep the text of the one element `text_of` matches as `${memory.code}` |
 | `- flow: login` (`with: {...}`) | inline a sub-flow (below) |
 
-Every object form takes `on: <role>` in a multi-device test.
+Every object form takes `on: <role>` in a multi-device test, and `platform: android` or
+`platform: ios` to run only there (see below).
+
+### Platform-limited steps
+
+```yaml
+platforms: [android, ios]
+steps:
+  - do: Allow the notification prompt
+    platform: ios
+  - device: { network: offline }
+    platform: android
+  - assert: { visible: "Home" }
+```
+
+A step limited to the other platform is left out of the run, and of its report. `platform:` on a
+`flow:` step limits every step of the flow. A step written in a test that its `platforms:` and
+`devices:` can never run is a load error; one that comes from a flow is left out, since flows are
+shared. Every platform a test can run on must keep at least one step of `steps`. A value that
+`remember` stores in a limited step exists only on that platform, so loading fails when a step that
+also runs elsewhere uses it.
 
 ### Device steps
 
 A `device:` step runs one action on the device without the model; it takes exactly one key.
-`push` and `image` are only available here: the agent never chooses them.
+`push` and `image` are only available here: the agent never chooses them. On Android, a `push`
+without `android_action` is posted by the shell, not delivered to the app; the report says which.
 
 ```yaml
 - device: { biometric: match }          # enroll | match | no_match

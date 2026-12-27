@@ -135,16 +135,46 @@ export function redactHar(har: Har, opts: RedactHarOptions = {}): Har {
   return scrubbed;
 }
 
+/** A raw HAR to redact, and the multi-device test's role whose device it recorded. */
+export interface RawHar { path: string; device?: string }
+
+export interface WriteRedactedHarOptions extends RedactHarOptions {
+  /** A device's raw HAR that could not be read, when another one could: its requests are left out. */
+  onUnreadable?: (raw: RawHar) => void;
+}
+
 /**
  * Reads the raw HAR mitmdump wrote, redacts it and writes it to `outPath`
- * (mode 0600, written to a temp name and renamed). The raw file is deleted
- * whether or not redaction succeeds. Returns the redacted HAR.
+ * (mode 0600, written to a temp name and renamed). Several raw HARs (one per
+ * device) become one, their entries in start order, each marked `_device` with
+ * its `device`; one that cannot be read is skipped (`onUnreadable`) as long as
+ * another can. The raw files are deleted whether or not redaction succeeds.
+ * Returns the redacted HAR.
  */
-export function writeRedactedHar(rawPath: string, outPath: string, opts: RedactHarOptions = {}): Har {
+export function writeRedactedHar(raw: string | readonly RawHar[], outPath: string, opts: WriteRedactedHarOptions = {}): Har {
+  const sources: readonly RawHar[] = typeof raw === 'string' ? [{ path: raw }] : raw;
   try {
-    const raw: unknown = JSON.parse(readFileSync(rawPath, 'utf8'));
-    assertHar(raw);
-    const redacted = redactHar(raw, opts);
+    const hars: Har[] = [];
+    const unreadable: RawHar[] = [];
+    let failure: unknown;
+    for (const source of sources) {
+      try {
+        const har: unknown = JSON.parse(readFileSync(source.path, 'utf8'));
+        assertHar(har);
+        const out = redactHar(har, opts);
+        if (source.device !== undefined) for (const entry of out.log.entries) entry._device = source.device;
+        hars.push(out);
+      } catch (err) {
+        failure = err;
+        unreadable.push(source);
+      }
+    }
+    const redacted = hars[0];
+    if (!redacted) throw failure ?? new TypeError('no raw HAR to redact');
+    for (const source of unreadable) opts.onUnreadable?.(source);
+    if (hars.length > 1) {
+      redacted.log.entries = hars.flatMap((h) => h.log.entries).sort((a, b) => Date.parse(a.startedDateTime ?? '') - Date.parse(b.startedDateTime ?? ''));
+    }
     const tmp = path.join(path.dirname(outPath), `.${path.basename(outPath)}.${process.pid}.${Date.now()}.tmp`);
     try {
       writeFileSync(tmp, `${JSON.stringify(redacted, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
@@ -156,7 +186,7 @@ export function writeRedactedHar(rawPath: string, outPath: string, opts: RedactH
     }
     return redacted;
   } finally {
-    rmSync(rawPath, { force: true });
+    for (const s of sources) rmSync(s.path, { force: true });
   }
 }
 

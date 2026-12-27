@@ -68,9 +68,10 @@ teardown:
 | `- remember: {as: code, text_of: "Invite code"}` | Reads the text of the one matching element into `${memory.code}` for later steps. |
 | `- flow: login` with `with: {...}` | Inlines a sub-flow with parameters. Flows can call flows; cycles are an error. |
 
-`expected_state` text entries are judged together with the last action step of `steps` (by the
-planner, or by the independent verifier in the `pro` profile), and its `assert:` entries are checked
-deterministically.
+`expected_state` text entries are judged after every step of `steps` has run, by the planner, or by
+the independent verifier in the `pro` profile: together with the last step when that is a
+plain-language one, else in a step of their own that only looks. Its `assert:` entries are checked
+deterministically after that.
 
 References: `${variables.x}` and `${params.x}` are filled in when the file loads. `${secrets.x}` is
 never filled in at load time: prompts, logs and reports only ever hold the placeholder, and the
@@ -151,6 +152,28 @@ How a device is chosen:
 Leases use lock files, so two `apollo-run` processes on one machine never drive the same device. A
 test that stopped part-way (a timeout, a cancel, an error) resets its device when it gives it
 back; a device whose reset fails is not used again in that run.
+
+What a test changes is also put back when it gives the device back, whether it passed or not: the
+appearance, language, rotation and app permissions, and on the iOS simulator a location set with
+`set_location` and a Face ID / Touch ID enrollment made with `biometric: enroll`. A setting the test did
+not change is not read or written, and one that cannot be restored is a warning. Three limits: the iOS
+simulator cannot report a permission, so a changed one goes back to "never asked" (also one a script had
+granted before: grant it in the test's `launch_app`); the Android mock location is not restored; and a
+process that is killed outright restores nothing.
+
+Permission names (the `set_permissions` action) mean the same on both platforms where the platform has
+the permission. A name it lacks fails the action and lists the names it takes. Real iPhones cannot set
+permissions.
+
+| Name | Android | iOS simulator |
+| --- | --- | --- |
+| `calendar`, `camera`, `contacts`, `medialibrary`, `microphone`, `motion`, `photos` | yes | yes |
+| `location` | precise, approximate and background | always |
+| `location_when_in_use` | precise and approximate | while in use |
+| `reminders`, `siri` | no | yes |
+| `bluetooth`, `notifications`, `phone`, `sms`, `storage` | yes | no |
+
+Android also takes full names such as `android.permission.RECORD_AUDIO`.
 
 apollo installs its driver on the device when it first uses it, with no opt-in.
 Its SHA-256 must match the pinned value before it is installed. Build the drivers with
@@ -245,12 +268,16 @@ short summary (with no model call), and each step has an action limit.
 | Run cost | | `--max-run-cost-usd` (default $20, or `limits.max_run_cost_usd`) | running tests stop and no new test starts (exit 4) |
 
 A CLI cap only lowers a test's own limit, never raises it. Each step also has its own limit of 25
-actions; in a test with a single step and a larger `max_actions`, that step may use the test's
-whole total, so a long task written as one goal is not cut off at 25. Each tap counts as an action
+actions, or the test's `max_actions_per_step`; in a test with a single step and a larger
+`max_actions`, that step may use the test's whole total, so a long task written as one goal is not
+cut off at 25. Each tap counts as an action
 (a repeated tap once per tap), and typing right after a single tap counts with it: tapping a field
 and typing into it is one action.
 
-Teardown runs under its own budget. Spend against each limit is in the reports.
+Teardown runs under its own budget: the test's `max_cost_usd` again, and 30 seconds, or the test's
+`teardown_timeout_s`. Every step of it runs, also after one that failed. A failed teardown does not
+change the test's verdict or the exit code; it is a warning on stderr and in the reports. Spend
+against each limit is in the reports.
 
 ## 7. Replay cache and self-heal
 
@@ -262,7 +289,7 @@ that chains the step texts with the test, platform, screen size and the sha256 o
   label and hint), and every action must pass the same action policy as a live one.
 - When a target is gone or renamed, that step runs live from the current screen. If it passes, only
   that step's entry is rewritten. This is the self-heal.
-- Editing a step's text invalidates that step and the steps after it.
+- Editing a step invalidates that step and the steps after it, a `device:` step included.
 - A step that kept a value for later steps, and every step after it in the test, runs live every
   time and is not stored: a replay calls no model, so it would keep nothing and could not use what
   was kept.
@@ -283,7 +310,7 @@ Details: [packages/replay/README.md](../packages/replay/README.md).
 | `summary.md` | The same as a Markdown table, for a CI job summary. |
 | `tests/<id>/events.jsonl` | Every step, action, grounding, verdict and model call of an attempt, plus its screenshots. A retried test's attempts are in `attempts/<n>/<id>/`. |
 | `video.mp4` | With `--record-video`, next to the attempt's `events.jsonl`: its screen, in step with the events (`video-<role>.mp4` per role of a multi-device test). |
-| `network.har` | With `--capture-network` (Android), next to the attempt's `events.jsonl`: its HTTP(S) traffic through mitmdump, redacted. |
+| `network.har` | With `--capture-network` (Android), next to the attempt's `events.jsonl`: its plain HTTP traffic through mitmdump, redacted (see [Network capture](#network-capture)). |
 
 `junit.xml` and `summary.md` are written once, when the run ends, whatever its outcome.
 `apollo-run run` also keeps `summary.json` up to date while the run goes: it is written when the run's first test
@@ -316,6 +343,23 @@ JUnit, summaries and HAR files, including URL-encoded, JSON-escaped, HTML-escape
 Screenshots and video cannot be scrubbed, so once a test's events reference a secret its later
 screenshots are not written, and a test that uses secrets is not recorded at all. Remembered
 values (`${memory.x}`) are masked in every attempt's saved events and HAR once the test ends.
+
+### Network capture
+
+`apollo-run run --capture-network` (Android) starts a `mitmdump` per device of each test attempt,
+points the device's proxy at it over `adb reverse`, and writes what went through to the attempt's
+`network.har`. A multi-device test captures every Android role into the one file, each entry naming
+its role (`_device`); a role that cannot be captured (an iOS simulator) is listed in
+`network.devicesNotCaptured`.
+
+**Only plain HTTP is recorded.** An Android app trusts a certificate authority the capture could
+add only if its network security config says so (or, on a rooted device, a system certificate),
+and apollo installs neither. So the capture leaves TLS alone: HTTPS connections pass through to the
+server unchanged and the app behaves as it does without capture. The run warns about this once, and
+each test's `network.httpsNotCaptured` and the report's Network panel name the servers whose
+connections were not recorded, with how many. That is expected and does not change a test's status
+or the exit code. An app that does not use the system proxy is not captured at all. To record an
+app's API calls, run it against a build or backend that speaks plain HTTP.
 
 Details: [packages/report-web/README.md](../packages/report-web/README.md),
 [packages/network/README.md](../packages/network/README.md),
@@ -384,7 +428,9 @@ counted, not listed; `summary.json` has every test.
 the same code, and prints the plan: the workspace and env, the selected and the skipped tests, the
 model of each role, the limits, the devices and whether each test has a usable one now. It leases
 no device, installs nothing, calls no model and writes nothing, and it exits with the code the run
-would end with before its first test (0, 2 or 3). With `--json` the plan is one JSON document.
+would end with before its first test (0, 2 or 3). It also reads the app builds the run would
+install and checks that the artifacts directory can be written, and exits 3 when not. With
+`--json` the plan is one JSON document.
 
 Every failure outside a test's own result has a stable `code` with a `message`, a `hint` and a
 `retryable` flag: in the result's and the plan's `problems`, and in the error document
@@ -419,8 +465,10 @@ the result. To follow a run from a script while it goes, read `summary.json` ([8
 
 **Rerunning failures.** `apollo-run run --last-failed` runs only the tests that did not pass in
 the previous run, which it reads from `summary.json` in the artifacts directory (`--artifacts`):
-the failed and errored ones, the ones a killed or stopped run never finished or started, and with
-`--strict` the flaky ones. Paths, `--suite`, `--tag` and `--exclude-tag` narrow it further. The
+the failed and errored ones, the ones a killed or stopped run never finished or started, the ones
+skipped for lack of a connected device, and with `--strict` the flaky ones. A test that had not
+passed is not skipped for a missing device in the rerun: it is an error. Rows of `params` are found
+by their values, so reordering them does not rerun the wrong one. Paths, `--suite`, `--tag` and `--exclude-tag` narrow it further. The
 rerun writes its own reports, so the next `--last-failed` reruns what still does not pass; when
 nothing is left it says so and exits 0 without touching the reports. With no usable `summary.json`
 (none, or one another version wrote) it is an error (exit 2, code `no_previous_run`). A test that
@@ -514,7 +562,7 @@ apollo model, provider key or budget:
 | `get_app_logs` | The device log since the last action (or the session), only the app's lines, with crashes pulled out and secrets masked. Crashes are mapped back to source when the build's symbols are known (Android `mapping.txt`, iOS dSYM: the env's `symbols:` or `install_app`'s `symbols`). |
 | `save_as_test` | What the session did, as a YAML test in the tests directory, to keep a reproduced bug fixed. |
 | `get_ui_tree` | Every node on screen with its id, to find the code that renders it. |
-| `get_network_requests` | The app's HTTP(S) requests since the last action (Android, when `acquire_device` had `captureNetwork`), redacted. iOS simulators and iPhones need an opt-in and some setup: [ios-network-capture.md](ios-network-capture.md). |
+| `get_network_requests` | The app's requests since the last action (when `acquire_device` had `captureNetwork`), redacted. On Android only plain HTTP ([Network capture](#network-capture)); iOS simulators and iPhones need an opt-in and some setup: [ios-network-capture.md](ios-network-capture.md). |
 | `install_app` | Install a fresh build of the session's app and relaunch it, to check a fix; `symbols` names its mapping file or dSYM. |
 | `set_network_faults` | Make matching requests fail (a status, a delay, a dropped connection, a replaced body), with the user's `network-faults` opt-in. Rules affect every app on the device, so each must name the server's host (a path alone only on an iOS simulator). |
 | `get_app_state` | Read, never write, the app's own data: files, preferences, a text file, or one read-only SQLite query. Secret-looking values are masked. Android needs a debuggable build; iOS works on simulators. |

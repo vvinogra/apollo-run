@@ -46,6 +46,13 @@ export function resolveAdbPath(env: NodeJS.ProcessEnv = process.env): string {
   return 'adb';
 }
 
+/** An activity a task holds, from `dumpsys activity activities`. */
+export interface TaskActivity {
+  user: number;
+  pkg: string;
+  task: number;
+}
+
 export class Adb {
   readonly path: string;
   readonly policy: AdbShellPolicy;
@@ -277,6 +284,38 @@ export class Adb {
       await clock.sleep(Math.min(pollMs, Math.max(0, capMs - (clock.now() - started))), signal).catch(() => undefined);
     }
   }
+
+  /**
+   * The activities the tasks hold, or null when the device cannot list them. Only a task's own
+   * `Hist` entries count: other lines of the dump can still name an activity that is gone.
+   */
+  async taskActivities(serial: string, signal?: AbortSignal): Promise<TaskActivity[] | null> {
+    try {
+      const r = await this.shell(serial, ['dumpsys', 'activity', 'activities'], { timeoutMs: 10_000, signal });
+      if (r.code !== 0) return null;
+      return [...r.stdout.matchAll(/Hist\s+#\d+: ActivityRecord\{\S+ u(\d+) ([^/\s]+)\/\S+ t(\d+)/g)]
+        .map((m) => ({ user: Number(m[1]), pkg: m[2]!, task: Number(m[3]) }));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Poll until the tasks hold no activity that `held` picks: `am force-stop` and `pm clear` return
+   * while a screen they close is still closing. Returns false at the cap, on abort, or when the
+   * device cannot list its activities.
+   */
+  async waitForActivitiesGone(serial: string, held: (activity: TaskActivity) => boolean, capMs = 10_000, pollMs = 100, signal?: AbortSignal, clock: Clock = systemClock): Promise<boolean> {
+    const started = clock.now();
+    for (;;) {
+      if (signal?.aborted) return false;
+      const activities = await this.taskActivities(serial, signal);
+      if (!activities) return false;
+      if (!activities.some(held)) return true;
+      if (clock.now() - started >= capMs) return false;
+      await clock.sleep(Math.min(pollMs, Math.max(0, capMs - (clock.now() - started))), signal).catch(() => undefined);
+    }
+  }
 }
 
 function assertPort(port: number): void {
@@ -305,6 +344,8 @@ export function parseAdbDevices(out: string): AdbDevice[] {
 /** Portable permission names -> Android runtime permissions. */
 export const ANDROID_PERMISSIONS: Record<string, string[]> = {
   location: ['android.permission.ACCESS_FINE_LOCATION', 'android.permission.ACCESS_COARSE_LOCATION', 'android.permission.ACCESS_BACKGROUND_LOCATION'],
+  location_when_in_use: ['android.permission.ACCESS_FINE_LOCATION', 'android.permission.ACCESS_COARSE_LOCATION'],
+  motion: ['android.permission.ACTIVITY_RECOGNITION'],
   camera: ['android.permission.CAMERA'],
   contacts: ['android.permission.READ_CONTACTS', 'android.permission.WRITE_CONTACTS'],
   phone: ['android.permission.CALL_PHONE', 'android.permission.ANSWER_PHONE_CALLS'],

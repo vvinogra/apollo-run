@@ -106,7 +106,7 @@ export const acquireDeviceTool = defineTool({
       .boolean()
       .optional()
       .describe(
-        'Capture the device\'s HTTP(S) traffic, so its requests can be waited for, listed and made to fail (needs mitmdump; on iOS ' +
+        'Capture the device\'s traffic (Android: plain HTTP only), to wait for, list and fail its requests (needs mitmdump; on iOS ' +
           'also the user\'s ios-network-capture opt-in). For a real iPhone the result\'s networkSetup holds the Wi-Fi proxy steps and a ' +
           'proxy password that is shown only there: give both to the user',
       ),

@@ -25,7 +25,7 @@
 //   prompts/           the agent prompts (packages/agent)
 //   proto/apollo/      driver.proto (gRPC to the on-device drivers)
 //   skills/            the agent skills `apollo-run mcp install --skills` copies
-//   addons/            mitmdump addons (packages/network: the host capture addon, apollo_host.py)
+//   addons/            mitmdump addons (packages/network: apollo_capture.py and apollo_host.py)
 //   schemas/           the JSON Schemas of what a program reads (packages/runner/schemas): summary.json
 //                      (summary.v<N>.schema.json) and what `--json` prints: the result of a run, the plan
 //                      of a dry run and the error document (run-result, run-plan, cli-error). Nothing in

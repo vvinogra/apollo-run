@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { SecretVault, type CompiledTest } from '@apollo-run/spec';
@@ -1222,7 +1222,7 @@ interface Devices {
  * A pool of named fake devices: a test leases a free one, or waits for a release (like
  * LocalDevicePool). `perform(test, action, signal)` replaces the driver's perform when given.
  */
-function devices(names: string[], perform?: (test: string, run: () => Promise<void>, signal?: AbortSignal) => Promise<void>): Devices {
+function devices(names: string[], perform?: (test: string, run: () => Promise<unknown>, signal?: AbortSignal) => Promise<void>): Devices {
   const free = [...names];
   const busy = new Set<string>();
   const waiting: (() => void)[] = [];
@@ -1764,4 +1764,54 @@ test('debug: model calls are logged from the run\'s meter, and no listener is at
   assert.ok(retried.some((line) => /^test r: attempt 1 ended: failed /.test(line)), retried.join('\n'));
   assert.ok(retried.some((line) => /^test r: .*retr/.test(line)), retried.join('\n'));
   assert.ok(retried.some((line) => /^test r: attempt 2 of 2 starts on /.test(line)));
+});
+
+test('a failed teardown is reported in summary.json, junit.xml and the problems; verdict and exit code stay', async (t) => {
+  const h = await harness(['a'], { a: [tap(), done(), failed(), done()] });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const step = (text: string) => ({ kind: 'action' as const, text, source });
+  h.input.tests = [{ ...compiled('a'), teardown: [step('Log out'), step('Clear the cart')] }];
+  const out = await runSuite(h.input);
+  assert.equal(out.exitCode, 0);
+  assert.equal(out.results[0]!.status, 'passed');
+  assert.deepEqual(out.problems.map((p) => [p.kind, p.code, p.testId, p.warning]), [['teardown', 'teardown_failed', 'a', true]]);
+  const message = /teardown of test a failed; its result stands: teardown step 1 \(Log out\): error banner shown/;
+  assert.match(out.problems[0]!.message, message);
+  const json = await summary(out);
+  assert.deepEqual(json.problems.map((p) => [p.kind, p.testId, p.warning]), [['teardown', 'a', true]]);
+  assert.match(json.problems[0]!.message, message);
+  assert.match(await readFile(out.reports!.junit, 'utf8'), /<system-err>warning \(teardown\): teardown of test a failed/);
+});
+
+test('a symlinked artifacts dir: reports and artifact paths stay under the path the caller gave', async (t) => {
+  const real = await mkdtemp(path.join(tmpdir(), 'apollo-suite-real-'));
+  t.after(() => rm(real, { recursive: true, force: true }));
+  const link = `${real}-link`;
+  await symlink(real, link, 'dir');
+  t.after(() => rm(link, { force: true }));
+  const dirs: string[] = [];
+  const h = await harness(['a'], {}, {
+    artifactsDir: link,
+    sink: (_test, dir): ArtifactSink => { dirs.push(dir); return { finish: () => {}, artifacts: () => [path.relative(path.dirname(link), path.join(dir, 'events.jsonl'))] }; },
+  });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const out = await runSuite(h.input);
+  assert.equal(out.exitCode, 0);
+  assert.deepEqual(dirs, [path.join(link, 'tests', 'a')]);
+  assert.deepEqual((await summary(out)).tests[0]!.artifacts, [path.join(path.basename(link), 'tests', 'a', 'events.jsonl')]);
+});
+
+test('a teardown step that failed is reported although the run was cancelled during a later one', async (t) => {
+  const step = (text: string) => ({ kind: 'action' as const, text, source });
+  // A cancel alone is not a teardown failure; a failure before it still is.
+  for (const [script, reported] of [[[tap(), done(), done(), done()], []], [[tap(), done(), failed(), done()], ['a']]] as const) {
+    const run = new AbortController();
+    const sink = (): ArtifactSink => ({ onEvent: (e) => { if (e.type === 'step-start' && e.text === 'Clear the cart') run.abort(new Error('ctrl-c')); }, finish: () => {} });
+    const h = await harness(['a'], { a: [...script] }, { signal: run.signal, sink });
+    t.after(() => rm(h.dir, { recursive: true, force: true }));
+    h.input.tests = [{ ...compiled('a'), teardown: [step('Log out'), step('Clear the cart')] }];
+    const out = await runSuite(h.input);
+    assert.equal(out.results[0]!.teardown?.reason, 'cancelled');
+    assert.deepEqual(out.problems.filter((p) => p.kind === 'teardown').map((p) => p.testId), [...reported]);
+  }
 });

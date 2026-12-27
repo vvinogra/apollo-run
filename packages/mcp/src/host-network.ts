@@ -76,6 +76,9 @@ const marked = (headers: HarNameValue[] | undefined): boolean =>
 
 const size = (n: unknown): number | null => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null);
 
+/** Servers the HTTPS warning names. */
+const MAX_NOTED_SERVERS = 10;
+
 /** The live flows file in the capture's directory. */
 export const FLOWS_FILE = 'flows.jsonl';
 /** The proxy user a real iPhone's Wi-Fi proxy authenticates as. */
@@ -158,6 +161,8 @@ export class HostNetworkCapture {
   /** Problems of the capture so far (scrubbed), latest last; at most 10. */
   readonly problems: string[] = [];
   #segment: CaptureSession | undefined;
+  /** What the last stopped segment passed through undecrypted. */
+  #passed: Record<string, number> = {};
   #closed = false;
   /** The port the device proxy was last pointed at. */
   #port: number | undefined;
@@ -305,6 +310,24 @@ export class HostNetworkCapture {
     return this.requests;
   }
 
+  /** The servers (`host:port`) whose TLS connections passed through undecrypted. */
+  httpsServers(): string[] {
+    return Object.keys(this.#segment ? this.#segment.httpsNotCaptured((t) => t) : this.#passed);
+  }
+
+  /**
+   * A warning naming the servers whose TLS connections passed through undecrypted, so none of
+   * their requests is listed (Android: its apps do not trust the capture's certificate); none
+   * when every connection was read.
+   */
+  httpsNotes(scrub: (text: string) => string): string[] {
+    const servers = Object.entries(this.#segment ? this.#segment.httpsNotCaptured(scrub) : this.#passed);
+    if (!servers.length) return [];
+    const named = servers.slice(0, MAX_NOTED_SERVERS).map(([server, n]) => `${server} (${n} connection${n === 1 ? '' : 's'})`);
+    if (servers.length > MAX_NOTED_SERVERS) named.push(`${servers.length - MAX_NOTED_SERVERS} more`);
+    return [`HTTPS is not captured: the app does not trust the capture's certificate, so these connections passed through untouched and their requests are not listed: ${named.join(', ')}`];
+  }
+
   /** Stop mitmdump (the device proxy reset), keeping what it captured. */
   async #stop(scrub: (text: string) => string): Promise<void> {
     this.poll(scrub);
@@ -312,6 +335,7 @@ export class HostNetworkCapture {
     this.#segment = undefined;
     if (!segment) return;
     const summary = await segment.finish(scrub);
+    this.#passed = summary.httpsNotCaptured ?? {};
     if (summary.problem) this.#problem(summary.problem);
     // Its HAR (written into the private directory) is not used: the flows file has the requests.
     await rm(path.join(this.dir, NETWORK_HAR_FILE), { force: true }).catch(() => undefined);

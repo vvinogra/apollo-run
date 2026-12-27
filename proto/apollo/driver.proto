@@ -91,14 +91,6 @@ message EraseTextRequest {
   optional int32 count = 1;
 }
 
-message CopyTextRequest {
-  // No additional fields needed
-}
-
-message PasteTextRequest {
-  // No additional fields needed
-}
-
 message BackRequest {
   // No additional fields needed
 }
@@ -231,11 +223,14 @@ enum Appearance {
   APPEARANCE_DARK = 2;
 }
 
+// apollo-run: on iOS, UNSPECIFIED here and in SetOrientationRequest puts back
+// what it was before this driver first changed it.
 message SetAppearanceRequest {
   Appearance appearance = 1;
 }
 
-// BCP-47 tag such as "en-US" or "de-DE".
+// BCP-47 tag such as "en-US" or "de-DE". The Android driver also takes a
+// comma-separated list, which the host uses to put the system's list back.
 message SetLocaleRequest {
   string locale = 1;
 }
@@ -404,8 +399,6 @@ service DriverService {
   rpc TapPercent(TapPercentRequest) returns (TapResponse);
   rpc EnterText(EnterTextRequest) returns (ActionResponse);
   rpc EraseText(EraseTextRequest) returns (ActionResponse);
-  rpc CopyText(CopyTextRequest) returns (ActionResponse);
-  rpc PasteText(PasteTextRequest) returns (ActionResponse);
   rpc Back(BackRequest) returns (ActionResponse);
   rpc Home(HomeRequest) returns (ActionResponse);
   rpc Rotate(RotateRequest) returns (RotateResponse);

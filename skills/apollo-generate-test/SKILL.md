@@ -173,6 +173,7 @@ timeout_s: 180                           # wall-clock limit for one attempt
 max_cost_usd: 0.30                       # model budget for one attempt
 max_actions: 60                          # device actions for the whole test
 stay_in_app: true                        # rarely needed: the agent may not leave the app (default: it may)
+assert_timeout_s: 20                     # optional: how long an assert: waits (default 5)
 retries: 1                               # extra attempts after a failure (0 to 10)
 setup:                                   # run first; a failure here fails the test early
   - flow: open-app
@@ -256,6 +257,13 @@ file's secrets. Images are PNG or JPEG files inside the project.
 | `contains:sign` | text or label containing `sign`, case-insensitive |
 | `id:login` | Android resource id or iOS accessibility identifier |
 | `role:button "Sign in"` | a button whose text matches `Sign in` |
+
+`checkbox`, `radio`, `text`, `image`, `slider`, `progress`, `text_field` and `toggle` find the same
+kind of control on both platforms. Other role names follow each platform, and a name no element has
+makes `not_visible` pass, so check it on the screen first.
+
+To run a step on one platform only, add `platform: android` or `platform: ios` to its object form,
+as in `{ do: "Allow notifications", platform: ios }`.
 
 Prefer `id:` selectors when the app has ids (read them from the code); they survive copy changes.
 `text_equals` and the state checks fail on a selector that matches several elements: narrow it

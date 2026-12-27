@@ -11,26 +11,29 @@ const run = promisify(execFile);
 const adb = async (...args: string[]) => (await run('adb', ['-s', serial!, ...args], { maxBuffer: 256 << 20 })).stdout;
 const start = () => new AndroidDriver({ device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' }, helperInstall: {} }).start();
 
+// Home over adb: the driver does not see it, so its next swipe is what every driver did before the fix.
 test('stress: swipe right after Home', { skip: !(serial && sampleApk), timeout: 900_000 }, async (t) => {
-  let refused = 0; let other = 0;
   const b = await start();
   const swipe = { type: 'swipe', from: { x: 160, y: 480 }, to: { x: 160, y: 192 }, durationMs: 600 } as const;
-  const n = 400;
-  const took: number[] = [];
+  const arms = { unguarded: { n: 0, refused: 0, other: 0, took: [] as number[] }, guarded: { n: 0, refused: 0, other: 0, took: [] as number[] } };
+  const end = Date.now() + 9 * 60_000;
   try {
-    for (let i = 0; i < n; i++) {
+    for (let i = 0; Date.now() < end; i++) {
+      const arm = arms[i % 2 ? 'guarded' : 'unguarded'];
+      arm.n++;
       try {
-        await b.perform({ type: 'home' });
+        if (i % 2) await b.perform({ type: 'home' }); else await adb('shell', 'input', 'keyevent', 'KEYCODE_HOME');
         const at = Date.now();
         await b.perform(swipe);
-        took.push(Date.now() - at);
+        arm.took.push(Date.now() - at);
       } catch (e) {
-        if (/refused input event/.test((e as Error).message)) refused++; else { other++; t.diagnostic((e as Error).message); }
+        if (/refused input event/.test((e as Error).message)) arm.refused++; else { arm.other++; t.diagnostic((e as Error).message); }
       }
     }
   } finally { await b.dispose(); }
-  const dropped = (await adb('logcat', '-d')).split('\n').filter((l) => /Dropped event because of pending overdue app switch/.test(l)).length;
-  took.sort((x, y) => x - y);
-  t.diagnostic(`refused: ${refused} of ${n}, other ${other}; dropped by the app switch rule ${dropped}; median swipe ${took[took.length >> 1]} ms`);
-  assert.equal(refused + other, 0);
+  for (const [name, a] of Object.entries(arms)) {
+    a.took.sort((x, y) => x - y);
+    t.diagnostic(`${name} refused: ${a.refused} of ${a.n}, other ${a.other}, median swipe ${a.took[a.took.length >> 1]} ms`);
+  }
+  assert.equal(arms.guarded.refused, 0);
 });

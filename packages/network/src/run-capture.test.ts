@@ -243,3 +243,102 @@ test('external routing: a kept confdir, a fixed port and no device proxy (iOS ho
   assert.ok(existsSync(path.join(confdir, 'mitmproxy-ca-cert.pem')), 'a kept confdir outlives the run');
   assert.equal(statSync(confdir).mode & 0o777, 0o700);
 });
+
+/** A second Android device, under its own id. */
+function deviceNamed(id: string, attach?: (port: number) => Promise<void>): FakeDevice {
+  const d = device('android', attach);
+  return Object.assign(d, { device: { id, platform: 'android' as const } });
+}
+
+/** An HTTPS client's opening move through the proxy: CONNECT, and (here) nothing more. */
+function connectThrough(proxyPort: number, target: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: proxyPort, method: 'CONNECT', path: target });
+    req.on('connect', (res, socket) => {
+      socket.destroy();
+      resolve(res.statusCode ?? 0);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+test('every Android device of a multi-device test is captured into one network.har, each entry naming its role', async (t) => {
+  const root = await tmp(t);
+  const backend = await upstream(t);
+  const run = await RunNetworkCapture.open(options(root));
+  t.after(() => run.dispose());
+  const alice = deviceNamed('emulator-5554', async (port) => { await viaProxy(port, `http://127.0.0.1:${backend}/alice`); });
+  const bob = deviceNamed('emulator-5556', async (port) => { await viaProxy(port, `http://127.0.0.1:${backend}/bob`); });
+  const dir = path.join(root, 'tests', 'a');
+  const session = await run.hook(dir).start(alice, signal(), [{ role: 'alice', driver: alice }, { role: 'bob', driver: bob }]);
+  assert.notEqual(alice.port, bob.port, 'one mitmdump per device');
+  const summary = await session.finish(scrub);
+  assert.deepEqual(alice.log, ['attach:ca', 'detach']);
+  assert.deepEqual(bob.log, ['attach:ca', 'detach']);
+  assert.equal(summary.total, 2);
+  assert.equal(summary.problem, undefined);
+  assert.equal(summary.devicesNotCaptured, undefined);
+  const har = JSON.parse(await readFile(path.join(dir, NETWORK_HAR_FILE), 'utf8')) as { log: { entries: { _device?: string; request: { url: string } }[] } };
+  assert.deepEqual(har.log.entries.map((e) => [e._device, new URL(e.request.url).pathname]), [['alice', '/alice'], ['bob', '/bob']]);
+  await run.dispose();
+  assert.deepEqual(await leftovers(root), []);
+});
+
+test('a role that cannot be captured is named; one that shares a device is captured once', async (t) => {
+  const root = await tmp(t);
+  const run = await RunNetworkCapture.open(options(root));
+  t.after(() => run.dispose());
+  const phone = deviceNamed('emulator-5554');
+  const same = deviceNamed('emulator-5554');
+  const iphone = device('ios');
+  const session = await run.hook(path.join(root, 'a')).start(iphone, signal(), [{ role: 'web', driver: iphone }, { role: 'alice', driver: phone }, { role: 'again', driver: same }]);
+  const summary = await session.finish(scrub);
+  assert.deepEqual(summary.devicesNotCaptured, ['web']);
+  assert.deepEqual(phone.log, ['attach:ca', 'detach']);
+  assert.deepEqual(same.log, []);
+  assert.deepEqual(iphone.log, []);
+});
+
+test('when a second device cannot be attached the first is reset and nothing is left running', async (t) => {
+  const root = await tmp(t);
+  const run = await RunNetworkCapture.open(options(root));
+  t.after(() => run.dispose());
+  const alice = deviceNamed('emulator-5554');
+  const bob = deviceNamed('emulator-5556', async () => { throw new Error('adb reverse refused'); });
+  await assert.rejects(
+    run.hook(path.join(root, 'a')).start(alice, signal(), [{ role: 'alice', driver: alice }, { role: 'bob', driver: bob }]),
+    /adb reverse refused/,
+  );
+  assert.deepEqual(alice.log, ['attach:ca', 'detach']);
+  await assert.rejects(viaProxy(alice.port, 'http://127.0.0.1:1/x'), 'mitmdump no longer listens');
+  assert.deepEqual((await leftovers(root)).filter((f) => f.startsWith('apollo-network-')), []);
+});
+
+test("with the run's private CA, TLS passes through undecrypted and the summary names the servers", async (t) => {
+  const root = await tmp(t);
+  const backend = await upstream(t);
+  const argsLog = path.join(root, 'args.jsonl');
+  const run = await RunNetworkCapture.open(options(root, '', { env: { ...process.env, FAKE_MITM_ARGS_LOG: argsLog } }));
+  t.after(() => run.dispose());
+  const d = device('android', async (port) => {
+    assert.equal(await connectThrough(port, `127.0.0.1:${backend}`), 200);
+    assert.equal(await connectThrough(port, `127.0.0.1:${backend}`), 200);
+  });
+  const summary = await (await run.hook(path.join(root, 'a')).start(d, signal())).finish(scrub);
+  assert.deepEqual(summary.httpsNotCaptured, { [`127.0.0.1:${backend}`]: 2 });
+  assert.equal(summary.total, 0);
+  assert.equal(summary.problem, undefined, 'expected on Android: not a problem of the capture');
+  const starts = (await readFile(argsLog, 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as string[]);
+  assert.ok(starts.length >= 2 && starts.every((a) => a.some((x) => x.startsWith('apollo_passthrough='))));
+});
+
+test('with a CA directory the caller keeps (a device that trusts it) TLS is decrypted', async (t) => {
+  const root = await tmp(t);
+  const argsLog = path.join(root, 'args.jsonl');
+  const run = await RunNetworkCapture.open(options(root, '', { confdir: path.join(root, 'kept-mitmproxy'), env: { ...process.env, FAKE_MITM_ARGS_LOG: argsLog } }));
+  t.after(() => run.dispose());
+  const summary = await (await run.hook(path.join(root, 'a')).start(device(), signal())).finish(scrub);
+  assert.equal(summary.httpsNotCaptured, undefined);
+  assert.doesNotMatch(await readFile(argsLog, 'utf8'), /apollo_passthrough/);
+});

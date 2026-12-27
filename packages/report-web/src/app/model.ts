@@ -966,6 +966,12 @@ export interface NetworkInfo {
   /** Hosts left out of `byHost`. */
   moreHosts: number;
   problem: string | null;
+  /** TLS connections forwarded without decryption, per server, most first, at most MAX_NETWORK_HOSTS. */
+  httpsNotCaptured: { host: string; count: number }[];
+  /** Servers left out of `httpsNotCaptured`. */
+  moreHttpsNotCaptured: number;
+  /** Roles of a multi-device test whose device was not captured. */
+  devicesNotCaptured: string[];
 }
 
 /** The capture's HAR is `network.har`; any other name is not linked. */
@@ -985,10 +991,12 @@ function parseNetwork(v: unknown): NetworkInfo | null {
     if (method === undefined || url === undefined) return [];
     return [{ method: truncate(method, 16), url: truncate(url, MAX_URL_TEXT), status: index(r.status) ?? 0, timeMs: Math.max(0, num(r.timeMs) ?? 0) }];
   }).slice(0, MAX_SLOW_REQUESTS);
-  const hosts = (isRec(v.byHost) ? Object.entries(v.byHost) : []).flatMap(([host, n]): { host: string; count: number }[] => {
+  const perHost = (counts: unknown): { host: string; count: number }[] => (isRec(counts) ? Object.entries(counts) : []).flatMap(([host, n]): { host: string; count: number }[] => {
     const count = index(n);
     return count !== undefined ? [{ host: truncate(host, MAX_HOST_TEXT), count }] : [];
   }).sort((a, b) => b.count - a.count || (a.host < b.host ? -1 : a.host > b.host ? 1 : 0));
+  const hosts = perHost(v.byHost);
+  const https = perHost(v.httpsNotCaptured);
   return {
     har: har !== undefined && HAR_FILE.test(har) ? har : null,
     total: index(v.total) ?? 0,
@@ -997,6 +1005,9 @@ function parseNetwork(v: unknown): NetworkInfo | null {
     byHost: hosts.slice(0, MAX_NETWORK_HOSTS),
     moreHosts: Math.max(0, hosts.length - MAX_NETWORK_HOSTS),
     problem: str(v.problem) !== undefined ? truncate(str(v.problem)!, MAX_REASON_TEXT) : null,
+    httpsNotCaptured: https.slice(0, MAX_NETWORK_HOSTS),
+    moreHttpsNotCaptured: Math.max(0, https.length - MAX_NETWORK_HOSTS),
+    devicesNotCaptured: (Array.isArray(v.devicesNotCaptured) ? v.devicesNotCaptured : []).flatMap((r: unknown) => (typeof r === 'string' ? [truncate(r, MAX_HOST_TEXT)] : [])).slice(0, MAX_NETWORK_HOSTS),
   };
 }
 

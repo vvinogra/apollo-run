@@ -188,6 +188,21 @@ test('export_bug_report: a captureNetwork session lists its failed requests, red
   const md = await readFile(path.join(w.root, out.file), 'utf8');
   assert.match(md, /\| GET \| http:\/\/127\.0\.0\.1:\d+\/missing\?access_token=\*\*\* \| 404 \|/);
   assert.doesNotMatch(md, /\/ok|s3cr3tvalue/);
+  assert.doesNotMatch(md, /HTTPS/);
+  // After an HTTPS connection, the report says those requests were never recorded.
+  const target = new URL(base).host;
+  await new Promise<void>((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: proxyPort, method: 'CONNECT', path: target });
+    req.on('connect', (_res, socket) => {
+      socket.destroy();
+      resolve();
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  const { out: again } = await call<Reported>(w, 'export_bug_report', { session, title: 'Missing', file: 'again.md' });
+  const report = await readFile(path.join(w.root, again.file), 'utf8');
+  assert.match(report, /## Failed requests[\s\S]*HTTPS is not captured: [^\n]*\(1 connection\)/);
   await call(w, 'release_device', { session });
 });
 

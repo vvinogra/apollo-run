@@ -1762,6 +1762,23 @@ test('get_network_requests: a captureNetwork session lists the requests since th
   await fetchVia('/later');
   const { out: later } = await call<Net>(w, 'get_network_requests', { session, since: 'last_read' });
   assert.deepEqual(later.requests.map((r) => new URL(r.url).pathname), ['/later']);
+  // An HTTPS connection passes through undecrypted: warnings says where to, as nothing lists it.
+  const target = new URL(base).host;
+  await new Promise<void>((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: proxyPort, method: 'CONNECT', path: target });
+    req.on('connect', (_res, socket) => {
+      socket.destroy();
+      resolve();
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  const { out: tls } = await call<Net>(w, 'get_network_requests', { session, since: 'last_read' });
+  assert.deepEqual(tls.warnings, [`HTTPS is not captured: the app does not trust the capture's certificate, so these connections passed through untouched and their requests are not listed: ${target} (1 connection)`]);
+  // Nor can it be waited for: refused at once, not timed out.
+  for (const request of ['https://api.example.com/me', 'GET wss://api.example.com/live']) {
+    await refused(w, 'wait_for_condition', { session, request, timeoutS: 1 }, /HTTPS is not captured on Android.*can never be seen/);
+  }
   const before = detaches.length;
   await call(w, 'release_device', { session });
   assert.equal(detaches.length, before + 1, 'the proxy is reset at release');

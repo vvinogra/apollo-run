@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
 import type { DeviceInfo, DevicePool } from '@apollo-run/devices';
 import { dryRunFromOptions, type DryRunResult } from './dry-run.js';
@@ -18,6 +19,8 @@ import { readLastFailed, type LastFailed } from './last-failed.js';
 import { runFromOptions, type RunFromOptions, type RunFromOptionsDeps, type RunFromOptionsResult } from './run-from-options.js';
 import type { RunSummaryJson } from './reports.js';
 import { resultProblem } from './run-result.js';
+
+const FAKE_MITMDUMP = path.join(path.dirname(fileURLToPath(import.meta.resolve('@apollo-run/network'))), 'test-support', 'fake-mitmdump.js');
 
 function counterApp(): FakeAppSpec {
   return {
@@ -263,6 +266,21 @@ test('a run that passes writes its reports', async (t) => {
   assert.deepEqual(JSON.parse(await readFile(result.reports!.json, 'utf8')), result.summary, 'the summary in the result is the one on disk');
   assert.match(w.stdout.text, /^reports:\n {2}.*junit\.xml\n/m);
   assert.doesNotMatch(w.stdout.text, /reports: none/);
+});
+
+test('--capture-network warns once, at the start of the run, that HTTPS is not recorded on Android', async (t) => {
+  const w = await world(t);
+  const app = Object.assign(new FakeApp(counterApp()), { attachProxy: async () => {}, detachProxy: async () => {} });
+  const extra: Partial<RunFromOptionsDeps> = {
+    networkCapture: { ...w.deps.networkCapture, command: process.execPath, commandArgs: [FAKE_MITMDUMP], env: process.env },
+    pool: () => ({ list: async () => [], acquire: async () => app, release: async () => {} }),
+  };
+  const result = await w.run({ captureNetwork: true }, extra);
+  assert.equal(result.exitCode, 0, w.stderr.text);
+  assert.equal(w.stderr.text.match(/^warning: --capture-network does not record HTTPS on Android/gm)?.length, 1, w.stderr.text);
+  w.stderr.text = '';
+  await w.run({}, extra);
+  assert.doesNotMatch(w.stderr.text, /HTTPS/);
 });
 
 test('a run that replaces an earlier run\'s reports still does: only a configuration error leaves them', async (t) => {

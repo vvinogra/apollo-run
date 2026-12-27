@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { listEnvNames, loadEnvFile, resolveEnv, type LoadedEnv } from './env.js';
 import { formatIssue } from './errors.js';
@@ -150,10 +151,14 @@ async function isShared(ws: Workspace, dir: string): Promise<boolean> {
   return reals.filter((other) => other === real).length > 1;
 }
 
-/** Whether a file has the key every suite has; false for a file that cannot be read. */
+/** Whether a file has the key every suite has; one that does not parse is searched as text. */
 async function looksLikeSuite(file: string): Promise<boolean> {
-  const data = await YamlSource.read(file).then((s) => s.data, () => undefined);
-  return typeof data === 'object' && data !== null && 'tests' in data;
+  try {
+    const { data } = await YamlSource.read(file);
+    return typeof data === 'object' && data !== null && 'tests' in data;
+  } catch {
+    return /^tests[ \t]*:/m.test(await readFile(file, 'utf8').catch(() => ''));
+  }
 }
 
 /**

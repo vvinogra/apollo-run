@@ -313,7 +313,8 @@ test('list still reports a broken suite file in a shared folder, once', async (t
     '.apollo/tests/login.yaml': SMOKE,
     'shared/sign-in.yaml': FLOW,
     'shared/ghost.yaml': 'name: Ghost\ntests: [nothing/here.yaml]\n',
+    'shared/typo.yaml': 'name: Typo\ntests: [login.yaml\n',
   }));
   const listed = await w.list();
-  assert.deepEqual([listed.code, listed.problems.map((p) => p.file)], [2, ['shared/ghost.yaml']]);
+  assert.deepEqual([listed.code, listed.problems.map((p) => p.file).sort()], [2, ['shared/ghost.yaml', 'shared/typo.yaml']]);
 });

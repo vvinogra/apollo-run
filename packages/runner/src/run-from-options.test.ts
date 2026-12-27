@@ -761,3 +761,15 @@ test('a --suite run names the suite and its tests\' flows in summary.json; suite
   assert.match(await readFile(result.reports!.summary, 'utf8'), /^## proj\n\nSuite Nightly checks: Runs at night\n/);
   assert.match(await readFile(result.reports!.junit, 'utf8'), /<property name="flow\.outer\.name" value="Outer flow"\/>/);
 });
+
+test('a secret written into a suite or a flow description is masked in every report', async (t) => {
+  const w = await world(t, {
+    '.apollo/env/dev.yaml': 'secrets:\n  password: ${APP_PASSWORD}\n',
+    '.apollo/suites/login.yaml': 'name: Login\ndescription: Uses hunter2-secret\ntests: [flowed.yaml]\n',
+    '.apollo/tests/flowed.yaml': 'name: flowed\nsteps:\n  - flow: sign-in\n  - Type ${secrets.password} into the field\n',
+    '.apollo/flows/sign-in.yaml': 'name: Sign in as hunter2-secret\ndescription: The password is hunter2-secret\nsteps:\n  - Tap Next\n',
+  });
+  const result = await w.run({ suite: 'login', paths: [] }, { env: { APP_PASSWORD: 'hunter2-secret' } });
+  assert.ok(result.summary?.suite && result.summary.flows?.length, w.stderr.text);
+  for (const file of Object.values(result.reports!)) assert.doesNotMatch(await readFile(file, 'utf8'), /hunter2-secret/, file);
+});

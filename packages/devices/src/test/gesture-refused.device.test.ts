@@ -4,35 +4,33 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { AndroidDriver } from '../android/AndroidDriver.js';
 
-// TEMPORARY: replays what the device tests do before the smoke test's swipe, to see why it is refused.
+// TEMPORARY: how often a swipe right after Home is refused.
 const serial = process.env['APOLLO_SMOKE_ANDROID'];
 const sampleApk = process.env['APOLLO_SAMPLE_APK'];
 const run = promisify(execFile);
 const adb = async (...args: string[]) => (await run('adb', ['-s', serial!, ...args], { maxBuffer: 256 << 20 })).stdout;
 const start = () => new AndroidDriver({ device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' }, helperInstall: {} }).start();
-const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-test('repro: the first swipe up on a launcher that has just been set up', { skip: !(serial && sampleApk) }, async (t) => {
-  const failures: string[] = [];
+test('stress: swipe right after Home', { skip: !(serial && sampleApk), timeout: 900_000 }, async (t) => {
+  let refused = 0; let other = 0;
   const b = await start();
+  const swipe = { type: 'swipe', from: { x: 160, y: 480 }, to: { x: 160, y: 192 }, durationMs: 600 } as const;
+  const n = 400;
+  const took: number[] = [];
   try {
-    for (let i = 0; i < 20; i++) {
-      await adb('shell', 'pm', 'clear', 'com.google.android.apps.nexuslauncher');
-      await b.perform({ type: 'home' });
-      await pause(4_000);
-      await b.perform({ type: 'home' });
-      await b.perform({ type: 'home' });
-      await b.perform({ type: 'back' });
+    for (let i = 0; i < n; i++) {
       try {
-        await b.perform({ type: 'swipe', from: { x: 160, y: 480 }, to: { x: 160, y: 192 } });
+        await b.perform({ type: 'home' });
+        const at = Date.now();
+        await b.perform(swipe);
+        took.push(Date.now() - at);
       } catch (e) {
-        const log = (await adb('logcat', '-d')).split('\n');
-        failures.push(`${i}: ${(e as Error).message}`);
-        const from = log.findLastIndex((l) => /gRPC: Processing Back/.test(l)) - 60;
-        if (failures.length < 3) console.log(`=== FAILURE ${failures.length} at ${i}\n${log.slice(Math.max(0, from)).map((l) => l.slice(0, 300)).join('\n')}\n=== END`);
+        if (/refused input event/.test((e as Error).message)) refused++; else { other++; t.diagnostic((e as Error).message); }
       }
     }
   } finally { await b.dispose(); }
-  t.diagnostic(`refused: ${JSON.stringify(failures)}`);
-  assert.deepEqual(failures, []);
+  const dropped = (await adb('logcat', '-d')).split('\n').filter((l) => /Dropped event because of pending overdue app switch/.test(l)).length;
+  took.sort((x, y) => x - y);
+  t.diagnostic(`refused: ${refused} of ${n}, other ${other}; dropped by the app switch rule ${dropped}; median swipe ${took[took.length >> 1]} ms`);
+  assert.equal(refused + other, 0);
 });

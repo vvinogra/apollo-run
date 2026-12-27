@@ -967,3 +967,12 @@ test('runBudgetReport with a real RunBudget: the run meter is the run spend, tea
   assert.deepEqual(run.topSpenders.map((x) => x.testId), ['t']);
   assert.equal(formatBudgetSummary(run).split('\n').at(-2), 'run  $0.30 / $1.00 (30%)  0 actions  1 started  1 not started (run limit)');
 });
+
+test('the check-only step runs when the steps before it used up the action budget', async () => {
+  const offline: ResolvedStep = { kind: 'device', action: { type: 'network', mode: 'offline' }, source };
+  const t = compiled(['Tap Refresh'], { steps: [action('Tap Refresh'), offline], expected_state: [action('The offline banner is shown')] });
+  const s = setup([tap(), done(), done()], { test: t, config: { caps: { maxActionsPerTest: 1 } } });
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
+  assert.equal(res.status, 'passed', res.message);
+  assert.deepEqual(res.steps.map((r) => [r.kind, r.status]), [['action', 'passed'], ['device', 'passed'], ['action', 'passed']]);
+});

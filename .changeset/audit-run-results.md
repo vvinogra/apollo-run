@@ -17,5 +17,5 @@ Fixes for runs that could report success for work they did not do:
   directory cannot be written.
 - A `remember` selector may name a secret. Editing a `device:` step invalidates the replay cache of
   the steps after it, so entries after a `device:` step are recorded again once.
-- `--debug` no longer prints the credentials in a provider's base URL.
+- `--debug` and model errors no longer print the credentials in a provider's base URL.
 - Reports no longer hold absolute or `../..` paths when the artifacts directory is behind a symlink.

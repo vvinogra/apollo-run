@@ -1800,3 +1800,18 @@ test('a symlinked artifacts dir: reports and artifact paths stay under the path 
   assert.deepEqual(dirs, [path.join(link, 'tests', 'a')]);
   assert.deepEqual((await summary(out)).tests[0]!.artifacts, [path.join(path.basename(link), 'tests', 'a', 'events.jsonl')]);
 });
+
+test('a teardown step that failed is reported although the run was cancelled during a later one', async (t) => {
+  const step = (text: string) => ({ kind: 'action' as const, text, source });
+  // A cancel alone is not a teardown failure; a failure before it still is.
+  for (const [script, reported] of [[[tap(), done(), done(), done()], []], [[tap(), done(), failed(), done()], ['a']]] as const) {
+    const run = new AbortController();
+    const sink = (): ArtifactSink => ({ onEvent: (e) => { if (e.type === 'step-start' && e.text === 'Clear the cart') run.abort(new Error('ctrl-c')); }, finish: () => {} });
+    const h = await harness(['a'], { a: [...script] }, { signal: run.signal, sink });
+    t.after(() => rm(h.dir, { recursive: true, force: true }));
+    h.input.tests = [{ ...compiled('a'), teardown: [step('Log out'), step('Clear the cart')] }];
+    const out = await runSuite(h.input);
+    assert.equal(out.results[0]!.teardown?.reason, 'cancelled');
+    assert.deepEqual(out.problems.filter((p) => p.kind === 'teardown').map((p) => p.testId), [...reported]);
+  }
+});

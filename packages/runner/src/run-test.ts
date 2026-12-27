@@ -54,8 +54,9 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * bound, and a test that finished normally never has teardown's spend counted against its own
  * limit. Each teardown step gets the per-step action cap. Teardown actions, usage and spend are
  * reported in `teardown` (`steps`, `usage`, `costUsd`) and are not part of the test's own
- * `actionsUsed`, `usage` or `meteredCostUsd`. Teardown stops at its first non-passing step; it
- * never changes the test's verdict.
+ * `actionsUsed`, `usage` or `meteredCostUsd`. Every teardown step runs, also
+ * after one that did not pass (only teardown's own stop, or a step still on the device, ends it
+ * early); it never changes the test's verdict.
  *
  * Earlier steps: each action step (and teardown step) is told the text of the action and device
  * steps of this attempt that ran before it, and what their planners kept
@@ -343,6 +344,8 @@ export interface TeardownResult {
   status: 'passed' | 'failed' | 'error';
   /** Teardown did not run: the run was cancelled, or a step was still running on the device. */
   skipped: boolean;
+  /** A step did not pass on its own account, not because teardown was stopped. */
+  stepFailed?: boolean;
   /**
    * Why teardown's own signal fired, when it did: its timer (`timeout`), its dollar cap or the
    * run's (`budget`, with `budgetScope` `test` for teardown's own cap, `run` for the run's), or a
@@ -1239,7 +1242,9 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           return { status: 'passed', message: `remembered ${as} (${r.value.length} characters) from ${JSON.stringify(filled.selector)}` };
         });
     } else {
-      if (ctx.maxActions < 1) {
+      // The check-only step only looks, so it runs also when the steps before it used every action.
+      const maxActions = planned.phase === 'check' ? Math.max(1, ctx.maxActions) : ctx.maxActions;
+      if (maxActions < 1) {
         actionsExhausted = true;
         record.message = `the test's action budget of ${perTest} is used up before this step`;
         return done();
@@ -1281,7 +1286,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         record.replay = { status: 'miss', actions: 0, reason: 'earlier steps of this test kept values, which a replay cannot use' };
         emit({ type: 'replay', index, ...record.replay });
       }
-      promise = (replays ? replayThenLive(planned, index, stepSignal, ctx.maxActions, record, live) : live(ctx.maxActions))
+      promise = (replays ? replayThenLive(planned, index, stepSignal, maxActions, record, live) : live(maxActions))
         .then((result) => ({ status: result.status, message: result.reason, result }));
     }
 
@@ -1539,7 +1544,9 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         const failures: string[] = [];
         const failWith = (t: TeardownResult, status: 'failed' | 'error', message: string): TeardownResult => {
           failures.push(message);
-          return withStop({ ...t, status: t.status === 'error' ? 'error' : status, message: scrub(failures.join('; ')) });
+          // A verdict, or an error before any stop: a later cancel does not make it the cancel's.
+          const own = status === 'failed' || !tdSignal.aborted;
+          return withStop({ ...t, status: t.status === 'error' ? 'error' : status, message: scrub(failures.join('; ')), ...(own ? { stepFailed: true } : {}) });
         };
         try {
           llm ??= typeof input.llm === 'function' ? input.llm(budget.meter, llmHooks) : input.llm;

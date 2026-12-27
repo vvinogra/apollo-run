@@ -726,7 +726,7 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
     if (kept.gone.length > MAX_GONE_NAMED) stderr.write(`warning: --last-failed: ${kept.gone.length - MAX_GONE_NAMED} more tests of the previous run no longer exist\n`);
     const running = plan.selected.length + plan.skipped.length;
     const notes = [
-      ...(running > kept.covered ? [`${running - kept.covered} more params rows run for edited ones`] : []),
+      ...(running > kept.covered ? [`${running - kept.covered} more params rows run for edited or identical ones`] : []),
       ...(kept.outside ? [`${kept.outside} left out by the selection`] : []),
       ...(kept.gone.length ? [`${kept.gone.length} no longer exist`] : []),
       ...(last.unfinished ? ['that run did not finish'] : []),

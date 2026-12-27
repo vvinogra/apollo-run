@@ -910,9 +910,9 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         if (result.network?.problem !== undefined) {
           slots[i]!.problems.push({ kind: 'network', code: 'network_capture_incomplete', testId: test.id, message: scrub(`network capture of test ${test.id}${attempt}: ${result.network.problem}`) });
         }
-        // A teardown that ran and did not pass: the verdict stands, and the run says so. A cancel is not a failure.
+        // A teardown that ran and did not pass: the verdict stands, and the run says so. A cancel alone is not a failure.
         const { teardown } = result;
-        if (teardown && teardown.status !== 'passed' && !teardown.skipped && teardown.reason !== 'cancelled') {
+        if (teardown && teardown.status !== 'passed' && !teardown.skipped && (teardown.reason !== 'cancelled' || teardown.stepFailed)) {
           slots[i]!.problems.push({ kind: 'teardown', code: 'teardown_failed', testId: test.id, message: scrub(`teardown of test ${test.id}${attempt} failed; its result stands: ${teardown.message}`), warning: true });
         }
         reset = needsDeviceReset(result);

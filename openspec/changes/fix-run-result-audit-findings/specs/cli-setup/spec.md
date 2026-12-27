@@ -19,8 +19,12 @@ A dry run SHALL exit 3 with `reports_write_failed` when the artifacts directory 
 - **THEN** the dry run exits 3 with `reports_write_failed`
 
 ### Requirement: Debug lines hold no base URL credentials
-A provider's base URL in a debug line SHALL be written without its user, password, query and fragment.
+A provider's base URL in a debug line SHALL be written without its user, password, query and fragment. A model error SHALL hold no URL with a user or password.
 
 #### Scenario: Credentials in a base URL
 - **WHEN** a provider's `base_url` holds a user, a password and a query token
 - **THEN** the debug line of each role shows the scheme, host and path only
+
+#### Scenario: Credentials in a failed request
+- **WHEN** a model request to such a base URL fails with an error that quotes the URL
+- **THEN** the error message holds the URL without the user and password

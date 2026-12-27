@@ -24,3 +24,17 @@ The bundled skills SHALL include `apollo-explore-app`, which has the agent walk 
 #### Scenario: An irreversible action
 - **WHEN** a screen offers a payment, a message to someone or a deletion of data the agent did not create
 - **THEN** the agent does not perform it and lists it as not tested, unless the user allowed it
+
+### Requirement: Saved restart is one step
+`save_as_test` SHALL write stopping an app and launching the same app right after as one step, because a run fails a step that ends outside the app.
+
+#### Scenario: Restart recorded
+- **WHEN** the picked steps hold `kill_app` directly followed by `launch_app` of the same app
+- **THEN** the test has the one step "Stop the app and launch it again"
+
+### Requirement: Saved checks are tried on the screen
+`save_as_test` SHALL return in `assertsHold` whether each `assert` holds on the session's latest observation, judged as a run judges it, with secret values masked. It SHALL write the test whatever the result.
+
+#### Scenario: A check that would pass with the bug
+- **WHEN** the screen shows `Loading` and the check is `not_visible: Loading spinner`
+- **THEN** `assertsHold` says it holds, so the agent sees that the test would not fail

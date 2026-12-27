@@ -19,8 +19,8 @@ fix what you find, **apollo-fix-app**.
 - **Do no harm.** The app may talk to a real backend and a real account. Never do what cannot be
   undone or what reaches other people: pay, order, send, post, invite, call, delete data you did
   not create, change a password, close an account. This rules out the final button, not the
-  screens before it: open the checkout, fill its fields, look at what it says, then go back
-  without pressing "Place order" and note that button as not tested. Don't submit such a form to try
+  screens before it: open the checkout, type into every field, look at what it says, then go back
+  without pressing "Place order" and note that button as not tested. Typing sends nothing. Don't submit such a form to try
   its validation either: it may go through. Press it only when the user said this build uses test
   data and that action is fine.
 - **Evidence, not impressions.** A bug has something to show for it: a crash trace, a failed
@@ -29,8 +29,8 @@ fix what you find, **apollo-fix-app**.
   once is reported as "seen once".
 - **A fresh start is two actions:** `kill_app`, then `launch_app`. `launch_app` alone can bring back the
   running process, with everything it still holds in memory.
-- **One call at a time.** A session refuses a call while another one runs, so never send two calls
-  for it in parallel.
+- **One call at a time.** A session refuses a call while another one runs. Never put two apollo calls in
+  the same message, not even two that only read (the log and the requests): send one, wait, send the next.
 - **Save each bug when you confirm it**, not at the end: recorded steps are gone when the session
   ends, and it ends after 10 minutes without a host tool call.
 - **Breadth first.** See every screen once before you dig into one. A bug on a main screen
@@ -92,9 +92,10 @@ reached:
 
 Steps you need not look at in between go in one `act_on_device` as `actions: [...]`. Start a new call
 after anything that changes the screen (a launch, typing that opens the keyboard) when the next
-target is a point or an element you have not seen yet. For anything that loads, use `wait_for_condition { gone: "Loading" }` rather than observing in a loop.
+target is a point or an element you have not seen yet, and after `back`. For anything that loads, use `wait_for_condition { gone: "Loading" }` rather than observing in a loop.
 
-**After every new screen and every submit, make all of these checks**, also when the screen looks fine:
+**After every new screen and every submit, make all of these checks**, also when the
+screen looks fine. An empty list is the usual face of a failed request, so never put them off:
 
 | Look at | Bug when |
 | --- | --- |
@@ -144,13 +145,13 @@ As soon as something looks like a bug:
    text or label, so copy it letter by letter from the element list, without the role: for
    `[7] ProgressBar "Loading"` write `Loading`, not `Loading spinner`. Assert only what you know is right.
    If you would have to guess the expected behaviour, ask the user instead.
-5. **Check that the assert fails now**, while the bug is on the screen. For a `not_visible` text,
-   `wait_for_condition { gone: "Loading", timeoutS: 2 }` must not match; for a `visible` text,
-   `wait_for_condition { element: "Order history", timeoutS: 2 }` must not match. If it matches, the test
-   would pass with the bug in the app: fix the text.
-6. **Make it pass after the fix, too, on every run.** A value that depends on what earlier runs left
-   behind (a cart total, a number of items) breaks the second time. Assert something that does
-   not depend on it, or add steps that empty the cart first.
+5. **Check that the test fails now.** With the bug on the screen, call `observe_device`, then
+   `save_as_test` again with `dryRun: true` and your `assert` list. `assertsHold` in the result says, in
+   order, which checks hold at this moment. At least one must be `false`, and it must be the one about
+   the bug. If they are all `true`, the test would pass with the bug in the app: fix the text.
+6. **Make it pass after the fix, too, on every run.** Leave out every check that depends on what
+   earlier runs left behind: a count ("Orders: 3"), a total, a list that grows. One check about the
+   bug is enough. If the steps add something, prefer a name no other test uses.
 7. Read the YAML, then save it without `dryRun` under `bugs/`, for example
    `bugs/cart-total-after-remove.yaml`. Leave out steps that typed a credential: only env secrets are
    masked. Never pass `overwrite`.

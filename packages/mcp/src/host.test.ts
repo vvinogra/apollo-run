@@ -1613,6 +1613,11 @@ test('save_as_test: the session\'s steps become a compiling YAML test in the tes
   // A literal `${` would be read as a placeholder: the step is left out, with a warning.
   const { out: o2 } = await call<Observed>(w, 'observe_device', { session, includeScreenshot: false });
   assert.match(o2.observation.elements, /Welcome/);
+  // assertsHold judges as a run does: the whole text, on the latest observation, secrets masked.
+  const { out: held } = await call<{ assertsHold?: boolean[] }>(w, 'save_as_test', {
+    session, name: 'x', file: 'held.yaml', dryRun: true, assert: [{ not_visible: 'No such text' }, { visible: 'No such text' }, { visible: 'Welcom' }, { visible: `Welcome, ${EMAIL}` }],
+  });
+  assert.deepEqual(held.assertsHold, [true, false, false, true]);
   await call(w, 'act_on_device', { session, action: { type: 'deep_link', url: 'shop://x?u=${variables.base}' } }).catch(() => undefined);
   await call(w, 'act_on_device', { session, action: { type: 'press_key', key: '${params.k}' } }).catch(() => undefined);
   const { out: o3 } = await call<{ yaml: string; warnings: string[]; recorded: string[] }>(w, 'save_as_test', { session, name: 'x', file: 'z.yaml', dryRun: true });

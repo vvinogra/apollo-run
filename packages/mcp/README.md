@@ -632,7 +632,9 @@ it; `release_device { session }` gives it back.
   a relative `.yaml` or `.yml` path inside the tests directory (no `..`, `#`, absolute path, symlink
   out, dot directory, config, env, flows or suites, nor a file with an existing test's id in another extension or case),
   and an existing file is replaced only with `overwrite`, and only when it is a test (a test's shape). A masked value stays `***` and is named in
-  `warnings`, and so is a target that was a bare point. `dryRun` returns the YAML and the numbered
+  `warnings`, and so is a target that was a bare point. `kill_app` directly followed by `launch_app` of the same
+  app becomes one step, since a run fails a step that ends outside the app. `assertsHold` says, per
+  check, whether it holds on the latest observation (judged as a run does, secrets masked). `dryRun` returns the YAML and the numbered
   `recorded` steps without writing.
 - **Observe.** Waits for the screen to be stable, then returns the foreground app, the screen size
   and the agent's own element list (`formatObservation`, grounder mode: every visible element with

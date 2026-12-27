@@ -71,7 +71,8 @@ import { assertRealWithin, compileTestSource, isWithin, listEnvNames, nonTestPat
 import { z } from 'zod';
 import { HOST_ACTION_DESCRIPTIONS, HostAction, hostAction, HostActionArg, HostTarget, invalidAction, issueText } from './host-action.js';
 import { imageScale, imageSize, imageType } from './image-size.js';
-import { describeTarget, MAX_RECORDED_ACTS, recordIntent, recordLine, stepOf, testYaml, type RecordedAct, type SavedStep } from './host-record.js';
+import { evaluateAssertion } from '@apollo-run/assertions';
+import { describeTarget, MAX_RECORDED_ACTS, recordIntent, recordLine, stepsOf, testYaml, type RecordedAct } from './host-record.js';
 import { ToolError, type ToolErrorCode } from './errors.js';
 import { HostNetworkCapture, networkCutNotes, selectRequests, type HostRequest, type NetworkQuery } from './host-network.js';
 import { HostLogCapture, maskTokens, selectLogLines, type LogQuery, type LogResult } from './host-logs.js';
@@ -416,6 +417,8 @@ export interface SaveAsTestResult {
   written: boolean;
   yaml: string;
   warnings: string[];
+  /** Whether each `assert` holds on the session's latest observation, in order; absent without checks or an observation. */
+  assertsHold?: boolean[];
   /** Every recorded step, numbered: what `steps` picks from. */
   recorded: string[];
 }
@@ -1384,12 +1387,8 @@ export class HostSessions {
       if (missing.length) throw new HostRefusal(`no recorded step ${missing.join(', ')}; the recorded steps are ${recorded[0]!.n}-${recorded.at(-1)!.n} (dryRun lists them)`, 'not_found');
       picked = req.steps.map((n) => byN.get(n)!);
     }
-    const steps: SavedStep[] = [];
-    for (const r of picked) {
-      const s = stepOf(r);
-      warnings.push(...s.warnings);
-      if (s.step !== undefined) steps.push(s.step);
-    }
+    const { steps, warnings: stepWarnings } = stepsOf(picked);
+    warnings.push(...stepWarnings);
     if (steps.length === 0) throw new HostRefusal(`no step can be saved: ${warnings.join('; ')}`);
     // Every string of a check is masked; a check that held a secret says which kind it was.
     const asserts = (req.assert ?? []).map((a) => {
@@ -1399,6 +1398,9 @@ export class HostSessions {
       if (JSON.stringify(masked) !== json) warnings.push(`a ${kind} check held a secret value and shows ${REDACTED}`);
       return masked;
     });
+    // Judged as a run judges them, on the masked screen: a check cannot probe for a secret.
+    const seen = session.last?.obs;
+    const assertsHold = seen && asserts.length ? assertionsHold(asserts, seen, scrub) : undefined;
     const name = scrub(req.name);
     if (name !== req.name) warnings.push(`the name held a secret value and shows ${REDACTED}`);
     const yaml = testYaml({ name, ...(req.tags ? { tags: req.tags } : {}), steps, asserts });
@@ -1437,7 +1439,7 @@ export class HostSessions {
       throw new HostRefusal(`the recorded test does not compile: ${scrub(messageOf(err))}`);
     }
     const shown = path.relative(workspace.root, file);
-    if (req.dryRun) return { file: shown, written: false, yaml, warnings, recorded: recordedLines };
+    if (req.dryRun) return { file: shown, written: false, yaml, warnings, ...(assertsHold ? { assertsHold } : {}), recorded: recordedLines };
     if (req.overwrite && (await stat(file).then(() => true, () => false))) {
       // Only a test is replaced: not any other YAML file that happens to sit where tests are listed.
       // Its shape only (a test's name and steps): it may use another env's variables.
@@ -1458,7 +1460,7 @@ export class HostSessions {
       throw err;
     }
     this.#deps.log(`host session ${session.id}: saved ${steps.length} recorded steps as ${shown}`);
-    return { file: shown, written: true, yaml, warnings, recorded: recordedLines };
+    return { file: shown, written: true, yaml, warnings, ...(assertsHold ? { assertsHold } : {}), recorded: recordedLines };
   }
 
   /**
@@ -1877,6 +1879,19 @@ function pointRefusal(
     return `${at} named ${formatNode(then, 'grounder', scrub)} in observation #${last.seq}, which is no longer there: the screen changed; ${redo}`;
   }
   return undefined;
+}
+
+/** Whether each check holds on `obs` as a run reads it, with every text of the screen through `scrub`. */
+function assertionsHold(asserts: readonly Assertion[], obs: Observation, scrub: (text: string) => string): boolean[] {
+  const clean = (v: string | undefined): string | undefined => (v ? scrub(v) : v);
+  const hierarchy = obs.hierarchy.map((n) => ({
+    ...n,
+    ...(n.text !== undefined ? { text: clean(n.text) } : {}),
+    ...(n.label !== undefined ? { label: clean(n.label) } : {}),
+    ...(n.hint !== undefined ? { hint: clean(n.hint) } : {}),
+    ...(n.id !== undefined ? { id: clean(n.id) } : {}),
+  })) as UiNode[];
+  return asserts.map((a) => evaluateAssertion(a, { ...obs, hierarchy }, { scrub }).passed);
 }
 
 const inside = (p: Point, b: UiNode['bounds']): boolean => p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;

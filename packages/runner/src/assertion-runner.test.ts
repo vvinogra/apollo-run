@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import type { Driver, StableObservation, UiNode } from '@apollo-run/devices';
 import type { Assertion } from '@apollo-run/spec';
-import { createAssertionRunner, type AssertionOutcome, type AssertionRunnerOptions } from './assertion-runner.js';
+import { assertionDiff, createAssertionRunner, type AssertionOutcome, type AssertionRunnerOptions } from './assertion-runner.js';
 import type { Clock } from './budget.js';
 
 /** Deterministic clock: timers fire only on `advance`. */
@@ -212,4 +212,13 @@ test('with a real clock, a ref\'d handle keeps the process alive while an assert
   assert.equal(res.passed, false);
   assert.ok(res.calls > 1, `polled ${res.calls} times`);
   assert.equal(res.active, 0, 'the keep-alive is cleared after the wait');
+});
+
+test('assertionDiff says what was expected and read for the control state and per-platform asserts', () => {
+  const box = { index: 0, role: 'checkbox', label: 'News', checked: true, enabled: false, bounds: { x: 0, y: 0, width: 100, height: 40 }, children: [] } satisfies UiNode;
+  const seen = { screenshot: new Uint8Array(), hierarchy: [box], foregroundApp: 'com.a', takenAt: 0, screen: { width: 1080, height: 2400 } };
+  assert.deepEqual(assertionDiff({ unchecked: 'News' }, seen), { selector: 'News', expected: 'unchecked', actual: 'checked' });
+  assert.deepEqual(assertionDiff({ enabled: 'News' }, seen), { selector: 'News', expected: 'enabled', actual: 'disabled' });
+  assert.deepEqual(assertionDiff({ disabled: 'News' }, seen), { selector: 'News', expected: 'disabled', actual: 'disabled' });
+  assert.deepEqual(assertionDiff({ app_in_foreground: { android: 'com.a', ios: 'com.b' } }, seen, undefined, 'ios'), { expected: 'foreground app "com.b"', actual: 'foreground app "com.a"' });
 });

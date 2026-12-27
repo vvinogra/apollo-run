@@ -22,6 +22,8 @@ export interface Workspace {
   flowsDir: string;
   envDir: string;
   suitesDir: string;
+  /** Sections of the config that apollo does not read, one warning each. They change nothing. */
+  configWarnings: string[];
 }
 
 /** Build a workspace for a known root without touching the file system. */
@@ -41,6 +43,7 @@ export function workspaceAt(root: string, paths: WorkspacePaths = {}, configPath
     flowsDir: dir(paths.flows, 'flows'),
     envDir: dir(paths.env, 'env'),
     suitesDir: dir(paths.suites, 'suites'),
+    configWarnings: [],
   };
 }
 
@@ -57,9 +60,9 @@ export async function findWorkspace(start: string = process.cwd(), opts: { home?
         `(or create ${APOLLO_DIR}/ or ${CONFIG_FILE} there yourself).`,
     );
   }
-  return found.configPath !== undefined
-    ? workspaceAt(found.root, await readWorkspacePaths(found.configPath), found.configPath)
-    : workspaceAt(found.root);
+  if (found.configPath === undefined) return workspaceAt(found.root);
+  const { paths, warnings } = await readWorkspaceConfig(found.configPath);
+  return { ...workspaceAt(found.root, paths, found.configPath), configWarnings: warnings };
 }
 
 /**
@@ -82,15 +85,41 @@ export async function findWorkspaceRoot(start: string = process.cwd(), opts: { h
   }
 }
 
-/** Read the `paths:` section of apollo.config.yaml; other sections belong to other packages. */
-async function readWorkspacePaths(configPath: string): Promise<WorkspacePaths> {
+/**
+ * Top-level sections of the workspace config: `paths:` (here), `models:` (runner), and `allow:`
+ * and `limits:`, which count only in the user-level config. `allow:` is warned about by its loader.
+ */
+const CONFIG_SECTIONS: readonly string[] = ['paths', 'models', 'allow', 'limits'];
+const PATH_KEYS = Object.keys(WorkspacePaths.shape);
+const MODEL_KEYS: readonly string[] = ['default', 'speed', 'batch_actions', 'timeout_ms', 'roles', 'providers', 'pricing', 'retry'];
+const USER_CONFIG = '~/.config/apollo/config.yaml';
+
+/** What to say about a top-level `key` that apollo does not read from the workspace config. */
+function sectionWarning(key: string): string {
+  if (/^limits?$/i.test(key)) return `${key}: is ignored here, since a pull request could raise limits; set them under limits: in ${USER_CONFIG}`;
+  const under = PATH_KEYS.includes(key) ? `; to move that directory write paths: { ${key}: <dir> }`
+    : MODEL_KEYS.includes(key) ? '; model settings go under models:'
+      : '';
+  const near = CONFIG_SECTIONS.find((s) => s.startsWith(key.toLowerCase().slice(0, 4)) || key.toLowerCase().startsWith(s.slice(0, 4)));
+  return `unknown section ${key}: is ignored${under || (near ? ` (did you mean ${near}:?)` : `; apollo reads ${CONFIG_SECTIONS.join(', ')}`)}`;
+}
+
+/** The `paths:` section of apollo.config.yaml, and a warning per section that is not read. */
+async function readWorkspaceConfig(configPath: string): Promise<{ paths: WorkspacePaths; warnings: string[] }> {
   const source = await YamlSource.read(configPath);
-  if (source.data === null || source.data === undefined) return {};
+  if (source.data === null || source.data === undefined) return { paths: {}, warnings: [] };
   if (typeof source.data !== 'object' || Array.isArray(source.data)) {
     throw source.error([], 'apollo.config.yaml must be a mapping');
   }
-  if (!('paths' in source.data)) return {};
-  return source.validate(WorkspacePaths.nullish(), ['paths']) ?? {};
+  const paths = 'paths' in source.data ? (source.validate(WorkspacePaths.nullish(), ['paths']) ?? {}) : {};
+  // Without a models: section the whole file is not read as one (that is for --models and the user config).
+  const warnings = Object.keys(source.data)
+    .filter((key) => key === 'limits' || !CONFIG_SECTIONS.includes(key))
+    .map((key) => {
+      const line = source.locate([], key)?.line;
+      return `${configPath}${line === undefined ? '' : `:${line}`}: ${sectionWarning(key)}`;
+    });
+  return { paths, warnings };
 }
 
 /**

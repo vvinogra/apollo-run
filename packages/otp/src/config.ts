@@ -51,6 +51,20 @@ function optionalString(value: unknown, field: string, name: string | undefined)
   return value;
 }
 
+/**
+ * Why `config` cannot make an inbox, or undefined. The rules are `createInbox`'s, with a stand-in
+ * for every secret, so a wrong setting is reported when a test is loaded and needs no value.
+ */
+export function inboxConfigProblem(config: InboxConfig, name: string): string | undefined {
+  try {
+    createInbox(config, () => 'placeholder', { name });
+    return undefined;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return message.startsWith(where(name)) ? message : `${where(name)}: ${message}`;
+  }
+}
+
 export function createInbox(config: InboxConfig, resolveSecret: ResolveSecret, options: CreateInboxOptions = {}): InboxProvider {
   const name = options.name;
   if (!config || typeof config !== 'object') throw new Error(`${where(name)}: config must be an object`);
@@ -58,12 +72,15 @@ export function createInbox(config: InboxConfig, resolveSecret: ResolveSecret, o
   const extra = Object.keys(config).filter((k) => !known.has(k));
   if (extra.length) throw new Error(`${where(name)}: unknown setting${extra.length > 1 ? 's' : ''} ${extra.join(', ')}`);
   const url = optionalString(config.url, 'url', name);
+  // Env files are read as written: anything else in ${...} would be used literally.
+  if (url?.includes('${')) throw new Error(`${where(name)}: url is used as written and cannot hold a \${...} reference`);
   switch (config.provider) {
     case 'mailpit': {
       if (!url) throw new Error(`${where(name)}: mailpit needs url`);
       if (config.server !== undefined || config.api_key !== undefined) throw new Error(`${where(name)}: server and api_key are Mailosaur settings`);
       let username = optionalString(config.username, 'username', name);
       if (username !== undefined && REF.test(username.trim())) username = secretRef(username, 'username', name, resolveSecret);
+      else if (username?.includes('${')) throw new Error(`${where(name)}: username must be literal text or a \${secrets.<name>} reference`);
       const password = config.password !== undefined ? secretRef(config.password, 'password', name, resolveSecret) : undefined;
       if ((username === undefined) !== (password === undefined)) throw new Error(`${where(name)}: username and password must be given together`);
       return new MailpitInbox({ baseUrl: url, username, password, name, fetch: options.fetch, now: options.now, sleep: options.sleep });

@@ -610,6 +610,7 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
   try {
     workspace = await findWorkspace(cwd, { home: deps.home });
     debug?.(`workspace: ${workspace.root} (tests ${workspace.testsDir}, env ${workspace.envDir}, config ${workspace.configPath ?? 'none'})`);
+    for (const warning of workspace.configWarnings) stderr.write(`warning: ${warning}\n`);
   } catch (err) {
     loadProblem('workspace', err);
   }
@@ -756,7 +757,8 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
   // The user-level config's limits: (never the workspace's): ceilings a flag or argument may only lower.
   let limits: UserLimits = {};
   try {
-    const loaded = await loadUserLimits(userConfigPath, workspace, { cwd, ...(deps.home !== undefined ? { home: deps.home } : {}) });
+    const loaded = await loadUserLimits(userConfigPath, workspace, { cwd, ...(deps.home !== undefined ? { home: deps.home } : {}) },
+      opts.models !== undefined ? path.resolve(cwd, opts.models) : undefined);
     for (const m of loaded.ignored) stderr.write(`warning: ${scrub(m)}\n`);
     limits = loaded.limits;
     debug?.(`limits: ${JSON.stringify(limits)} from ${loaded.source}`);

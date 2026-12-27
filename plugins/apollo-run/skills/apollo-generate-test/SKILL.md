@@ -239,7 +239,9 @@ file's secrets. Images are PNG or JPEG files inside the project.
 | `not_visible: <selector>` | none matches (confirmed on two readings) |
 | `text_equals: { target: <selector>, value: "text" }` | exactly one element matches and its text or label equals `value` |
 | `checked: <selector>` | exactly one element matches and it is checked (a switch or checkbox) |
-| `app_in_foreground: com.example.app` | that app is in the foreground |
+| `unchecked: <selector>` | exactly one element matches and it is off (a switch or checkbox) |
+| `enabled: <selector>` / `disabled: <selector>` | exactly one element matches and it is enabled / disabled |
+| `app_in_foreground: com.example.app` | that app is in the foreground; `{ android: ..., ios: ... }` when the ids differ |
 
 | Selector | Matches |
 | --- | --- |
@@ -250,8 +252,8 @@ file's secrets. Images are PNG or JPEG files inside the project.
 | `role:button "Sign in"` | a button whose text matches `Sign in` |
 
 Prefer `id:` selectors when the app has ids (read them from the code); they survive copy changes.
-`text_equals` and `checked` fail on a selector that matches several elements: narrow it with `id:`
-or `role:`.
+`text_equals` and the state checks fail on a selector that matches several elements: narrow it
+with `id:` or `role:`.
 
 ### References
 

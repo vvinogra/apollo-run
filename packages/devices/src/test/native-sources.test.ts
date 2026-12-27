@@ -215,3 +215,14 @@ test('Android: set_locale borrows the permissions that changing the system confi
   assert.match(read(android, 'action/ApolloActions.kt'),
     /adoptShellPermissionIdentity\("android\.permission\.CHANGE_CONFIGURATION", "android\.permission\.WRITE_SETTINGS"\)/);
 });
+
+test('Android: every Home key and every injected gesture or key goes through AppSwitchGuard', () => {
+  const actions = read(android, 'action/DeviceActions.kt');
+  const gestures = read(android, 'action/ApolloActions.kt');
+  assert.doesNotMatch(actions, /uiDevice\.press(KeyCode|Home|Back)\(/, 'DeviceActions presses keys through ApolloActions.pressKeyCode');
+  for (const name of ['longPress', 'swipe', 'drag', 'pinch']) {
+    const body = new RegExp(`fun ${name}\\([\\s\\S]*?\\n    }`).exec(gestures)?.[0] ?? '';
+    const guard = body.indexOf('appSwitchGuard.beforeInput(');
+    assert.ok(guard > 0 && guard < body.indexOf('inject('), `${name} waits before its first event`);
+  }
+});

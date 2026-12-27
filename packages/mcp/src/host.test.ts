@@ -1584,13 +1584,17 @@ test('save_as_test: the session\'s steps become a compiling YAML test in the tes
     session,
     name: 'Checks',
     file: 'bugs/checks.yaml',
-    assert: [{ text_equals: { target: 'Greeting', value: `Welcome, ${EMAIL}` } }, { not_visible: 'Error' }, { checked: 'Remember me' }, { app_in_foreground: 'com.acme.shop' }],
+    assert: [{ text_equals: { target: 'Greeting', value: `Welcome, ${EMAIL}` } }, { not_visible: 'Error' }, { checked: 'Remember me' }, { app_in_foreground: 'com.acme.shop' }, { unchecked: 'News' }, { enabled: 'Log in' }, { disabled: 'Pay' }],
     dryRun: true,
   });
   assert.match(checks.yaml, /- assert:\n\s+text_equals:\n\s+target: Greeting\n\s+value: Welcome, ada@example\.com/);
   assert.match(checks.yaml, /- assert:\n\s+not_visible: Error/);
   assert.match(checks.yaml, /- assert:\n\s+checked: Remember me/);
   assert.match(checks.yaml, /- assert:\n\s+app_in_foreground: com\.acme\.shop/);
+  assert.match(checks.yaml, /- assert:\n\s+unchecked: News/);
+  assert.match(checks.yaml, /- assert:\n\s+enabled: Log in/);
+  assert.match(checks.yaml, /- assert:\n\s+disabled: Pay/);
+  await refused(w, 'save_as_test', { session, name: 'x', file: 'bugs/x.yaml', assert: [{ visible: 'a', enabled: 'b' }] }, /Input validation error/);
   await refused(w, 'save_as_test', { session, name: 'x', file: 'bugs/x.yaml', visible: ['Welcome'] }, /Input validation error/);
   // The old argument names are gone (0.2): logs takes limit, not maxLines.
   await refused(w, 'get_app_logs', { session, maxLines: 5 }, /Input validation error/);

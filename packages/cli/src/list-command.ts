@@ -104,6 +104,7 @@ export async function listCommand(args: readonly string[], deps: ListCommandDeps
   try {
     const ws = await findWorkspace(deps.cwd, { home: deps.home });
     deps.debug?.(`list: workspace ${ws.root} (tests ${ws.testsDir}, suites ${ws.suitesDir}, env ${ws.envDir}, config ${ws.configPath ?? 'none'}), found from ${deps.cwd}`);
+    for (const warning of ws.configWarnings) deps.stderr.write(`warning: ${warning}\n`);
     stage = 'plan';
     listing = await listWorkspaceTests(ws, {
       ...(positionals.length ? { tests: positionals } : {}),

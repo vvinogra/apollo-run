@@ -203,6 +203,7 @@ adds them to Claude Code; ask for the task and the agent picks the skill.
 
 | Skill | Use it for |
 | --- | --- |
+| `apollo-explore-app` | "Explore my app and find bugs." The agent walks the screens, watches for crashes, error logs, failed requests and broken screens, triggers each bug a second time to confirm it, and saves the ones a test can check as failing tests under `bugs/`. It stops short of payments, messages and deletions unless you say the build uses test data. |
 | `apollo-reproduce-bug` | "Reproduce this bug report." The agent drives the device, reads the screen, logs, requests, stored data and view tree, can make backend calls fail on purpose, finds the cause, saves the steps as a failing regression test, and can leave a recording and a Markdown bug report. |
 | `apollo-fix-app` | "Fix it and check on the emulator." The agent changes the code, rebuilds, installs the build with `install_app`, checks the screen, logs, requests, stored data and performance again, and finishes with a passing test run. |
 | `apollo-generate-test` | Writing YAML tests from a description of the feature. |

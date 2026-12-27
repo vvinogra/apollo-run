@@ -139,8 +139,8 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
   command with nothing changed. `--dry-run` stops there and prints what would change: our entry
   before and after, with the values of keys you added shown as `(kept)`, never their content.
 - `--with-skills` copies `skills/apollo-generate-test`, `apollo-test-and-fix` and `apollo-use-cli`
-  (write, run and fix tests), and `apollo-reproduce-bug` and `apollo-fix-app` (host-mode bug
-  workflows: reproduce with observe_device, act_on_device, wait_for_condition, get_app_logs,
+  (write, run and fix tests), and `apollo-explore-app`, `apollo-reproduce-bug` and `apollo-fix-app` (host-mode bug
+  workflows: walk the app to find bugs, reproduce with observe_device, act_on_device, wait_for_condition, get_app_logs,
   get_network_requests, set_network_faults, get_app_state, get_app_performance and get_ui_tree, save it
   with save_as_test, record_screen and export_bug_report, then fix, install_app and re-check) to Claude Code's skills folder: `~/.claude/skills/`
   (`$CLAUDE_CONFIG_DIR/skills`, user) or `.claude/skills/` (project). An edited copy is backed up

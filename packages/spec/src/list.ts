@@ -1,20 +1,26 @@
 import path from 'node:path';
-import { compileTestFile, type CompiledTest } from './compile.js';
-import { resolveEnv, type LoadedEnv } from './env.js';
-import { FlowLibrary } from './flows.js';
+import { listEnvNames, loadEnvFile, resolveEnv, type LoadedEnv } from './env.js';
+import { formatIssue } from './errors.js';
+import { FLOW_NAME, FlowLibrary } from './flows.js';
 import { selectTestFiles } from './selection.js';
-import { filterTests } from './suite.js';
-import { listTestFiles, listYamlFiles, toPosix, type Workspace } from './workspace.js';
+import { duplicateIdIssues, loadSelected, loadSuite, selectFiles, type LoadedSuite } from './suite.js';
+import { isWithin, isYamlFile, listTestFiles, listYamlFiles, toPosix, type Workspace } from './workspace.js';
 
 export interface ListTestsQuery {
   /** Only these files, directories or globs (relative to the tests dir or the workspace root). */
   tests?: readonly string[];
   /** Only tests with at least one of these tags. */
   tags?: readonly string[];
+  /** Without tests with any of these tags. */
+  excludeTags?: readonly string[];
+  /** A suite (loadSuite): only what a run of it runs; `tests`, `tags` and `excludeTags` narrow it. */
+  suite?: LoadedSuite;
   /** Only tests that can run on this platform. */
   platform?: 'android' | 'ios';
   /** Env name or file the tests are compiled with (default: dev, or the only env). */
   env?: string;
+  /** What a relative env file path is relative to. Default: the workspace root. */
+  cwd?: string;
   /** Tests listed; the rest are counted in `omittedTests`. Default: all. */
   limit?: number;
   signal?: AbortSignal;
@@ -37,6 +43,15 @@ export interface ListedTest {
   steps: number;
 }
 
+export interface ListedSuite {
+  /** What `--suite` takes: the file name without its extension. */
+  id: string;
+  /** Relative to the workspace root. */
+  file: string;
+  name: string;
+  description: string | null;
+}
+
 export interface TestListing {
   workspace: string;
   /** Relative to the workspace root. */
@@ -47,16 +62,26 @@ export interface TestListing {
   omittedTests: number;
   /** Suite names: the files directly in the suites dir. */
   suites: string[];
-  /** Files that do not compile, and an env that could not be loaded. */
+  /** The suites that load, with what each file calls itself. */
+  suiteDetails: ListedSuite[];
+  /**
+   * Test files that do not compile, two files with one test id and an env that could not be loaded;
+   * without a selection, also suite, flow and env files that do not load.
+   */
   problems: { file: string | null; message: string }[];
 }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+/** A suite name `--suite` takes as a name; any other suite file is loaded by its path. */
+const SUITE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+
 /**
  * The workspace's tests as `apollo-run run` would compile them, without reading any secret: the env
- * file is loaded against an empty environment, so its secrets stay unset placeholders. A file that
- * does not compile is listed in `problems`. Shared by `apollo-run list` and the MCP `list_tests` tool.
+ * file is loaded against an empty environment, so its secrets stay unset placeholders. With a
+ * selection (tests, suite, tags, platform) it lists what that run takes, through the run's own code
+ * (suite.ts). What does not load is in `problems`. Shared by `apollo-run list` and the MCP
+ * `list_tests` tool.
  */
 export async function listWorkspaceTests(ws: Workspace, query: ListTestsQuery = {}): Promise<TestListing> {
   const rel = (file: string): string => toPosix(path.relative(ws.root, file));
@@ -64,28 +89,29 @@ export async function listWorkspaceTests(ws: Workspace, query: ListTestsQuery = 
   let env: LoadedEnv | undefined;
   try {
     // No secret values: an empty environment leaves every secret unset, which compiling allows.
-    env = await resolveEnv(ws, query.env, { processEnv: {}, cwd: ws.root });
+    env = await resolveEnv(ws, query.env, { processEnv: {}, cwd: query.cwd ?? ws.root });
   } catch (err) {
     problems.push({ file: null, message: `env: ${messageOf(err)}` });
   }
-  const files = query.tests?.length ? await selectTestFiles(ws, query.tests) : await listTestFiles(ws);
+  const files = query.suite
+    ? await selectFiles(ws, query.suite, query.tests)
+    : query.tests?.length ? await selectTestFiles(ws, query.tests) : await listTestFiles(ws);
   const flows = new FlowLibrary(ws.flowsDir);
-  const compiled: CompiledTest[] = [];
-  for (const file of files) {
-    query.signal?.throwIfAborted();
-    try {
-      compiled.push(...(await compileTestFile(file, { workspace: ws, flows, ...(env ? { env } : {}) })));
-    } catch (err) {
-      problems.push({ file: rel(file), message: messageOf(err) });
-    }
+  const { selected, skipped } = await loadSelected(
+    files,
+    { workspace: ws, flows, env, suite: query.suite, tags: query.tags, excludeTags: query.excludeTags, platform: query.platform, signal: query.signal },
+    (file, err) => problems.push({ file: rel(file), message: messageOf(err) }),
+  );
+  for (const issue of duplicateIdIssues([...selected, ...skipped.map((s) => s.test)])) {
+    problems.push({ file: rel(issue.file), message: formatIssue(issue) });
   }
-  const { selected } = filterTests(compiled, {
-    ...(query.tags?.length ? { tags: [...query.tags] } : {}),
-    ...(query.platform ? { platform: query.platform } : {}),
-  });
-  const suites = (await listYamlFiles(ws.suitesDir, { within: ws.root }))
-    .filter((f) => path.dirname(f) === path.resolve(ws.suitesDir))
-    .map((f) => path.basename(f).replace(/\.ya?ml$/i, ''));
+  // Only a listing of everything vouches for the files no selected test reads.
+  const full = !query.suite && !query.tests?.length && !query.tags?.length && !query.excludeTags?.length && !query.platform;
+  const { suites, suiteDetails } = await listSuites(ws, full ? problems : undefined, query.signal);
+  if (full) {
+    await checkFlows(ws, flows, problems, query.signal);
+    await checkEnvs(ws, problems, query.signal);
+  }
   const tests = selected.slice(0, query.limit ?? selected.length).map((t) => ({
     id: t.id,
     name: t.name,
@@ -104,7 +130,79 @@ export async function listWorkspaceTests(ws: Workspace, query: ListTestsQuery = 
     env: env ? env.name : null,
     tests,
     omittedTests: selected.length - tests.length,
-    suites: [...new Set(suites)].sort(),
+    suites,
+    suiteDetails,
     problems,
   };
+}
+
+/**
+ * The suites in the suites dir, each loaded as `--suite <name>` loads it. With `problems`, a suite
+ * that does not load, or whose `tests` name no test, is reported there.
+ */
+async function listSuites(
+  ws: Workspace,
+  problems: TestListing['problems'] | undefined,
+  signal: AbortSignal | undefined,
+): Promise<Pick<TestListing, 'suites' | 'suiteDetails'>> {
+  const files = (await listYamlFiles(ws.suitesDir, { within: ws.root, exclude: ws.configPath ? [ws.configPath] : [] }))
+    .filter((f) => path.dirname(f) === path.resolve(ws.suitesDir));
+  const nameOf = (file: string): string => path.basename(file).replace(/\.ya?ml$/i, '');
+  const suites = [...new Set(files.map(nameOf))].sort();
+  const suiteDetails: ListedSuite[] = [];
+  for (const id of suites) {
+    signal?.throwIfAborted();
+    // The `.yaml` of the name before its `.yml`, as loadSuite picks them.
+    const file = files.filter((f) => nameOf(f) === id).sort()[0]!;
+    try {
+      const suite = await loadSuite(ws, SUITE_NAME.test(id) && !isYamlFile(id) ? id : file);
+      suiteDetails.push({ id, file: toPosix(path.relative(ws.root, suite.file)), name: suite.name, description: suite.description ?? null });
+      if (problems) await selectTestFiles(ws, suite.tests);
+    } catch (err) {
+      problems?.push({ file: toPosix(path.relative(ws.root, file)), message: messageOf(err) });
+    }
+  }
+  return { suites, suiteDetails };
+}
+
+/** Load every flow a `flow:` value can name; one that a test's problem already names is not repeated. */
+async function checkFlows(ws: Workspace, flows: FlowLibrary, problems: TestListing['problems'], signal: AbortSignal | undefined): Promise<void> {
+  // Other folders under the flows dir are not flows; one the flows dir sits in is no reason to skip it.
+  const exclude = [ws.envDir, ws.suitesDir, ws.testsDir, ...(ws.configPath ? [ws.configPath] : [])].filter((p) => !isWithin(p, ws.flowsDir));
+  for (const file of await listYamlFiles(ws.flowsDir, { within: ws.root, exclude })) {
+    signal?.throwIfAborted();
+    const name = toPosix(path.relative(ws.flowsDir, file)).replace(/\.ya?ml$/i, '');
+    if (!FLOW_NAME.test(name)) continue;
+    try {
+      await flows.load(name);
+    } catch (err) {
+      if (!problems.some((p) => p.message.includes(file))) problems.push({ file: toPosix(path.relative(ws.root, file)), message: messageOf(err) });
+    }
+  }
+}
+
+/** Load every env file; the one the listing asked for and could not load is already reported. */
+async function checkEnvs(ws: Workspace, problems: TestListing['problems'], signal: AbortSignal | undefined): Promise<void> {
+  const report = (file: string, err: unknown): void => {
+    const message = messageOf(err);
+    if (!problems.some((p) => p.message === message || p.message === `env: ${message}`)) {
+      problems.push({ file: toPosix(path.relative(ws.root, file)), message });
+    }
+  };
+  let envs: Awaited<ReturnType<typeof listEnvNames>>;
+  try {
+    envs = await listEnvNames(ws);
+  } catch (err) {
+    report(ws.envDir, err);
+    return;
+  }
+  for (const { name, file } of envs) {
+    signal?.throwIfAborted();
+    if (ws.configPath && path.resolve(file) === path.resolve(ws.configPath)) continue;
+    try {
+      await loadEnvFile(file, { processEnv: {}, name });
+    } catch (err) {
+      report(file, err);
+    }
+  }
 }

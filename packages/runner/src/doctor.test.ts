@@ -355,3 +355,43 @@ test('doctor: a hung getprop gets the signal and a timeout, and the deadline ret
   assert.equal(byId.mitmdump!.status, 'ok', 'other groups finished');
   assert.equal(report.ok, false);
 });
+
+test('doctor: the user config’s limits: and allow: are checked as a run reads them', async (t) => {
+  const dir = tempDir(t);
+  const config = path.join(dir, 'config.yaml');
+  const check = async (text: string | undefined, opts: Partial<DoctorOptions> = {}): Promise<DoctorCheck> => {
+    if (text !== undefined) writeFileSync(config, text);
+    return (await doctor(t, adb({ 'emulator-5554': 'device' }), { userConfigPath: config, ...opts })).byId['user-config']!;
+  };
+  const none = await check(undefined);
+  assert.equal(none.status, 'ok');
+  assert.match(none.summary, /no limits: set.*no allow: grants/);
+
+  const key = await check('limits:\n  max_run_cost: 5\n');
+  assert.equal(key.status, 'fail');
+  assert.match(key.summary, /invalid limits: section[\s\S]*max_run_cost/);
+  assert.match(key.fix ?? '', /max_run_cost_usd/);
+
+  const name = await check('allow: [clear-stat]\n');
+  assert.equal(name.status, 'fail');
+  assert.match(name.summary, /unknown name "clear-stat"/);
+  assert.match(name.fix ?? '', /clear-state/);
+
+  const both = await check('limits:\n  max_run_cost: 5\nallow: [clear-stat]\n');
+  assert.match(both.summary, /max_run_cost[\s\S]*clear-stat/);
+
+  const unreadable = await check('limits: [\n');
+  assert.equal(unreadable.status, 'fail');
+  assert.equal(unreadable.summary.match(/config\.yaml/g)?.length, 1, unreadable.summary);
+
+  const good = await check('limits:\n  max_run_cost_usd: 5\nallow: [clear-state]\n');
+  assert.equal(good.status, 'ok');
+  assert.match(good.summary, /limits: from .*config\.yaml; allow: clear-state/);
+
+  // The same file inside the checkout: a run does not honour it.
+  mkdirSync(path.join(dir, '.git'));
+  const ignored = await check(undefined, { cwd: dir });
+  assert.equal(ignored.status, 'warn');
+  assert.match(ignored.summary, /not trusted/);
+  assert.match(ignored.summary, /allow: is ignored/);
+});

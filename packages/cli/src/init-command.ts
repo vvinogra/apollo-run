@@ -1,7 +1,8 @@
 /**
  * `apollo-run init`: start an apollo workspace in the current directory: an env file with the app ids
  * and one smoke test. With `--model`, also the user-level models config, when there is none yet.
- * Never overwrites a file: one that exists is kept and reported.
+ * Never overwrites a file: one that exists is kept and reported, and the next steps are about what
+ * the files there hold.
  */
 import { existsSync } from 'node:fs';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
@@ -106,6 +107,39 @@ export function userConfigFile(model: string): string {
   return `# apollo user config: models, and opt-ins (allow:). Kept out of the project on purpose.\nmodels:\n  default: ${model}\n`;
 }
 
+/** `file` (`*.yaml`), or its `.yml` when only that is there: writing both would give the workspace two files of one name. */
+function existingOr(file: string): string {
+  const yml = file.replace(/\.yaml$/, '.yml');
+  return !existsSync(file) && existsSync(yml) ? yml : file;
+}
+
+/** The `app:` ids of an env file that is there; none when it does not load (`apollo-run list` says why). */
+async function appsOf(file: string): Promise<{ android?: string; ios?: string }> {
+  const { loadEnvFile } = await import('@apollo-run/spec');
+  return loadEnvFile(file, { processEnv: {} }).then((env) => env.app, () => ({}));
+}
+
+const isMapping = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/**
+ * The planner's model as the models config of a run names it, read without loading the providers:
+ * the user-level config when there is one, else the workspace's apollo.config.yaml (loadModelsConfig's
+ * sources in its order). Undefined when that file names none or does not read.
+ */
+async function modelInFiles(userConfig: string | undefined, workspaceConfig: string | undefined): Promise<string | undefined> {
+  const user = userConfig !== undefined && existsSync(userConfig);
+  const file = user ? userConfig : workspaceConfig;
+  if (file === undefined || !existsSync(file)) return undefined;
+  const { YamlSource } = await import('@apollo-run/spec');
+  const data = await YamlSource.read(file).then((source) => source.data, () => undefined);
+  // A user-level config without `models:` is the models config itself.
+  const models = isMapping(data) && 'models' in data ? data.models : user ? data : undefined;
+  if (!isMapping(models)) return undefined;
+  const planner = isMapping(models.roles) && isMapping(models.roles.planner) ? models.roles.planner.model : undefined;
+  const model = planner ?? models.default;
+  return typeof model === 'string' ? model : undefined;
+}
+
 /** Paths as the file system compares them: case-insensitive on Windows and macOS (by default). */
 function samePath(a: string, b: string): boolean {
   const fold = process.platform === 'win32' || process.platform === 'darwin';
@@ -196,8 +230,12 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
   }
   debug?.(`init: workspace ${workspace.root} (${existing ? `exists, config ${workspace.configPath ?? 'none'}` : 'new'}; tests ${workspace.testsDir}, env ${workspace.envDir})`);
 
+  const envPath = existingOr(path.join(workspace.envDir, 'dev.yaml'));
   const apps: { android?: string; ios?: string } = { ...(values.android ? { android: values.android } : {}), ...(values.ios ? { ios: values.ios } : {}) };
-  if (!apps.android || !apps.ios) {
+  // Ids are looked for, and asked about, only when there is an env file to write them into.
+  if (existsSync(envPath)) {
+    debug?.(`init: ${envPath} is there, so no app ids are looked for`);
+  } else if (!apps.android || !apps.ios) {
     const found = await detectAppIds(cwd);
     debug?.(`init: app ids found in ${cwd}: android [${found.android.map((c) => `${c.id} from ${c.source}`).join(', ')}], ios [${found.ios.map((c) => `${c.id} from ${c.source}`).join(', ')}]`);
     const choose = deps.choose ?? terminalChooser();
@@ -217,17 +255,25 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
       stdout.write(`${platform} app id: ${chosen.id} (from ${chosen.source})\n`);
     }
   }
-  const envPath = path.join(workspace.envDir, 'dev.yaml');
   const files: Array<{ file: string; text: string }> = [
     { file: envPath, text: envFile(apps) },
-    { file: path.join(workspace.testsDir, 'smoke', 'app-opens.yaml'), text: SMOKE_TEST },
+    { file: existingOr(path.join(workspace.testsDir, 'smoke', 'app-opens.yaml')), text: SMOKE_TEST },
   ];
   const userConfig = deps.userConfigPath ?? defaultUserConfigPath(deps.env, deps.home);
+  /** The app ids of the env file that was there and is kept; undefined when init wrote it. */
+  let keptApps: { android?: string; ios?: string } | undefined;
   try {
     for (const { file, text } of files) {
       const wrote = await writeNew(file, text, await realpathOr(workspace.root));
       debug?.(`init: ${wrote ? 'wrote' : 'kept (it exists)'} ${file}`);
       stdout.write(`${wrote ? 'created' : 'kept   '} ${path.relative(cwd, file)}\n`);
+      if (file === envPath && !wrote) keptApps = await appsOf(envPath);
+    }
+    for (const platform of ['android', 'ios'] as const) {
+      const id = values[platform];
+      if (keptApps && id !== undefined && keptApps[platform] !== id) {
+        stdout.write(`--${platform} ${id} was not written: set app.${platform} in ${path.relative(cwd, envPath)} yourself\n`);
+      }
     }
     if (values.model !== undefined) {
       debug?.(`init: user-level models config ${userConfig ?? 'none (HOME is not set)'}`);
@@ -236,7 +282,14 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
       } else if (await writeNew(userConfig, userConfigFile(values.model), path.parse(path.resolve(userConfig)).root)) {
         stdout.write(`created ${userConfig} (models.default: ${values.model})\n`);
       } else {
-        stdout.write(`kept    ${userConfig}: set models.default: ${values.model} in it yourself if it has none\n`);
+        const named = await modelInFiles(userConfig, undefined);
+        stdout.write(
+          named === undefined
+            ? `kept    ${userConfig}: set models.default: ${values.model} in it yourself\n`
+            : named === values.model
+              ? `kept    ${userConfig} (it already names ${named})\n`
+              : `kept    ${userConfig}: it already names a model (${named}); edit it to use ${values.model}\n`,
+        );
       }
     }
   } catch (err) {
@@ -244,12 +297,17 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
     return EXIT_INIT_FAILED;
   }
 
-  const placeholder = !apps.android && !apps.ios;
+  const inEnv = keptApps ?? (apps.android || apps.ios ? apps : { android: PLACEHOLDER_APP });
+  const named = deps.env.APOLLO_MODEL_PLANNER || deps.env.APOLLO_MODEL || (await modelInFiles(userConfig, workspace.configPath));
+  // `init --model` writes only a user config that is not there yet: one that is, is edited by hand.
+  const nameModel = !userConfig
+    ? 'Name a model: APOLLO_MODEL=... in the environment.'
+    : existsSync(userConfig)
+      ? `Name a model: set models.default in ${userConfig}, or APOLLO_MODEL=... in the environment.`
+      : 'Name a model: apollo-run init --model anthropic/claude-sonnet-5-5, or APOLLO_MODEL=... in the environment.';
   const steps = [
-    ...(placeholder ? [`Put your app's id in ${path.relative(cwd, envPath)} (now ${PLACEHOLDER_APP}).`] : []),
-    ...(values.model === undefined
-      ? ['Name a model: apollo-run init --model anthropic/claude-sonnet-5-5, or APOLLO_MODEL=... in the environment.']
-      : []),
+    ...(Object.values(inEnv).includes(PLACEHOLDER_APP) ? [`Put your app's id in ${path.relative(cwd, envPath)} (now ${PLACEHOLDER_APP}).`] : []),
+    ...(named ? [] : [nameModel]),
     'Set your provider\'s key (e.g. ANTHROPIC_API_KEY).',
     'Keep run output out of git: add artifacts/ (and .apollo/cache/ unless you want to share it) to .gitignore.',
     'Check the machine: apollo-run doctor',

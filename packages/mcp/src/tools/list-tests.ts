@@ -70,6 +70,8 @@ export const listTestsTool = defineTool({
       limit: MAX_TESTS_LISTED,
       signal: ctx.signal,
     });
-    return { ...listed, warnings: omittedTestsNotes(listed.omittedTests) };
+    // The suites' names and descriptions are `apollo-run list`'s; run_tests takes a suite by the name in `suites`.
+    const { suiteDetails: _suiteDetails, ...result } = listed;
+    return { ...result, warnings: omittedTestsNotes(listed.omittedTests) };
   },
 });

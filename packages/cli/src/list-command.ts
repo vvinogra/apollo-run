@@ -5,7 +5,7 @@
  */
 import type { DeviceInfo } from '@apollo-run/devices';
 import type { TestListing } from '@apollo-run/spec';
-import { EXIT_USAGE, UsageError, commandError, parseFlags, usageError, wantsJson } from './args.js';
+import { EXIT_USAGE, UsageError, commandError, nonEmpty, parseFlags, tagList, usageError, wantsJson } from './args.js';
 import { DEVICES_USAGE, LIST_USAGE } from './help.js';
 
 export { DEVICES_USAGE, LIST_USAGE };
@@ -42,6 +42,9 @@ function platformOf(raw: string | undefined): 'android' | 'ios' | undefined {
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+/** A `name:` or `description:` as one cell of a table. */
+const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
 /** Fixed-width columns, the last one unpadded. */
 function table(rows: readonly (readonly string[])[]): string {
   const widths = rows[0]!.map((_, i) => Math.max(...rows.map((r) => r[i]!.length)));
@@ -61,6 +64,12 @@ export function formatListing(listing: TestListing): string {
       ]),
     ]);
   }
+  if (listing.suiteDetails.length) {
+    text += `${text ? '\n' : ''}${table([
+      ['SUITE', 'NAME', 'DESCRIPTION'],
+      ...listing.suiteDetails.map((s) => [s.id, oneLine(s.name), oneLine(s.description ?? '') || '-']),
+    ])}`;
+  }
   text += `\n${listing.tests.length} test${listing.tests.length === 1 ? '' : 's'} in ${listing.testsDir} (env ${listing.env ?? 'not loaded'})`;
   text += listing.suites.length ? `; suites: ${listing.suites.join(', ')}\n` : '\n';
   for (const p of listing.problems) text += `problem: ${p.file ? `${p.file}: ` : ''}${p.message}\n`;
@@ -70,16 +79,20 @@ export function formatListing(listing: TestListing): string {
 export async function listCommand(args: readonly string[], deps: ListCommandDeps): Promise<number> {
   // With --json stdout is one JSON document, also for an error (a mistyped flag among them).
   const json = wantsJson(args) ? deps.stdout : undefined;
-  let values: { tag?: string[]; platform?: string; env?: string; json?: boolean; debug?: boolean; help?: boolean };
+  let values: { suite?: string; tag?: string[]; 'exclude-tag'?: string[]; platform?: string; env?: string; json?: boolean; debug?: boolean; help?: boolean };
   let positionals: string[];
   let platform: 'android' | 'ios' | undefined;
+  let tags: string[] | undefined;
+  let excludeTags: string[] | undefined;
   try {
     ({ values, positionals } = parseFlags({
       args: [...args],
       allowPositionals: true,
       strict: true,
       options: {
+        suite: { type: 'string' },
         tag: { type: 'string', multiple: true },
+        'exclude-tag': { type: 'string', multiple: true },
         platform: { type: 'string' },
         env: { type: 'string' },
         json: { type: 'boolean' },
@@ -88,6 +101,10 @@ export async function listCommand(args: readonly string[], deps: ListCommandDeps
       },
     }));
     platform = platformOf(values.platform);
+    nonEmpty('suite', values.suite);
+    tags = tagList('tag', values.tag);
+    excludeTags = tagList('exclude-tag', values['exclude-tag']);
+    nonEmpty('env', values.env);
   } catch (err) {
     if (!(err instanceof UsageError)) throw err;
     return usageError(deps.stderr, 'list', err.message, 'list', json);
@@ -96,18 +113,22 @@ export async function listCommand(args: readonly string[], deps: ListCommandDeps
     deps.stdout.write(LIST_USAGE);
     return 0;
   }
-  const tags = values.tag?.flatMap((t) => t.split(',')).map((t) => t.trim()).filter(Boolean);
   let listing: TestListing;
   // Loaded here, after the flags are checked: a usage error does not wait for the test compiler.
-  const { findWorkspace, listWorkspaceTests } = await import('@apollo-run/spec');
-  let stage: 'workspace' | 'plan' = 'workspace';
+  const { findWorkspace, listWorkspaceTests, loadSuite } = await import('@apollo-run/spec');
+  let stage: 'workspace' | 'suite' | 'plan' = 'workspace';
   try {
     const ws = await findWorkspace(deps.cwd, { home: deps.home });
     deps.debug?.(`list: workspace ${ws.root} (tests ${ws.testsDir}, suites ${ws.suitesDir}, env ${ws.envDir}, config ${ws.configPath ?? 'none'}), found from ${deps.cwd}`);
+    stage = 'suite';
+    const suite = values.suite !== undefined ? await loadSuite(ws, values.suite, deps.cwd) : undefined;
     stage = 'plan';
     listing = await listWorkspaceTests(ws, {
+      cwd: deps.cwd,
       ...(positionals.length ? { tests: positionals } : {}),
-      ...(tags?.length ? { tags } : {}),
+      ...(suite ? { suite } : {}),
+      ...(tags ? { tags } : {}),
+      ...(excludeTags ? { excludeTags } : {}),
       ...(platform ? { platform } : {}),
       ...(values.env !== undefined ? { env: values.env } : {}),
     });

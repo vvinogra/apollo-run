@@ -83,6 +83,65 @@ test('init again keeps every file, never overwriting', async (t) => {
   assert.match(out.text, /kept {4}\.apollo\/tests\/smoke\/app-opens\.yaml/);
 });
 
+test('init again in a set-up project asks for no app id and hints at nothing the files already hold', async (t) => {
+  const b = box(t);
+  assert.equal(await main(['init', '--android', 'com.acme.shop', '--model', 'anthropic/claude-sonnet-5-5'], b.deps()), 0, b.stderr.text);
+  // Two ids in the project: a new env file would ask which one.
+  mkdirSync(path.join(b.proj, 'app'));
+  writeFileSync(path.join(b.proj, 'app', 'build.gradle'), "android {\n  flavorDimensions 'e'\n  productFlavors {\n    dev { applicationId 'com.acme.dev' }\n    prod { applicationId 'com.acme.prod' }\n  }\n}\n");
+  const out = new Capture();
+  const choose = async (): Promise<number> => assert.fail('no env file is written, so no app id is asked for');
+  assert.equal(await main(['init'], b.deps({ stdout: out, chooseAppId: choose })), 0, b.stderr.text);
+  assert.doesNotMatch(out.text, /app id/);
+  assert.doesNotMatch(out.text, /com\.example\.app/);
+  assert.doesNotMatch(out.text, /Name a model/);
+  assert.match(out.text, /apollo-run doctor/);
+});
+
+test('init says which id it did not write into a kept env file, and asks to replace a placeholder that is still there', async (t) => {
+  const b = box(t);
+  assert.equal(await main(['init'], b.deps()), 0, b.stderr.text);
+  const out = new Capture();
+  assert.equal(await main(['init', '--android', 'com.other'], b.deps({ stdout: out })), 0);
+  assert.match(out.text, /--android com\.other was not written: set app\.android in \.apollo\/env\/dev\.yaml yourself/);
+  assert.match(out.text, /Put your app's id in \.apollo\/env\/dev\.yaml \(now com\.example\.app\)/);
+});
+
+test('init counts a .yml env file and test as the ones it would write', async (t) => {
+  const b = box(t);
+  const envDir = path.join(b.proj, '.apollo', 'env');
+  const testDir = path.join(b.proj, '.apollo', 'tests', 'smoke');
+  mkdirSync(envDir, { recursive: true });
+  mkdirSync(testDir, { recursive: true });
+  writeFileSync(path.join(envDir, 'dev.yml'), 'app:\n  android: com.acme.shop\n');
+  writeFileSync(path.join(testDir, 'app-opens.yml'), 'name: mine\nsteps:\n  - Launch the app\n');
+  assert.equal(await main(['init'], b.deps()), 0, b.stderr.text);
+  assert.match(b.stdout.text, /kept {4}\.apollo\/env\/dev\.yml/);
+  assert.match(b.stdout.text, /kept {4}\.apollo\/tests\/smoke\/app-opens\.yml/);
+  assert.ok(!existsSync(path.join(envDir, 'dev.yaml')));
+  assert.ok(!existsSync(path.join(testDir, 'app-opens.yaml')));
+});
+
+test('init asks to name a model only when none is configured', async (t) => {
+  const b = box(t);
+  const run = async (over: Partial<CliDeps> = {}, args: string[] = []): Promise<string> => {
+    const out = new Capture();
+    assert.equal(await main(['init', ...args], b.deps({ stdout: out, ...over })), 0, b.stderr.text);
+    return out.text;
+  };
+  assert.match(await run(), /Name a model: apollo-run init --model /);
+  assert.doesNotMatch(await run({ env: { APOLLO_MODEL: 'openai/gpt-5' } }), /Name a model/);
+  writeFileSync(path.join(b.proj, 'apollo.config.yaml'), 'models:\n  roles:\n    planner:\n      model: openai/gpt-5\n');
+  assert.doesNotMatch(await run(), /Name a model/);
+  // A user-level config takes the workspace's place; this one names no model, and init does not write into it.
+  mkdirSync(path.dirname(b.userConfigPath), { recursive: true });
+  writeFileSync(b.userConfigPath, 'allow: [biometrics]\n');
+  assert.match(await run(), /Name a model: set models\.default in .*config\.yaml, or APOLLO_MODEL=/);
+  writeFileSync(b.userConfigPath, 'default: anthropic/claude-sonnet-5-5\n');
+  assert.doesNotMatch(await run(), /Name a model/);
+  assert.match(await run({}, ['--model', 'openai/gpt-5']), /it already names a model \(anthropic\/claude-sonnet-5-5\); edit it to use openai\/gpt-5/);
+});
+
 test('init --model writes the user config when there is none, and keeps one that exists', async (t) => {
   const b = box(t);
   assert.equal(await main(['init', '--android', 'com.acme.shop', '--model', 'anthropic/claude-sonnet-5-5'], b.deps()), 0, b.stderr.text);

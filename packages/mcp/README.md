@@ -805,8 +805,9 @@ working directory, HOME, environment and user config) and returns `schemaVersion
 report's version: `apollo-run doctor --json` has the same) and `checks` in a fixed order, each
 `{ id, title, platform, status, summary, fix }`, plus `ok` (no check failed), `counts` and `next`.
 `platform` keeps that platform's checks and the common ones. The checks are `runDoctor` from
-`@apollo-run/runner` (`src/doctor.ts`); this tool adds `mcp-config`. `apollo-run doctor` runs the
-same checks from a shell (`--json` prints the report as JSON), without `mcp-config`.
+`@apollo-run/runner` (`src/doctor.ts`); this tool reports the user config's `limits:` and `allow:`
+with this server's own limits, as `mcp-config`. `apollo-run doctor` runs the same checks from a
+shell (`--json` prints the report as JSON), with `user-config` in place of `mcp-config`.
 
 | Check | Fails or warns when, and the fix names |
 | --- | --- |

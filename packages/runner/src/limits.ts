@@ -3,6 +3,7 @@
  * runs both work under. A flag or a tool argument may lower a limit, never raise it.
  */
 import { stat } from 'node:fs/promises';
+import path from 'node:path';
 import { YamlSource, type Workspace } from '@apollo-run/spec';
 import { z } from 'zod';
 import { insideWorkspace, type WorkspaceFrom } from './models-config.js';
@@ -54,8 +55,13 @@ export async function loadUserLimits(
   userConfigPath: string | undefined,
   workspace: Workspace | undefined,
   from?: WorkspaceFrom,
+  /** The `--models` file, if any: its `limits:` is reported as ignored. */
+  modelsFile?: string,
 ): Promise<LoadedUserLimits> {
   const out: LoadedUserLimits = { limits: {}, source: 'defaults', ignored: [] };
+  if (modelsFile !== undefined && await hasStrayLimits(modelsFile, userConfigPath, workspace)) {
+    out.ignored.push(`${modelsFile}: limits: is ignored in a --models file; set it in the user-level config`);
+  }
   if (userConfigPath === undefined || !(await stat(userConfigPath).catch(() => undefined))?.isFile()) return out;
   const { data } = await YamlSource.read(userConfigPath);
   if (data === null || data === undefined) return out;
@@ -86,6 +92,18 @@ export async function loadUserLimits(
   };
   out.source = userConfigPath;
   return out;
+}
+
+/**
+ * Whether a `--models` file sets `limits:` that nothing will read. The user-level config and the
+ * workspace config are left out: the one is read, the other is warned about when it is loaded. A
+ * file that cannot be read is the models loader's to report.
+ */
+async function hasStrayLimits(file: string, userConfigPath: string | undefined, workspace: Workspace | undefined): Promise<boolean> {
+  const known = [userConfigPath, workspace?.configPath].filter((p): p is string => p !== undefined);
+  if (known.some((p) => path.resolve(p) === path.resolve(file))) return false;
+  const data = await YamlSource.read(file).then((s) => s.data, () => undefined);
+  return typeof data === 'object' && data !== null && !Array.isArray(data) && 'limits' in data;
 }
 
 /** The lower of a requested value and a limit; either may be unset. */

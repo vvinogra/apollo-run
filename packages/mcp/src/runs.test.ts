@@ -14,6 +14,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { defineTool, InflightCalls, type AnyTool } from './registry.js';
+import { findWorkspace } from '@apollo-run/spec';
 import { DEFAULT_RUN_LIMITS, loadRunLimits } from './run-config.js';
 import { MAX_ARTIFACTS_LISTED, poolCloseTimeoutMs, Run, RUN_ID, type McpPool, type RunServiceOptions, type RunStatus } from './runs.js';
 import { createServer } from './server.js';
@@ -1058,4 +1059,13 @@ test('model host: tests at once each have a question open; each is answered by i
     acted.add(testId);
   }
   assert.deepEqual([last.state, last.outcome, [...tests].sort()], ['done', 'passed', ['a', 'b']]);
+});
+
+test('run limits: the workspace config\'s warnings are reported with what was not honoured', async (t) => {
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'apollo-mcp-warnings-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(path.join(dir, 'apollo.config.yaml'), 'limits:\n  max_run_cost_usd: 1\n');
+  const loaded = await loadRunLimits(undefined, await findWorkspace(dir, { home: '/nonexistent' }));
+  assert.equal(loaded.ignored.length, 1, loaded.ignored.join('\n'));
+  assert.match(loaded.ignored[0]!, /apollo\.config\.yaml:1: limits: is ignored here/);
 });

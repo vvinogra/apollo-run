@@ -3,9 +3,9 @@
  * @apollo-run/assertions against fresh observations from `driver.waitForStable`, polling until it
  * passes or its timeout (default 5 s) runs out. No model is involved.
  */
-import { DEFAULT_FINAL_READING_MS, SelectorSyntaxError, findNodes, shownText, waitForAssertion, waitForText } from '@apollo-run/assertions';
+import { DEFAULT_FINAL_READING_MS, SelectorSyntaxError, findNodes, foregroundAppId, isEnabled, shownText, waitForAssertion, waitForText } from '@apollo-run/assertions';
 import type { Driver, Observation, UiNode } from '@apollo-run/devices';
-import type { Assertion, SourceRef } from '@apollo-run/spec';
+import { assertionSelector, type Assertion, type Platform, type SourceRef } from '@apollo-run/spec';
 import type { Clock } from './budget.js';
 
 /** What an assertion wanted and what the screen showed. Strings only, so they can be scrubbed. */
@@ -94,15 +94,15 @@ function single(hits: UiNode[], describe: (n: UiNode) => string): string {
  * Selector, expected and actual for `assertion` on `obs`. Quoted text is scrubbed with `scrub`
  * before it is normalized and clipped to 200 characters.
  */
-export function assertionDiff(assertion: Assertion, obs: Observation | undefined, scrub?: (text: string) => string): AssertionDiff {
+export function assertionDiff(assertion: Assertion, obs: Observation | undefined, scrub?: (text: string) => string, platform?: Platform): AssertionDiff {
   const norm = (v: string | undefined): string | undefined => shownText(v, scrub);
   if ('app_in_foreground' in assertion) {
-    return { expected: `foreground app ${q(assertion.app_in_foreground.trim())}`, actual: obs ? `foreground app ${q(obs.foregroundApp)}` : 'no observation' };
+    return { expected: `foreground app ${q(foregroundAppId(assertion.app_in_foreground, platform))}`, actual: obs ? `foreground app ${q(obs.foregroundApp)}` : 'no observation' };
   }
-  const [selector, expected] = 'visible' in assertion ? [assertion.visible, 'visible']
-    : 'not_visible' in assertion ? [assertion.not_visible, 'not visible']
-      : 'text_equals' in assertion ? [assertion.text_equals.target, `text ${q(norm(assertion.text_equals.value)!)}`]
-        : [assertion.checked, 'checked'];
+  const selector = assertionSelector(assertion)!;
+  const expected = 'text_equals' in assertion ? `text ${q(norm(assertion.text_equals.value)!)}`
+    : 'not_visible' in assertion ? 'not visible'
+      : Object.keys(assertion)[0]!;
   if (!obs) return { selector, expected, actual: 'no observation' };
   if (!obs.hierarchy.length) return { selector, expected, actual: 'empty hierarchy' };
   const hits = findNodes(obs.hierarchy, selector, obs.screen);
@@ -111,8 +111,10 @@ export function assertionDiff(assertion: Assertion, obs: Observation | undefined
     actual = hits.length ? `visible (${hits.length} match${hits.length === 1 ? '' : 'es'})` : 'not visible';
   } else if ('text_equals' in assertion) {
     actual = single(hits, (n) => `text ${[norm(n.text), norm(n.label)].filter((v) => v !== undefined).map((v) => q(v!)).join(' / ') || '""'}`);
+  } else if ('checked' in assertion || 'unchecked' in assertion) {
+    actual = single(hits, (n) => (n.checked === undefined ? 'not a checkbox or switch' : n.checked ? 'checked' : 'unchecked'));
   } else {
-    actual = single(hits, (n) => (n.checked === true ? 'checked' : 'not checked'));
+    actual = single(hits, (n) => (isEnabled(obs.hierarchy, n) ? 'enabled' : 'disabled'));
   }
   return { selector, expected, actual };
 }
@@ -166,8 +168,9 @@ export function createAssertionRunner(opts: AssertionRunnerOptions = {}): Assert
     // A real clock's timers are unref'd: without this the process could exit mid-wait.
     const keepAlive = clock.real ? setInterval(() => {}, 2 ** 31 - 1) : undefined;
     try {
+      const platform = 'app_in_foreground' in assertion && typeof assertion.app_in_foreground !== 'string' ? driver.device.platform : undefined;
       const r = await waitForAssertion(observer, assertion, {
-        timeoutMs, pollMs, finalReadingMs, signal, now: () => clock.now(), timers: clock, ...(scrub ? { scrub } : {}),
+        timeoutMs, pollMs, finalReadingMs, signal, now: () => clock.now(), timers: clock, ...(scrub ? { scrub } : {}), ...(platform ? { platform } : {}),
       });
       if (r.passed) return { passed: true, message: r.reason, attempts: r.attempts };
       if (r.unconfirmed) {
@@ -183,7 +186,7 @@ export function createAssertionRunner(opts: AssertionRunnerOptions = {}): Assert
           message: `assertion could not be evaluated: ${r.reason} (${plural(r.readings, 'earlier reading')} succeeded)`,
         };
       }
-      return { passed: false, message: r.reason, diff: assertionDiff(assertion, r.last, scrub), attempts: r.attempts };
+      return { passed: false, message: r.reason, diff: assertionDiff(assertion, r.last, scrub, platform), attempts: r.attempts };
     } catch (err) {
       if (signal.aborted) throw err;
       if (err instanceof SelectorSyntaxError) return { passed: false, error: true, message: `invalid selector: ${err.message}` };

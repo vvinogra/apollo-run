@@ -486,7 +486,8 @@ test('init loads the workspace code and the config path, not the runner; mcp ins
   const init = await loadedBy(t, ['init']);
   if (!init) return t.skip('this Node has no module.registerHooks');
   const packageOf = (name: string): string => name.split('/')[0]!;
-  assert.deepEqual([...new Set([...init].map(packageOf))].sort(), ['cli', 'npm:yaml', 'npm:zod', 'runner', 'spec'], [...init].join(' '));
+  // spec brings otp and security, whose rules it applies at load; both have no dependencies.
+  assert.deepEqual([...new Set([...init].map(packageOf))].sort(), ['cli', 'npm:yaml', 'npm:zod', 'otp', 'runner', 'security', 'spec'], [...init].join(' '));
   assert.deepEqual([...init].filter((name) => packageOf(name) === 'runner'), ['runner/user-config-path.js']);
 
   for (const args of [['mcp', 'install', '--client', 'claude-code', '--tools', 'tests', '--dry-run'], ['mcp', 'uninstall', '--client', 'cursor', '--dry-run']]) {
@@ -591,4 +592,16 @@ test('the all-skipped exit code is stated for both cases: 3 for no connected dev
     assert.match(flat, /skipped for lack of a connected device exits 3/, where);
     assert.match(flat, /`?--platform`? or `?--device`? leaves no test to run exits 2/, where);
   }
+});
+
+test('list warns about a section of apollo.config.yaml that is not read, keeping stdout as it is', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'apollo-config-warn-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(path.join(dir, '.apollo', 'tests'), { recursive: true });
+  writeFileSync(path.join(dir, '.apollo', 'tests', 'a.yaml'), 'name: a\nsteps: [Tap]\n');
+  writeFileSync(path.join(dir, 'apollo.config.yaml'), 'path:\n  tests: e2e\n');
+  const r = await cli(['list', '--json'], { cwd: dir, home: dir });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /^warning: .*apollo\.config\.yaml:1: unknown section path: is ignored \(did you mean paths:\?\)\n$/);
+  assert.equal(JSON.parse(r.out).tests.length, 1);
 });

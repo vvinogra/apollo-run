@@ -5,59 +5,12 @@
  * this package's README.
  */
 import type { UiNode } from '@apollo-run/devices';
+import { SelectorSyntaxError, parseSelector, type Selector } from '@apollo-run/spec';
 
-/** Parsed form of a selector. Every field that is set must match. */
-export interface Selector {
-  /** Resource id (Android) or accessibility identifier (iOS). */
-  id?: string;
-  /** Exact text or label (trimmed, case-sensitive). */
-  text?: string;
-  /** Substring of text or label (case-insensitive). */
-  contains?: string;
-  /** Plain text: exact match first, then a case-insensitive exact match. */
-  plain?: string;
-  /** Node role, case-insensitive (`button`, `checkbox`, `text`...). */
-  role?: string;
-}
+export { SelectorSyntaxError, parseSelector };
+export type { Selector };
 
 export interface ScreenSize { width: number; height: number }
-
-export class SelectorSyntaxError extends Error {
-  override readonly name = 'SelectorSyntaxError';
-}
-
-const PREFIX = /^(id|text|contains|role):/;
-
-/**
- * Parse a selector string. Strings without a known prefix are plain text, so
- * `"Total: 5"` is plain text; write `text:id:x` to match the literal text `id:x`.
- */
-export function parseSelector(input: string): Selector {
-  const s = input.normalize('NFC').trim();
-  const m = PREFIX.exec(s);
-  if (!m) {
-    if (!s) throw new SelectorSyntaxError('empty selector');
-    return { plain: s };
-  }
-  const kind = m[1] as 'id' | 'text' | 'contains' | 'role';
-  const rest = s.slice(m[0].length).trim();
-  if (kind === 'role') {
-    // role:button  or  role:button "Sign in"
-    const rm = /^([^\s"]+)(?:\s+"(.*)")?$/.exec(rest);
-    if (!rm) throw new SelectorSyntaxError(`bad role selector ${JSON.stringify(input)}: use role:<role> or role:<role> "<text>"`);
-    const text = rm[2]?.trim();
-    if (rm[2] !== undefined && !text) throw new SelectorSyntaxError(`empty text in ${JSON.stringify(input)}`);
-    return text ? { role: rm[1]!, plain: text } : { role: rm[1]! };
-  }
-  if (!rest) throw new SelectorSyntaxError(`empty value in ${JSON.stringify(input)}`);
-  if (kind === 'id') {
-    // parseHierarchy keeps only the short name of `com.app:id/login`, so match on that.
-    const short = rest.includes(':id/') ? rest.slice(rest.lastIndexOf(':id/') + 4).trim() : rest;
-    if (!short) throw new SelectorSyntaxError(`empty value in ${JSON.stringify(input)}`);
-    return { id: short };
-  }
-  return { [kind]: rest };
-}
 
 /**
  * On screen: not reported invisible by the driver (`visibleToUser: false`),
@@ -70,6 +23,21 @@ export function isOnScreen(node: UiNode, screen?: ScreenSize): boolean {
   if (!(width > 0 && height > 0)) return false;
   if (!screen || !(screen.width > 0 && screen.height > 0)) return true;
   return x < screen.width && y < screen.height && x + width > 0 && y + height > 0;
+}
+
+/**
+ * Whether `node` can be used: it and every node above it report enabled. Jetpack Compose puts a
+ * disabled button's text in a child that itself reports enabled.
+ */
+export function isEnabled(hierarchy: readonly UiNode[], node: UiNode): boolean {
+  const parent = new Map<number, UiNode>();
+  for (const n of hierarchy) for (const c of n.children) if (c !== n.index) parent.set(c, n);
+  const seen = new Set<UiNode>();
+  for (let n: UiNode | undefined = node; n && !seen.has(n); n = parent.get(n.index)) {
+    if (!n.enabled) return false;
+    seen.add(n);
+  }
+  return true;
 }
 
 /** Trimmed and NFC-normalized, so composed and decomposed accents compare equal. */

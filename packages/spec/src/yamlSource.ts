@@ -31,7 +31,9 @@ export class YamlSource {
           file,
           line: e.linePos?.[0]?.line,
           column: e.linePos?.[0]?.col,
-          message: `invalid YAML: ${e.message.split('\n')[0]}`,
+          message: e.code === 'MULTIPLE_DOCS'
+            ? 'a file holds one YAML document, and this one has more (a "---" line starts a new one); keep one per file'
+            : `invalid YAML: ${e.message.split('\n')[0]}`,
         })),
       );
     }

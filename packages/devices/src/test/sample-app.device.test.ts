@@ -272,6 +272,25 @@ test('sample app on Android: dispose({ reset: true }) stops the launched app and
   assert.doesNotMatch(resumed, new RegExp(SAMPLE.replace(/\./g, '\\.')), 'the sample app is still in front');
 });
 
+test('Android: a swipe right after Home is not refused', { skip }, async () => {
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: {},
+  }).start();
+  try {
+    const screen = (await driver.observe()).screen ?? { width: 1080, height: 2400 };
+    const x = Math.round(screen.width / 2);
+    // Android can drop a touch that lands 500 ms after the Home key, so the swipe must not be going on then.
+    for (let i = 0; i < 15; i++) {
+      await driver.perform({ type: 'home' });
+      await driver.perform({ type: 'swipe', from: { x, y: Math.round(screen.height * 0.75) }, to: { x, y: Math.round(screen.height * 0.3) }, durationMs: 600 });
+    }
+    await driver.perform({ type: 'home' });
+  } finally {
+    await driver.dispose();
+  }
+});
+
 test('sample app on Android: a screenshot taken right after a screen opens or closes shows the screen its elements are from', { skip }, async (t) => {
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({
@@ -314,8 +333,7 @@ test('sample app on Android: a screenshot taken right after a screen opens or cl
     t.diagnostic(`${mixed.length} of ${times.length} mixed; settle and read: median ${times[times.length >> 1]} ms, longest ${times[times.length - 1]} ms`);
     assert.deepEqual(mixed, []);
   } finally {
-    // Back to the home screen: the smoke test swipes there next, and a swipe while the app is
-    // still leaving is refused.
+    // Back to the home screen: the smoke test starts there.
     await driver.dispose({ reset: true });
   }
 });

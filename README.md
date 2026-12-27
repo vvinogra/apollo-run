@@ -82,6 +82,7 @@ When a call fails, the message starts with a code (`busy`, `invalid`, `not_allow
 
 `--with-skills` adds skills that walk the agent through a whole task:
 
+- `apollo-explore-app` walks the app's screens, finds bugs and saves each one as a failing test.
 - `apollo-reproduce-bug` turns a bug report into evidence and a failing test.
 - `apollo-fix-app` fixes the code, installs the build and proves the fix.
 - `apollo-generate-test` writes YAML tests from a feature description.

@@ -214,7 +214,7 @@ Every field is always present unless the table says otherwise; a value that does
 | `exitCode` | `0` to `4`, or null | The exit code of `apollo-run run`: 0 every test passed, 1 a test failed, 2 a usage or configuration error, 3 an infrastructure error (a device, driver, install or provider), 4 the run was stopped (its cost limit, or a cancel). When several apply, the first of 2, 4, 3, 1 wins. Null while `state` is `running`. A failure to write the reports themselves is in the process exit code only. |
 | `suiteName` | string | The run's name: the name of the workspace directory. |
 | `suite` | object, absent without `--suite` | The suite the run took: `name` (string) and `description` (string or null), as the suite file has them. |
-| `flows` | array, absent when no flow is called | The flows the run's tests call, once each, sorted by `flow`: `flow` (the value of `flow:`), `name` and `description` (string or null, as the flow file has them). A test skipped for its platform adds none. |
+| `flows` | array, absent when no flow is called | The flows the run's tests call, once each, sorted by `flow`: `flow` (the value of `flow:`), `name` and `description` (string or null, as the flow file has them). A test skipped for its platform adds none; a `flow:` call limited to another `platform:` is still listed. |
 | `startedAt` | string or null | When the run started: ISO 8601, UTC, to the second (`2026-12-20T09:30:00Z`). |
 | `durationMs` | number or null | How long the run took, in milliseconds (so far, while `state` is `running`). |
 | `totals` | object | How many tests ended how; see below. |

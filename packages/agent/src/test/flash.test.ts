@@ -120,7 +120,21 @@ test('max actions: the planner judges the last screen, and wanting more fails th
   assert.equal(res.cause, 'max-actions');
   assert.equal(driver.performed.length, 2);
   assert.equal(calls.length, 3);
-  await assert.rejects(runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 0 }), RangeError);
+  await assert.rejects(runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: -1 }), RangeError);
+});
+
+test('max actions 0: the planner judges the screen, and an action it sends is not performed', async () => {
+  const signal = new AbortController().signal;
+  const driver = new FakeDriver([login()]);
+  const judged = fakeLlm({ planner: [done()] });
+  assert.equal((await runFlashStep({ goal: 'Look', driver, llm: judged.llm, signal, maxActions: 0 })).status, 'passed');
+  for (const action of [{ type: 'back' }, { type: 'wait', seconds: 1 }]) {
+    const res = await runFlashStep({ goal: 'Look', driver, llm: fakeLlm({ planner: [act(action)] }).llm, signal, maxActions: 0 });
+    assert.equal(res.status, 'failed');
+    assert.equal(res.cause, 'max-actions');
+    assert.equal(res.actionsUsed, 0);
+  }
+  assert.deepEqual(driver.performed, []);
 });
 
 test('the grounder is skipped when the planner gives a listed index or the intent has no target', async () => {

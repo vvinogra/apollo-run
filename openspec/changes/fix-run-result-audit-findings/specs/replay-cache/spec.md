@@ -1,3 +1,12 @@
+## ADDED Requirements
+
+### Requirement: The last action step heals only after the expected state was checked
+When `expected_state` has text, the last action step of `steps` SHALL heal only if the expected-state check and the `expected_state` assertions pass, also when the check is a step of its own after it.
+
+#### Scenario: A wrong action caught by the check-only step
+- **WHEN** `steps` ends with an `assert:` or `device:` step, the last action step misses, runs live and does the wrong thing, and the check fails
+- **THEN** nothing is healed, the old entry stays and the next run runs that step live again
+
 ## MODIFIED Requirements
 
 ### Requirement: Invalidation

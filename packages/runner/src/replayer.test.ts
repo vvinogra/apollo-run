@@ -1105,6 +1105,40 @@ test('self-heal: the step carrying the expected-state check heals only once the 
   assert.deepEqual(atKey(), [['Plus ten']]);
 });
 
+for (const profile of ['flash', 'pro'] as const) {
+  test(`self-heal (${profile}): with a step after the last action, its heal waits for the check-only step`, async () => {
+    const store = newStore();
+    const cache = { store, appVersion: '1' };
+    const expected = 'The count is 11';
+    const after: ResolvedStep = { kind: 'assert', assert: { visible: 'Next' }, source };
+    const tc = compiled([step('Tap Next'), step('Tap Add ten'), after], { expected_state: [step(expected)] });
+    const pass = reply({ verdict: 'pass', reason: 'as expected', evidence: 'Count: 11' });
+    // A new list per run: the fake takes replies out of it.
+    const verifier = (): FakeStep[] => (profile === 'pro' ? [pass, pass, pass] : []);
+    const first = await run(tc, [tapNext(), done(), tapTen(), done(), done()], { cache, profile, verifier: verifier() });
+    assert.equal(first.res.status, 'passed', first.res.message);
+    const key = stepKeys(SCOPE, [cacheStepText(step('Tap Next')), cacheStepText(step('Tap Add ten'))])[1];
+    const atKey = (): (string | undefined)[][] => cachedSteps(store).filter((e) => e.key === key).map((e) => e.actions.map((a) => a.selector?.text));
+    assert.deepEqual(atKey(), [['Add ten']]);
+    const renamed = (): FakeApp => new FakeApp(counterApp({ doneText: 'Plus ten' }));
+
+    // The button was renamed; the live run taps the wrong one and says done. The check is what catches it.
+    const fails = reply({ ...base, decision: { status: 'failed', reason: 'the count is 2' } });
+    const wrong = await run(tc, [tapNext(), done(), fails], { cache, profile, verifier: verifier() }, renamed());
+    assert.deepEqual(wrong.res.steps.map((s) => s.status), ['passed', 'passed', 'passed', 'failed'], wrong.res.message);
+    assert.deepEqual(wrong.res.cache, { hits: 1, misses: 1, healQueued: 0, healed: 0 });
+    assert.deepEqual(atKey(), [['Add ten']], 'the old entry stays');
+
+    const right = await run(tc, [tapTen(), done(), done()], { cache, profile, verifier: verifier() }, renamed());
+    assert.equal(right.res.status, 'passed', right.res.message);
+    assert.deepEqual(right.res.cache, { hits: 1, misses: 1, healQueued: 1, healed: 1 });
+    const tail = right.events.filter((e) => e.type === 'step-end' || (e.type === 'replay' && e.status === 'heal-queued'))
+      .map((e) => (e.type === 'step-end' ? `end:${e.step.index}` : e.type === 'replay' ? `heal:${e.index}` : ''));
+    assert.deepEqual(tail, ['end:0', 'end:1', 'end:2', 'end:3', 'heal:1'], 'queued only once the check passed');
+    assert.deepEqual(atKey(), [['Plus ten']]);
+  });
+}
+
 /** A code field and a Go button whose text can change. */
 function formApp(goText = 'Go'): FakeAppSpec {
   return {

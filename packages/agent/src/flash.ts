@@ -289,7 +289,8 @@ export interface FlashStepInput {
    * Most actions in this step. Required: there is no unlimited default. Every action sent to the
    * device counts (each tap of a `repeat`, a wait) except typing right after a single tap, which
    * counts with that tap (actionCost: tapping a field and typing into it is one action), and so does
-   * a planned action whose target could not be located.
+   * a planned action whose target could not be located. 0 lets the step only judge: the planner gets
+   * one turn, and an action it sends is not performed (the step fails with `max actions`).
    */
   maxActions: number;
   /**
@@ -834,7 +835,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
     input = { ...input, resolve: fromVault.resolve, scrub: input.scrub ? (t) => callerScrub(fromVault.scrub(t)) : fromVault.scrub };
   }
   const { goal, driver, llm, signal, maxActions } = input;
-  if (!Number.isInteger(maxActions) || maxActions < 1) throw new RangeError(`maxActions must be a positive integer, got ${maxActions}`);
+  if (!Number.isInteger(maxActions) || maxActions < 0) throw new RangeError(`maxActions must be a non-negative integer, got ${maxActions}`);
   const policy = flashPolicy(input);
   const allowedApps = policy.appIds ?? [];
   const pro = (input.profile ?? 'flash') === 'pro';

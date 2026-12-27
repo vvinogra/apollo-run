@@ -22,7 +22,9 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * maxActionsPerTest)`. A step that uses up its own per-step cap is a step failure, as before. When
  * the test's total is what ran out (a step would start with none left, or Flash stopped a step at
  * `max-actions` while the test's remainder was no larger than the per-step cap) the test ends as
- * `error` with reason `budget` and scope `actions`: it was stopped by its budget, not judged.
+ * `error` with reason `budget` and scope `actions`: it was stopped by its budget, not judged. The
+ * check-only step is the exception: with nothing left it still judges the screen, and ends the test
+ * that way only if it wants to act.
  *
  * Abort and the step in flight: when the budget signal fires, runTest stops waiting for the step at
  * once but keeps its promise and waits up to `graceMs` (default 2 s) for it to settle, so the
@@ -133,8 +135,9 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * Self-heal: a step whose cached entry was found but missed (at the first action or part-way) and
  * that then passed live (before the budget signal fired) is queued to replace that one entry,
  * under the same scope and chained key the lookup used, with the step's whole result (replayed
- * actions, then live ones). The step carrying the expected-state check is queued only once the
- * expected_state asserts after it have all passed. Queued heals are written after the test, in the
+ * actions, then live ones). When `expected_state` has text, the last action step is queued only once
+ * the expected-state check (its own or the check-only step) and the expected_state asserts have all
+ * passed. Queued heals are written after the test, in the
  * recorder's place: after `budget.dispose` and `sink.finish`, in the same write as a green run's
  * recorder (one `put`, bounded by `cache.writeTimeoutMs`), whatever the test's outcome, so a later
  * step failing keeps the heal and a slow write never touches the test's clock or result; a test
@@ -965,7 +968,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   const attempted = new Set<number>();
   /** Self-heal entries queued while the test runs; written after it (see the top of this file). */
   const heals: StepEntryInput[] = [];
-  /** The heal of the step carrying the expected-state check, held until the expected_state asserts pass. */
+  /** The heal of the last action step, held until the expected state was checked (see `heldIndex`). */
   let heldHeal: StepEntryInput | undefined;
   const queueHeal = (entry: StepEntryInput): void => {
     heals.push(entry);
@@ -1250,9 +1253,10 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           return { status: 'passed', message: `remembered ${as} (${r.value.length} characters) from ${JSON.stringify(filled.selector)}` };
         });
     } else {
-      // The check-only step only looks, so it runs also when the steps before it used every action.
-      const maxActions = planned.phase === 'check' ? Math.max(1, ctx.maxActions) : ctx.maxActions;
-      if (maxActions < 1) {
+      // The check-only step only looks, so it runs also when the steps before it used every action:
+      // with none left it may judge, not act.
+      const maxActions = Math.max(0, ctx.maxActions);
+      if (maxActions < 1 && planned.phase !== 'check') {
         actionsExhausted = true;
         record.message = `the test's action budget of ${perTest} is used up before this step`;
         return done();
@@ -1355,6 +1359,10 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     plan.push({ step: { kind: 'action', text: expected, source: first.source, ...(on !== undefined ? { device: on } : {}) }, phase: 'check', goal: `Verify (observe only): ${expected}`, expected });
   }
   plan.push(...test.expected_state.filter((s) => s.kind === 'assert').map((step): Planned => ({ step, phase: 'expected' })));
+  // With expected-state text, the last action step's heal waits until everything after it has passed:
+  // a wrong action there is what the check (on a later, check-only step) is there to catch.
+  const lastAction = test.steps.findLastIndex((s) => s.kind === 'action');
+  const heldIndex = expected !== undefined && lastAction >= 0 ? test.setup.length + lastAction : -1;
 
   // ---- Main sequence ----
   let outcome: Outcome = { status: 'passed', message: 'all steps passed' };
@@ -1456,12 +1464,11 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           if (record.replay?.status === 'miss' && attempted.has(index) && replayScope) {
             // Self-heal: queue this step's entry under the key the lookup used; it is written after the test.
             const entry = healEntry({ step: noted, key: replayScope.keys[index]!, profile, redact: scrub });
-            // The step carrying the expected-state check waits for the expected_state asserts after it.
-            if (entry && planned.expected !== undefined && plan.at(-1)!.phase === 'expected') heldHeal = entry;
+            if (entry && index === heldIndex && index < plan.length - 1) heldHeal = entry;
             else if (entry) queueHeal(entry);
           }
           if (heldHeal && index === plan.length - 1) {
-            // The last expected_state assert passed (the sequence stops at the first step that does not).
+            // The last planned step passed (the sequence stops at the first that does not): so did the check.
             queueHeal(heldHeal);
             heldHeal = undefined;
           }

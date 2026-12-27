@@ -33,8 +33,13 @@ import kotlin.math.min
  */
 object ApolloActions {
     private const val FRAME_MS = 16L
+    /** At most this long from injecting a key press until Android has handled it. */
+    private const val KEY_MS = 150L
 
     private fun now() = SystemClock.uptimeMillis()
+
+    /** Every Home key goes through it, and every gesture and key asks it before it starts. */
+    val appSwitchGuard = AppSwitchGuard(::now, SystemClock::sleep)
 
     private fun inject(event: MotionEvent) {
         try {
@@ -54,6 +59,13 @@ object ApolloActions {
         return MotionEvent.obtain(downTime, now(), action, 1, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
     }
 
+    /** UiDevice.pressKeyCode, clear of the Home key's deadline (see [AppSwitchGuard]). */
+    fun pressKeyCode(code: Int): Boolean {
+        if (code == KeyEvent.KEYCODE_HOME) return appSwitchGuard.homeKey { DeviceCache.uiDevice.pressKeyCode(code) }
+        appSwitchGuard.beforeInput(KEY_MS)
+        return DeviceCache.uiDevice.pressKeyCode(code)
+    }
+
     private fun checkOnScreen(vararg points: Pair<Int, Int>) {
         val w = getScreenWidth(); val h = getScreenHeight()
         for ((x, y) in points) {
@@ -63,6 +75,7 @@ object ApolloActions {
 
     fun longPress(x: Int, y: Int, durationMs: Int) {
         checkOnScreen(x to y)
+        appSwitchGuard.beforeInput(AppSwitchGuard.ANY_LENGTH)
         val down = now()
         inject(singleTouch(down, MotionEvent.ACTION_DOWN, x.toFloat(), y.toFloat()))
         SystemClock.sleep(durationMs.toLong())
@@ -75,6 +88,7 @@ object ApolloActions {
      */
     fun swipe(startX: Int, startY: Int, endX: Int, endY: Int, durationMs: Int) {
         checkOnScreen(startX to startY, endX to endY)
+        appSwitchGuard.beforeInput(AppSwitchGuard.ANY_LENGTH)
         val down = now()
         inject(singleTouch(down, MotionEvent.ACTION_DOWN, startX.toFloat(), startY.toFloat()))
         val steps = max(2, (durationMs / FRAME_MS).toInt())
@@ -89,6 +103,7 @@ object ApolloActions {
     /** Press at start, hold so the target picks the item up, move in frames, release at end. */
     fun drag(startX: Int, startY: Int, endX: Int, endY: Int, durationMs: Int, holdMs: Int) {
         checkOnScreen(startX to startY, endX to endY)
+        appSwitchGuard.beforeInput(AppSwitchGuard.ANY_LENGTH)
         val down = now()
         inject(singleTouch(down, MotionEvent.ACTION_DOWN, startX.toFloat(), startY.toFloat()))
         SystemClock.sleep(holdMs.toLong())
@@ -119,6 +134,7 @@ object ApolloActions {
             down, now(), action, count, props, coords(r), 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
         )
         val pointer1 = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+        appSwitchGuard.beforeInput(AppSwitchGuard.ANY_LENGTH)
         val down = now()
         inject(event(down, MotionEvent.ACTION_DOWN, 1, r0))
         inject(event(down, MotionEvent.ACTION_POINTER_DOWN or pointer1, 2, r0))
@@ -166,6 +182,7 @@ object ApolloActions {
 
     fun hideKeyboard() {
         if (!keyboardShown()) return
+        appSwitchGuard.beforeInput(KEY_MS)
         DeviceCache.uiDevice.pressBack()
         val deadline = now() + 2_000
         while (keyboardShown() && now() < deadline) SystemClock.sleep(100)
@@ -276,7 +293,7 @@ object ApolloActions {
     fun pressKey(key: String) {
         val code = KEYS[key.lowercase().replace(' ', '_').replace('-', '_')]
             ?: throw IllegalArgumentException("key not supported: $key")
-        check(DeviceCache.uiDevice.pressKeyCode(code)) { "pressKeyCode($code) returned false" }
+        check(pressKeyCode(code)) { "pressKeyCode($code) returned false" }
     }
 
     /**

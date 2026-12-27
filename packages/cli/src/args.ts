@@ -66,17 +66,36 @@ export function didYouMean(suggestion: string | undefined): string {
   return suggestion === undefined ? '' : `. Did you mean "${suggestion}"?`;
 }
 
+type Tokens = NonNullable<ReturnType<typeof parseArgs>['tokens']>;
+
+/** What parseArgs saw in `config.args`, one token per flag and positional; empty when it cannot tell. */
+function tokensOf(config: ParseArgsConfig): Tokens {
+  try {
+    // Non-strict parsing never throws: it reports what it saw, and the checks are ours.
+    return parseArgs({ args: [...(config.args ?? [])], options: config.options ?? {}, strict: false, allowPositionals: true, tokens: true }).tokens ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/** The first single-value flag given twice: parseArgs would keep the last value and say nothing. */
+function repeatedFlag(config: ParseArgsConfig): string | undefined {
+  const options = config.options ?? {};
+  const seen = new Set<string>();
+  for (const token of tokensOf(config)) {
+    if (token.kind !== 'option' || !Object.hasOwn(options, token.name)) continue;
+    const spec = options[token.name]!;
+    if (spec.type !== 'string' || spec.multiple) continue;
+    if (seen.has(token.name)) return token.rawName;
+    seen.add(token.name);
+  }
+  return undefined;
+}
+
 /** What is wrong with `config.args`, in one line that names the flag as the user typed it. */
 function parseProblem(config: ParseArgsConfig, err: unknown): string {
   const options = config.options ?? {};
-  let tokens: NonNullable<ReturnType<typeof parseArgs>['tokens']> = [];
-  try {
-    // Non-strict parsing never throws on these: it reports what it saw, and the checks are ours.
-    tokens = parseArgs({ args: [...(config.args ?? [])], options, strict: false, allowPositionals: true, tokens: true }).tokens ?? [];
-  } catch {
-    // The fallback below.
-  }
-  for (const token of tokens) {
+  for (const token of tokensOf(config)) {
     if (token.kind === 'option-terminator') continue;
     if (token.kind === 'positional') {
       if (!config.allowPositionals) return `unexpected argument "${token.value}"`;
@@ -105,23 +124,44 @@ const withDashes = (name: string | undefined): string | undefined => (name === u
 
 /**
  * `parseArgs(config)`, throwing a UsageError with a one-line message instead of parseArgs's own
- * error. Pass `strict: true`, as every command does.
+ * error, and for a single-value flag given twice. Pass `strict: true`, as every command does.
  */
 export function parseFlags<T extends ParseArgsConfig>(config: T): ReturnType<typeof parseArgs<T>> {
+  let parsed: ReturnType<typeof parseArgs<T>>;
   try {
-    return parseArgs(config);
+    parsed = parseArgs(config);
   } catch (err) {
     throw new UsageError(parseProblem(config, err));
   }
+  const repeated = repeatedFlag(config);
+  if (repeated !== undefined) throw new UsageError(`${repeated} is given more than once`);
+  return parsed;
 }
+
+/** `-h`, alone or grouped with `-q`, the only other short flag (`-qh`, `-hq`). */
+const SHORT_HELP = /^-q*h[hq]*$/;
 
 /** Whether `-h` or `--help` is among `args` (before a `--`): the command then only shows its help. */
 export function wantsHelp(args: readonly string[]): boolean {
   for (const arg of args) {
     if (arg === '--') return false;
-    if (arg === '-h' || arg === '--help') return true;
+    if (arg === '--help' || SHORT_HELP.test(arg)) return true;
   }
   return false;
+}
+
+/** `--tag a,b --tag c`: every tag once, in order. An empty tag is a usage error. */
+export function tagList(flag: string, raw: readonly string[] | undefined): string[] | undefined {
+  if (raw === undefined) return undefined;
+  const tags = raw.flatMap((v) => v.split(',')).map((t) => t.trim());
+  if (tags.some((t) => t === '')) throw new UsageError(`--${flag} takes tag names, comma-separated; got "${raw.join('", "')}"`);
+  return [...new Set(tags)];
+}
+
+/** `value`, unless the flag was given an empty or blank one: a usage error. */
+export function nonEmpty(flag: string, value: string | undefined): string | undefined {
+  if (value !== undefined && value.trim() === '') throw new UsageError(`--${flag} must not be empty`);
+  return value;
 }
 
 /** Whether `--json` is among `args` (before a `--`): the command's stdout is then one JSON document, an error included. */

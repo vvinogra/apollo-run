@@ -29,6 +29,9 @@ const LimitsSection = z.strictObject({
   max_server_cost_usd: z.number().positive().max(MAX_CONFIG_SERVER_COST_USD).optional(),
 });
 
+/** The keys the section may hold. */
+export const LIMIT_KEYS: readonly string[] = Object.keys(LimitsSection.shape);
+
 export interface UserLimits {
   maxRunCostUsd?: number;
   maxCostUsd?: number;

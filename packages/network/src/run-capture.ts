@@ -12,9 +12,6 @@ export const NETWORK_HAR_FILE = 'network.har';
 /** How long `finish` waits for the device proxy reset before it stops mitmdump anyway. */
 export const DETACH_TIMEOUT_MS = 15_000;
 
-/** Most servers `httpsNotCaptured` names, the most connected ones first. */
-const MAX_PASSED_SERVERS = 50;
-
 /** The device side of a capture (the runner's `Driver`, structurally). */
 export interface CaptureDriver {
   readonly device: Pick<DeviceInfo, 'id' | 'platform'>;
@@ -337,7 +334,7 @@ function passedThrough(taps: readonly Tap[], scrub: (text: string) => string): R
       counts.set(key, (counts.get(key) ?? 0) + n);
     }
   }
-  return Object.fromEntries([...counts].sort((a, b) => b[1] - a[1]).slice(0, MAX_PASSED_SERVERS));
+  return Object.fromEntries([...counts].sort((a, b) => b[1] - a[1]));
 }
 
 async function startSession(
@@ -411,7 +408,10 @@ async function startSession(
         } else if (raws.length) {
           try {
             mkdirSync(dir, { recursive: true });
-            const har = writeRedactedHar(raws, path.join(dir, NETWORK_HAR_FILE), { scrub });
+            const har = writeRedactedHar(raws, path.join(dir, NETWORK_HAR_FILE), {
+              scrub,
+              onUnreadable: (r) => problems.push(`${r.device}: its HAR could not be read, so its requests are not in ${NETWORK_HAR_FILE}`),
+            });
             summary = { har: NETWORK_HAR_FILE, ...summarizeHar(har) };
           } catch (err) {
             // Never the parser's message: it can quote the raw (unredacted) HAR.

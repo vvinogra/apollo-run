@@ -1757,6 +1757,10 @@ test('get_network_requests: a captureNetwork session lists the requests since th
   });
   const { out: tls } = await call<Net>(w, 'get_network_requests', { session, since: 'last_read' });
   assert.deepEqual(tls.warnings, [`HTTPS is not captured: the app does not trust the capture's certificate, so these connections passed through untouched and their requests are not listed: ${target} (1 connection)`]);
+  // Nor can it be waited for: refused at once, not timed out.
+  for (const request of ['https://api.example.com/me', 'GET wss://api.example.com/live']) {
+    await refused(w, 'wait_for_condition', { session, request, timeoutS: 1 }, /HTTPS is not captured on Android.*can never be seen/);
+  }
   const before = detaches.length;
   await call(w, 'release_device', { session });
   assert.equal(detaches.length, before + 1, 'the proxy is reset at release');

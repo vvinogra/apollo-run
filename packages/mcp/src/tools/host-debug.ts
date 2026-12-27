@@ -239,8 +239,8 @@ export const getNetworkRequestsTool = defineTool({
       },
       hostContext(ctx),
     );
-    const { problems, cut, ...rest } = result;
-    return { session: session.id, ...rest, warnings: [...problems, ...cut] };
+    const { problems, https, cut, ...rest } = result;
+    return { session: session.id, ...rest, warnings: [...problems, ...https, ...cut] };
   },
 });
 

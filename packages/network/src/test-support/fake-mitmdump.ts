@@ -88,7 +88,9 @@ function faultFor(method: string, url: string): { n: number; rule: Rule } | unde
 }
 
 if (mode === 'exit-early') {
-  process.stderr.write('Error: address already in use (fake)\n');
+  // mitmdump prints startup errors on stdout, and only this on stderr.
+  process.stdout.write('Error: address already in use (fake)\n');
+  process.stderr.write('Error logged during startup, exiting...\n');
   process.exit(3);
 }
 if (mode === 'bind-fail-once' && confdir) {
@@ -96,7 +98,8 @@ if (mode === 'bind-fail-once' && confdir) {
   mkdirSync(confdir, { recursive: true });
   if (!existsSync(marker)) {
     writeFileSync(marker, '');
-    process.stderr.write(`Error starting proxy server: OSError(98, 'Address already in use') on port ${port} (fake)\n`);
+    process.stdout.write(`Error starting proxy server: OSError(98, 'Address already in use') on port ${port} (fake)\n`);
+    process.stderr.write('Error logged during startup, exiting...\n');
     process.exit(3);
   }
 }

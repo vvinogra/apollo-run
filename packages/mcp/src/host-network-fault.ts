@@ -116,19 +116,36 @@ export function faultScopeRefusal(rules: readonly FaultRule[], localCapture: boo
   );
 }
 
+/** The host and port of `url` when it is a plain HTTP one. */
+function plainServer(url: string): { host: string; port: number }[] {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' ? [{ host: u.hostname.replace(/^\[|\]$/g, ''), port: Number(u.port || 80) }] : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
  * On Android the capture passes TLS through undecrypted, so a rule that names an https:// (or
- * wss://) server would never apply: refused rather than accepted and silently idle. Returns the
- * reason, or undefined.
+ * wss://) server, or a server without a scheme that was reached over TLS only (`tlsServers`,
+ * `host:port`; none of `requests` was plain HTTP to it), would never apply: refused rather than
+ * accepted and silently idle. Returns the reason, or undefined.
  */
-export function faultTlsRefusal(rules: readonly FaultRule[]): string | undefined {
+export function faultTlsRefusal(rules: readonly FaultRule[], tlsServers: readonly string[], requests: readonly string[]): string | undefined {
+  const tls = tlsServers.map((s) => ({ host: s.slice(0, s.lastIndexOf(':')).toLowerCase(), port: Number(s.slice(s.lastIndexOf(':') + 1)) }));
+  const plain = requests.flatMap(plainServer);
   const bad = rules.flatMap((r, i) => {
-    const scheme = parseFaultMatch(r.match)?.scheme;
-    return scheme === 'https' || scheme === 'wss' ? [i + 1] : [];
+    const target = parseFaultMatch(r.match);
+    if (!target) return [];
+    if (target.scheme !== undefined) return target.scheme === 'https' || target.scheme === 'wss' ? [i + 1] : [];
+    const named = (s: { host: string; port: number }): boolean => s.host === target.host && (target.port === undefined || s.port === target.port);
+    return tls.some(named) && !plain.some(named) ? [i + 1] : [];
   });
   if (bad.length === 0) return undefined;
   return (
     `fault rule${bad.length > 1 ? 's' : ''} ${bad.join(', ')}: HTTPS is not captured on Android (the app does not trust the capture's certificate, ` +
-    'so it passes through untouched), so an https:// or wss:// rule would never apply; faults work on plain HTTP requests only'
+    'so it passes through untouched), so a rule for an https:// or wss:// URL, or for a server reached over HTTPS only, would never apply; ' +
+    'faults work on plain HTTP requests only (write http://host/path if the app also calls the server that way)'
   );
 }

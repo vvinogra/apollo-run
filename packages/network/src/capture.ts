@@ -33,7 +33,7 @@ export class MitmdumpUnavailableError extends Error {
   }
 }
 
-/** mitmdump started but did not become ready (it exited, or the readiness budget ran out). */
+/** mitmdump started but did not become ready (it exited, or the readiness budget ran out). `stderr`: what it printed, stdout included. */
 export class MitmdumpStartError extends Error {
   constructor(message: string, readonly stderr: string) {
     super(stderr ? `${message}\n${stderr}` : message);
@@ -218,6 +218,8 @@ export class NetworkCapture {
   private tlsLog: string | undefined;
   private seq = 0;
   private stderr = '';
+  /** Tail of stdout, where mitmdump prints why it cannot start. */
+  private stdout = '';
   private disposed = false;
   private crashInfo: CaptureCrash | null = null;
 
@@ -315,6 +317,7 @@ export class NetworkCapture {
     this.rawHar = rawHarPath;
     this.tlsLog = this.opts.passthroughTls ? path.join(tmp, `tls-${this.seq}.jsonl`) : undefined;
     this.stderr = '';
+    this.stdout = '';
 
     // Registered before spawn: whatever happens next, the process is killed.
     this.cleanup.add('mitmdump', async () => { await this.kill(); });
@@ -341,8 +344,7 @@ export class NetworkCapture {
     }
     this.child = child;
     child.stderr?.on('data', (d: Buffer) => { this.stderr = (this.stderr + d.toString()).slice(-MAX_STDERR); });
-    // Drained, so a full pipe never blocks mitmdump.
-    child.stdout?.on('data', () => undefined);
+    child.stdout?.on('data', (d: Buffer) => { this.stdout = (this.stdout + d.toString()).slice(-MAX_STDERR); });
 
     try {
       await this.waitReady(child, port, command, signal);
@@ -363,7 +365,7 @@ export class NetworkCapture {
     const child = this.child;
     if (!child) return null;
     if (child.hasExited()) {
-      await this.drainStderr(child);
+      await this.drainOutput(child);
       const { signal } = await child.exited;
       const tail = this.stderr.trim();
       this.crashInfo = { exitCode: child.exitCode(), signal, stderrTail: tail.slice(-CRASH_STDERR_TAIL) };
@@ -426,6 +428,11 @@ export class NetworkCapture {
     }
   }
 
+  /** What mitmdump has printed, for a start error: stdout first, where it says why. */
+  private printed(): string {
+    return `${this.stdout}\n${this.stderr}`.trim();
+  }
+
   private async waitReady(child: ChildHandle, port: number, command: string, signal?: AbortSignal): Promise<void> {
     const probe = this.opts.probe ?? ((p: number) => probeLoopbackPort(p));
     const deadline = this.clock.now() + (this.opts.readyTimeoutMs ?? 15_000);
@@ -439,8 +446,8 @@ export class NetworkCapture {
         throw new MitmdumpUnavailableError(code === 'ENOENT' ? `\`${command}\` was not found` : spawnError.message, { cause: spawnError });
       }
       if (child.hasExited()) {
-        await this.drainStderr(child);
-        throw new MitmdumpStartError(`mitmdump exited before it was ready (code ${String(child.exitCode())})`, this.stderr.trim());
+        await this.drainOutput(child);
+        throw new MitmdumpStartError(`mitmdump exited before it was ready (code ${String(child.exitCode())})`, this.printed());
       }
       // Ready only when mitmdump says it listens on this port (CAPTURE_ADDON, from inside it) AND
       // the port accepts connections: a probe alone could reach another process that grabbed it.
@@ -453,22 +460,24 @@ export class NetworkCapture {
       }
       if (this.clock.now() >= deadline) {
         const what = accepted ? 'did not report that it listens' : 'did not accept connections';
-        throw new MitmdumpStartError(`mitmdump ${what} on 127.0.0.1:${port} within ${this.opts.readyTimeoutMs ?? 15_000} ms`, this.stderr.trim());
+        throw new MitmdumpStartError(`mitmdump ${what} on 127.0.0.1:${port} within ${this.opts.readyTimeoutMs ?? 15_000} ms`, this.printed());
       }
       await this.clock.sleep(pollMs, signal);
     }
   }
 
   /** stderr may still be in flight when exit is seen; wait (bounded) for the stream to end. */
-  private async drainStderr(child: ChildHandle): Promise<void> {
-    const stream = child.stderr;
-    if (!stream || stream.readableEnded || stream.destroyed) return;
-    await new Promise<void>((resolve) => {
-      const t = setTimeout(resolve, 1000);
-      const done = (): void => { clearTimeout(t); resolve(); };
-      stream.once('end', done);
-      stream.once('close', done);
-    });
+  /** Waits for the exited process's last output (at most 1 s per stream). */
+  private async drainOutput(child: ChildHandle): Promise<void> {
+    await Promise.all([child.stdout, child.stderr].map(async (stream) => {
+      if (!stream || stream.readableEnded || stream.destroyed) return;
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 1000);
+        const done = (): void => { clearTimeout(t); resolve(); };
+        stream.once('end', done);
+        stream.once('close', done);
+      });
+    }));
   }
 
   private ensureTmpDir(): string {

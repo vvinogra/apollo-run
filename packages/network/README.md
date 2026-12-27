@@ -29,7 +29,7 @@ try {
 | `preflightMitmdump({ run?, command?, commandArgs?, signal? })` | runs `mitmdump --version` (argument array, no shell); needs 10.1 or newer |
 | `NetworkCapture` | `start({ port?, signal })`, `stop()`, `dispose()`, `confdir`, `caCertPath`, `running`, `passedThrough` |
 | `RunNetworkCapture` | a whole run: `open()`, `hook(dir).start(driver, signal, devices?)`, `dispose()`; one mitmdump per device, one `network.har` |
-| `MitmdumpUnavailableError`, `MitmdumpStartError` | missing/old binary (with `pipx install mitmproxy` / `brew install mitmproxy`); exit before ready or readiness timeout (with stderr) |
+| `MitmdumpUnavailableError`, `MitmdumpStartError` | missing/old binary (with `pipx install mitmproxy` / `brew install mitmproxy`); exit before ready or readiness timeout (with what mitmdump printed) |
 | `allocateLoopbackPort`, `probeLoopbackPort`, `parseMitmdumpVersion` | helpers, exported for tests and callers |
 
 mitmdump runs as `mitmdump --listen-host 127.0.0.1 --listen-port <port> --set
@@ -40,7 +40,7 @@ to stderr that the proxy server listens on the port, and the port accepts
 connections. mitmproxy's own "proxy listening at" line is not used: its output
 can stay buffered until the process exits. Readiness is polled on the injected
 `Clock` (no sleeps on a guess); if the process exits first, `start` fails with
-its stderr.
+what it printed.
 
 With `passthroughTls` the same addon forwards every TLS connection unchanged
 (`passedThrough` counts them per `host:port`). `RunNetworkCapture` sets it

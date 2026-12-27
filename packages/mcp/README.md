@@ -550,8 +550,9 @@ it; `release_device { session }` gives it back.
 - **Network.** `acquire_device { ..., captureNetwork: true }` (needs mitmdump 10.1+) on Android
   starts the run capture's mitmdump with its own private CA and points the device's proxy at it.
   Android apps do not trust that CA, so TLS passes through undecrypted and only plain HTTP is
-  recorded; `get_network_requests` warns, naming the servers, and `set_network_faults` refuses an
-  `https://` rule there. Without mitmdump, or on iOS without the user's `ios-network-capture` opt-in, the acquire is
+  recorded; `get_network_requests` and `export_bug_report` say so, naming the servers,
+  `set_network_faults` refuses an `https://` rule and one for a server reached over HTTPS only, and
+  `wait_for_condition` refuses to wait for an `https://` request. Without mitmdump, or on iOS without the user's `ios-network-capture` opt-in, the acquire is
   refused and the device given back. On iOS (opt-in) a simulator is captured with mitmdump's local
   mode after mitmproxy's CA (`~/.mitmproxy`, kept) is added to its keychain, and a real iPhone through
   a Wi-Fi proxy the user sets: mitmdump then listens on `0.0.0.0` (the server logs a warning) with

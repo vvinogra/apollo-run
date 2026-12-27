@@ -342,3 +342,22 @@ test('bearer tokens and credentials in bodies, websocket frames and query string
   for (const leaked of ['abc', 'k1', 'k2', 'p1', 'wsTok']) assert.ok(!out.includes(leaked), `${leaked} leaked: ${out}`);
   assert.ok(out.includes('ann'), 'author is not a credential');
 });
+
+test('writeRedactedHar: a device whose raw HAR cannot be read is named, and the others are still written', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'apollo-har-'));
+  try {
+    const alice = path.join(dir, 'alice.har');
+    const bob = path.join(dir, 'bob.har');
+    writeFileSync(alice, '{"log": {"entries": [');
+    writeFileSync(bob, JSON.stringify(har(entry({}))));
+    const skipped: (string | undefined)[] = [];
+    const out = writeRedactedHar([{ path: alice, device: 'alice' }, { path: bob, device: 'bob' }], path.join(dir, 'network.har'), {
+      onUnreadable: (raw) => skipped.push(raw.device),
+    });
+    assert.deepEqual(skipped, ['alice']);
+    assert.deepEqual(out.log.entries.map((e) => e._device), ['bob']);
+    assert.equal(existsSync(alice) || existsSync(bob), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

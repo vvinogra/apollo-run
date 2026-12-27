@@ -310,6 +310,11 @@ export class HostNetworkCapture {
     return this.requests;
   }
 
+  /** The servers (`host:port`) whose TLS connections passed through undecrypted. */
+  httpsServers(): string[] {
+    return Object.keys(this.#segment ? this.#segment.httpsNotCaptured((t) => t) : this.#passed);
+  }
+
   /**
    * A warning naming the servers whose TLS connections passed through undecrypted, so none of
    * their requests is listed (Android: its apps do not trust the capture's certificate); none

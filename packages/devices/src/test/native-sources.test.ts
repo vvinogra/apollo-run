@@ -25,7 +25,7 @@ test('Android: clearing a field without a count uses ACTION_SET_TEXT, not 100 ke
   const impl = read(android, 'grpc/DriverServiceImpl.kt');
   assert.doesNotMatch(impl, /request\.eraseCount else 100/);
   assert.match(impl, /ApolloActions\.clearFocusedField\(\)\s*\n\s*typeIntoEmptyField\(request\.value\)/);
-  assert.match(impl, /\} else \{\s*\n\s*DeviceActions\.enterText\(value, false, 0\)/);
+  assert.match(impl, /\} else \{\s*\n\s*DeviceActions\.enterText\(text, false, 0\)/);
 });
 
 test('Android: clearing finds the input-focused text field, never a node in the keyboard window (appolo-gsv)', () => {
@@ -45,15 +45,18 @@ test('Android: long text goes in whole, and a cut-off text is put right or repor
   assert.match(device, /val pasteLong = text\.length > INPUT_TEXT_MAX_CHARS && Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.N/);
   const impl = read(android, 'grpc/DriverServiceImpl.kt');
   // An empty field gets a long text with ACTION_SET_TEXT, and the field focused before typing is checked.
-  assert.match(impl, /val field = ApolloActions\.focusedField\(\)\s*\n\s*if \(field != null && value\.length > DeviceActions\.INPUT_TEXT_MAX_CHARS\)/);
-  assert.match(impl, /ApolloActions\.repairTypedText\(field, value\)/);
+  assert.match(impl, /val field = ApolloActions\.focusedField\(\)[\s\S]{0,300}if \(field != null && text\.length > DeviceActions\.INPUT_TEXT_MAX_CHARS\)/);
+  // The same way in both times, so a second try does not paste what was set the first time.
+  assert.match(impl, /enter\(value\)\s*\n\s*ApolloActions\.repairTypedText\(field, value, enter\)/);
   assert.doesNotMatch(impl, /debugLog\([^)]*request\.value\}/, 'the typed text is not logged');
   const actions = read(android, 'action/ApolloActions.kt');
   assert.match(actions, /if \(node != field \|\| node\.isPassword\) return null/, 'focus moved: not checked');
-  assert.match(actions, /prefix && limit in 0 until expected\.length && actual\.length >= limit/, 'reported only for a declared length limit');
-  assert.match(actions, /val cutOff = prefix && actual\.isNotEmpty\(\)/);
+  // What the field holds is judged in TypedText.kt, which the driver's JVM unit tests cover.
+  assert.match(actions, /checkTypedText\(typed, expected, ::debugLog\)/);
+  const judge = read(root, 'drivers/android/app/src/main/java/app/apollo/android/action/TypedText.kt');
+  assert.match(judge, /prefix && maxLength in 0 until expected\.length && actual\.length >= maxLength/, 'reported only for a declared length limit');
   // Counts only: the typed text may be a secret.
-  assert.doesNotMatch(actions, /(IllegalStateException|debugLog)\([^)]*\$\{?expected(?!\.length)/);
+  for (const source of [actions, judge]) assert.doesNotMatch(source, /(IllegalStateException|debugLog|log)\([^)]*\$\{?(expected|actual|again)(?!\.length)/);
 });
 
 test('Android: session token interceptor, device id echoed, keyboard check sees windows, unset permission', () => {

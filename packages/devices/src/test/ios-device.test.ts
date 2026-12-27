@@ -9,7 +9,7 @@ import { IOS_DRIVER_RUNNER_BUNDLE_ID } from '../ios/IosSimulatorDriver.js';
 import { parsePlist, serializeXmlPlist, parseXmlPlist, type PlistValue } from '../core/plist.js';
 import { rewriteXctestrun, testTargets, writeSessionXctestrun, XctestrunError } from '../ios/xctestrun.js';
 import { DriverActionError, DriverNotReadyError, type DeviceInfo } from '../types.js';
-import { FakeHost, FakeRpc, fakeSignals, IOS_HIERARCHY, testPorts } from '../testing/fakes.js';
+import { FakeClock, FakeHost, FakeRpc, fakeSignals, IOS_HIERARCHY, testPorts } from '../testing/fakes.js';
 import { makeBinaryPlist, makeXmlPlist } from './fixtures-zip-plist.js';
 import { testTempDir } from './helpers.js';
 
@@ -74,7 +74,7 @@ function fakeDevicectl(state: DevState): Devicectl {
   return new Devicectl({ run, tempRoot: testTempDir('apollo-devctl-') });
 }
 
-function makeDevice(opts: { artifacts?: ReturnType<typeof deviceArtifacts> & { runnerBundleId?: string }; state?: Partial<DevState>; rpc?: FakeRpc; readinessTimeoutMs?: number; ports?: number[] } = {}) {
+function makeDevice(opts: { artifacts?: ReturnType<typeof deviceArtifacts> & { runnerBundleId?: string }; state?: Partial<DevState>; rpc?: FakeRpc; readinessTimeoutMs?: number; ports?: number[]; clock?: FakeClock } = {}) {
   const host = new FakeHost();
   const rpc = opts.rpc ?? new FakeRpc(IOS_HIERARCHY);
   rpc.deviceId ??= UDID;
@@ -87,6 +87,7 @@ function makeDevice(opts: { artifacts?: ReturnType<typeof deviceArtifacts> & { r
     device: phone, rpc, devicectl: fakeDevicectl(state), spawn: host.spawn, ports: testPorts(),
     artifacts: { xctestrun: art.xctestrun, runnerApp: art.runnerApp, ...(art.runnerBundleId ? { runnerBundleId: art.runnerBundleId } : {}) }, signals: sig.signals, tempRoot,
     readinessTimeoutMs: opts.readinessTimeoutMs ?? 2_000, readinessPollMs: 10,
+    ...(opts.clock ? { clock: opts.clock } : {}),
     helperInstall: { allowUnverified: true },
     pickDevicePort: () => devicePorts.shift() ?? 29_999,
   });
@@ -184,8 +185,10 @@ test('iproxy exiting fails setup with a named cause and install hint', async () 
   await assert.rejects(driver.start(), (e: Error) => e instanceof DriverNotReadyError && e.reason === 'process_exited' && /iproxy exited.*could not bind.*libusbmuxd/.test(e.message));
 });
 
+// Virtual time in the two tests that need a second attempt: on the wall clock a loaded machine
+// spent the whole readiness budget before that attempt read the screen.
 test('early EOF through the forward counts as not ready yet; a restart uses a fresh device port', async () => {
-  const { driver, host, rpc } = makeDevice({ readinessTimeoutMs: 300 });
+  const { driver, host, rpc } = makeDevice({ readinessTimeoutMs: 300, clock: new FakeClock() });
   let polls = 0;
   rpc.on('getHierarchy', () => {
     polls++;
@@ -524,7 +527,7 @@ test('an unpaired phone fails at once with the iOS reason, not the Android promp
 });
 
 test('session copies from earlier attempts are removed once the runner is up', async () => {
-  const { driver, host, rpc, tempRoot } = makeDevice({ readinessTimeoutMs: 300 });
+  const { driver, host, rpc, tempRoot } = makeDevice({ readinessTimeoutMs: 300, clock: new FakeClock() });
   rpc.on('getHierarchy', () => {
     if (spawned(host, 'xcodebuild').length < 2) throw Object.assign(new Error('reset'), { code: 14 });
     return { success: true, hierarchy: IOS_HIERARCHY, screenWidth: 390, screenHeight: 844 };

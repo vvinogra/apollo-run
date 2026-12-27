@@ -412,6 +412,12 @@ function networkPanel(doc: Doc, runId: string, dir: string, n: NetworkInfo): HTM
     }
   }
   const ms = (t: number): string => `${Math.round(t)} ms`;
+  const hostTable = (caption: string, counted: string, rows: { host: string; count: number }[], more: number): HTMLElement =>
+    h(doc, 'table', { class: 'network-table' },
+      h(doc, 'caption', {}, caption),
+      h(doc, 'thead', {}, h(doc, 'tr', {}, h(doc, 'th', {}, 'Host'), h(doc, 'th', {}, counted))),
+      h(doc, 'tbody', {}, ...rows.map((x) => h(doc, 'tr', {}, h(doc, 'td', { class: 'network-url' }, x.host), h(doc, 'td', {}, String(x.count)))),
+        more > 0 ? h(doc, 'tr', {}, h(doc, 'td', { colspan: '2', class: 'network-more' }, `and ${more} more host(s)`)) : null));
   return h(doc, 'section', { class: 'network-panel', 'aria-label': 'Network' },
     h(doc, 'div', { class: 'network-head' },
       h(doc, 'strong', { class: 'network-title' }, 'Network'),
@@ -419,7 +425,11 @@ function networkPanel(doc: Doc, runId: string, dir: string, n: NetworkInfo): HTM
       fact(doc, 'Failed', String(n.failed), `attempt-fact${n.failed > 0 ? ' network-failed' : ''}`),
       harUrl ? h(doc, 'a', { class: 'network-har', href: harUrl, download: n.har! }, 'Download HAR') : null),
     n.problem !== null ? h(doc, 'p', { class: 'network-problem' }, `Capture incomplete: ${n.problem}`) : null,
-    n.total === 0 && n.problem === null ? h(doc, 'p', { class: 'network-empty' }, 'No requests went through the capture proxy.') : null,
+    n.devicesNotCaptured.length ? h(doc, 'p', { class: 'network-problem' }, `Not captured: the device${n.devicesNotCaptured.length > 1 ? 's' : ''} of role${n.devicesNotCaptured.length > 1 ? 's' : ''} ${n.devicesNotCaptured.join(', ')}.`) : null,
+    n.httpsNotCaptured.length ? h(doc, 'p', { class: 'network-note' }, 'HTTPS was not captured: the app does not trust the capture\'s certificate, so its TLS connections passed through undecrypted.') : null,
+    n.total === 0 && n.problem === null
+      ? h(doc, 'p', { class: 'network-empty' }, n.httpsNotCaptured.length ? 'No plain HTTP requests went through the capture proxy.' : 'No requests went through the capture proxy.')
+      : null,
     n.slowest.length
       ? h(doc, 'table', { class: 'network-table' },
         h(doc, 'caption', {}, 'Slowest requests'),
@@ -430,13 +440,8 @@ function networkPanel(doc: Doc, runId: string, dir: string, n: NetworkInfo): HTM
           h(doc, 'td', { class: r.status >= 400 || r.status === 0 ? 'network-failed' : '' }, r.status === 0 ? 'no response' : String(r.status)),
           h(doc, 'td', { class: 'network-time' }, ms(r.timeMs))))))
       : null,
-    n.byHost.length
-      ? h(doc, 'table', { class: 'network-table' },
-        h(doc, 'caption', {}, 'Requests by host'),
-        h(doc, 'thead', {}, h(doc, 'tr', {}, h(doc, 'th', {}, 'Host'), h(doc, 'th', {}, 'Requests'))),
-        h(doc, 'tbody', {}, ...n.byHost.map((x) => h(doc, 'tr', {}, h(doc, 'td', { class: 'network-url' }, x.host), h(doc, 'td', {}, String(x.count)))),
-          n.moreHosts > 0 ? h(doc, 'tr', {}, h(doc, 'td', { colspan: '2', class: 'network-more' }, `and ${n.moreHosts} more host(s)`)) : null))
-      : null);
+    n.byHost.length ? hostTable('Requests by host', 'Requests', n.byHost, n.moreHosts) : null,
+    n.httpsNotCaptured.length ? hostTable('HTTPS not captured', 'Connections', n.httpsNotCaptured, n.moreHttpsNotCaptured) : null);
 }
 
 /** What the media panel needs of the attempt's recording for the selected step, and the steps' start in it. */

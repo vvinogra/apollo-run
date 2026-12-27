@@ -422,8 +422,9 @@ Limits and retries:
 Output:
   --artifacts <dir>        Reports and per-test artifacts (default ./artifacts)
   --record-video           Record each device's screen per test attempt, for the report viewer
-  --capture-network        Record each test's HTTP(S) traffic (Android) into a redacted network.har
-                           in its artifacts; needs mitmdump 10.1 or newer (pipx install mitmproxy)
+  --capture-network        Record each test's plain HTTP traffic (Android) into a redacted
+                           network.har in its artifacts. HTTPS passes through undecrypted and is not
+                           recorded. Needs mitmdump 10.1 or newer (pipx install mitmproxy)
   --json                   Print one JSON document on stdout when the run ends, and nothing else
                            there: the outcome, the exit code, the totals, the tests that did not pass,
                            the problems with their codes, the report paths and what to do next.

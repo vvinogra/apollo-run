@@ -27,14 +27,26 @@ try {
 | Export | What |
 | --- | --- |
 | `preflightMitmdump({ run?, command?, commandArgs?, signal? })` | runs `mitmdump --version` (argument array, no shell); needs 10.1 or newer |
-| `NetworkCapture` | `start({ port?, signal })`, `stop()`, `dispose()`, `confdir`, `caCertPath`, `running` |
+| `NetworkCapture` | `start({ port?, signal })`, `stop()`, `dispose()`, `confdir`, `caCertPath`, `running`, `passedThrough` |
+| `RunNetworkCapture` | a whole run: `open()`, `hook(dir).start(driver, signal, devices?)`, `dispose()`; one mitmdump per device, one `network.har` |
 | `MitmdumpUnavailableError`, `MitmdumpStartError` | missing/old binary (with `pipx install mitmproxy` / `brew install mitmproxy`); exit before ready or readiness timeout (with stderr) |
 | `allocateLoopbackPort`, `probeLoopbackPort`, `parseMitmdumpVersion` | helpers, exported for tests and callers |
 
 mitmdump runs as `mitmdump --listen-host 127.0.0.1 --listen-port <port> --set
-hardump=<private tmp>/raw-<n>.har --set confdir=<confdir> --set flow_detail=0` and is ready once it logs "proxy listening at" that port and the port accepts connections. It never listens on
-a public interface. Readiness polls a TCP connect on the injected `Clock` (no
-sleeps on a guess); if the process exits first, `start` fails with its stderr.
+hardump=<private tmp>/raw-<n>.har --set confdir=<confdir> --set flow_detail=0
+-s addons/apollo_capture.py`. It never listens on a public interface unless a
+caller passes `listenHost`. It is ready once that addon, inside mitmdump, writes
+to stderr that the proxy server listens on the port, and the port accepts
+connections. mitmproxy's own "proxy listening at" line is not used: its output
+can stay buffered until the process exits. Readiness is polled on the injected
+`Clock` (no sleeps on a guess); if the process exits first, `start` fails with
+its stderr.
+
+With `passthroughTls` the same addon forwards every TLS connection unchanged
+(`passedThrough` counts them per `host:port`). `RunNetworkCapture` sets it
+whenever it made the CA itself: no device trusts that CA, so decrypting would
+only break the app's HTTPS. With a `confdir` the caller keeps (iOS host capture,
+where the CA is installed) TLS is decrypted.
 Cleanup is registered before the process is spawned and runs on failure, abort
 and SIGINT/SIGTERM (through `@apollo-run/devices` `SignalCleanup`).
 
@@ -77,5 +89,6 @@ per `host[:port]`.
 
 `npm test -w @apollo-run/network`. A fake mitmdump (`src/test-support/fake-mitmdump.ts`)
 proxies HTTP, writes a HAR on SIGINT and can misbehave on request. When a real
-`mitmdump` is on PATH, one more test captures a request to a local server
-through it; otherwise that test is skipped.
+`mitmdump` is on PATH, more tests run it: a request to a local server, HTTPS
+passing through undecrypted, and a port held by another program; otherwise those
+tests are skipped.

@@ -125,6 +125,13 @@ test('set_network_faults: refused without the network-faults opt-in (naming it),
     { session: s3, rules: [{ match: 'api.example.com/a', status: 500 }, { match: '/checkout', status: 500 }, { match: 'checkout', drop: true }] },
     /fault rules 2, 3: match must start with the server's host.*every app on the device/,
   );
+  // HTTPS passes through undecrypted on Android: an https rule would be accepted and never apply.
+  await refused(
+    allowed.w,
+    'set_network_faults',
+    { session: s3, rules: [{ match: 'http://api.example.com/a', status: 500 }, { match: 'https://api.example.com/a', status: 500 }] },
+    /fault rule 2: HTTPS is not captured on Android/,
+  );
   const { out: none } = await call<Net>(allowed.w, 'get_network_requests', { session: s3 });
   assert.deepEqual(none.faults, [], 'a refused list changes nothing');
   await call(allowed.w, 'release_device', { session: s3 });

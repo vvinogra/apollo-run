@@ -4,7 +4,9 @@
  * `runDoctor`. Nothing here changes the machine or a device: every host command is a
  * version or list call, run through the injected Runner (`@apollo-run/security` run by default:
  * argument arrays, no shell) with a timeout and the caller's signal; adb shell commands go through
- * the Adb class and its shell allowlist. Results name environment variables, never their values.
+ * the Adb class and its shell allowlist. The one program started is mitmdump, on 127.0.0.1 with a
+ * private temp directory, and it is stopped and the directory removed at once. Results name
+ * environment variables, never their values.
  */
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -26,7 +28,7 @@ import {
   type Platform,
   type Runner,
 } from '@apollo-run/devices';
-import { MITMDUMP_INSTALL_HINT, preflightMitmdump } from '@apollo-run/network';
+import { MITMDUMP_INSTALL_HINT, preflightMitmdump, RunNetworkCapture } from '@apollo-run/network';
 import { createLlmClient, type Env } from '@apollo-run/providers';
 import type { RunResult } from '@apollo-run/security';
 import { findWorkspace, listEnvNames, loadEnvFile, type Workspace } from '@apollo-run/spec';
@@ -81,6 +83,11 @@ export interface DoctorOptions {
   hostPlatform?: NodeJS.Platform;
   /** Default: `process.versions.node`. */
   nodeVersion?: string;
+  /**
+   * Starts mitmdump and stops it again, as a run with `--capture-network` does before its first
+   * test. Default: a real start, only with the default `run` (a caller's Runner starts no program).
+   */
+  mitmdumpStart?: (signal: AbortSignal | undefined) => Promise<void>;
   /** Checksum rule for the driver helpers. Default: from `env` (helperInstallFromEnv). */
   helperInstall?: HelperInstallOptions;
   /** Time limit of each host command. Default DOCTOR_COMMAND_TIMEOUT_MS. */
@@ -116,6 +123,12 @@ const duration = (ms: number): string => (ms < 1000 ? `${ms} ms` : `${Math.round
 const ADB_INSTALL =
   'Install the Android SDK platform-tools (Android Studio > Settings > Android SDK > SDK Tools, or `sdkmanager "platform-tools"`; ' +
   '`brew install --cask android-platform-tools` on macOS, `sudo apt install adb` on Debian/Ubuntu), then put platform-tools on PATH or set ANDROID_HOME to the SDK.';
+
+/** A real start and stop of mitmdump, in a private directory that is removed again. */
+async function startMitmdump(env: NodeJS.ProcessEnv, readyTimeoutMs: number, signal: AbortSignal | undefined): Promise<void> {
+  const capture = await RunNetworkCapture.open({ env, capture: { readyTimeoutMs }, ...(signal ? { signal } : {}) });
+  await capture.dispose();
+}
 
 /** A host command's outcome: its result, or why it could not run. */
 type Ran = { ok: true; result: RunResult } | { ok: false; missing: boolean; error: string };
@@ -697,14 +710,27 @@ class Doctor {
 
   async mitmdump(): Promise<DoctorCheck> {
     const base = { id: 'mitmdump', title: 'mitmdump (network capture)', platform: null };
+    const optional = '(optional: only tests that capture network traffic need it)';
+    let version: string;
     try {
       const v = await preflightMitmdump({ run: this.run, timeoutMs: this.timeoutMs, ...(this.opts.signal ? { signal: this.opts.signal } : {}) });
-      return { ...base, status: 'ok', summary: `mitmdump ${v.major}.${v.minor}.${v.patch}`, fix: null };
+      version = `${v.major}.${v.minor}.${v.patch}`;
     } catch (err) {
       this.opts.signal?.throwIfAborted();
       const message = messageOf(err).replace(` ${MITMDUMP_INSTALL_HINT}`, '');
-      return { ...base, status: 'warn', summary: `${message} (optional: only tests that capture network traffic need it)`, fix: MITMDUMP_INSTALL_HINT };
+      return { ...base, status: 'warn', summary: `${message} ${optional}`, fix: MITMDUMP_INSTALL_HINT };
     }
+    // A version says nothing about whether it runs: start it as a run would.
+    const start = this.opts.mitmdumpStart
+      ?? (this.opts.run ? undefined : (signal: AbortSignal | undefined) => startMitmdump(this.env as NodeJS.ProcessEnv, this.timeoutMs, signal));
+    try {
+      await start?.(this.opts.signal);
+    } catch (err) {
+      this.opts.signal?.throwIfAborted();
+      const why = firstLine(messageOf(err).replace(` ${MITMDUMP_INSTALL_HINT}`, ''));
+      return { ...base, status: 'warn', summary: `mitmdump ${version} is installed but does not start: ${why} ${optional}`, fix: `Run \`mitmdump\` in a terminal to see why. ${MITMDUMP_INSTALL_HINT}` };
+    }
+    return { ...base, status: 'ok', summary: `mitmdump ${version}`, fix: null };
   }
 
   /**

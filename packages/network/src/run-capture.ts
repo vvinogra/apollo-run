@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { CleanupStack, sharedSignalCleanup, type DeviceInfo, type SignalCleanup } from '@apollo-run/devices';
 import { NetworkCapture, preflightMitmdump, type MitmdumpCommand, type NetworkCaptureOptions } from './capture.js';
-import { writeRedactedHar } from './redact.js';
+import { writeRedactedHar, type RawHar } from './redact.js';
 import { summarizeHar, type SlowRequest } from './summary.js';
 
 /** The redacted HAR's name in a test's artifacts dir. */
@@ -11,6 +11,9 @@ export const NETWORK_HAR_FILE = 'network.har';
 
 /** How long `finish` waits for the device proxy reset before it stops mitmdump anyway. */
 export const DETACH_TIMEOUT_MS = 15_000;
+
+/** Most servers `httpsNotCaptured` names, the most connected ones first. */
+const MAX_PASSED_SERVERS = 50;
 
 /** The device side of a capture (the runner's `Driver`, structurally). */
 export interface CaptureDriver {
@@ -31,17 +34,27 @@ export interface CaptureSummary {
   problem?: string;
   /** False when the device proxy may still point at the capture. */
   proxyReset?: false;
+  /** TLS connections forwarded without decryption, so not in the HAR, per `host:port` (scrubbed). */
+  httpsNotCaptured?: Record<string, number>;
+  /** Roles of a multi-device test whose device could not be captured. */
+  devicesNotCaptured?: string[];
 }
 
 /** One started capture (the runner's `NetworkCaptureSession`, structurally). */
 export interface CaptureSession {
   finish(scrub: (text: string) => string): Promise<CaptureSummary>;
   abort(): Promise<void>;
+  /** While it runs: the TLS connections passed through undecrypted so far, as the summary's `httpsNotCaptured`. */
+  httpsNotCaptured(scrub: (text: string) => string): Record<string, number>;
 }
+
+/** One role's device of a multi-device test. */
+export interface CaptureTarget { role: string; driver: CaptureDriver }
 
 /** The capture of one test attempt (the runner's `NetworkCaptureHook`, structurally). */
 export interface CaptureHook {
-  start(driver: CaptureDriver, signal: AbortSignal): Promise<CaptureSession>;
+  /** `devices`: every role's driver of a multi-device test, `driver` being the first role's. */
+  start(driver: CaptureDriver, signal: AbortSignal, devices?: readonly CaptureTarget[]): Promise<CaptureSession>;
 }
 
 export interface RunNetworkCaptureOptions extends MitmdumpCommand {
@@ -63,7 +76,9 @@ export interface RunNetworkCaptureOptions extends MitmdumpCommand {
   /**
    * A mitmproxy directory to keep (its CA reused across runs, e.g. `~/.mitmproxy` for an iPhone
    * that trusts that CA): created 0700 when missing, its CA made by the warm-up when missing, and
-   * never deleted. Without it, the run makes a private directory and deletes it at the end.
+   * never deleted. TLS is decrypted with that CA. Without it, the run makes a private directory
+   * and deletes it at the end; no device trusts that CA, so TLS passes through undecrypted
+   * (`CaptureSummary.httpsNotCaptured`) and the app's HTTPS keeps working.
    */
   confdir?: string;
   /** Extra NetworkCapture options (tests: spawner, clock, timeouts; listenHost, extraArgs). */
@@ -76,7 +91,7 @@ const firstLine = (err: unknown): string => messageOf(err).split('\n')[0]!;
 
 /**
  * Network capture for a whole run (`apollo-run run --capture-network`): one mitmproxy CA per run, one
- * mitmdump per test attempt.
+ * mitmdump per device of a test attempt.
  *
  * `open` checks that mitmdump is installed and new enough, then starts and stops it once in a
  * private 0700 directory, so the run fails before its first test when mitmdump cannot run, and the
@@ -84,10 +99,10 @@ const firstLine = (err: unknown): string => messageOf(err).split('\n')[0]!;
  * directory holds the CA's key: it is never copied into artifacts and is removed by `dispose`, on
  * SIGINT/SIGTERM, and in any case when the process exits.
  *
- * Each attempt's hook (`hook(dir)`) starts its own mitmdump on a free 127.0.0.1 port and points the
- * device at it (`attachProxy`); its session's `finish` resets the device proxy (bounded by
- * DETACH_TIMEOUT_MS), stops mitmdump and writes `<dir>/network.har`, redacted with the test's
- * scrub, then returns the summary. `abort` (a finish the runner gave up on) kills mitmdump and
+ * Each attempt's hook (`hook(dir)`) starts its own mitmdump on a free 127.0.0.1 port for each
+ * device and points the device at it (`attachProxy`); its session's `finish` resets the device
+ * proxies (each bounded by DETACH_TIMEOUT_MS), stops the mitmdumps and writes `<dir>/network.har`,
+ * redacted with the test's scrub, then returns the summary. `abort` (a finish the runner gave up on) kills mitmdump and
  * makes a late `finish` write nothing. Only Android devices route their traffic through the
  * proxy: an iOS simulator shares the host's network, so `start` refuses it rather than produce an
  * empty capture. Problem messages never quote mitmdump's stderr, which can print request URLs.
@@ -159,6 +174,8 @@ export class RunNetworkCapture {
       ...(this.opts.commandArgs ? { commandArgs: this.opts.commandArgs } : {}),
       ...(this.opts.env ? { env: this.opts.env } : {}),
       ...(this.opts.tmpRoot !== undefined ? { tmpRoot: this.opts.tmpRoot } : {}),
+      // A CA made for this run is trusted by no device: decrypting would only break the app's HTTPS.
+      ...(this.opts.confdir === undefined ? { passthroughTls: true } : {}),
     });
     this.live.add(capture);
     return capture;
@@ -194,9 +211,9 @@ export class RunNetworkCapture {
    */
   hook(dir: string, opts: { routing?: 'device-proxy' | 'external'; port?: number } = {}): CaptureHook {
     return {
-      start: async (driver, signal) => {
+      start: async (driver, signal, devices) => {
         if (this.disposed) throw new Error('network capture is closed');
-        return startSession(this.newCapture(), (c) => this.release(c), driver, dir, this.caCertPath, signal, opts);
+        return startSession(() => this.newCapture(), (c) => this.release(c), devices?.length ? devices : [{ driver }], dir, this.caCertPath, signal, opts);
       },
     };
   }
@@ -263,40 +280,111 @@ export function secureConfdir(dir: string): void {
   }
 }
 
+/** One device of a session: its mitmdump, and whether its proxy points at it. */
+interface Tap {
+  /** The multi-device test's role; absent for a one-device test. */
+  role?: string;
+  driver: CaptureDriver;
+  capture: NetworkCapture;
+  attached: boolean;
+}
+
+/** Resets the device's proxy, waiting at most DETACH_TIMEOUT_MS; a problem when it may not be reset. */
+async function detachProxy(driver: CaptureDriver): Promise<string | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const detached = await Promise.race([
+      driver.detachProxy!().then(() => true),
+      new Promise<false>((r) => { timer = setTimeout(() => r(false), DETACH_TIMEOUT_MS); }),
+    ]);
+    return detached ? undefined : `resetting the device proxy did not finish within ${DETACH_TIMEOUT_MS / 1000} s`;
+  } catch (err) {
+    return `resetting the device proxy failed: ${messageOf(err)}`;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Resets one device's proxy, then stops its mitmdump. */
+async function stopTap(tap: Tap, external: boolean, signal: AbortSignal): Promise<{ raw: string | null; problems: string[]; proxyReset: boolean }> {
+  const problems: string[] = [];
+  const unreset = external ? undefined : await detachProxy(tap.driver);
+  if (unreset) problems.push(unreset);
+  let raw: string | null = null;
+  try {
+    raw = await tap.capture.stop();
+  } catch (err) {
+    problems.push(`stopping mitmdump failed: ${firstLine(err)}`);
+  }
+  const crash = tap.capture.crash;
+  // A cancelled run: Ctrl-C in a terminal sends SIGINT to mitmdump too; its clean shutdown is not a crash.
+  if (crash && !(signal.aborted && (crash.signal === 'SIGINT' || crash.exitCode === 0))) {
+    // Not its stderr: a traceback can print a request with its URL, unmasked.
+    const how = crash.signal ? `signal ${crash.signal}` : `code ${String(crash.exitCode)}`;
+    problems.push(`mitmdump exited during the test (${how}); requests after that were not captured`);
+  } else if (!raw && !crash) {
+    problems.push('mitmdump wrote no HAR');
+  }
+  return { raw, problems: tap.role === undefined ? problems : problems.map((p) => `${tap.role}: ${p}`), proxyReset: !unreset };
+}
+
+/** The taps' TLS connections passed through, per server (scrubbed), the most connected first. */
+function passedThrough(taps: readonly Tap[], scrub: (text: string) => string): Record<string, number> {
+  const counts = new Map<string, number>();
+  for (const tap of taps) {
+    for (const [server, n] of Object.entries(tap.capture.passedThrough)) {
+      const key = scrub(server);
+      counts.set(key, (counts.get(key) ?? 0) + n);
+    }
+  }
+  return Object.fromEntries([...counts].sort((a, b) => b[1] - a[1]).slice(0, MAX_PASSED_SERVERS));
+}
+
 async function startSession(
-  capture: NetworkCapture,
+  newCapture: () => NetworkCapture,
   release: (c: NetworkCapture) => Promise<void>,
-  driver: CaptureDriver,
+  devices: readonly { role?: string; driver: CaptureDriver }[],
   dir: string,
   caCertPath: string,
   signal: AbortSignal,
   route: { routing?: 'device-proxy' | 'external'; port?: number } = {},
 ): Promise<CaptureSession> {
-  const { platform, id } = driver.device;
   const external = route.routing === 'external';
-  const attach = external ? async (): Promise<void> => undefined : driver.attachProxy?.bind(driver);
-  const detach = external ? async (): Promise<void> => undefined : driver.detachProxy?.bind(driver);
-  if (!external && (platform !== 'android' || !attach || !detach)) {
-    await release(capture);
-    throw new Error(platform === 'ios'
+  const routable = (d: CaptureDriver): boolean => external || (d.device.platform === 'android' && d.attachProxy !== undefined && d.detachProxy !== undefined);
+  const first = devices[0]!.driver;
+  if (!devices.some((d) => routable(d.driver))) {
+    throw new Error(first.device.platform === 'ios'
       ? 'network capture routes device traffic on Android only: an iOS simulator shares the host\'s network, so its requests would not reach the proxy'
-      : `the driver for ${id} cannot set a capture proxy`);
+      : `the driver for ${first.device.id} cannot set a capture proxy`);
   }
+  // A role whose device cannot be routed is named in the summary, not silently left out.
+  const notCaptured = devices.filter((d) => !routable(d.driver)).map((d) => d.role!);
+  const taps: Tap[] = [];
+  const releaseAll = (): Promise<unknown> => Promise.all(taps.map((t) => release(t.capture).catch(() => undefined)));
   try {
-    const { port } = await capture.start({ signal, ...(route.port !== undefined ? { port: route.port } : {}) });
-    // AndroidDriver rolls a failed attach back itself.
-    await attach!({ port, caCertPath }, signal);
+    for (const { role, driver } of devices) {
+      if (!routable(driver) || taps.some((t) => t.driver.device.id === driver.device.id)) continue;
+      const tap: Tap = { ...(role !== undefined ? { role } : {}), driver, capture: newCapture(), attached: false };
+      taps.push(tap);
+      const { port } = await tap.capture.start({ signal, ...(route.port !== undefined ? { port: route.port } : {}) });
+      // AndroidDriver rolls a failed attach back itself.
+      if (!external) await driver.attachProxy!({ port, caCertPath }, signal);
+      tap.attached = true;
+    }
   } catch (err) {
-    await release(capture).catch(() => undefined);
+    // The devices already pointed at a proxy are reset before their mitmdumps stop.
+    if (!external) await Promise.all(taps.filter((t) => t.attached).map((t) => detachProxy(t.driver)));
+    await releaseAll();
     if (signal.aborted) throw err;
     throw new Error(firstLine(err), { cause: err });
   }
   let finished = false;
   let aborted = false;
   return {
+    httpsNotCaptured: (scrub) => passedThrough(taps, scrub),
     abort: async () => {
       aborted = true;
-      await release(capture).catch(() => undefined);
+      await releaseAll();
       // A finish already past its write: the runner reported no HAR, so none stays.
       rmSync(path.join(dir, NETWORK_HAR_FILE), { force: true });
     },
@@ -305,58 +393,39 @@ async function startSession(
       finished = true;
       const problems: string[] = [];
       let proxyReset = true;
+      let passed: Record<string, number> = {};
       let summary: CaptureSummary = { total: 0, failed: 0, slowest: [], byHost: {} };
       try {
-        let timer: NodeJS.Timeout | undefined;
-        try {
-          const detached = await Promise.race([
-            detach!().then(() => true),
-            new Promise<false>((r) => { timer = setTimeout(() => r(false), DETACH_TIMEOUT_MS); }),
-          ]);
-          if (!detached) {
-            proxyReset = false;
-            problems.push(`resetting the device proxy did not finish within ${DETACH_TIMEOUT_MS / 1000} s`);
-          }
-        } catch (err) {
-          proxyReset = false;
-          problems.push(`resetting the device proxy failed: ${messageOf(err)}`);
-        } finally {
-          clearTimeout(timer);
-        }
-        let raw: string | null = null;
-        try {
-          raw = await capture.stop();
-        } catch (err) {
-          problems.push(`stopping mitmdump failed: ${firstLine(err)}`);
-        }
-        const crash = capture.crash;
-        // A cancelled run: Ctrl-C in a terminal sends SIGINT to mitmdump too; its clean shutdown is not a crash.
-        if (crash && !(signal.aborted && (crash.signal === 'SIGINT' || crash.exitCode === 0))) {
-          // Not its stderr: a traceback can print a request with its URL, unmasked.
-          const how = crash.signal ? `signal ${crash.signal}` : `code ${String(crash.exitCode)}`;
-          problems.push(`mitmdump exited during the test (${how}); requests after that were not captured`);
-        }
+        const stopped = await Promise.all(taps.map((t) => stopTap(t, external, signal)));
+        const raws: RawHar[] = [];
+        stopped.forEach((s, i) => {
+          problems.push(...s.problems);
+          if (!s.proxyReset) proxyReset = false;
+          const role = taps[i]!.role;
+          if (s.raw) raws.push({ path: s.raw, ...(role !== undefined ? { device: role } : {}) });
+        });
+        passed = passedThrough(taps, scrub);
         if (aborted) {
           // The runner gave up on this finish: no artifact appears after the result said there is none.
-          if (raw) rmSync(raw, { force: true });
-        } else if (raw) {
+          for (const r of raws) rmSync(r.path, { force: true });
+        } else if (raws.length) {
           try {
             mkdirSync(dir, { recursive: true });
-            const har = writeRedactedHar(raw, path.join(dir, NETWORK_HAR_FILE), { scrub });
+            const har = writeRedactedHar(raws, path.join(dir, NETWORK_HAR_FILE), { scrub });
             summary = { har: NETWORK_HAR_FILE, ...summarizeHar(har) };
           } catch (err) {
             // Never the parser's message: it can quote the raw (unredacted) HAR.
             const code = (err as NodeJS.ErrnoException).code;
             problems.push(`the HAR could not be redacted and written (${code ?? (err instanceof Error ? err.name : 'error')})`);
           }
-        } else if (!crash) {
-          problems.push('mitmdump wrote no HAR');
         }
       } finally {
-        await release(capture).catch((err: unknown) => { problems.push(`mitmdump cleanup failed: ${firstLine(err)}`); });
+        await Promise.all(taps.map((t) => release(t.capture).catch((err: unknown) => { problems.push(`mitmdump cleanup failed: ${firstLine(err)}`); })));
       }
       return {
         ...summary,
+        ...(Object.keys(passed).length ? { httpsNotCaptured: passed } : {}),
+        ...(notCaptured.length ? { devicesNotCaptured: notCaptured } : {}),
         ...(problems.length ? { problem: scrub(problems.join('; ')) } : {}),
         ...(proxyReset ? {} : { proxyReset: false as const }),
       };

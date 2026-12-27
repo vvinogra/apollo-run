@@ -153,8 +153,9 @@ export interface RunFromOptions {
    */
   install: boolean;
   /**
-   * `--capture-network`: record each test attempt's HTTP(S) traffic through mitmdump into a
-   * redacted `network.har` in its artifacts dir (Android devices only). mitmdump is checked and
+   * `--capture-network`: record each test attempt's plain HTTP traffic through mitmdump into a
+   * redacted `network.har` in its artifacts dir (Android devices only; HTTPS passes through
+   * undecrypted, with a warning). mitmdump is checked and
    * its CA created before any device is leased: a missing or old mitmdump is a `config` problem,
    * no test runs and nothing is written (an earlier run's `network.har` files stay).
    */
@@ -813,6 +814,7 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
             signalCleanup: null,
             ...(deps.signal ? { signal: deps.signal } : {}),
           });
+          stderr.write('warning: --capture-network does not record HTTPS on Android: apps do not trust the capture\'s certificate, so HTTPS passes through undecrypted and only plain HTTP is in network.har\n');
         }
         ready = true;
       } catch (err) {

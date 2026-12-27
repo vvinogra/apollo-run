@@ -186,7 +186,7 @@ The order is the one `tools/list` uses: the two always-on tools, then the `tests
 | `save_as_test` | device | The host session's performed actions as a YAML test (natural-language steps, `device:` steps, `assert:` checks), compiled, written only inside the tests directory | destructive (overwrite), closed-world |
 | `release_device` | device | End the host session and give its device back | not destructive, idempotent, closed-world |
 | `get_app_logs` | debug | The host session device's log since the session, the last `act_on_device` call or the last `get_app_logs` call: the session app's lines, crashes and ANRs on their own (mapped back to source with the build's symbols), masked | read-only, closed-world |
-| `get_network_requests` | debug | The requests a `captureNetwork` session's device made (Android; iOS with the `ios-network-capture` opt-in; mitmdump): method, URL, status, time, sizes, redacted; the active fault rules and which requests they changed | read-only, closed-world |
+| `get_network_requests` | debug | The requests a `captureNetwork` session's device made (Android, plain HTTP only; iOS with the `ios-network-capture` opt-in; mitmdump): method, URL, status, time, sizes, redacted; the active fault rules and which requests they changed | read-only, closed-world |
 | `set_network_faults` | debug | Make a captured session's matching requests (URL text, method) fail: a status, a delay up to 60 s, a dropped connection or a replaced body; needs the `network-faults` opt-in; cleared at release | destructive (replaces the rules, fails requests), idempotent, closed-world |
 | `get_app_state` | debug | Read the session app's own data: list files, shared preferences / preferences plist as keys and values, a text file, or one read-only SQLite query on a copy of a database (Android `run-as`, debuggable builds only; iOS simulators), masked | read-only, idempotent, closed-world |
 | `get_app_performance` | debug | The session app's frame statistics (Android: frames, janky share, 50/90/95/99th percentile frame times) and memory (Android total PSS; iOS simulator RSS), since the last `reset` or the app's start | not destructive (reset clears counters), closed-world |
@@ -548,8 +548,10 @@ it; `release_device { session }` gives it back.
   observation for `act_on_device`, whose indices come from the latest `observe_device` (a node `observe_device` does not
   list is acted on by a point inside its bounds).
 - **Network.** `acquire_device { ..., captureNetwork: true }` (needs mitmdump 10.1+) on Android
-  starts the run capture's mitmdump with its own private CA and points the device's proxy at it;
-  without mitmdump, or on iOS without the user's `ios-network-capture` opt-in, the acquire is
+  starts the run capture's mitmdump with its own private CA and points the device's proxy at it.
+  Android apps do not trust that CA, so TLS passes through undecrypted and only plain HTTP is
+  recorded; `get_network_requests` warns, naming the servers, and `set_network_faults` refuses an
+  `https://` rule there. Without mitmdump, or on iOS without the user's `ios-network-capture` opt-in, the acquire is
   refused and the device given back. On iOS (opt-in) a simulator is captured with mitmdump's local
   mode after mitmproxy's CA (`~/.mitmproxy`, kept) is added to its keychain, and a real iPhone through
   a Wi-Fi proxy the user sets: mitmdump then listens on `0.0.0.0` (the server logs a warning) with
@@ -819,7 +821,7 @@ same checks from a shell (`--json` prints the report as JSON), without `mcp-conf
 | `scrcpy` | Missing or failing (warn: no video) |
 | `xcode`, `ios-simulators`, `ios-devices` | macOS only (`skip` elsewhere, `fail` for `xcode` when `platform: ios`): Xcode missing, older than 16, pointed at the Command Line Tools or its license not accepted; no simulator installed or booted (`xcrun simctl boot <udid>`); devicectl missing or a real device not ready (warn) |
 | `ios-runner`, `ios-device-runner` | The XCUITest runner is not built or not pinned; no signed runner for real devices (warn, says whether `APOLLO_IOS_TEAM_ID` is set) |
-| `mitmdump` | Missing or older than 10.1 (warn: only network capture needs it) |
+| `mitmdump` | Missing, older than 10.1, or does not start (warn: only network capture needs it) |
 | `mcp-config` | The user config's `limits:` section or `allow:` list is invalid (fail), or ignored, or the workspace config has an `allow:` (warn); else the limits and the `allow:` grants in force |
 
 A platform's blocking problems (no adb, no ready device, no driver build, checks that timed out)

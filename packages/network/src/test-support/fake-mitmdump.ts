@@ -8,6 +8,10 @@
 //   bind-fail-once exit 3 with a bind error the first time per confdir, then work
 //   crash          listen, then print to stderr and exit 5 after 300 ms
 //   sigint-300     listen, then shut down as on SIGINT (HAR written, exit 0) after 300 ms
+// Like a mitmdump whose output is buffered on a pipe, its "proxy listening at" log line appears
+// only when it exits; with addons/apollo_capture.py among its `-s` arguments it writes that
+// addon's line once it listens. With that addon's `--set apollo_passthrough=<file>`, a CONNECT is
+// tunnelled unchanged and `{"host","port"}` is appended to the file.
 // FAKE_MITM_VERSION is what `--version` prints (default 10.1.5).
 // FAKE_MITM_ARGS_LOG names a file each start appends its arguments to (one JSON array per line).
 // `--set apollo_faults=<file>` applies the rules in that file as addons/apollo_faults.py does
@@ -20,6 +24,7 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import * as http from 'node:http';
+import * as net from 'node:net';
 import path from 'node:path';
 
 const argv = process.argv.slice(2);
@@ -48,6 +53,8 @@ const confdir = setting('confdir');
 const faultsFile = setting('apollo_faults');
 const flowsFile = setting('apollo_flows');
 const proxyauth = setting('proxyauth');
+const passthroughFile = setting('apollo_passthrough');
+const captureAddon = argv.some((a, i) => argv[i - 1] === '-s' && path.basename(a) === 'apollo_capture.py');
 if (setting('apollo_watch_stdin') === 'true') {
   process.stdin.on('end', () => process.exit(0));
   process.stdin.on('error', () => process.exit(0));
@@ -99,6 +106,7 @@ if (confdir) {
   writeFileSync(path.join(confdir, 'mitmproxy-ca-cert.pem'), 'FAKE CA CERT\n');
 }
 
+let listeningLine = '';
 interface Entry { startedDateTime: string; time: number; request: unknown; response: unknown }
 const entries: Entry[] = [];
 const headerList = (h: http.IncomingHttpHeaders | http.OutgoingHttpHeaders): { name: string; value: string }[] => Object.entries(h).map(([name, value]) => ({ name, value: String(value) }));
@@ -162,12 +170,27 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   req.pipe(upstream);
 }
 
+if (passthroughFile) {
+  server.on('connect', (req: http.IncomingMessage, client: net.Socket, head: Buffer) => {
+    const [name, p] = (req.url ?? '').split(':');
+    appendFileSync(passthroughFile, `${JSON.stringify({ host: name, port: Number(p) })}\n`, { mode: 0o600 });
+    const upstream = net.connect(Number(p), name, () => {
+      client.write('HTTP/1.1 200 Connection established\r\n\r\n');
+      upstream.write(head);
+      client.pipe(upstream).pipe(client);
+    });
+    upstream.on('error', () => client.destroy());
+    client.on('error', () => upstream.destroy());
+  });
+}
+
 const shutdown = (): void => {
   if (mode === 'ignore-sigint') return;
   if (hardump && mode !== 'no-har') {
     writeFileSync(hardump, JSON.stringify({ log: { version: '1.2', creator: { name: 'fake-mitmdump', version: '0' }, entries } }));
   }
   server.close();
+  process.stdout.write(listeningLine);
   process.exit(0);
 };
 process.on('SIGINT', shutdown);
@@ -176,9 +199,11 @@ process.on('SIGTERM', shutdown);
 if (mode === 'never-ready') {
   setInterval(() => undefined, 1000);
 } else {
-  // Like mitmdump's info log line, which `NetworkCapture` waits for besides the TCP probe.
-  // mitmproxy prints `*` for every address (0.0.0.0).
-  server.listen(port, host, () => { process.stdout.write(`HTTP(S) proxy listening at ${host === '0.0.0.0' ? '*' : host}:${port}.\n`); });
+  server.listen(port, host, () => {
+    // mitmproxy prints `*` for every address (0.0.0.0).
+    listeningLine = `HTTP(S) proxy listening at ${host === '0.0.0.0' ? '*' : host}:${port}.\n`;
+    if (captureAddon) process.stderr.write(`apollo-run: proxy listening on port ${port}\n`);
+  });
 }
 if (mode === 'crash') {
   setTimeout(() => { process.stderr.write('Traceback: fake crash in addon\n'); process.exit(5); }, 300);

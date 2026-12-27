@@ -96,7 +96,7 @@ import {
 import type { HostRecordings } from './host-recording.js';
 import { rememberInstall, resolveGivenSymbols, symbolicateCrashes, type FoundSymbols, type SymbolicatedCrash } from './host-symbols.js';
 import { IOS_CAPTURE_OPT_IN, planIosCapture, type IosNetworkOptions } from './host-network-ios.js';
-import { faultScopeRefusal, faultsOf, type FaultSummary } from './host-network-fault.js';
+import { faultScopeRefusal, faultsOf, faultTlsRefusal, type FaultSummary } from './host-network-fault.js';
 import { readAppState, type AppStateRequest, type AppStateResult } from './host-appstate.js';
 import { readPerf, type PerfResult } from './host-perf.js';
 import { MIN_SECRET_VALUE_LENGTH } from './redaction.js';
@@ -1221,7 +1221,7 @@ export class HostSessions {
         requests,
         matched,
         problems: [...capture.problems],
-        cut: networkCutNotes({ left: matched - requests.length, limit: query.max, dropped }),
+        cut: [...capture.httpsNotes(scrub.text), ...networkCutNotes({ left: matched - requests.length, limit: query.max, dropped })],
         faults: faultsOf(capture.faults, scrub.text),
       };
     });
@@ -1241,7 +1241,8 @@ export class HostSessions {
       if (!capture) throw new HostRefusal('set_network_faults needs a captured session: release_device, then acquire_device with captureNetwork: true');
       if (!capture.faultsLoaded || !capture.running) throw new HostRefusal('the network capture is not running (see the warnings of get_network_requests); release_device and acquire again to set faults');
       try {
-        const scope = faultScopeRefusal(validateFaultRules(rules), capture.setup?.mode === 'simulator');
+        const valid = validateFaultRules(rules);
+        const scope = faultScopeRefusal(valid, capture.setup?.mode === 'simulator') ?? (session.device.platform === 'android' ? faultTlsRefusal(valid) : undefined);
         if (scope) throw new HostRefusal(`refused: ${scope}`);
         return { faults: faultsOf(capture.setFaults(rules), scrub.text) };
       } catch (err) {

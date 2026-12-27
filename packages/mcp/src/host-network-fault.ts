@@ -115,3 +115,20 @@ export function faultScopeRefusal(rules: readonly FaultRule[], localCapture: boo
     '(config.json, index.html and v1.users/list are paths); write the scheme (https://host/path) to name any host'
   );
 }
+
+/**
+ * On Android the capture passes TLS through undecrypted, so a rule that names an https:// (or
+ * wss://) server would never apply: refused rather than accepted and silently idle. Returns the
+ * reason, or undefined.
+ */
+export function faultTlsRefusal(rules: readonly FaultRule[]): string | undefined {
+  const bad = rules.flatMap((r, i) => {
+    const scheme = parseFaultMatch(r.match)?.scheme;
+    return scheme === 'https' || scheme === 'wss' ? [i + 1] : [];
+  });
+  if (bad.length === 0) return undefined;
+  return (
+    `fault rule${bad.length > 1 ? 's' : ''} ${bad.join(', ')}: HTTPS is not captured on Android (the app does not trust the capture's certificate, ` +
+    'so it passes through untouched), so an https:// or wss:// rule would never apply; faults work on plain HTTP requests only'
+  );
+}

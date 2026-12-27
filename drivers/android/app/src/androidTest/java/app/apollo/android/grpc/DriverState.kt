@@ -20,5 +20,7 @@ object DriverState {
         "launch_app", "kill_app", "set_location", "set_appearance", "set_locale", "set_permissions",
         // apollo-run: ObserveWhenStable (settle and observe in one call).
         "observe_when_stable",
+        // apollo-run: a tap request's `repeat` and `delay` are honoured (one request is a double tap).
+        "tap_repeat",
     )
 }

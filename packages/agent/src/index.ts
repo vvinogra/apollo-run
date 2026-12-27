@@ -23,6 +23,8 @@ export interface StepResult {
    * be located). Optional so other Agent implementations need not set it.
    */
   actionsUsed?: number;
+  /** What the planner kept for later steps (PlannerDecision.keep), scrubbed, when it kept anything. */
+  keep?: string;
   reason: string;
   usage: { inputTokens: number; outputTokens: number; costUsd: number };
 }
@@ -74,6 +76,11 @@ export {
   checkMaxBatch,
   decisionActions,
   keepsNotes,
+  earlierSections,
+  trimEarlier,
+  EARLIER_KEPT_MAX_CHARS,
+  EARLIER_STEPS_MAX_CHARS,
+  type EarlierSteps,
   plan,
   plannerSchema,
   plannerMessage,

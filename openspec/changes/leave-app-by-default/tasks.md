@@ -3,4 +3,5 @@
 - [x] 1.2 The runner lets tests leave the app, live and replayed, unless the test sets `stay_in_app`
 - [x] 1.3 The planner is told when another app comes in front; planner and verifier prompts
 - [x] 1.4 Tests, docs and skills
-- [ ] 1.5 Checked on a device with a real permission dialog
+- [x] 1.5 Checked on an Android 14 emulator with a real permission dialog, and an app that closes or crashes
+- [x] 1.6 After a partial replay the live planner is told what was already done (found in 1.5)

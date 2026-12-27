@@ -293,6 +293,12 @@ export interface FlashStepInput {
    */
   maxActions: number;
   /**
+   * Actions a replay already performed for this step before it stopped (they are not in the step's
+   * result, and `maxActions` is what is left after them). They open the planner's history and the
+   * verifier's action list, so the planner goes on from there instead of doing them again.
+   */
+  performed?: readonly ResolvedAction[];
+  /**
    * The app ids of the test (the app under test first). They are the only apps `launch_app`,
    * `kill_app` and `set_permissions` may name, and, when not empty (and unless `allow.leaveApp`),
    * while the foreground app is not one of them the only action allowed is `launch_app` of one of
@@ -595,6 +601,14 @@ function historyLine(intent: ActionIntent, result: string): string {
   const target = targetsOf(intent).map((t) => t.description).join(' -> ');
   const detail = intent.type === 'swipe' ? ` ${intent.direction}` : intent.type === 'input_text' ? ` ${JSON.stringify(intent.text)}` : '';
   return `${intent.type}${detail}${target ? ` on ${target}` : ''} -> ${result}`;
+}
+
+/** The history line of an action a replay performed: the element as the screen named it, not a planner's description. */
+function replayedLine({ action: a, selector: s }: ResolvedAction, result: string): string {
+  const name = s?.text ?? s?.label ?? s?.hint ?? s?.id;
+  const detail = 'text' in a ? ` ${JSON.stringify(a.text)}` : 'url' in a ? ` ${JSON.stringify(a.url)}` : 'appId' in a ? ` ${a.appId}` : 'key' in a ? ` ${JSON.stringify(a.key)}` : '';
+  const target = s ? ` on ${s.role ?? 'element'}${name === undefined ? '' : ` ${JSON.stringify(name)}`}` : '';
+  return `${a.type}${detail}${target} -> ${result} (this step already did it, replayed from an earlier run)`;
 }
 
 /** The elements the planner was shown on `observation`, by index (the list groundTargets resolves a planner index in). */
@@ -948,6 +962,11 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       input.onEvent?.({ type: 'batch-dropped', dropped, reason: why });
       return `the ${dropped} remaining action(s) of your last turn were not performed: ${why}`;
     };
+    for (const p of input.performed ?? []) {
+      const changed = p.before !== p.after;
+      note(replayedLine(p, changed ? 'done' : 'done, screen unchanged'), changed ? 'ok' : 'unchanged');
+      verified.push({ type: p.action.type as ActionIntent['type'], ...(p.selector?.role ? { target: { role: p.selector.role } } : {}), outcome: changed ? 'ok' : 'screen unchanged' });
+    }
     /** Set while the foreground app is outside the app ids: only launch_app of one of them may follow. */
     let outside = outsideApp(current, 'at the start of the step');
     if (outside) note(outside, 'note', `the next action must be launch_app of ${allowedApps.join(' or ')}`);

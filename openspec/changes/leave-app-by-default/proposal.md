@@ -6,6 +6,7 @@ Outside the app under test the runner allowed only relaunching it, unless the ru
 - `stay_in_app: true` in a test file restores the old rule for that test. `--allow leave-app` does not override it.
 - The planner is told once when another app comes in front, and the rest of a batch is dropped. Its prompt says to allow a permission the goal needs, and that an app that closed by itself is a crash.
 - A replay may answer such a dialog too, by selector only. A replay that ends outside the app is still a miss, so a crash to the home screen is judged by the live agent.
+- When a replay stops part-way (the dialog did not appear this time), the live planner is told what the replay already did. Before, it started with an empty history and could tap the same button again.
 - Unchanged: `launch_app`, `kill_app` and `set_permissions` name only the test's apps; deep links, clearState, device settings, biometrics and `set_permissions` need their opt-in; the MCP host mode still needs `leave-app`.
 
 ## Impact

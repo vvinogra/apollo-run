@@ -78,7 +78,7 @@ function compiled(steps: ResolvedStep[], extra: Partial<CompiledTest> = {}): Com
   };
 }
 
-interface Run { res: TestResult; calls: number; events: TestEvent[]; app: FakeApp; /** What `sink.finish` got. */ finished?: TestResult }
+interface Run { res: TestResult; calls: number; /** What each model call was given. */ prompts: string[]; events: TestEvent[]; app: FakeApp; /** What `sink.finish` got. */ finished?: TestResult }
 
 /** Run `t` on `app`, advancing the fake clock whenever the test is idle; counts model calls. */
 async function run(
@@ -91,6 +91,7 @@ async function run(
   const { budgetConfig, runSignal, verifier, trace, ...rest } = input;
   const budget = new RunBudget({ clock, ...(budgetConfig ? { config: budgetConfig } : {}), ...(runSignal ? { signal: runSignal } : {}) }).startTest(t);
   let calls = 0;
+  const prompts: string[] = [];
   const llm = (meter: CostMeter) => {
     const fake = fakeLlm({ planner, verifier: verifier ?? [] }, { meter });
     return new Proxy(fake.llm, {
@@ -99,6 +100,7 @@ async function run(
         if (typeof v !== 'function') return v;
         return (...args: unknown[]) => {
           calls++;
+          prompts.push(JSON.stringify(args));
           return (v as (...a: unknown[]) => unknown).apply(target, args);
         };
       },
@@ -116,7 +118,7 @@ async function run(
     if (!settled) clock.advance(100);
   }
   const res = await pending;
-  return { res, calls, events, app, ...(finished ? { finished } : {}) };
+  return { res, calls, prompts, events, app, ...(finished ? { finished } : {}) };
 }
 
 const newStore = (): MemoryReplayCache => new MemoryReplayCache({ warn: () => {} });
@@ -343,6 +345,9 @@ test('a miss after some replayed actions runs the rest of the step live from the
   assert.deepEqual(r.res.steps[0]!.result!.actions.map((a) => a.selector?.id), ['next', 'ten']);
   assert.equal(r.res.actionsUsed, 2);
   assert.equal(r.calls, 2);
+  // The planner is told what the replay did, so it does not tap Next again.
+  assert.match(r.prompts[0]!.replaceAll('\\', ''), /tap on button "Next" -> done \(this step already did it, replayed from an earlier run\)/);
+  assert.doesNotMatch(r.prompts[0]!, /this is the first turn/);
 });
 
 test('a driver failure during replay runs the step live and the step is not recorded', async () => {

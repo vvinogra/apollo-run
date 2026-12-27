@@ -1,4 +1,4 @@
-import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type ActionPolicy, type EarlierSteps, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@apollo-run/agent';
+import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type ActionPolicy, type EarlierSteps, type FlashEvent, type Profile, type ResolvedAction, type StepResult, type StructuredLlm } from '@apollo-run/agent';
 import type { Driver, Observation, Platform } from '@apollo-run/devices';
 import { UNKNOWN_APP_VERSION, type CacheScope, type CachedStep, type StepEntryInput } from '@apollo-run/replay';
 import { usdOver, usdReached, type CostMeter, type Role } from '@apollo-run/providers';
@@ -1039,7 +1039,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     stepSignal: AbortSignal,
     maxActions: number,
     record: StepRecord,
-    live: (maxActions: number, check?: boolean) => Promise<StepResult>,
+    live: (maxActions: number, check?: boolean, performed?: readonly ResolvedAction[]) => Promise<StepResult>,
   ): Promise<StepResult> => {
     const note = (status: 'hit' | 'miss', actions: number, reason?: string): void => {
       if (status === 'hit') cacheCount.hits++;
@@ -1124,7 +1124,8 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         actions: outcome.actions, actionsUsed: used, usage: zero(),
       };
     }
-    const rest = await live(maxActions - used);
+    // Told what the replay did, the planner does not do it again (a second tap can dismiss a permission dialog).
+    const rest = await live(maxActions - used, false, outcome.actions);
     return { ...rest, actions: [...outcome.actions, ...rest.actions], actionsUsed: used + (rest.actionsUsed ?? rest.actions.length) };
   };
 
@@ -1249,7 +1250,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       /** The check after a replay saw none of the replayed turns: to it, this step is the latest earlier one. */
       const replayed = (): EarlierSteps['steps'][number] => (
         { number: index + 1, ...(record.device ? { device: record.device } : {}), text: step.kind === 'action' ? memory.fill(step.text) : goal });
-      const live = (maxActions: number, check?: boolean): Promise<StepResult> => runFlashStep({
+      const live = (maxActions: number, check?: boolean, performed?: readonly ResolvedAction[]): Promise<StepResult> => runFlashStep({
         goal: check ? `Verify (observe only): ${filled.expected!}` : goal,
         ...(filled.expected !== undefined ? { expected: filled.expected } : {}),
         ...(earlier.steps.length || earlier.kept.length || check
@@ -1259,6 +1260,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         llm: llm!,
         signal: stepSignal,
         maxActions,
+        ...(performed?.length ? { performed } : {}),
         testId: ctx.testId,
         step: String(index),
         profile,

@@ -4,8 +4,8 @@
  * client in any signature, so an assertion cannot cost a model call.
  */
 import type { Observation, StableObservation, UiNode } from '@apollo-run/devices';
-import type { Assertion } from '@apollo-run/spec';
-import { findNodes, norm, parseSelector } from './selector.js';
+import { assertionSelector, type Assertion, type Platform } from '@apollo-run/spec';
+import { findNodes, isEnabled, norm, parseSelector } from './selector.js';
 
 export interface AssertionResult {
   passed: boolean;
@@ -56,6 +56,8 @@ export interface EvaluateOptions {
    * NFC form it would not recognise.
    */
   scrub?: (text: string) => string;
+  /** The platform of the observed device: picks the id of an `app_in_foreground: {android, ios}`. */
+  platform?: Platform;
 }
 
 export interface WaitOptions extends EvaluateOptions {
@@ -99,11 +101,26 @@ export function shownText(v: string | undefined, scrub: (text: string) => string
 
 const q = (s: string): string => JSON.stringify(s);
 const plural = (n: number, w: string): string => `${n} ${w}${n === 1 ? '' : w.endsWith('h') ? 'es' : 's'}`;
+/**
+ * The app id an `app_in_foreground` asks for on `platform`, trimmed. Throws for a per-platform
+ * form with no platform to choose by, or without an id for it (the test loader rejects that).
+ */
+export function foregroundAppId(want: string | { android?: string; ios?: string }, platform?: Platform): string {
+  if (typeof want === 'string') return want.trim();
+  const id = platform === undefined ? undefined : want[platform];
+  if (id === undefined) {
+    throw new Error(platform === undefined
+      ? 'app_in_foreground gives an app id per platform, but the platform of the device is not known'
+      : `app_in_foreground gives no app id for ${platform}`);
+  }
+  return id.trim();
+}
+
 /** Throws `SelectorSyntaxError` for a malformed selector; that is an authoring error, not a failed assertion. */
 export function evaluateAssertion(assertion: Assertion, obs: Observation, opts: EvaluateOptions = {}): AssertionResult {
   const show = (v: string | undefined): string | undefined => shownText(v, opts.scrub);
   const shown = (n: UiNode): string => q(show(n.text) ?? show(n.label) ?? '');
-  /** `checked` and `text_equals` read one node's state, so several matches are an authoring error. */
+  /** `text_equals` and the state checks read one node, so several matches are an authoring error. */
   const ambiguous = (sel: string, hits: UiNode[]): AssertionResult => {
     const list = hits.slice(0, 3).map((n) => `${n.role}${n.id ? `#${opts.scrub ? opts.scrub(n.id) : n.id}` : ''} ${shown(n)}`).join(', ');
     return { passed: false, reason: `${q(sel)}: ambiguous selector (${hits.length} matches): ${list}${hits.length > 3 ? ', ...' : ''}` };
@@ -111,7 +128,7 @@ export function evaluateAssertion(assertion: Assertion, obs: Observation, opts: 
   const find = (sel: string): UiNode[] => findNodes(obs.hierarchy, sel, obs.screen);
 
   if ('app_in_foreground' in assertion) {
-    const want = assertion.app_in_foreground.trim();
+    const want = foregroundAppId(assertion.app_in_foreground, opts.platform);
     return obs.foregroundApp === want
       ? { passed: true, reason: `${q(want)} is in the foreground` }
       : { passed: false, reason: `foreground app is ${q(obs.foregroundApp)}, expected ${q(want)}` };
@@ -142,25 +159,34 @@ export function evaluateAssertion(assertion: Assertion, obs: Observation, opts: 
     const actual = [show(n.text), show(n.label)].filter((v) => v !== undefined).map((v) => q(v!)).join(' / ') || '""';
     return { passed: false, reason: `${q(target)} has text ${actual}, expected ${q(wantShown)}` };
   }
+  /** A check of the one matched node's own state. */
+  const state = (sel: string, judge: (n: UiNode) => AssertionResult): AssertionResult => {
+    const hits = find(sel);
+    if (!hits.length) return { passed: false, reason: `${q(sel)} is not visible` };
+    if (hits.length > 1) return ambiguous(sel, hits);
+    return judge(hits[0]!);
+  };
+  const says = (sel: string, passed: boolean, what: string): AssertionResult => ({ passed, reason: `${q(sel)} ${what}` });
   if ('checked' in assertion) {
-    const hits = find(assertion.checked);
-    if (!hits.length) return { passed: false, reason: `${q(assertion.checked)} is not visible` };
-    if (hits.length > 1) return ambiguous(assertion.checked, hits);
-    return hits[0]!.checked === true
-      ? { passed: true, reason: `${q(assertion.checked)} is checked` }
-      : { passed: false, reason: `${q(assertion.checked)} is not checked` };
+    const sel = assertion.checked;
+    return state(sel, (n) => (n.checked === true ? says(sel, true, 'is checked') : says(sel, false, 'is not checked')));
+  }
+  if ('unchecked' in assertion) {
+    const sel = assertion.unchecked;
+    // Only a checkbox or switch reports a state: a label beside a switch must not pass as "off".
+    return state(sel, (n) => (n.checked === false ? says(sel, true, 'is unchecked')
+      : says(sel, false, n.checked === true ? 'is checked' : 'is not a checkbox or switch')));
+  }
+  if ('enabled' in assertion) {
+    const sel = assertion.enabled;
+    return state(sel, (n) => (isEnabled(obs.hierarchy, n) ? says(sel, true, 'is enabled') : says(sel, false, 'is disabled')));
+  }
+  if ('disabled' in assertion) {
+    const sel = assertion.disabled;
+    return state(sel, (n) => (isEnabled(obs.hierarchy, n) ? says(sel, false, 'is enabled') : says(sel, true, 'is disabled')));
   }
   const never: never = assertion;
   throw new Error(`unknown assertion ${JSON.stringify(never)}`);
-}
-
-/** The selectors an assertion uses, so they can be checked before the device is polled. */
-function selectorsOf(a: Assertion): string[] {
-  if ('visible' in a) return [a.visible];
-  if ('not_visible' in a) return [a.not_visible];
-  if ('text_equals' in a) return [a.text_equals.target];
-  if ('checked' in a) return [a.checked];
-  return [];
 }
 
 const globalTimers: Timers = {
@@ -249,8 +275,13 @@ export async function waitForAssertion(
   opts: WaitOptions = {},
 ): Promise<WaitResult> {
   checkWaitOptions(opts);
-  for (const s of selectorsOf(assertion)) parseSelector(s);
-  const { value: _value, ...result } = await pollFor(driver, (obs) => evaluateAssertion(assertion, obs, opts.scrub ? { scrub: opts.scrub } : {}), {
+  const selector = assertionSelector(assertion);
+  if (selector !== undefined) parseSelector(selector);
+  if ('app_in_foreground' in assertion) foregroundAppId(assertion.app_in_foreground, opts.platform);
+  const evaluate = (obs: Observation): AssertionResult => evaluateAssertion(assertion, obs, {
+    ...(opts.scrub ? { scrub: opts.scrub } : {}), ...(opts.platform ? { platform: opts.platform } : {}),
+  });
+  const { value: _value, ...result } = await pollFor(driver, evaluate, {
     needsConfirm: 'not_visible' in assertion,
     anyObservationReads: 'app_in_foreground' in assertion,
   }, opts);

@@ -30,6 +30,8 @@ export interface Bindings {
    * flow param defaults) nothing would fill it in, so it is an error. Default: not allowed.
    */
   memory?: boolean;
+  /** Free text that is never typed or matched (`description`): near misses of a reference are not reported. */
+  prose?: boolean;
 }
 
 export interface SubstitutionResult {
@@ -41,6 +43,90 @@ export interface SubstitutionResult {
   memory: string[];
 }
 
+type Namespace = 'variables' | 'secrets' | 'params' | 'memory';
+const NAMESPACES: readonly Namespace[] = ['variables', 'secrets', 'params', 'memory'];
+/** Other words authors write for a namespace. */
+const ALIASES: Readonly<Record<string, Namespace>> = {
+  var: 'variables', vars: 'variables', env: 'variables',
+  secret: 'secrets',
+  param: 'params', parameter: 'params', parameters: 'params',
+  mem: 'memory', memo: 'memory', memories: 'memory',
+};
+
+/** One letter added, dropped or changed, or two neighbours swapped. */
+function oneTypoApart(a: string, b: string): boolean {
+  if (a === b || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  if (a.length !== b.length) {
+    const [short, long] = a.length < b.length ? [a, b] : [b, a];
+    return short.slice(i) === long.slice(i + 1);
+  }
+  return a.slice(i + 1) === b.slice(i + 1) || (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2));
+}
+
+/** The namespace `word` names or nearly names; `exact` when only its case can differ. */
+function namespaceLike(word: string): { ns: Namespace; exact: boolean } | undefined {
+  const lower = word.toLowerCase();
+  const same = NAMESPACES.find((n) => n === lower);
+  if (same) return { ns: same, exact: true };
+  const ns = (Object.hasOwn(ALIASES, lower) ? ALIASES[lower] : undefined) ?? NAMESPACES.find((n) => oneTypoApart(lower, n));
+  return ns && { ns, exact: false };
+}
+
+/**
+ * `text` from a workspace file, safe to print: a pull request controls it, and a line break or an
+ * escape sequence in it would reach the terminal or a CI log.
+ */
+export function printable(text: string): string {
+  // eslint-disable-next-line no-control-regex -- matching control characters is the point
+  return text.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, '?');
+}
+
+/** Longest text quoted in a problem. */
+const MAX_QUOTED_REFERENCE = 60;
+
+/**
+ * Problems for text that looks like a reference but is not one, such as `${secret.x}`,
+ * `{secrets.x}` or `$params.x`, which would otherwise be typed or matched as written. Other
+ * `${...}` text (`${user.name}`, `${HOME}`, `${memory_size}`) is left alone.
+ */
+export function misspelledReferences(text: string): string[] {
+  // Real references are blanked, so what is left cannot be taken for one.
+  const rest = text.replace(REFERENCE_PATTERN, '\0');
+  const found = new Set<string>();
+  const flag = (written: string, ns: Namespace, name: string | undefined): void => {
+    const shown = printable(written.length > MAX_QUOTED_REFERENCE ? `${written.slice(0, MAX_QUOTED_REFERENCE)}...` : written);
+    const fix = name ? `did you mean \${${ns}.${name}}?` : `a reference is written \${${ns}.<name>}, with letters, digits, _ and - in the name`;
+    found.add(`"${shown}" is not a reference, so it would be used as written; ${fix}`);
+  };
+  // `${secret.x}`, `${ Secrets.x }`, `${secrets:x}`, `${secrets}`, `${secrets.x`
+  for (const m of rest.matchAll(/\$\{\s*([A-Za-z]+)([^{}\n\0]*)\}?/g)) {
+    const like = namespaceLike(m[1]!);
+    const tail = m[2]!;
+    // A reference inside another is a joined reference, which `substitute` reports itself.
+    if (!like || rest[m.index + m[0].length] === '\0') continue;
+    // A word that only resembles a namespace needs the `.name` that makes it a reference.
+    if (!/^\s*\./.test(tail) && !(like.exact && /^($|[\s:[/])/.test(tail))) continue;
+    if (m[0].endsWith('}')) {
+      flag(m[0], like.ns, /^\s*[.:/[]?\s*['"]?([A-Za-z0-9_-]+)['"]?\]?\s*$/.exec(tail)?.[1]);
+    } else {
+      // Never closed: the rest of the line is not part of it.
+      const lead = /^\s*\.\s*([A-Za-z0-9_-]+)/.exec(tail);
+      flag(lead ? m[0].slice(0, m[0].length - tail.length + lead[0].length) : m[0], like.ns, lead?.[1]);
+    }
+  }
+  // `{secrets.x}`: the `$` is missing.
+  for (const m of rest.matchAll(/(?<![$\0])\{\s*(variables|secrets|params|memory)\s*\.\s*([A-Za-z0-9_-]+)\s*\}?/gi)) {
+    flag(m[0], m[1]!.toLowerCase() as Namespace, m[2]);
+  }
+  // `$secrets.x`: the braces are missing.
+  for (const m of rest.matchAll(/\$(variables|secrets|params|memory)\.([A-Za-z0-9_-]+)/gi)) {
+    flag(m[0], m[1]!.toLowerCase() as Namespace, m[2]);
+  }
+  return [...found];
+}
+
 /**
  * Substitute `${params.x}` and `${variables.x}` and validate `${secrets.x}` in one pass. Inserted
  * values are never scanned for further substitution, so a value is substituted exactly once.
@@ -50,7 +136,7 @@ export interface SubstitutionResult {
  * inserted value stays a placeholder and is validated and recorded like one written directly.
  */
 export function substitute(text: string, bindings: Bindings): SubstitutionResult {
-  const problems: string[] = [];
+  const problems: string[] = bindings.prose ? [] : misspelledReferences(text);
   const secrets: string[] = [];
   const memory: string[] = [];
   const remembered = (match: string, key: string, via?: string): void => {

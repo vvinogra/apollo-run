@@ -63,7 +63,7 @@ teardown:
 | Step | What it does |
 | --- | --- |
 | `- Tap "Sign in"` or `- do: Tap "Sign in"` | A goal for the agent loop (section 5). |
-| `- assert: {...}` | A deterministic check on the live UI hierarchy: `visible`, `not_visible`, `text_equals {target, value}`, `app_in_foreground`, `checked`. It waits for the screen to settle, and if it fails the test fails, whatever any model says. |
+| `- assert: {...}` | A deterministic check on the live UI hierarchy: `visible`, `not_visible`, `text_equals {target, value}`, `app_in_foreground` (one app id, or `{android, ios}`), `checked`, `unchecked`, `enabled`, `disabled`. It waits for the screen to settle, and if it fails the test fails, whatever any model says. |
 | `- device: {...}` | A deterministic device action, one per step (below). |
 | `- remember: {as: code, text_of: "Invite code"}` | Reads the text of the one matching element into `${memory.code}` for later steps. |
 | `- flow: login` with `with: {...}` | Inlines a sub-flow with parameters. Flows can call flows; cycles are an error. |

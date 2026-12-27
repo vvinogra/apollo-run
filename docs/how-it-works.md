@@ -84,19 +84,22 @@ A `device:` step changes the device around the app, without the model:
 
 ```yaml
 steps:
-  - device: { biometric: match }                  # enroll | match | no_match
+  - device: { biometric: match }                  # enroll | match | no_match (enroll: see below)
   - device: { network: offline }                  # online | offline | {mode, speed, delay} (Android)
   - device: { push: { title: "Sale", body: "50% off today" } }
-  - device: { image: { file: fixtures/receipt.png, to: gallery } }   # camera | gallery; path relative to tests/
+  - device: { image: { file: fixtures/receipt.png, to: gallery } }   # camera | gallery; path relative to this file
   - device: { otp: { totp: login_seed, save_as: code } }             # or {email: {inbox: ...}, save_as}
   - Enter ${secrets.code} in the verification code field
 ```
 
 A one-time code (`otp`) comes from a TOTP seed held as a secret, or from a Mailpit or Mailosaur
 inbox declared under `inboxes:` in the env file. It is stored as a runtime secret for that test
-attempt only, so it is masked everywhere like any other secret. Which device can do what (for
-example, network shaping on Android only, camera images on the Android emulator) is in
-`openspec/specs/environment-actions/spec.md`.
+attempt only, so it is masked everywhere like any other secret.
+
+`biometric: enroll` enrolls on an iOS simulator only. On an Android emulator it enrolls nothing: it
+passes when finger 1 is already enrolled, and otherwise fails saying how to enroll one in the AVD.
+Which device can do what (for example, network shaping on Android only, camera images on the Android
+emulator, only `otp` on a real iPhone) is in `openspec/specs/environment-actions/spec.md`.
 
 ### Multi-device tests
 
@@ -137,7 +140,7 @@ small gRPC server that runs on the device and speaks `proto/apollo/driver.proto`
 | --- | --- | --- | --- |
 | Android emulator or device | Kotlin instrumentation server (`drivers/android`) | `adb install`, `am instrument`, `adb forward` | Video with scrcpy, logs with logcat. |
 | iOS simulator | Swift XCUITest runner (`drivers/ios`) | `simctl launch` | Video with `simctl io recordVideo`. |
-| iPhone or iPad on USB, iOS 18+ | the same XCUITest runner, signed with your Apple team | `xcodebuild`, `iproxy`, `devicectl` | No video or permissions. Setup: [ios-real-devices.md](ios-real-devices.md). |
+| iPhone or iPad on USB, iOS 18+ | the same XCUITest runner, signed with your Apple team | `xcodebuild`, `iproxy`, `devicectl` | No video, permissions, biometrics, network, push or image steps. Setup: [ios-real-devices.md](ios-real-devices.md). |
 
 How a device is chosen:
 
@@ -507,7 +510,7 @@ apollo model, provider key or budget:
 | `list_devices` | Devices and simulators, their state, and whether a run or a session uses them. |
 | `acquire_device` | Lease a device for the app named in an env file; returns a session id. |
 | `observe_device` | The screen as the agent's element list plus a screenshot; `changes: true` returns only what was added, moved or removed since the last observation. |
-| `act_on_device` | One action from the planner's schema, on an element `[index]` or a point. It is judged on a fresh observation under the same policy as a run, then returns a new observation. |
+| `act_on_device` | One action from the planner's schema (`action`), or up to 10 run in order (`actions`), on an element `[index]` or a point. Each is judged under the same policy as a run, and the call returns a new observation. |
 | `release_device` | End the session and give the device back. |
 | `wait_for_condition` | Wait up to 60 s for a log line, a request, or an element to appear or go, instead of observing again and again. |
 | `get_app_logs` | The device log since the last action (or the session), only the app's lines, with crashes pulled out and secrets masked. Crashes are mapped back to source when the build's symbols are known (Android `mapping.txt`, iOS dSYM: the env's `symbols:` or `install_app`'s `symbols`). |

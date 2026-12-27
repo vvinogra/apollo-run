@@ -202,8 +202,8 @@ under the tests directory without the extension (`auth/login`).
 | `- device: { ... }` | One deterministic device action, no model call (below) |
 | `- flow: login` + `with: { ... }` | Inlines `flows/login.yaml` with its params |
 
-`expected_state` takes text (judged against the final screen by the verifier model) or
-`assert:` entries. Keep `expected_state` for the final screen; check intermediate states with
+`expected_state` takes text (judged against the final screen by a model: the planner in the
+default `flash` profile, an independent verifier in `pro`) or `assert:` entries. Keep `expected_state` for the final screen; check intermediate states with
 `assert:` steps (or a "Verify ..." text step) inside `steps`.
 
 ### What the agent can and cannot do
@@ -216,7 +216,7 @@ test (the env file's `app` ids). Write steps with these verbs: "Tap", "Type ... 
 The runner refuses, by policy, actions outside the app under test: going to the home screen, other
 apps, deep links, granting permissions, clearing the app's data, and device settings (rotation,
 location, dark mode, locale, network, biometrics). Do not write steps that need them. Reach the
-state you need through the app's own UI, or use a `device:` step:
+state you need through the app's own UI, or use a `device:` step, which needs no opt-in:
 
 ```yaml
 - device: { network: offline }               # Android: wifi and data off; also online, or {speed, delay} presets on emulators
@@ -230,6 +230,13 @@ state you need through the app's own UI, or use a `device:` step:
 Each `device:` step takes exactly one action. A code saved with `save_as` is a secret
 (`${secrets.code}`) usable only after the step that saves it; its name must not be one of the env
 file's secrets. Images are PNG or JPEG files inside the project.
+
+When neither the app's UI nor a `device:` step can reach the state (a deep link, a permission
+prompt, clearing the app's data), a step can do it with an opt-in: `clear-state`, `device-settings`,
+`biometrics`, `deep-links`, `set-permissions` or `leave-app`. The user grants it, with
+`apollo-run run --allow <name>` or `allow:` in their user-level config, not the test or the
+workspace. Tell them which opt-in the test needs and why, note it in a comment in the test, and leave
+granting it to them.
 
 ### Assertions and selectors
 

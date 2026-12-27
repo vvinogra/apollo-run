@@ -130,15 +130,19 @@ The runner SHALL NOT read or write the replay cache for a multi-device test, or 
 - **THEN** no step of it is replayed or recorded
 
 ### Requirement: Releasing every device
-The CLI SHALL reject `--device` for a multi-device test (the test errors with reason infra), since it selects one device. When a multi-device test ends, the suite runner SHALL release every device of the test, even if releasing one fails, and SHALL release all of them with reset when any device may still have a driver call running.
+With `--device`, each role of a multi-device test SHALL lease one of the named devices; when fewer devices are named than the test has roles, the test errors with reason infra before any device is leased. When a multi-device test ends, the suite runner SHALL release every device of the test, even if releasing one fails, and SHALL release all of them with reset when any device may still have a driver call running.
 
 #### Scenario: Device still busy after an abort
 - **WHEN** a step on bob is still running after the grace period of a timeout
 - **THEN** both alice's and bob's devices are released with `reset: true`
 
 #### Scenario: --device with a multi-device test
-- **WHEN** `apollo-run run --device emulator-5554` selects a test that declares `devices:`
-- **THEN** that test errors with reason infra and a message saying `--device` selects one device
+- **WHEN** `apollo-run run --device emulator-5554 --device emulator-5556` selects a test that declares two `devices:` roles
+- **THEN** each role leases one of the two named devices
+
+#### Scenario: Too few --device for the roles
+- **WHEN** `apollo-run run --device emulator-5554` selects a test that declares two `devices:` roles
+- **THEN** that test errors with reason infra and a message saying to name one `--device` per role, or none
 
 ### Requirement: Remembered values are masked in reports
 The runner SHALL replace every value a `remember` step stored in any attempt of the test (3 or more characters, a replaced one too) with its `${memory.<name>}` placeholder in everything it reports: messages, run problems, assertion diffs, step results, the network summary, agent events and, once the attempts end, every attempt's saved events and HAR, with or without a vault. `remember` messages SHALL NOT quote screen text. The model SHALL still get the values in its goals.

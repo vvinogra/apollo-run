@@ -809,7 +809,7 @@ Every text that points at a tool SHALL name a registered tool: titles, descripti
 - **THEN** the name test fails, saying the name and where it is
 
 ### Requirement: Tool groups
-`get_server_info` and `diagnose_setup` SHALL always be exposed; the other tools form three groups: `tests` (`list_tests`, `run_tests`, `get_run`, `stop_run`, `inspect_trace`), `device` (`list_devices`, `acquire_device`, `observe_device`, `act_on_device`, `wait_for_condition`, `get_ui_tree`, `install_app`, `save_as_test`, `release_device`) and `debug` (`get_app_logs`, `get_network_requests`, `set_network_faults`, `get_app_state`, `get_app_performance`, `record_screen`, `export_bug_report`).
+`get_server_info` and `diagnose_setup` SHALL always be exposed; the rest form the groups `tests` (`list_tests`, `run_tests`, `get_run`, `answer_run`, `stop_run`, `inspect_trace`), `device` (`list_devices`, `acquire_device`, `observe_device`, `act_on_device`, `wait_for_condition`, `get_ui_tree`, `install_app`, `save_as_test`, `release_device`) and `debug` (`get_app_logs`, `get_network_requests`, `set_network_faults`, `get_app_state`, `get_app_performance`, `record_screen`, `export_bug_report`).
 
 #### Scenario: Default
 - **WHEN** the server starts with no group selection
@@ -820,7 +820,7 @@ The user SHALL choose the tool groups when the server starts, and every group SH
 
 #### Scenario: Tests only
 - **WHEN** the server starts with the `tests` group alone
-- **THEN** `tools/list` holds exactly `get_server_info`, `diagnose_setup` and the five tools of the tests group
+- **THEN** `tools/list` holds exactly `get_server_info`, `diagnose_setup` and the six tools of the tests group
 
 #### Scenario: Tool of a disabled group
 - **WHEN** the server runs with the `tests` group alone and a host calls `acquire_device`
@@ -862,3 +862,66 @@ What the server says SHALL fit the tools it exposes. The server instructions SHA
 #### Scenario: Uninstall
 - **WHEN** the entry holds `--tools tests` and the user runs uninstall
 - **THEN** the entry is removed
+
+### Requirement: Batched host actions
+`act_on_device` SHALL accept a list of up to 10 actions instead of one and perform them in order in one call. Every action SHALL pass the placeholder and policy checks before any is performed. Each action after the first SHALL be judged on the stable observation after the one before it, with its element indices looked up in the observation the agent named them from. A refused action or a device error SHALL stop the batch, and the result SHALL say which action stopped it and how many ran through.
+
+#### Scenario: Filling a form in one call
+- **WHEN** the agent sends typing into two fields and a tap on Log in as one `act_on_device` call
+- **THEN** all three run, `completed` is 3, and the observation shows the screen after Log in
+
+#### Scenario: A later target is gone
+- **WHEN** the fourth action of a batch names an element the screen after the third no longer shows
+- **THEN** the first three stay done, the fourth is not performed, and `error` names action 4
+
+#### Scenario: One action breaks the policy
+- **WHEN** any action of the batch is refused by the session's policy
+- **THEN** nothing is performed and the call is refused
+
+### Requirement: Runs answered by the calling agent
+`run_tests` SHALL run tests without a configured model or provider key by asking the calling agent for every decision a model would make. It SHALL do so when called with `model: host`, or when `model` is left out and the configured planner model cannot be called. The run status SHALL carry the open question, and `answer_run` SHALL take the answer, check it against the schema of a model's reply and return the next question or the end.
+
+#### Scenario: No key
+- **WHEN** no model is configured and the agent calls run_tests, then answers each question with answer_run
+- **THEN** the tests run on the device to a verdict, at no cost, with the same reports as any run
+
+#### Scenario: An answer that does not fit
+- **WHEN** an answer does not match the question's schema
+- **THEN** the call is refused with the validation error and the question stays open
+
+### Requirement: Questions keep secrets
+No secret value SHALL be in a question to the calling agent, and a screenshot of a screen that shows one SHALL NOT be sent.
+
+#### Scenario: A secret on the screen
+- **WHEN** a step typed a secret and the next question shows that screen
+- **THEN** the screenshot is held back, and the prompt lists the screen's texts with the secret masked
+
+### Requirement: Waiting for the calling agent
+The time a question waits SHALL NOT count against the test's time limit, and a question that is never answered SHALL NOT hold the device for good.
+
+#### Scenario: A slow answer
+- **WHEN** the agent takes longer to answer than the test's time limit
+- **THEN** the test goes on where it was
+
+#### Scenario: Nobody answers
+- **WHEN** a question is left unanswered for 10 minutes
+- **THEN** the run is stopped, its reports are written and its device is released
+
+### Requirement: Points in later batched host actions are checked
+When an `act_on_device` call holds several actions, a point target of any action after the first SHALL run only when the element that point named in the observation before the call is still in place on the screen the action is judged on and still holds the point; for a swipe or drag, its scroll container may stand in for it, and for a swipe that element or container may have new bounds. Otherwise it SHALL NOT be performed and the batch SHALL stop with an `error` saying the screen changed.
+
+#### Scenario: Point on an element that is still there
+- **WHEN** a batch types into two fields by index and then taps Log in by its point
+- **THEN** all three actions run
+
+#### Scenario: Point picked on a screen that is gone
+- **WHEN** a batch taps Log in and then taps a point where the Email field was on the sign-in form
+- **THEN** the first actions stay done, the tap at the point is not performed, and `error` names action 4 and says the screen changed
+
+#### Scenario: Repeated swipe on a scrolling list
+- **WHEN** a batch swipes twice at the same point on a list, and the first swipe moved the row under the point
+- **THEN** the second swipe runs, because the list that holds the point is still in place
+
+#### Scenario: Swipe after the window was laid out again
+- **WHEN** a batch hides the keyboard, which resizes the window's root view, and then swipes at a point on that view
+- **THEN** the swipe runs, because the same view is still shown holding the point, while a tap at that point is refused

@@ -179,7 +179,7 @@ The order is the one `tools/list` uses: the two always-on tools, then the `tests
 | `list_devices` | device | Android devices and emulators, iOS simulators and devices: state, why not ready, and whether a run or the host session uses them | read-only, idempotent, closed-world |
 | `acquire_device` | device | Host-agent mode: lease a device for `observe_device` / `act_on_device` (from the runs' pool); returns a session id | destructive (the device log buffer, the device proxy), closed-world |
 | `observe_device` | device | The session's screen: the agent's compact element list, and the screenshot as an image when asked for or when it tells more than the list (with its pixel size and the scale to screen units); `changes: true` returns only the elements added, re-indexed (`moved`, with their new index) and removed since the previous observation (the whole list on a new screen) | read-only, closed-world |
-| `act_on_device` | device | One action of the planner's schema, as one flat object (`type` and its fields; an element by `[index]` or a point), under the planner's policy; returns a fresh observation | destructive, open-world |
+| `act_on_device` | device | One action of the planner's schema (`action`), or up to 10 run in order (`actions`), each one flat object (`type` and its fields; an element by `[index]` or a point), under the planner's policy; returns a fresh observation | destructive, open-world |
 | `wait_for_condition` | device | Wait (up to 60 s) for one condition: a log line of the app, a captured request, an element that appears or is gone; returns whether it matched, what matched (masked), the time it took and a fresh observation | read-only, closed-world |
 | `get_ui_tree` | device | The whole view hierarchy of the session's screen as an indented tree (ids, roles, texts, bounds, flags, window package), masked, no screenshot | read-only, idempotent, closed-world |
 | `install_app` | device | Install a build of the session's app (a workspace file or the env's `app_file`), checked to be that app, then launch it; optional `symbols` for crash symbolication | destructive, open-world |
@@ -484,7 +484,7 @@ same way.
 The host's own model drives a device: no apollo model, provider key or budget is involved, so it
 works with no models config at all.
 `acquire_device { platform?, device?, app?, env?, captureNetwork? }` leases a device and starts its driver;
-`observe_device { session, includeScreenshot?, changes? }` and `act_on_device { session, action, includeScreenshot? }` drive
+`observe_device { session, includeScreenshot?, changes? }` and `act_on_device { session, action | actions, includeScreenshot? }` drive
 it; `release_device { session }` gives it back.
 
 - **Sessions.** One at a time per server (a second `acquire_device` is refused, naming the session
@@ -665,7 +665,8 @@ it; `release_device { session }` gives it back.
   sent with `quality: 40` when that one fits and its screen shows no masked value; otherwise
   `screenshot.note` says why none was sent.
 - **Act.** `action` is one flat object, `type` and that action's fields
-  (`act_on_device { session, action: { type: "tap", target: { index: 12 } } }`). The actions are the planner's (`ACTION_VARIANTS` in `@apollo-run/agent`: tap,
+  (`act_on_device { session, action: { type: "tap", target: { index: 12 } } }`); `actions` is up to
+  10 of them in place of it (Batches, below). The actions are the planner's (`ACTION_VARIANTS` in `@apollo-run/agent`: tap,
   long_press, input_text, erase_text, swipe (a scroll: the finger's direction), drag, pinch, back,
   home, hide_keyboard, press_key, rotate, deep_link, launch_app, kill_app, set_location,
   set_appearance, set_locale, set_permissions, set_network, biometric, wait), with each `target` /
@@ -677,7 +678,7 @@ it; `release_device { session }` gives it back.
   type's own strict rule (`hostAction`, the `HostAction` union): a field the type does
   not use, a missing one or a target that is not one element or one point fails with `invalid:`,
   naming the action and the field, with a valid call of that type
-  (`act tap: \`text\` is not a field of tap (it takes \`target\`, \`repeat\`); leave it out. A valid
+  (`act_on_device tap: \`text\` is not a field of tap (it takes \`target\`, \`repeat\`); leave it out. A valid
   tap call: {"session":"hs-…","action":{"type":"tap","target":{"index":12}}}`). A field no action
   has, or an action's field next to `session`, is an input validation error. The schema and the
   check are the two pieces a tool that takes actions is built from (both exported from `host.ts`;
@@ -704,6 +705,16 @@ it; `release_device { session }` gives it back.
   commands, not touches). A device error stops the action's remaining device actions and is
   returned in `error`; a fresh observation always follows (its screenshot only with
   `includeScreenshot`).
+- **Batches.** `actions` (1 to 10) instead of `action` runs them in order in one call, with 20 s
+  more for each action after the first. The placeholder and policy checks run on every action
+  first: one refused there refuses the call, and nothing is performed. The first action is judged
+  on a fresh observation, each later one on the stable observation after the one before it, with
+  its `{ index }` targets looked up in the observation the agent named them from. A point of a
+  later action runs only when the element that point named is still in place and still holds it
+  (for a swipe or drag its scroll container may stand in for it, and for a swipe either may have
+  new bounds). A later action that is refused there, or a device error, stops the batch: `error`
+  names the action and `completed` counts those that ran through. One observation is returned,
+  the last. `timings` says where the call's time went (observing, performing, settling; ms).
 - **The session's app.** `app` must be the `app:` of one of the workspace's env files for the
   device's platform (default: the session env's app, and only devices of the platforms it names an
   app for are leased). A session needs an app: with none (no env, or none naming an app for the

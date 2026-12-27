@@ -107,7 +107,7 @@ export function serverInstructions(groups: readonly ToolGroup[] = TOOL_GROUPS): 
       : '') +
     (on('device')
       ? 'To drive a device yourself (no apollo model or API key needed): `list_devices`, `acquire_device` for a session, then `observe_device` ' +
-        '(the element list, and the screenshot when it helps) and `act_on_device` (one action, an element by its [index] or a point), and ' +
+        '(the element list, and the screenshot when it helps) and `act_on_device` (one action or a short list of them, an element by its [index] or a point), and ' +
         '`release_device` when done. '
       : '') +
     (on('debug')

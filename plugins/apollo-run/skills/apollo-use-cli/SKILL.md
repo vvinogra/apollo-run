@@ -117,6 +117,9 @@ apollo-run report                                 # open the last run's reports 
 | `--models <file>` | Models config (trusted unless it is inside the workspace or its git checkout) |
 | `--cache replay\|update\|off` | Replay cache mode: `off` skips it, `update` runs every step live and rewrites it |
 | `--no-install` | Do not install the env's `app_file` (the app is already installed) |
+| `--allow <list>` | Let the agent do what it may not by default, comma-separated: `clear-state`, `device-settings`, `biometrics`, `deep-links`, `set-permissions`, `leave-app` (added to the user config's `allow:`) |
+| `--record-video` | Record each device's screen per test attempt, for the report viewer |
+| `--capture-network` | Record each test's HTTP(S) traffic (Android) into a redacted `network.har`; needs `mitmdump` |
 | `--last-failed` | Only the tests that did not pass in the previous run (read from `summary.json` in the artifacts dir); paths, `--suite` and tags narrow it |
 | `--dry-run` | Resolve and print the plan; lease, install, call and write nothing |
 | `--json` | stdout is one JSON document when the command ends; everything else goes to stderr |
@@ -218,10 +221,10 @@ Safe without asking: `apollo-run --help`, `apollo-run list`, `apollo-run devices
 `inspect_trace`, reading artifacts, `stop_run` on a run you started.
 
 Ask first: `apollo-run run` (`--last-failed` included), `run_tests` (a real device, and model spend when a model is configured),
-and anything that installs the app or changes the user's config.
+anything that installs the app or changes the user's config, and any `--allow` opt-in (say which, and why).
 
-Never: print or write secret values, change the user-level config's limits, or work around a cost
-limit.
+Never: print or write secret values, change the user-level config's limits or `allow:` list, or work
+around a cost limit.
 
 ## Troubleshooting
 

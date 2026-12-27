@@ -79,6 +79,10 @@
 // Scenario: Secret typed
 //   runner/src/recorder.test.ts > a step typing ${secrets.x} stores only the placeholder
 //   runner/src/recorder.test.ts > a step with a non-replayable action or a secret value is not stored
+// Scenario: Second run of a test that remembers a value
+//   runner/src/step-memory.test.ts > a step that keeps a value, and every step given one, runs live and is not cached
+// Scenario: The value changes between runs
+//   runner/src/step-memory.test.ts > a step that keeps a value, and every step given one, runs live and is not cached
 //
 // Requirement text with no scenario of its own: `--cache off` and `--cache update`
 // (recorder.test.ts > without cache (--cache off) nothing is written; update mode (--cache update)

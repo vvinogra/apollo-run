@@ -35,7 +35,7 @@ After installing, ask the agent to call `diagnose_setup`. It checks the machine 
 - `npx` downloads the [`apollo-run`](https://www.npmjs.com/package/apollo-run) package from the npm registry the first time. The source is this repository, under Apache-2.0.
 - The server runs `adb` (Android) and `xcrun`/`xcodebuild` (iOS) on your machine. The first time, it installs apollo's driver app on the device you test on.
 - Driving the device yourself (host mode) uses your agent's own model. apollo-run sends nothing to any model provider and needs no API key.
-- Running YAML tests (`run_tests`) needs no API key either: without a configured model, your agent decides each step and sees the test's screens. If you configure a model, a run sends screenshots and the screen's text to the model provider you configure (Anthropic, OpenAI and Google by default, or Vertex, Bedrock or a base URL you set), with your own key (for example `ANTHROPIC_API_KEY` in your environment or the workspace's `.env`). Nothing is sent to a provider if you don't configure one.
+- Running YAML tests (`run_tests`) needs no API key either: without a configured model, your agent decides each step and sees the test's screens. If you configure a model, a run sends screenshots and the screen's text to the model provider you configure (Anthropic, OpenAI and Google by default, or Vertex, Bedrock or a base URL you set), with your own key from the environment (for example `ANTHROPIC_API_KEY`; apollo-run reads no `.env` file). Nothing is sent to a provider if you don't configure one.
 - Reports, screenshots and traces stay on your machine, under the workspace's `artifacts/` folder.
 - apollo-run has no telemetry and no apollo-run server.
 

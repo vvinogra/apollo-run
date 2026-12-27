@@ -4,10 +4,11 @@
 # It is not run in the apollo-run repository itself. See examples/ci/README.md for exit codes,
 # artifacts, flaky tests and sharding.
 #
-# The apollo packages are not published to npm (the `@apollo-run` scope there is not owned by this project
-# : never install `@apollo-run/*` from the registry). So the job checks out apollo-run at a
-# pinned commit into ./apollo, builds it, and runs `node apollo/packages/cli/dist/bin.js` from your
-# repository's root.
+# The job checks out apollo-run at a pinned commit into ./apollo, builds it, and runs
+# `node apollo/packages/cli/dist/bin.js` from your repository's root. The published package works
+# as well: `npm install -g apollo-run@<exact version>` (it ships the Android driver APKs, so the
+# Java and driver build steps are not needed). Never install `@apollo-run/*` from the registry:
+# that scope is not owned by this project.
 #
 # Assumes your repository:
 #   - has an apollo workspace (apollo.config.yaml or .apollo/) whose `models:` section names a

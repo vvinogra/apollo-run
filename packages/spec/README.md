@@ -56,13 +56,15 @@ steps:                                   # required, at least one
   - assert: { visible: "Home" }          # deterministic check, no LLM
   - flow: login                          # inline a sub-flow
     with: { email: "${secrets.email}" }
-expected_state:                          # checked at the end: text for the verifier, or assert
+expected_state:                          # checked at the end: text for a model to judge, or assert
   - The home screen greets the user
   - assert: { not_visible: "Sign in" }
 teardown: []                             # steps run after the test, pass or fail
 ```
 
 Unknown fields are errors (a typo such as `retry:` fails the file instead of being ignored).
+`expected_state` text is judged by the planner in the default `flash` profile, and by an
+independent verifier model in `pro`.
 
 ### Assertions
 
@@ -99,7 +101,7 @@ A `device:` step runs one action on the device without the model; it takes exact
 `push` and `image` are only available here: the agent never chooses them.
 
 ```yaml
-- device: { biometric: match }          # enroll | match | no_match
+- device: { biometric: match }          # enroll | match | no_match (enroll: iOS simulators only)
 - device: { network: offline }          # online | offline | {mode?, speed?, delay?} (emulator presets)
 - device: { push: { title: "Sale", body: "50% off", data: { id: 7 }, android_action: com.example.PUSH } }
 - device: { image: { file: fixtures/receipt.png, to: camera } }   # camera | gallery
@@ -109,9 +111,10 @@ A `device:` step runs one action on the device without the model; it takes exact
 
 An `otp` step stores the code as the runtime secret `${secrets.<save_as>}` for the rest of the test
 attempt (see Runtime secrets). `totp` names the secret that holds the base32 seed; `email` names an
-entry of the env file's `inboxes:` (below). An `image` file is relative to the tests directory and
-must exist when the test loads. What each platform supports is in
-`openspec/specs/environment-actions/spec.md`.
+entry of the env file's `inboxes:` (below). An `image` file is relative to the folder of the file
+that holds the step (a test or a flow) and must exist when the test loads. On an Android emulator
+`biometric: enroll` enrolls nothing: it passes only when finger 1 is already enrolled. What each
+platform supports is in `openspec/specs/environment-actions/spec.md`.
 
 ### What loading checks
 

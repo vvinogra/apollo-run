@@ -30,7 +30,7 @@ The driver SHALL deliver a push notification with a title and body: on iOS simul
 
 #### Scenario: Simulator push
 - **WHEN** a test runs `device: { push: { title: Hi, body: Sale } }` on iOS
-- **THEN** `simctl push <udid> <bundle id> -` receives `{"aps":{"alert":{"title":"Hi","body":"Sale"}}}` on stdin
+- **THEN** `simctl push <udid> <bundle id> -` receives `{"aps":{"alert":{"title":"Hi","body":"Sale"},"sound":"default"}}` on stdin
 
 #### Scenario: Broadcast outside the app
 - **WHEN** an Android push names a broadcast action and the driver is locked to another app
@@ -54,6 +54,13 @@ The driver SHALL switch an Android device offline and back online, and apply emu
 #### Scenario: Model asks to go offline without permission
 - **WHEN** the planner picks `set_network` and the policy does not allow device settings
 - **THEN** the action is refused and nothing reaches the device
+
+### Requirement: Environment actions on a physical iPhone
+On a physical iPhone or iPad the driver SHALL fail `biometric`, `set_network`, `inject_image` and `send_push` with a `DriverActionError` saying the action is not supported on ios physical devices. `otp` SHALL work there, since it needs nothing from the device.
+
+#### Scenario: Biometric on a real iPhone
+- **WHEN** a test runs `device: { biometric: match }` on a physical iPhone
+- **THEN** the step fails with an error saying biometrics are not supported on ios physical devices
 
 ### Requirement: One-time codes
 The runner SHALL obtain a one-time code from a TOTP seed or an email inbox and store it as a runtime secret named by `save_as`, visible only to that test run. The code, the seed and inbox API keys SHALL never appear in prompts, logs, events or reports.

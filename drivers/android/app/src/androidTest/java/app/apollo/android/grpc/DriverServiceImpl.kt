@@ -138,12 +138,16 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
     private fun typeIntoEmptyField(value: String) {
         if (value.isEmpty()) return
         val field = ApolloActions.focusedField()
-        if (field != null && value.length > DeviceActions.INPUT_TEXT_MAX_CHARS) {
-            ApolloActions.setFieldText(field, value)
-        } else {
-            DeviceActions.enterText(value, false, 0)
+        // Also how a second try goes in: a long text is then not pasted, so it stays off the clipboard.
+        val enter = { text: String ->
+            if (field != null && text.length > DeviceActions.INPUT_TEXT_MAX_CHARS) {
+                ApolloActions.setFieldText(field, text)
+            } else {
+                DeviceActions.enterText(text, false, 0)
+            }
         }
-        ApolloActions.repairTypedText(field, value)
+        enter(value)
+        ApolloActions.repairTypedText(field, value, enter)
     }
 
     override fun eraseText(request: EraseTextRequest, responseObserver: StreamObserver<ActionResponse>) {

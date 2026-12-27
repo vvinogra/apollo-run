@@ -4,7 +4,7 @@ import { MAX_PUSH_PAYLOAD_BYTES, apnsPayloadJson, pushContentProblem, type PushC
 import { SpecError, formatIssue, type FieldPath, type SpecIssue } from './errors.js';
 import { FlowLibrary, bindFlowParams } from './flows.js';
 import type { LoadedEnv } from './env.js';
-import { memoryNames, substitute, type Bindings } from './placeholders.js';
+import { REFERENCE_PATTERN, memoryNames, substitute, type Bindings } from './placeholders.js';
 import { TestCase, assertionSelector, type Assertion, type DeviceAction, type Expectation, type Platform, type Step } from './schema.js';
 import { SelectorSyntaxError, parseSelector } from './selector.js';
 import { isWithin, testIdFromPath, toPosix, type Workspace } from './workspace.js';
@@ -283,10 +283,19 @@ function issueAt(step: ResolvedStep, message: string, report: (i: SpecIssue) => 
   report({ file: step.source.file, ...(step.source.line !== undefined ? { line: step.source.line } : {}), message: withFlows(message, step) });
 }
 
-/** A push's content without the fields only the run knows. */
+/**
+ * A push's content as far as loading knows it: each `${secrets.x}` or `${memory.x}` left for the
+ * run counts as one character, so a length check cannot refuse what the value would pass.
+ */
 function pushContent(action: Extract<DeviceStepAction, { type: 'push' }>): PushContent {
   const { title, body, data, androidAction } = action;
-  return { title, body, ...(data ? { data } : {}), ...(androidAction !== undefined && !androidAction.includes('${') ? { androidAction } : {}) };
+  const known = (text: string): string => text.replace(REFERENCE_PATTERN, 'x');
+  return {
+    title: known(title),
+    body: known(body),
+    ...(data ? { data: Object.fromEntries(Object.entries(data).map(([k, v]) => [k, known(v)])) } : {}),
+    ...(androidAction !== undefined && !androidAction.includes('${') ? { androidAction } : {}),
+  };
 }
 
 function stepProblems(step: ResolvedStep, platforms: readonly Platform[]): string[] {
@@ -322,7 +331,7 @@ function platformProblems(step: ResolvedStep, platform: Platform): string[] {
     if (action.type === 'image' && action.to === 'camera') return ['device image: iOS has no camera to inject into; use to: gallery'];
     if (action.type !== 'push') return [];
     if (action.androidAction !== undefined) return ['device push: android_action applies to Android only'];
-    const bytes = Buffer.byteLength(apnsPayloadJson(action));
+    const bytes = Buffer.byteLength(apnsPayloadJson(pushContent(action)));
     return bytes > MAX_PUSH_PAYLOAD_BYTES ? [`device push: the payload is ${bytes} bytes; APNs allows ${MAX_PUSH_PAYLOAD_BYTES}`] : [];
   }
   if (action.type !== 'push' || action.androidAction !== undefined) return [];

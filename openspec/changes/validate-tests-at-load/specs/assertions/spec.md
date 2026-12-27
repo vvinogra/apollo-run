@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Control state checks
-`unchecked: <selector>` SHALL pass only when exactly one element matches and it is a checkbox or switch that reports unchecked. `enabled: <selector>` and `disabled: <selector>` SHALL pass only when exactly one element matches and it reports that state. The state is the matched element's own.
+`unchecked: <selector>` SHALL pass only when exactly one element matches and it is a checkbox or switch that reports unchecked. `enabled: <selector>` and `disabled: <selector>` SHALL pass only when exactly one element matches and it reports that state. An element is disabled when it or an element above it reports disabled.
 
 #### Scenario: Switch turned off
 - **WHEN** a test asserts `unchecked: role:switch` and the switch is off
@@ -10,6 +10,10 @@
 #### Scenario: Element that cannot be checked
 - **WHEN** `unchecked:` matches a text label
 - **THEN** the test is failed and the message says it is not a checkbox or switch
+
+#### Scenario: Text inside a disabled control
+- **WHEN** `Pay` is the text of an element that reports enabled, inside a button that reports disabled
+- **THEN** `disabled: "Pay"` passes and `enabled: "Pay"` fails
 
 #### Scenario: Greyed-out button
 - **WHEN** a test asserts `disabled: "Pay"` and the button is disabled

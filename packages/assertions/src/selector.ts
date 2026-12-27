@@ -25,6 +25,21 @@ export function isOnScreen(node: UiNode, screen?: ScreenSize): boolean {
   return x < screen.width && y < screen.height && x + width > 0 && y + height > 0;
 }
 
+/**
+ * Whether `node` can be used: it and every node above it report enabled. Jetpack Compose puts a
+ * disabled button's text in a child that itself reports enabled.
+ */
+export function isEnabled(hierarchy: readonly UiNode[], node: UiNode): boolean {
+  const parent = new Map<number, UiNode>();
+  for (const n of hierarchy) for (const c of n.children) if (c !== n.index) parent.set(c, n);
+  const seen = new Set<UiNode>();
+  for (let n: UiNode | undefined = node; n && !seen.has(n); n = parent.get(n.index)) {
+    if (!n.enabled) return false;
+    seen.add(n);
+  }
+  return true;
+}
+
 /** Trimmed and NFC-normalized, so composed and decomposed accents compare equal. */
 export const norm = (v: string | undefined): string | undefined => v?.normalize('NFC').trim();
 

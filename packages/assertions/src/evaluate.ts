@@ -5,7 +5,7 @@
  */
 import type { Observation, StableObservation, UiNode } from '@apollo-run/devices';
 import { assertionSelector, type Assertion, type Platform } from '@apollo-run/spec';
-import { findNodes, norm, parseSelector } from './selector.js';
+import { findNodes, isEnabled, norm, parseSelector } from './selector.js';
 
 export interface AssertionResult {
   passed: boolean;
@@ -179,11 +179,11 @@ export function evaluateAssertion(assertion: Assertion, obs: Observation, opts: 
   }
   if ('enabled' in assertion) {
     const sel = assertion.enabled;
-    return state(sel, (n) => (n.enabled ? says(sel, true, 'is enabled') : says(sel, false, 'is disabled')));
+    return state(sel, (n) => (isEnabled(obs.hierarchy, n) ? says(sel, true, 'is enabled') : says(sel, false, 'is disabled')));
   }
   if ('disabled' in assertion) {
     const sel = assertion.disabled;
-    return state(sel, (n) => (n.enabled ? says(sel, false, 'is enabled') : says(sel, true, 'is disabled')));
+    return state(sel, (n) => (isEnabled(obs.hierarchy, n) ? says(sel, false, 'is enabled') : says(sel, true, 'is disabled')));
   }
   const never: never = assertion;
   throw new Error(`unknown assertion ${JSON.stringify(never)}`);

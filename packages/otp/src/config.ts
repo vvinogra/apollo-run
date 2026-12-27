@@ -89,6 +89,7 @@ export function createInbox(config: InboxConfig, resolveSecret: ResolveSecret, o
       if (config.username !== undefined || config.password !== undefined) throw new Error(`${where(name)}: username and password are Mailpit settings`);
       const server = optionalString(config.server, 'server', name);
       if (!server) throw new Error(`${where(name)}: mailosaur needs server`);
+      if (server.includes('${')) throw new Error(`${where(name)}: server is used as written and cannot hold a \${...} reference`);
       const apiKey = secretRef(config.api_key, 'api_key', name, resolveSecret);
       return new MailosaurInbox({ apiKey, serverId: server, baseUrl: url, name, fetch: options.fetch, now: options.now, sleep: options.sleep });
     }

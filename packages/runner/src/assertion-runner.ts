@@ -3,7 +3,7 @@
  * @apollo-run/assertions against fresh observations from `driver.waitForStable`, polling until it
  * passes or its timeout (default 5 s) runs out. No model is involved.
  */
-import { DEFAULT_FINAL_READING_MS, SelectorSyntaxError, findNodes, foregroundAppId, shownText, waitForAssertion, waitForText } from '@apollo-run/assertions';
+import { DEFAULT_FINAL_READING_MS, SelectorSyntaxError, findNodes, foregroundAppId, isEnabled, shownText, waitForAssertion, waitForText } from '@apollo-run/assertions';
 import type { Driver, Observation, UiNode } from '@apollo-run/devices';
 import { assertionSelector, type Assertion, type Platform, type SourceRef } from '@apollo-run/spec';
 import type { Clock } from './budget.js';
@@ -114,7 +114,7 @@ export function assertionDiff(assertion: Assertion, obs: Observation | undefined
   } else if ('checked' in assertion || 'unchecked' in assertion) {
     actual = single(hits, (n) => (n.checked === undefined ? 'not a checkbox or switch' : n.checked ? 'checked' : 'unchecked'));
   } else {
-    actual = single(hits, (n) => (n.enabled ? 'enabled' : 'disabled'));
+    actual = single(hits, (n) => (isEnabled(obs.hierarchy, n) ? 'enabled' : 'disabled'));
   }
   return { selector, expected, actual };
 }

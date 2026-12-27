@@ -400,6 +400,14 @@ for (const [name, a, passed, reason] of stateCases) {
   });
 }
 
+test('a control whose parent is disabled is disabled, as a Compose button\'s text is', () => {
+  const label = node({ text: 'Pay' });
+  const button = node({ role: 'view', clickable: true, enabled: false, children: [label.index] });
+  const compose = obs([button, label]);
+  assert.equal(evaluateAssertion({ enabled: 'Pay' }, compose).passed, false);
+  assert.equal(evaluateAssertion({ disabled: 'Pay' }, compose).passed, true);
+});
+
 test('app_in_foreground with an id per platform takes the device platform\'s', async () => {
   const both: Assertion = { app_in_foreground: { android: 'com.other', ios: 'com.example.app' } };
   assert.equal(evaluateAssertion(both, screen, { platform: 'ios' }).passed, true);

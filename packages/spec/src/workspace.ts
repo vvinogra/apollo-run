@@ -7,6 +7,7 @@ import { readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { SpecError } from './errors.js';
+import { printable } from './placeholders.js';
 import { WorkspacePaths } from './schema.js';
 import { YamlSource } from './yamlSource.js';
 
@@ -117,7 +118,7 @@ async function readWorkspaceConfig(configPath: string): Promise<{ paths: Workspa
     .filter((key) => key === 'limits' || !CONFIG_SECTIONS.includes(key))
     .map((key) => {
       const line = source.locate([], key)?.line;
-      return `${configPath}${line === undefined ? '' : `:${line}`}: ${sectionWarning(key)}`;
+      return `${configPath}${line === undefined ? '' : `:${line}`}: ${sectionWarning(printable(key))}`;
     });
   return { paths, warnings };
 }

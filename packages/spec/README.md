@@ -122,7 +122,7 @@ must exist when the test loads. What each platform supports is in
 - an empty or malformed selector in an `assert:` or a `remember`'s `text_of`;
 - push content no device accepts: an empty or multi-line `title` or `body`, a bad `data` key, a
   bad `android_action`;
-- a step the only platform it can run on refuses: `network` and `image` `to: camera` on iOS,
+- a step the only platform it can run on refuses: `device: {network: ...}` and an `image` with `to: camera` on iOS,
   `android_action` or a payload over 4096 bytes on iOS, `data` without `android_action` on
   Android. A test or role with both platforms, and `teardown`, are left to the run;
 - an inbox a test's `otp: {email}` reads that is incomplete (a `mailpit` without `url`, say).

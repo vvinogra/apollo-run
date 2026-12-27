@@ -50,8 +50,8 @@ Several matches are not an error for `findNodes`, `visible` or `not_visible`.
 | `app_in_foreground: <app id>` or `{android, ios}` | the foreground app id is exactly that (the device platform's, for the pair) |
 | `checked: <selector>` | exactly one node matches and it has `checked: true` |
 | `unchecked: <selector>` | exactly one node matches and it has `checked: false`; a node with no checked state fails |
-| `enabled: <selector>` | exactly one node matches and it is enabled |
-| `disabled: <selector>` | exactly one node matches and it is not enabled |
+| `enabled: <selector>` | exactly one node matches and neither it nor a node above it is disabled |
+| `disabled: <selector>` | exactly one node matches and it or a node above it is disabled |
 
 `text_equals` and the state checks read one node, so a selector matching several fails with
 `ambiguous selector (N matches)` and lists up to three; narrow it with `id:` or `role:`. Every

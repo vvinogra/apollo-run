@@ -74,6 +74,15 @@ function namespaceLike(word: string): { ns: Namespace; exact: boolean } | undefi
   return ns && { ns, exact: false };
 }
 
+/**
+ * `text` from a workspace file, safe to print: a pull request controls it, and a line break or an
+ * escape sequence in it would reach the terminal or a CI log.
+ */
+export function printable(text: string): string {
+  // eslint-disable-next-line no-control-regex -- matching control characters is the point
+  return text.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, '?');
+}
+
 /** Longest text quoted in a problem. */
 const MAX_QUOTED_REFERENCE = 60;
 
@@ -87,7 +96,7 @@ export function misspelledReferences(text: string): string[] {
   const rest = text.replace(REFERENCE_PATTERN, '\0');
   const found = new Set<string>();
   const flag = (written: string, ns: Namespace, name: string | undefined): void => {
-    const shown = written.length > MAX_QUOTED_REFERENCE ? `${written.slice(0, MAX_QUOTED_REFERENCE)}...` : written;
+    const shown = printable(written.length > MAX_QUOTED_REFERENCE ? `${written.slice(0, MAX_QUOTED_REFERENCE)}...` : written);
     const fix = name ? `did you mean \${${ns}.${name}}?` : `a reference is written \${${ns}.<name>}, with letters, digits, _ and - in the name`;
     found.add(`"${shown}" is not a reference, so it would be used as written; ${fix}`);
   };

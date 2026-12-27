@@ -97,6 +97,10 @@ test('push content the drivers refuse fails the load', async () => {
   assert.match(await rejected(push('title: t, body: b, data: { "bad key": v }')), /invalid data key "bad key"/);
   assert.match(await rejected(push('title: t, body: b, data: { aps: v }')), /invalid data key "aps"/);
   await compile(push('title: "${variables.user}", body: "${secrets.password}", android_action: com.example.OPEN, data: { id: "1" }'));
+  // A run-time placeholder's own length says nothing about the value's.
+  await compile(push(`title: t, body: "${'x'.repeat(1010)}\${secrets.password}"`));
+  const big = [1, 2, 3, 4].map((n) => `k${n}: "${'x'.repeat(990)}\${secrets.password}"`).join(', ');
+  await compile(onPlatforms('[ios]', `{ device: { push: { title: t, body: b, data: { ${big} } } } }`));
 });
 
 test('a device step the only platform of the step cannot run fails the load', async () => {
@@ -154,6 +158,7 @@ test('an inbox a test reads must be complete; one no test reads is left alone', 
     ['{ provider: mailosaur, server: abc }', /api_key is required/],
     ['{ provider: mailpit, url: "http://localhost:8025", password: "${secrets.mail_key}" }', /username and password must be given together/],
     ['{ provider: mailpit, url: "http://localhost:8025", username: "${variables.who}", password: "${secrets.mail_key}" }', /username must be literal text/],
+    ['{ provider: mailosaur, server: "${MAILOSAUR_SERVER_ID}", api_key: "${secrets.mail_key}" }', /server is used as written/],
   ];
   for (const [inbox, message] of bad) {
     const error = await rejected(otpTest, inboxEnv(inbox));
@@ -184,6 +189,14 @@ test('unknown sections and limits in apollo.config.yaml are warnings, not errors
   assert.match(warnings[3]!, /:6: unknown section extra: is ignored; apollo reads paths, models, allow, limits/);
   const clean = await makeTree({ 'apollo.config.yaml': yaml('paths: { tests: e2e }', 'models: { default: x }') });
   assert.deepEqual((await findWorkspace(clean, { home: '/nonexistent' })).configWarnings, []);
+});
+
+test('a warning or problem never carries control characters from the file it quotes', async () => {
+  const root = await makeTree({ 'apollo.config.yaml': yaml('"x\\n::stop-commands::t\\u001b[2J": 1') });
+  const [warning] = (await findWorkspace(root, { home: '/nonexistent' })).configWarnings;
+  assert.match(warning!, /unknown section x\?::stop-commands::t\?\[2J: is ignored/);
+  const [problem] = substitute('${secret.\u001b[2J}', {}).problems;
+  assert.match(problem!, /^"\$\{secret\.\?\[2J\}" is not a reference/);
 });
 
 const folders = {

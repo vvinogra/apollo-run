@@ -4,6 +4,7 @@ import { UNKNOWN_APP_VERSION, stepKeys, type CacheScope, type CachedStep, type S
 import { usdOver, usdReached, type CostMeter, type Role } from '@apollo-run/providers';
 import { addTiming, type PhaseTimings } from './timings.js';
 import { containsSecretPlaceholder, type Assertion, type CompiledTest, type DeviceStepAction, type ResolvedStep, type SecretVault, type SourceRef, testForPlatforms } from '@apollo-run/spec';
+import { evaluateAssertion, readText } from '@apollo-run/assertions';
 import { checkAssertionDuration, createAssertionRunner, createTextReader, type AssertionDiff, type AssertionRunner, type TextReader } from './assertion-runner.js';
 import { MemoryError, redactDeep, TestMemory } from './memory.js';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
@@ -775,6 +776,11 @@ interface Planned {
   goal?: string;
   /** Pro: shown to the verifier. */
   expected?: string;
+  /**
+   * What reads the screen after this action step, on its device, before the next step whose agent can
+   * act. The model is never told what these are: they only decide FlashStepInput.needsApp.
+   */
+  unattended?: readonly ResolvedStep[];
 }
 
 interface StepRun {
@@ -908,6 +914,15 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     if (!input.vault || !someString(value, containsSecretPlaceholder)) return value;
     const scoped = runtimeVault ?? input.vault.forTest(test.secrets);
     return mapStrings(value, (s) => scoped.resolve(s));
+  };
+  /** Whether a step that only reads the screen would pass on `obs`; false when that cannot be told (the check-only step needs a model). */
+  const holdsOn = (step: ResolvedStep, obs: Observation, platform?: Platform): boolean => {
+    try {
+      if (step.kind === 'assert') return evaluateAssertion(withSecrets(mapStrings(step.assert, (t) => memory.fill(t))), obs, platform ? { platform } : {}).passed;
+      return step.kind === 'remember' && readText(withSecrets(memory.fill(step.selector)), obs).passed;
+    } catch {
+      return false;
+    }
   };
   const { maxActionsPerStep: perStep, maxActionsPerTest: perTest } = budget.limits;
   let llm: StructuredLlm | undefined;
@@ -1286,6 +1301,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         signal: stepSignal,
         maxActions,
         ...(performed?.length ? { performed } : {}),
+        ...(planned.unattended && !check ? { needsApp: (obs) => planned.unattended!.some((s) => !holdsOn(s, obs, dev.platform)) } : {}),
         testId: ctx.testId,
         step: String(index),
         profile,
@@ -1370,6 +1386,14 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     plan.push({ step: { kind: 'action', text: expected, source: first.source, ...(on !== undefined ? { device: on } : {}) }, phase: 'check', goal: `Verify (observe only): ${expected}`, expected });
   }
   plan.push(...test.expected_state.filter((s) => s.kind === 'assert').map((step): Planned => ({ step, phase: 'expected' })));
+  const roleOf = (s: ResolvedStep): string | undefined => s.device ?? test.devices?.[0]?.role;
+  for (const [i, p] of plan.entries()) {
+    if (p.step.kind !== 'action' || p.phase === 'check') continue;
+    const after = plan.slice(i + 1).filter((n) => roleOf(n.step) === roleOf(p.step));
+    const nextAgent = after.findIndex((n) => n.step.kind === 'action' && n.phase !== 'check');
+    const reads = (nextAgent < 0 ? after : after.slice(0, nextAgent)).map((n) => n.step).filter((s) => s.kind !== 'device');
+    if (reads.length) p.unattended = reads;
+  }
 
   // ---- Main sequence ----
   let outcome: Outcome = { status: 'passed', message: 'all steps passed' };

@@ -217,7 +217,7 @@ test (the env file's `app` ids). Write steps with these verbs: "Tap", "Type ... 
 
 A step may leave the app: tap "Allow" on a permission dialog, change something in the Settings app, go
 to the home screen and come back. Say how to answer a permission dialog when it matters ("Tap
-\"Take photo\" and allow the camera"). Start another app from the home screen: only the app under test can
+\"Take photo\" and allow the camera", or "and leave the permission dialog open"). Start another app from the home screen: only the app under test can
 be launched directly.
 
 The runner refuses, by policy, deep links, setting permissions without the dialog, clearing the app's

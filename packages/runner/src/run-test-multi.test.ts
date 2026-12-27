@@ -307,6 +307,34 @@ test('stay_in_app holds with platform-limited steps and for the check after a la
   assert.ok(free.prompt.replaceAll('\\', '').includes('"com.example.app" is in the foreground, not the app under test (com.b)'));
 });
 
+test('a step is told to answer a prompt it opened only when what follows on its device, before the next agent, would not hold', async () => {
+  const LINE = 'with nobody to answer it';
+  // The tap brings another app in front; the screen under it keeps its elements.
+  const told = async (over: Parameters<typeof compiled>[0], replies = [tap(), done(), done()]) => {
+    const h = harness(replies, compiled(over));
+    const perform = h.alice.perform.bind(h.alice);
+    const observe = h.alice.observe.bind(h.alice);
+    let away = false;
+    h.alice.perform = async (a) => { await perform(a); away = true; };
+    h.alice.observe = async (...a) => ({ ...await observe(...a), ...(away ? { foregroundApp: 'com.android.permissioncontroller' } : {}) });
+    await runTest(h.input({ ...(over.devices ? { devices: { alice: { driver: h.alice, appIds: ['com.example.app'] }, bob: { driver: h.bob } } } : { devices: undefined }), appIds: ['com.example.app'] }));
+    const prompts = h.calls.map(promptText);
+    assert.ok(prompts[1]!.includes('com.android.permissioncontroller'), prompts[1]);
+    assert.ok(!prompts.some((p) => p.includes('Camera ready')), 'the model is not told what is asserted');
+    return prompts[1]!.includes(LINE);
+  };
+  const photo = act('Tap Take photo');
+  assert.equal(await told({ steps: [photo, check({ visible: 'Camera ready' })] }), true);
+  assert.equal(await told({ steps: [photo, remember('n', 'id:Camera ready')], memory: ['n'] }), true);
+  assert.equal(await told({ steps: [photo, check({ visible: 'Next' })] }), false, 'the check is about what is on the screen');
+  assert.equal(await told({ steps: [photo] }), false);
+  assert.equal(await told({ steps: [photo, act('Tap Deny'), check({ visible: 'Camera ready' })] }), false, 'the next step can answer it');
+  assert.equal(await told({ steps: [photo, check({ visible: 'Next' })], expected_state: [act('The photo is shown')] }), true, 'the check-only step');
+  const alice = act('Tap Take photo', 'alice');
+  assert.equal(await told({ devices: TWO, steps: [alice, act('Open chat', 'bob'), { ...check({ visible: 'Camera ready' }), device: 'alice' }] }), true);
+  assert.equal(await told({ devices: TWO, steps: [alice, { ...check({ visible: 'Camera ready' }), device: 'bob' }] }), false);
+});
+
 test('memory is filled into the expected text: flash\'s appended check, pro\'s verifier, and the check-only step', async () => {
   for (const profile of ['flash', 'pro'] as const) {
     const t = compiled({ steps: [remember('n', 'id:n'), act('Open the order')], expected_state: [act('Order ${memory.n} is shown')], memory: ['n'] });

@@ -280,6 +280,13 @@ export interface FlashStepInput {
   goal: string;
   /** The outcome the test expects after the step, when it states one apart from the goal. Pro: shown to the verifier. */
   expected?: string;
+  /**
+   * True when what the test does right after this step, with no agent to act (an `assert:`, a
+   * `remember:`, the check-only step), would not hold on this screen. Asked only when another app
+   * comes in front through this step's own action: the planner is then told to answer a permission
+   * prompt before `done`, without being told what the test checks.
+   */
+  needsApp?: (observation: Observation) => boolean;
   /** What the earlier steps of the test were told to do and kept: shown to the planner, and in pro to the verifier. */
   earlier?: EarlierSteps;
   driver: Driver;
@@ -900,6 +907,9 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
     if (!policy.allowLeaveApp || allowedApps.length === 0 || allowedApps.includes(obs.foregroundApp)) return undefined;
     return `${obs.foregroundApp ? `${JSON.stringify(obs.foregroundApp)} is` : 'an unknown app is'} in the foreground, not the app under test (${allowedApps.join(', ')})`;
   };
+  /** Added to that note when this step's action brought the other app up and the test goes on without an agent. */
+  const answerFirst = (obs: Observation): string => (
+    input.needsApp?.(obs) ? '; if it is a permission prompt, answer it before `done`: the test goes on in the app, with nobody to answer it' : '');
   const relaunches = (intent: ActionIntent): boolean => intent.type === 'launch_app' && allowedApps.includes(intent.appId);
   // Every driver call checks the signal first: after an abort no new call reaches the device, even
   // when the abort fired during a model call whose reply the loop is still acting on.
@@ -973,7 +983,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
     if (outside) note(outside, 'note', `the next action must be launch_app of ${allowedApps.join(' or ')}`);
     /** With `allowLeaveApp`: set while another app is in front, so that only the change is reported. */
     let other = otherApp(current);
-    if (other) note(other, 'note');
+    // After a partial replay the replayed actions are this step's own.
+    if (other) note(`${other}${input.performed?.length ? answerFirst(current) : ''}`, 'note');
     for (;;) {
       let before = screenshotHash(current);
       input.onEvent?.({ type: 'observe', observation: current, hash: before });
@@ -1272,7 +1283,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
           ? `${outside}; a done verdict cannot pass outside the app under test`
           : `${outside}; the next action must be launch_app of ${allowedApps.join(' or ')}`);
       }
-      if (left) hints.push(left);
+      if (left) hints.push(`${left}${answerFirst(current)}`);
       // The rest of a batch runs only after an action that went through and changed the screen, and did not leave the app.
       // A tap that changed nothing (a chip or option already selected) keeps the batch: each later
       // action is still checked against the screen before it runs.

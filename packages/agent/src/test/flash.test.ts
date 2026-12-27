@@ -456,6 +456,27 @@ test('allowLeaveApp: the agent answers a permission dialog; the history says ano
   assert.equal(refused.driver.performed.length, 1);
 });
 
+test('needsApp: a prompt the step itself opened is to be answered before done, when the test goes on in the app without an agent', async () => {
+  const dialog = (): Observation => ({ ...login(), foregroundApp: 'com.android.permissioncontroller' });
+  const LINE = 'with nobody to answer it';
+  const step = async (over: Partial<Parameters<typeof runFlashStep>[0]>, screens = [login(), dialog(), home()]) => {
+    const { llm, calls } = fakeLlm({ planner: [act({ type: 'tap', target: { description: 'Take photo', index: 4 } }), done('ok')] });
+    const asked: string[] = [];
+    const res = await runFlashStep({
+      goal: 'Tap Take photo', driver: new FakeDriver(screens), llm, signal: new AbortController().signal, maxActions: 5,
+      appIds: ['com.example.app'], allow: { allowLeaveApp: true }, needsApp: (o) => { asked.push(o.foregroundApp); return true; }, ...over,
+    });
+    assert.equal(res.status, 'passed', res.reason);
+    return { asked, told: calls.map((c) => userText(c).includes(LINE)) };
+  };
+  assert.deepEqual(await step({}), { asked: ['com.android.permissioncontroller'], told: [false, true] });
+  assert.deepEqual((await step({ needsApp: () => false })).told, [false, false], 'what follows holds with the prompt open');
+  assert.deepEqual(await step({}, [login(), home()]), { asked: [], told: [false, false] }, 'no other app in front');
+  // Open already at the start: left by the step before, unless a replay of this step's actions opened it.
+  assert.deepEqual((await step({}, [dialog(), home()])).told, [false, false]);
+  assert.equal((await step({ performed: [{ action: { type: 'tap', target: { x: 1, y: 1 } }, before: 'a', after: 'b' }] }, [dialog(), home()])).told[0], true);
+});
+
 test('a step that starts outside the app may only launch it first', async () => {
   for (const foregroundApp of ['com.android.chrome', '']) {
     {

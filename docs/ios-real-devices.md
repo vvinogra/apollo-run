@@ -104,6 +104,7 @@ What works differently from the simulator:
 | `launch_app` with `clearState` | uninstall and reinstall, only for an app apollo-run installed from a file |
 | permissions (`set_permissions`, `launch_app` with `permissions`) | not supported |
 | `set_location` | done by the runner (`XCUIDevice.location`) |
+| putting settings back on release | appearance and rotation are restored, and apps launched in a changed language are stopped |
 | video recording | not supported |
 | device log | `idevicesyslog` |
 

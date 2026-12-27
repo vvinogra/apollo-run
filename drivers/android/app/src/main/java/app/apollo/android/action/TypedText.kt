@@ -70,6 +70,9 @@ interface TypedField {
  * text is typed once more. The field's own rule drops the same characters again, and its result is
  * kept; a keyboard that lost a key does not, and whatever is still missing is then set.
  *
+ * Keys go only into a field that is empty again. One that puts a value back when emptied would take
+ * them on top of it, so there the text is set, although that gets past a key rule of the same field.
+ *
  * Throws when the field declares a length limit and kept only the start, or when what it holds cannot
  * be put right. The messages give counts only (the text may be a secret).
  */
@@ -86,27 +89,30 @@ fun checkTypedText(field: TypedField, expected: String, log: (String) -> Unit) {
             val at = actual.commonPrefixWith(expected).length
             log("typed text: characters are missing (${actual.length} of ${expected.length}, the first at $at); typing it again")
             // Typing into a field that could not be cleared would add to what it holds.
-            if (!field.set("")) {
-                log("typed text: the field could not be cleared; leaving it as it is")
-                return
+            check(field.set("")) {
+                "${actual.length} of the ${expected.length} characters arrived, and the field refused to be cleared to type again"
             }
             field.settle()
             // Emptying a field can move focus (code boxes), and the keys would go into another one.
-            check(field.read("") != null) {
+            val emptied = checkNotNull(field.read("")) {
                 "${actual.length} of the ${expected.length} characters arrived, and emptying the field to type again moved focus"
             }
-            field.type(expected)
-            val again = field.read(expected) ?: return
-            // The same again: the field's own rule.
-            if (again == actual) return
-            when (typedText(again, expected, field.maxLength)) {
-                TypedText.WHOLE -> return
-                TypedText.TOO_LONG -> throw cutByLimit(again)
-                // Something else the app made of it is kept; nothing at all means the keys were lost.
-                TypedText.CHANGED -> if (again.isNotEmpty()) return
-                TypedText.REORDERED, TypedText.CUT_OFF, TypedText.GAPPED -> {}
+            if (emptied.isNotEmpty()) {
+                "characters are missing and the field does not stay empty"
+            } else {
+                field.type(expected)
+                val again = field.read(expected) ?: return
+                // The same again: the field's own rule.
+                if (again == actual) return
+                when (typedText(again, expected, field.maxLength)) {
+                    TypedText.WHOLE -> return
+                    TypedText.TOO_LONG -> throw cutByLimit(again)
+                    // Something else the app made of it is kept; nothing at all means the keys were lost.
+                    TypedText.CHANGED -> if (again.isNotEmpty()) return
+                    TypedText.REORDERED, TypedText.CUT_OFF, TypedText.GAPPED -> {}
+                }
+                "keys were lost again (${again.length} of ${expected.length})"
             }
-            "keys were lost again (${again.length} of ${expected.length})"
         }
     }
     log("typed text: $trouble (${actual.length} of ${expected.length} characters); setting the text")

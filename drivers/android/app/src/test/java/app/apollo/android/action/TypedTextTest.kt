@@ -22,16 +22,15 @@ class TypedTextTest {
         override val maxLength: Int = -1,
         /** Which texts the field refuses to have set. */
         val refuses: (String) -> Boolean = { false },
-        /** The app moves focus away when the field is emptied, as code boxes do. */
-        val focusMoves: Boolean = false,
+        /** What the field reads once emptied: something it puts back, or null when focus moved away. */
+        val emptied: String? = "",
     ) : TypedField {
         private val left = ArrayDeque(reads.toList())
         val done = mutableListOf<String>()
         val logged = mutableListOf<String>()
 
-        // Read for "" only to see that the emptied field still has focus.
-        override fun read(expected: String): String? =
-            if (expected.isEmpty()) (if (focusMoves) null else "") else left.removeFirst()
+        // Read for "" only after emptying the field.
+        override fun read(expected: String): String? = if (expected.isEmpty()) emptied else left.removeFirst()
 
         override fun set(text: String): Boolean {
             done.add("set $text")
@@ -101,10 +100,19 @@ class TypedTextTest {
     }
 
     @Test
-    fun aFieldThatCannotBeClearedIsNotTypedIntoAgain() {
+    fun aFieldThatCannotBeClearedFails() {
         val field = FakeField("q@example.com", refuses = { true })
-        field.check(email)
+        val error = assertThrows(IllegalStateException::class.java) { field.check(email) }
+        assertEquals("13 of the 14 characters arrived, and the field refused to be cleared to type again", error.message)
         assertEquals(listOf("set "), field.done)
+    }
+
+    @Test
+    fun aFieldThatPutsSomethingBackIsSetNotTypedOnTop() {
+        // A default such as "1" returns when the field is emptied: keys would be typed around it.
+        val field = FakeField("q@example.com", emptied = "1")
+        field.check(email)
+        assertEquals(listOf("set ", "set $email"), field.done)
     }
 
     @Test
@@ -138,7 +146,7 @@ class TypedTextTest {
 
     @Test
     fun nothingIsTypedOnceFocusHasMoved() {
-        val field = FakeField("q@example.com", focusMoves = true)
+        val field = FakeField("q@example.com", emptied = null)
         val error = assertThrows(IllegalStateException::class.java) { field.check(email) }
         assertEquals("13 of the 14 characters arrived, and emptying the field to type again moved focus", error.message)
         assertEquals(listOf("set "), field.done)

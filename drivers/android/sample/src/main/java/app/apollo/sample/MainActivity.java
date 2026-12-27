@@ -4,11 +4,14 @@ package app.apollo.sample;
 import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.Spanned;
+import android.text.TextWatcher;
 import android.text.method.DigitsKeyListener;
 import android.view.View;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -88,6 +91,24 @@ public class MainActivity extends Activity {
                     return dest.subSequence(dstart, dend);
                 }
             } });
+        }
+
+        // Launched with refill, the email field puts "x" back whenever it is emptied, as a field with a default does.
+        if (getIntent().hasExtra("refill")) {
+            email.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+                @Override public void afterTextChanged(Editable s) { if (s.length() == 0) email.setText("x"); }
+            });
+        }
+
+        // Launched with refuse_set, the email field cannot be set or cleared through accessibility.
+        if (getIntent().hasExtra("refuse_set")) {
+            email.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override public boolean performAccessibilityAction(View host, int action, Bundle args) {
+                    return action != AccessibilityNodeInfo.ACTION_SET_TEXT && super.performAccessibilityAction(host, action, args);
+                }
+            });
         }
 
         Button signIn = new Button(this);

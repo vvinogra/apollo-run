@@ -423,7 +423,7 @@ export class LlmClient implements ModelRouter {
             if (err instanceof LlmError) throw err;
             const info = classifyError(err);
             if (!info.transient || tryNo >= maxAttempts) {
-              throw new LlmProviderError(`${ref.id} failed${info.statusCode ? ` (HTTP ${info.statusCode})` : ''}: ${(err as Error)?.message ?? String(err)}`, {
+              throw new LlmProviderError(`${ref.id} failed${info.statusCode ? ` (HTTP ${info.statusCode})` : ''}: ${withoutUrlCredentials((err as Error)?.message ?? String(err))}`, {
                 cause: err,
                 ...(info.statusCode !== undefined ? { statusCode: info.statusCode } : {}),
                 attempts: tryNo,
@@ -484,6 +484,11 @@ export class LlmClient implements ModelRouter {
 }
 
 /** No text at all, and not because of the output token limit or a content filter. */
+/** `text` without the user and password of any URL in it: fetch quotes the whole URL in its errors. */
+function withoutUrlCredentials(text: string): string {
+  return text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]*@/gi, '$1');
+}
+
 function isEmptyReply(raw: RawOutcome): boolean {
   return raw.text.trim() === '' && raw.structuredText === undefined && raw.finishReason !== 'length' && raw.finishReason !== 'content-filter';
 }

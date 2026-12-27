@@ -45,7 +45,7 @@ export type DeviceStepAction =
   | { type: 'biometric'; result: 'enroll' | 'match' | 'no_match' }
   | { type: 'network'; mode?: 'offline' | 'online'; speed?: string; delay?: string }
   | { type: 'push'; title: string; body: string; data?: Record<string, string>; androidAction?: string }
-  | { type: 'image'; file: string; to: 'camera' | 'gallery' }
+  | { type: 'image'; file: string; written?: string; to: 'camera' | 'gallery' }
   | { type: 'totp'; secret: string; digits?: number; period?: number; algorithm?: 'SHA1' | 'SHA256' | 'SHA512'; saveAs: string }
   | { type: 'email_otp'; inbox: string; to?: string; subject?: string; pattern?: string; timeoutS?: number; saveAs: string };
 
@@ -425,13 +425,13 @@ type Saved = 'memory' | 'secrets';
 
 /**
  * Check saved values in run order: every `${memory.x}` must name a value an earlier `remember`
- * stores, on each platform the step runs on. The runner's order is setup, steps (the
- * expected_state text is judged with the last action step of steps, or right after the steps when
- * there is none), expected_state asserts, teardown. `remember` is not allowed in expected_state
- * (the schema) or teardown. Teardown may use any name stored in setup or steps: one whose step did
- * not run fails at run time. A name stored twice holds the last value read. A code an `otp` step
- * saves is checked for its platforms the same way; that it is saved first is checked as the steps
- * compile. Returns the memory names stored.
+ * stores, on each platform the step runs on. The runner's order is setup, steps, the
+ * expected_state text (with the last step when that is a plain-language one, so it may use what
+ * every earlier step stored), expected_state asserts, teardown. `remember` is not allowed in
+ * expected_state (the schema) or teardown. Teardown may use any name stored in setup or steps: one
+ * whose step did not run fails at run time. A name stored twice holds the last value read. A code
+ * an `otp` step saves is checked for its platforms the same way; that it is saved first is checked
+ * as the steps compile. Returns the memory names stored.
  */
 function checkMemory(test: CompiledTest, report: (i: SpecIssue) => void): string[] {
   /** Where each value has been saved so far: in every run (`*`), or on a role's platform. */
@@ -441,7 +441,8 @@ function checkMemory(test: CompiledTest, report: (i: SpecIssue) => void): string
   const always = (step: ResolvedStep): boolean => !step.platform || devicePlatforms(test, step).length === 1;
   const memoryStored = (): string[] => [...stored.keys()].filter((k) => k.startsWith('memory.')).map((k) => k.slice('memory.'.length)).sort();
   const issue = (step: ResolvedStep, message: string): void => issueAt(step, message, report);
-  const use = (step: ResolvedStep, kind: Saved, what = '', platforms = stepPlatforms(test, step)): void => {
+  const use = (step: ResolvedStep, kind: Saved, what: string): void => {
+    const platforms = stepPlatforms(test, step);
     const text = referring(step);
     const names = kind === 'memory' ? memoryNames(text) : (test.runtimeSecrets ?? []).filter((name) => text.includes(`\${secrets.${name}}`));
     for (const name of names) {
@@ -449,22 +450,10 @@ function checkMemory(test: CompiledTest, report: (i: SpecIssue) => void): string
       const missing = have?.has('*') ? [] : platforms.filter((p) => !have?.has(on(step, p)));
       if (!missing.length) continue;
       // Name the platforms when the value is only missing on some.
-      const where = have || missing.length < stepPlatforms(test, step).length ? ` on ${missing.join(' and ')}` : '';
+      const where = have || missing.length < platforms.length ? ` on ${missing.join(' and ')}` : '';
       const before = kind === 'memory' ? `any remember step stores "${name}"` : `any otp step saves "${name}"`;
       const others = kind === 'memory' && !where && memoryStored().length ? ` (stored so far: ${memoryStored().join(', ')})` : '';
       issue(step, `\${${kind}.${name}} is used ${what}before ${before}${where}${others}`);
-    }
-  };
-  const main = [...test.setup, ...test.steps];
-  const expectedText = test.expected_state.filter((s) => s.kind === 'action');
-  // The action step the expected_state text joins, on each platform: the last of `steps` sure to run there.
-  const joins = expectedText.flatMap((expected) => stepPlatforms(test, expected).map((platform) => {
-    const at = test.steps.findLastIndex((s) => s.kind === 'action' && (always(s) || (s.device === expected.device && s.platform === platform)));
-    return { expected, platform, at: at < 0 ? main.length : test.setup.length + at };
-  }));
-  const checkExpected = (at: number): void => {
-    for (const join of joins) {
-      if (join.at === at) use(join.expected, 'memory', 'in expected_state text (judged with the last action step) ', [join.platform]);
     }
   };
   const all = (step: ResolvedStep, what = ''): void => {
@@ -475,14 +464,11 @@ function checkMemory(test: CompiledTest, report: (i: SpecIssue) => void): string
     const key = savedBy(step);
     if (key) stored.set(key, (stored.get(key) ?? new Set<string>()).add(always(step) ? '*' : on(step, step.platform!)));
   };
-  for (const [i, step] of main.entries()) {
+  for (const step of [...test.setup, ...test.steps]) {
     all(step);
-    checkExpected(i);
     keep(step);
   }
-  checkExpected(main.length);
-  for (const step of expectedText) use(step, 'secrets');
-  for (const step of test.expected_state) if (step.kind !== 'action') all(step);
+  for (const step of test.expected_state) all(step, step.kind === 'action' ? 'in expected_state text (judged after the steps) ' : '');
   for (const step of test.teardown) {
     if (step.kind === 'remember') issue(step, 'remember is not allowed in teardown: nothing after it could use the value');
     else {
@@ -670,7 +656,7 @@ class Expander {
       }
       if (!isWithin(await realpath(root).catch(() => root), real)) return issue(['image', 'file'], `image ${written} must be inside the project (${root})`);
       if (!/\.(png|jpe?g)$/i.test(real)) return issue(['image', 'file'], `image ${written} must be a .png, .jpg or .jpeg file`);
-      return { type: 'image', file: real, to: d.image.to };
+      return { type: 'image', file: real, written, to: d.image.to };
     }
     if (d.otp !== undefined) {
       const saveAs = d.otp.save_as;

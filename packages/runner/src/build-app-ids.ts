@@ -1,5 +1,5 @@
 import { statSync } from 'node:fs';
-import { readAndroidAppMetadata, readIosAppMetadata, type Platform } from '@apollo-run/devices';
+import { AppMetadataError, readAndroidAppMetadata, readIosAppMetadata, type Platform } from '@apollo-run/devices';
 import type { LoadedEnv } from '@apollo-run/spec';
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -28,6 +28,18 @@ function cachedAppIdOfBuild(platform: Platform, file: string): string | undefine
     readIds.set(key, id);
   }
   return id;
+}
+
+/** Why a run could not install the build at `file` as the app `expected`; undefined when nothing here says so. */
+export function buildProblem(platform: Platform, file: string, expected: string | undefined): string | undefined {
+  let id: string | undefined;
+  try {
+    id = cachedAppIdOfBuild(platform, file);
+  } catch (err) {
+    return err instanceof AppMetadataError ? `${file}: ${err.problems.join('; ')}` : messageOf(err);
+  }
+  if (id === undefined) return `${file}: file not found`;
+  return expected && id !== expected ? `${file} holds ${id}, but app.${platform} is ${expected}` : undefined;
 }
 
 /**

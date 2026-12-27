@@ -129,18 +129,21 @@ test('a flow call the test limits to a platform it cannot run on fails the load'
   );
 });
 
-test('expected_state text is checked against the last action step of each platform', async () => {
-  const lines = [
+test('expected_state text may use a value only where the steps store it', async () => {
+  const lines = (remember: string): string[] => [
     'name: T',
     'steps:',
     '  - Open',
-    '  - { remember: { as: code, text_of: "id:code" } }',
+    remember,
     '  - { do: Confirm, platform: android }',
     'expected_state:',
     '  - "Shows ${memory.code}"',
   ];
-  assert.match(await rejected(lines), /\$\{memory\.code\} is used in expected_state text.*"code" on ios/s);
-  await compile(['name: T', 'platforms: [android]', ...lines.slice(1)]);
+  // It is judged after all of the steps, so a limited step after the remember changes nothing.
+  await compile(lines('  - { remember: { as: code, text_of: "id:code" } }'));
+  const androidOnly = lines('  - { remember: { as: code, text_of: "id:code" }, platform: android }');
+  assert.match(await rejected(androidOnly), /\$\{memory\.code\} is used in expected_state text.*"code" on ios/s);
+  await compile(['name: T', 'platforms: [android]', ...androidOnly.slice(1)]);
 });
 
 test('a code saved on one platform only cannot be used on the other', async () => {

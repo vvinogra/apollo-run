@@ -1,13 +1,13 @@
 import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type ActionPolicy, type EarlierSteps, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@apollo-run/agent';
 import type { Driver, Observation, Platform } from '@apollo-run/devices';
-import { UNKNOWN_APP_VERSION, type CacheScope, type CachedStep, type StepEntryInput } from '@apollo-run/replay';
+import { UNKNOWN_APP_VERSION, stepKeys, type CacheScope, type CachedStep, type StepEntryInput } from '@apollo-run/replay';
 import { usdOver, usdReached, type CostMeter, type Role } from '@apollo-run/providers';
 import { addTiming, type PhaseTimings } from './timings.js';
 import { containsSecretPlaceholder, type Assertion, type CompiledTest, type DeviceStepAction, type ResolvedStep, type SecretVault, type SourceRef, testForPlatforms } from '@apollo-run/spec';
 import { checkAssertionDuration, createAssertionRunner, createTextReader, type AssertionDiff, type AssertionRunner, type TextReader } from './assertion-runner.js';
 import { MemoryError, redactDeep, TestMemory } from './memory.js';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
-import { appBinaryHashFor, cacheStepText, chainKeys, healEntry, writeTestCache, type RecordedStep, type TestCacheOptions } from './recorder.js';
+import { appBinaryHashFor, cacheStepText, healEntry, writeTestCache, type RecordedStep, type TestCacheOptions } from './recorder.js';
 import { replayStep } from './replayer.js';
 import { describeDeviceStep, runDeviceStep } from './device-step.js';
 import type { InboxConfig, InboxProvider } from '@apollo-run/otp';
@@ -54,8 +54,9 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * bound, and a test that finished normally never has teardown's spend counted against its own
  * limit. Each teardown step gets the per-step action cap. Teardown actions, usage and spend are
  * reported in `teardown` (`steps`, `usage`, `costUsd`) and are not part of the test's own
- * `actionsUsed`, `usage` or `meteredCostUsd`. Teardown stops at its first non-passing step; it
- * never changes the test's verdict.
+ * `actionsUsed`, `usage` or `meteredCostUsd`. Every teardown step runs, also
+ * after one that did not pass (only teardown's own stop, or a step still on the device, ends it
+ * early); it never changes the test's verdict.
  *
  * Earlier steps: each action step (and teardown step) is told the text of the action and device
  * steps of this attempt that ran before it, and what their planners kept
@@ -63,11 +64,12 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * no model call, so a step that was given something kept, or that kept something itself, runs live
  * and is not cached.
  *
- * Expected state: the text entries of `expected_state` are judged in both profiles. They go to the
- * last action step of `steps`: in flash appended to its goal ("Then verify (observe only, take no
- * action): …"), in pro also as the verifier's `expected`. With no action step in `steps`, a
- * check-only step (goal "Verify (observe only): …") runs after the steps to judge them. `assert`
- * entries run after all of that.
+ * Expected state: the text entries of `expected_state` are judged in both profiles, after every
+ * step of `steps` has run. When the last step is an action they go to it: in flash appended to its
+ * goal ("Then verify (observe only, take no action): …"), in pro also as the verifier's
+ * `expected`. Else (it ends with `device:`, `assert:` or `remember:`, or is empty) a check-only
+ * step (goal "Verify (observe only): …") runs after the steps to judge them. `assert` entries run
+ * after all of that.
  *
  * Assertions: every `assert:` (in setup, steps, expected_state or teardown) runs where it appears
  * in the sequence, through `input.assertions` (default: `createAssertionRunner`, which polls
@@ -342,6 +344,8 @@ export interface TeardownResult {
   status: 'passed' | 'failed' | 'error';
   /** Teardown did not run: the run was cancelled, or a step was still running on the device. */
   skipped: boolean;
+  /** A step did not pass on its own account, not because teardown was stopped. */
+  stepFailed?: boolean;
   /**
    * Why teardown's own signal fired, when it did: its timer (`timeout`), its dollar cap or the
    * run's (`budget`, with `budgetScope` `test` for teardown's own cap, `run` for the run's), or a
@@ -887,14 +891,14 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     return input.vault.forTest(test.deviceSecrets ?? []).resolve(`\${secrets.${name}}`);
   };
   /**
-   * The assertion with its `${secrets.x}` placeholders typed in, for the runner only (never shown).
-   * One without placeholders is used as is: the vault is not scoped, so a declared secret it lacks
-   * does not turn a plain assertion into an error.
+   * The assertion, or the `remember` selector, with its `${secrets.x}` placeholders typed in, for
+   * the runner only (never shown). One without placeholders is used as is: the vault is not scoped,
+   * so a declared secret it lacks does not turn a plain assertion into an error.
    */
-  const resolveAssertion = (a: Assertion): Assertion => {
-    if (!input.vault || !someString(a, containsSecretPlaceholder)) return a;
+  const withSecrets = <T>(value: T): T => {
+    if (!input.vault || !someString(value, containsSecretPlaceholder)) return value;
     const scoped = runtimeVault ?? input.vault.forTest(test.secrets);
-    return mapStrings(a, (s) => scoped.resolve(s));
+    return mapStrings(value, (s) => scoped.resolve(s));
   };
   const { maxActionsPerStep: perStep, maxActionsPerTest: perTest } = budget.limits;
   let llm: StructuredLlm | undefined;
@@ -1035,7 +1039,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       ...(appBinaryHashFor(cache, cachePlatform) ? { appBinaryHash: appBinaryHashFor(cache, cachePlatform)! } : {}),
       screen,
     };
-    replayScope = { scope, keys: chainKeys(scope, plan.map((p) => cacheStepText(p.step, p.expected))) };
+    replayScope = { scope, keys: stepKeys(scope, plan.map((p) => cacheStepText(p.step, p.expected))) };
     return { ...replayScope, ...(first ? { first } : {}) };
   };
 
@@ -1199,7 +1203,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     let promise: Promise<{ status: StepRecord['status']; message: string; result?: StepResult }>;
     if (step.kind === 'assert') {
       promise = Promise.resolve()
-        .then(() => assertionRunner(resolveAssertion(filled.assert!), {
+        .then(() => assertionRunner(withSecrets(filled.assert!), {
           driver: dev.driver, signal: stepSignal, source: step.source, clock: budget.clock, scrub,
         }))
         .then((r) => {
@@ -1235,9 +1239,9 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     } else if (step.kind === 'remember') {
       const as = step.as;
       promise = Promise.resolve()
-        .then(() => textReader(filled.selector!, { driver: dev.driver, signal: stepSignal, clock: budget.clock, scrub }))
+        .then(() => textReader(withSecrets(filled.selector!), { driver: dev.driver, signal: stepSignal, clock: budget.clock, scrub }))
         .then((r) => {
-          if (r.value === undefined) return { status: r.error ? 'error' : 'failed', message: `remember ${as}: ${r.message}` };
+          if (r.value === undefined) return { status: r.error ? 'error' : 'failed', message: scrub(`remember ${as}: ${r.message}`) };
           // Screen text must never turn into a placeholder the vault (or memory) would fill in.
           if (r.value.includes('${')) {
             return { status: 'failed', message: `remember ${as}: the text read contains "\${", which is not allowed (it could form a placeholder)` };
@@ -1249,7 +1253,9 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           return { status: 'passed', message: `remembered ${as} (${r.value.length} characters) from ${JSON.stringify(filled.selector)}` };
         });
     } else {
-      if (ctx.maxActions < 1) {
+      // The check-only step only looks, so it runs also when the steps before it used every action.
+      const maxActions = planned.phase === 'check' ? Math.max(1, ctx.maxActions) : ctx.maxActions;
+      if (maxActions < 1) {
         actionsExhausted = true;
         record.message = `the test's action budget of ${perTest} is used up before this step`;
         return done();
@@ -1291,7 +1297,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         record.replay = { status: 'miss', actions: 0, reason: 'earlier steps of this test kept values, which a replay cannot use' };
         emit({ type: 'replay', index, ...record.replay });
       }
-      promise = (replays ? replayThenLive(planned, index, stepSignal, ctx.maxActions, record, live) : live(ctx.maxActions))
+      promise = (replays ? replayThenLive(planned, index, stepSignal, maxActions, record, live) : live(maxActions))
         .then((result) => ({ status: result.status, message: result.reason, result }));
     }
 
@@ -1330,7 +1336,8 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
 
   // ---- Plan the sequence ----
   const expected = expectedText(test);
-  const lastStepAction = test.steps.findLastIndex((s) => s.kind === 'action');
+  // The action step the expected state is judged with: only a last one, so that nothing runs after the check.
+  const judged = test.steps.at(-1)?.kind === 'action' ? test.steps.length - 1 : -1;
   const withExpected = (step: ResolvedStep): Planned => {
     const text = step.kind === 'action' ? step.text : '';
     return {
@@ -1342,11 +1349,13 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   };
   const plan: Planned[] = [
     ...test.setup.map((step): Planned => ({ step, phase: 'setup' })),
-    ...test.steps.map((step, i): Planned => (i === lastStepAction && expected !== undefined ? withExpected(step) : { step, phase: 'steps' })),
+    ...test.steps.map((step, i): Planned => (i === judged && expected !== undefined ? withExpected(step) : { step, phase: 'steps' })),
   ];
-  if (expected !== undefined && lastStepAction < 0) {
+  if (expected !== undefined && judged < 0) {
     const first = test.expected_state.find((s) => s.kind === 'action')!;
-    plan.push({ step: { kind: 'action', text: expected, source: first.source }, phase: 'check', goal: `Verify (observe only): ${expected}`, expected });
+    // On the device of the last action, as when that step judged it.
+    const on = test.steps.findLast((s) => s.kind === 'action')?.device;
+    plan.push({ step: { kind: 'action', text: expected, source: first.source, ...(on !== undefined ? { device: on } : {}) }, phase: 'check', goal: `Verify (observe only): ${expected}`, expected });
   }
   plan.push(...test.expected_state.filter((s) => s.kind === 'assert').map((step): Planned => ({ step, phase: 'expected' })));
 
@@ -1542,12 +1551,20 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           const stop = tdStopped();
           return { ...t, reason: stop.reason, ...(stop.scope ? { budgetScope: stop.scope } : {}) };
         };
+        // Every step runs, also after one that did not pass: a failed log out must not keep the data from being cleared.
+        const failures: string[] = [];
+        const failWith = (t: TeardownResult, status: 'failed' | 'error', message: string): TeardownResult => {
+          failures.push(message);
+          // A verdict, or an error before any stop: a later cancel does not make it the cancel's.
+          const own = status === 'failed' || !tdSignal.aborted;
+          return withStop({ ...t, status: t.status === 'error' ? 'error' : status, message: scrub(failures.join('; ')), ...(own ? { stepFailed: true } : {}) });
+        };
         try {
           llm ??= typeof input.llm === 'function' ? input.llm(budget.meter, llmHooks) : input.llm;
           for (const [i, step] of test.teardown.entries()) {
             const index = plan.length + i;
             if (tdSignal.aborted) {
-              teardown = withStop({ ...teardown, status: 'error', message: scrub(`teardown aborted before step ${i + 1}: ${tdStopped().message}`) });
+              teardown = failWith(teardown, 'error', `teardown aborted before step ${i + 1}: ${tdStopped().message}`);
               break;
             }
             const run = await runStep({ step, phase: 'teardown' }, index, {
@@ -1566,16 +1583,13 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
             noteAssertion(record, 'teardown');
             if (record.status !== 'passed') {
               const why = tdSignal.aborted ? `${tdStopped().message}; ` : '';
-              teardown = withStop({
-                ...teardown,
-                status: record.status === 'failed' ? 'failed' : 'error',
-                message: scrub(`${why}teardown step ${i + 1} (${record.text}): ${record.message}`),
-              });
-              break;
+              teardown = failWith(teardown, record.status === 'failed' ? 'failed' : 'error', `${why}teardown step ${i + 1} (${record.text}): ${record.message}`);
+              // Teardown's own stop, or a step still on the device, ends it here.
+              if (tdSignal.aborted || !settled) break;
             }
           }
         } catch (err) {
-          teardown = withStop({ ...teardown, status: 'error', message: scrub(`teardown unexpected error: ${messageOf(err)}`) });
+          teardown = failWith(teardown, 'error', `teardown unexpected error: ${messageOf(err)}`);
         } finally {
           budget.clock.clearTimeout(timer);
           offRecord();

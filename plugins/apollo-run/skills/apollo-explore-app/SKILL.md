@@ -27,8 +27,8 @@ fix what you find, **apollo-fix-app**.
   request, a log line, a wrong text on the screen. What only looks odd is a question for the user.
 - **Confirm before you call it a bug.** Trigger it a second time from a fresh start. What happened
   once is reported as "seen once".
-- **A fresh start is two actions:** `kill_app`, then `launch_app`. `launch_app` alone can bring back the
-  running process, with everything it still holds in memory.
+- **A fresh start is two actions:** `kill_app`, then `launch_app`. Stopping the app first ends its
+  process, so nothing it only held in memory survives. The saved test gets one step for the two.
 - **One call at a time.** A session refuses a call while another one runs. Never put two apollo calls in
   the same message, not even two that only read (the log and the requests): send one, wait, send the next.
 - **Save each bug when you confirm it**, not at the end: recorded steps are gone when the session
@@ -141,6 +141,8 @@ As soon as something looks like a bug:
    them the test starts wherever the last one stopped.
 4. Add `assert` checks for what **should** be there, so the test fails now and passes after the
    fix: `[{ "visible": "Order history" }]` for the screen a crash kept you from,
+   followed by `{ "app_in_foreground": "<app id>" }`, so the test fails on a crash whatever the model
+   that runs it makes of a closed app,
    `[{ "not_visible": "Something went wrong" }]` for an error. An assert matches an element's whole
    text or label, so copy it letter by letter from the element list, without the role: for
    `[7] ProgressBar "Loading"` write `Loading`, not `Loading spinner`. Assert only what you know is right.

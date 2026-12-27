@@ -194,7 +194,7 @@ export function stepOf(rec: RecordedAct): { step: SavedStep | undefined; warning
 
 /**
  * The steps of `records`, in order, with their warnings. Stopping an app and launching it again right
- * after is one step: a step may not end outside the app, so a run fails "Stop the app" on its own.
+ * after is one step, so that no step ends with the app closed (a run may fail it for that).
  */
 export function stepsOf(records: readonly RecordedAct[]): { steps: SavedStep[]; warnings: string[] } {
   const steps: SavedStep[] = [];

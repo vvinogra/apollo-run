@@ -12,7 +12,7 @@ The bundled skills SHALL include `apollo-explore-app`, which has the agent walk 
 
 #### Scenario: A crash is found
 - **WHEN** the agent, following the skill, triggers a crash twice, the second time after stopping and launching the app
-- **THEN** it saves the shortest steps with `save_as_test` and an assert for the state the crash prevented, and reports the crash with its trace
+- **THEN** it saves the shortest steps with `save_as_test` and asserts for the state the crash prevented and for the app being in the foreground, and reports the crash with its trace
 
 #### Scenario: A bug no test can check
 - **WHEN** a bug shows only in the log or the requests
@@ -26,7 +26,7 @@ The bundled skills SHALL include `apollo-explore-app`, which has the agent walk 
 - **THEN** the agent does not perform it and lists it as not tested, unless the user allowed it
 
 ### Requirement: Saved restart is one step
-`save_as_test` SHALL write stopping an app and launching the same app right after as one step, because a run fails a step that ends outside the app.
+`save_as_test` SHALL write stopping an app and launching the same app right after as one step, so no step of the test ends with the app closed.
 
 #### Scenario: Restart recorded
 - **WHEN** the picked steps hold `kill_app` directly followed by `launch_app` of the same app

@@ -250,6 +250,11 @@ export interface Driver {
   waitForStable(opts?: WaitForStableOptions): Promise<StableObservation>;
   perform(action: DriverAction, signal?: AbortSignal): Promise<void>;
   /**
+   * Which of the actions the agent can choose `perform` always refuses on this device (an iOS
+   * simulator cannot change the network, say), so that the agent is not offered them. Absent: none.
+   */
+  readonly unsupportedActions?: readonly DriverAction['type'][];
+  /**
    * Network capture: route the device's HTTP(S) traffic through a proxy listening on this host's
    * loopback `port`. Android: `adb reverse tcp:<port>` and `http_proxy 127.0.0.1:<port>` (a stale
    * loopback proxy from a crashed run is cleared first). iOS simulator: `caCertPath` becomes a

@@ -66,6 +66,8 @@ export function resolveIosArtifacts(env: NodeJS.ProcessEnv = process.env): IosDr
 }
 
 export class IosSimulatorDriver extends GrpcDriverBase {
+  /** The simulator uses the host's network. */
+  readonly unsupportedActions: readonly DriverAction['type'][] = ['set_network'];
   private readonly simctl: Simctl;
   private readonly spawn: Spawner;
   private readonly ports: PortAllocator;

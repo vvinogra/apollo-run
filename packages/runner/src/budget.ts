@@ -14,10 +14,10 @@ import type { TestCase } from '@apollo-run/spec';
  *   3. the built-in `DEFAULT_BUDGETS`;
  *
  * then clamped down to the run's caps (`RunBudgetConfig.caps`, from CLI flags), so a cap can only
- * tighten a value, never loosen it. `maxActionsPerStep` has no test-file key: it comes from the
- * run's defaults, else the built-in; for a test with a single agent step and its own `max_actions`,
- * the built-in is raised to the test's (capped) total, since that one step is the whole test. Then
- * the cap clamps it. Every value is validated (positive, finite, actions
+ * tighten a value, never loosen it. `maxActionsPerStep` follows the same order (the test file's
+ * `max_actions_per_step`); for a test with a single agent step and its own `max_actions`, the
+ * built-in is raised to the test's (capped) total, since that one step is the whole test. A test's
+ * `teardown_timeout_s` is clamped by the cap on its own time. Every value is validated (positive, finite, actions
  * an integer, timeouts within what a timer can hold); invalid input throws BudgetConfigError rather
  * than being clamped, so a typo fails loudly.
  */
@@ -66,7 +66,7 @@ export interface RunBudgetConfig {
 }
 
 /** The budget fields of a test file. */
-export type TestBudgetSpec = Partial<Pick<TestCase, 'timeout_s' | 'max_cost_usd' | 'max_actions'>> & {
+export type TestBudgetSpec = Partial<Pick<TestCase, 'timeout_s' | 'max_cost_usd' | 'max_actions' | 'max_actions_per_step' | 'teardown_timeout_s'>> & {
   /** The compiled test's setup and steps, when known: a test with one agent step may use its whole action total in it. */
   setup?: readonly { kind: string }[];
   steps?: readonly { kind: string }[];
@@ -78,6 +78,8 @@ export interface EffectiveBudget {
   maxCostUsd: number;
   maxActionsPerStep: number;
   maxActionsPerTest: number;
+  /** The test's own teardown time (`teardown_timeout_s`); unset keeps the run's. */
+  teardownTimeoutMs?: number;
 }
 
 export class BudgetConfigError extends Error {
@@ -126,6 +128,8 @@ export function resolveTestBudget(test: TestBudgetSpec, config: RunBudgetConfig 
   checkTimeoutS('test.timeout_s', test.timeout_s, issues);
   checkUsd('test.max_cost_usd', test.max_cost_usd, issues);
   checkActions('test.max_actions', test.max_actions, issues);
+  checkActions('test.max_actions_per_step', test.max_actions_per_step, issues);
+  checkTimeoutS('test.teardown_timeout_s', test.teardown_timeout_s, issues);
   if (issues.length) throw new BudgetConfigError(issues);
   validateRunBudgetConfig(config);
   const { defaults = {}, caps = {} } = config;
@@ -140,8 +144,9 @@ export function resolveTestBudget(test: TestBudgetSpec, config: RunBudgetConfig 
   return {
     timeoutMs: Math.max(1, Math.round(timeoutS * 1000)),
     maxCostUsd: clamp(test.max_cost_usd ?? defaults.maxCostUsd ?? DEFAULT_BUDGETS.maxCostUsdPerTest, caps.maxCostUsd),
-    maxActionsPerStep: clamp(defaults.maxActionsPerStep ?? builtInPerStep, caps.maxActionsPerStep),
+    maxActionsPerStep: clamp(test.max_actions_per_step ?? defaults.maxActionsPerStep ?? builtInPerStep, caps.maxActionsPerStep),
     maxActionsPerTest,
+    ...(test.teardown_timeout_s !== undefined ? { teardownTimeoutMs: Math.max(1, Math.round(clamp(test.teardown_timeout_s, caps.timeoutS) * 1000)) } : {}),
   };
 }
 

@@ -80,6 +80,7 @@ export class FakeHost {
       if (line.startsWith('getprop sys.boot_completed')) return ok('1\n');
       if (line.startsWith('getprop ro.build.version.release')) return ok('14\n');
       if (line.startsWith('getprop')) return ok('\n');
+      if (line.startsWith('appops get')) return ok('MOCK_LOCATION: allow\n');
       return ok('');
     }
     return ok('');

@@ -161,14 +161,6 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
         }
     }
 
-    override fun copyText(request: CopyTextRequest, responseObserver: StreamObserver<ActionResponse>) {
-        sendErrorResponse(responseObserver, "CopyText not implemented in Android driver")
-    }
-
-    override fun pasteText(request: PasteTextRequest, responseObserver: StreamObserver<ActionResponse>) {
-        sendErrorResponse(responseObserver, "PasteText not implemented in Android driver")
-    }
-
     override fun back(request: BackRequest, responseObserver: StreamObserver<ActionResponse>) {
         debugLog("gRPC: Processing Back")
         try {

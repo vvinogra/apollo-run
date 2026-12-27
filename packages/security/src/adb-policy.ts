@@ -288,8 +288,9 @@ function match(a: readonly string[]): Match | null {
       if (sub === 'density' && (n === 2 || (n === 3 && (a[2] === 'reset' || UINT_RE.test(a[2]!))))) return { pkgs: [] };
       return null;
     case 'appops':
-      // Mock locations for the driver's SetLocation; nothing else in appops.
+      // Mock locations for the driver's SetLocation (set, and read back); nothing else in appops.
       if (sub === 'set' && n === 5 && isPackageName(a[2]!) && a[3] === 'android:mock_location' && a[4] === 'allow') return { pkgs: [a[2]!] };
+      if (sub === 'get' && n === 4 && isPackageName(a[2]!) && a[3] === 'android:mock_location') return { pkgs: [a[2]!] };
       return null;
     case 'getprop':
       if (n === 1 || (n === 2 && PROP_RE.test(a[1]!))) return { pkgs: [] };

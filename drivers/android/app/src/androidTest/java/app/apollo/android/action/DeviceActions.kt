@@ -540,69 +540,74 @@ object DeviceActions {
         uiDevice.setOrientationNatural()
     }
 
+    /** Throws when the device refuses the mock location, so that the host is told. */
     fun setLocation(request: SetLocationAction) {
-        try {
-            locationCounter++
-            val version = locationCounter
+        locationCounter++
+        val version = locationCounter
 
-            geoHandler.removeCallbacksAndMessages(null)
+        geoHandler.removeCallbacksAndMessages(null)
 
-            val latitude = request.lat
-            val longitude = request.long
-            val accuracy = 1F
+        val latitude = request.lat
+        val longitude = request.long
+        val accuracy = 1F
 
-            val locMgr = InstrumentationRegistry.getInstrumentation()
-                .context
-                .getSystemService(LOCATION_SERVICE) as LocationManager
+        val locMgr = InstrumentationRegistry.getInstrumentation()
+            .context
+            .getSystemService(LOCATION_SERVICE) as LocationManager
 
-            locMgr.addTestProvider(
+        locMgr.addTestProvider(
+            LocationManager.GPS_PROVIDER,
+            false,
+            true,
+            false,
+            false,
+            true,
+            false,
+            false,
+            Criteria.POWER_LOW,
+            Criteria.ACCURACY_FINE
+        )
+
+        val newLocation = Location(LocationManager.GPS_PROVIDER)
+
+        newLocation.latitude = latitude
+        newLocation.longitude = longitude
+        newLocation.accuracy = accuracy
+        newLocation.altitude = 0.0
+        locMgr.setTestProviderEnabled(LocationManager.GPS_PROVIDER, true)
+
+        fun publishLocation() {
+            newLocation.time = System.currentTimeMillis()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
+                newLocation.elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+            }
+            locMgr.setTestProviderStatus(
                 LocationManager.GPS_PROVIDER,
-                false,
-                true,
-                false,
-                false,
-                true,
-                false,
-                false,
-                Criteria.POWER_LOW,
-                Criteria.ACCURACY_FINE
+                LocationProvider.AVAILABLE,
+                null, System.currentTimeMillis()
             )
 
-            val newLocation = Location(LocationManager.GPS_PROVIDER)
-
-            newLocation.latitude = latitude
-            newLocation.longitude = longitude
-            newLocation.accuracy = accuracy
-            newLocation.altitude = 0.0
-            locMgr.setTestProviderEnabled(LocationManager.GPS_PROVIDER, true)
-
-            fun postLocation() {
-                geoHandler.postDelayed({
-                    if (locationCounter != version) {
-                        return@postDelayed
-                    }
-
-                    newLocation.time = System.currentTimeMillis()
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
-                        newLocation.elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
-                    }
-                    locMgr.setTestProviderStatus(
-                        LocationManager.GPS_PROVIDER,
-                        LocationProvider.AVAILABLE,
-                        null, System.currentTimeMillis()
-                    )
-
-                    locMgr.setTestProviderLocation(LocationManager.GPS_PROVIDER, newLocation)
-
-                    postLocation()
-                }, 1000)
-            }
-
-            postLocation()
-
-        } catch (t: Throwable) {
-            errorLog("Failed to set mock location: ${t.message}")
+            locMgr.setTestProviderLocation(LocationManager.GPS_PROVIDER, newLocation)
         }
+
+        fun repeatLocation() {
+            geoHandler.postDelayed({
+                if (locationCounter != version) {
+                    return@postDelayed
+                }
+                // Thrown here, on the main thread, it would take the whole driver down.
+                try {
+                    publishLocation()
+                    repeatLocation()
+                } catch (e: Exception) {
+                    errorLog("Stopped mocking the location: ${e.message}")
+                }
+            }, 1000)
+        }
+
+        // Once before returning: a refusal reaches the host, and the app sees the fix at once.
+        publishLocation()
+        repeatLocation()
     }
 
     /**

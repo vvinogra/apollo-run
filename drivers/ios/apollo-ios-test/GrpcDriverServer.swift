@@ -201,8 +201,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
     /// than returning an error: the caller cannot tell "done" from "silently
     /// ignored", so a test passes having never performed the step. The Android
     /// driver answers its own unimplemented actions the same way — false plus a
-    /// message naming the action (see DriverServiceImpl.copyText / pasteText /
-    /// hideKeyboard) — and so does `back` below.
+    /// message naming the action — and so does `back` below.
     private nonisolated func unsupportedOnIOS(_ action: String) -> APActionResponse {
         var response = APActionResponse()
         response.success = false
@@ -280,14 +279,6 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         var response = APActionResponse()
         response.success = success
         return response
-    }
-    
-    nonisolated func copyText(request: APCopyTextRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
-        return unsupportedOnIOS("CopyText")
-    }
-    
-    nonisolated func pasteText(request: APPasteTextRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
-        return unsupportedOnIOS("PasteText")
     }
     
     nonisolated func back(request: APBackRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {

@@ -91,14 +91,6 @@ message EraseTextRequest {
   optional int32 count = 1;
 }
 
-message CopyTextRequest {
-  // No additional fields needed
-}
-
-message PasteTextRequest {
-  // No additional fields needed
-}
-
 message BackRequest {
   // No additional fields needed
 }
@@ -404,8 +396,6 @@ service DriverService {
   rpc TapPercent(TapPercentRequest) returns (TapResponse);
   rpc EnterText(EnterTextRequest) returns (ActionResponse);
   rpc EraseText(EraseTextRequest) returns (ActionResponse);
-  rpc CopyText(CopyTextRequest) returns (ActionResponse);
-  rpc PasteText(PasteTextRequest) returns (ActionResponse);
   rpc Back(BackRequest) returns (ActionResponse);
   rpc Home(HomeRequest) returns (ActionResponse);
   rpc Rotate(RotateRequest) returns (RotateResponse);

@@ -4,8 +4,8 @@
 // `planner` and an AbortSignal; an optional action policy limits actions outside the app under test.
 import { z } from 'zod';
 import type { LlmClient, MessagePart, Usage } from '@apollo-run/providers';
-import type { Observation, Platform } from '@apollo-run/devices';
-import { ActionIntent, actionCatalog, BatchedAction, orNull, type ActionIntentType } from './intents.js';
+import type { DriverAction, Observation, Platform } from '@apollo-run/devices';
+import { ActionIntent, actionCatalog, BatchedAction, offeredVariants, orNull, type ActionIntentType } from './intents.js';
 import { formatObservation, type ObservationLimits, type Scrub } from './observation.js';
 import { renderPrompt } from './prompts.js';
 
@@ -46,19 +46,13 @@ const verdicts = [
     .describe('Goal cannot be achieved, or a bug was found.'),
 ] as const;
 
-/**
- * The planner's reply when batching is on (PlanInput.maxBatch above 1): `act` may also give `then`, more
- * actions performed one after another without a planner turn in between, each only while its target is
- * still on screen as this turn's Elements showed it (see runFlashStep). `then` has three fixed nullable
- * slots, so the length is bounded by the schema itself.
- */
-export const PlannerBatchDecision = z.object({
+const batchDecisionWith = (action: typeof ActionIntent) => z.object({
   ...plannerFields,
   decision: z.union([
     z
       .object({
         status: z.literal('act'),
-        action: ActionIntent,
+        action,
         // Three fixed slots, not an array: an array has no length limit the providers' structured-output
         // modes enforce, and a model that kept adding items ran until it timed out. Each slot is
         // required and nullable, which also keeps the schema within Anthropic's union-property limit.
@@ -77,19 +71,45 @@ export const PlannerBatchDecision = z.object({
   ]),
 });
 
-export const PlannerDecision = z.object({
+/**
+ * The planner's reply when batching is on (PlanInput.maxBatch above 1): `act` may also give `then`, more
+ * actions performed one after another without a planner turn in between, each only while its target is
+ * still on screen as this turn's Elements showed it (see runFlashStep). `then` has three fixed nullable
+ * slots, so the length is bounded by the schema itself.
+ */
+export const PlannerBatchDecision = batchDecisionWith(ActionIntent);
+
+const decisionWith = (action: typeof ActionIntent) => z.object({
   ...plannerFields,
   decision: z.union([
-    z.object({ status: z.literal('act'), action: ActionIntent }).describe('Perform one action.'),
+    z.object({ status: z.literal('act'), action }).describe('Perform one action.'),
     ...verdicts,
   ]),
 });
+export const PlannerDecision = decisionWith(ActionIntent);
+
 /** A planner reply: `then` is set only by a batching turn (PlannerBatchDecision), and may be null there. */
 export type PlannerDecision = z.infer<typeof PlannerDecision> | z.infer<typeof PlannerBatchDecision>;
 
-/** The reply schema for a turn: PlannerBatchDecision when `maxBatch` is above 1, else PlannerDecision. */
-export const plannerSchema = (maxBatch?: number): typeof PlannerDecision | typeof PlannerBatchDecision =>
-  (maxBatch ?? 1) > 1 ? PlannerBatchDecision : PlannerDecision;
+const reducedSchemas = new Map<string, typeof PlannerDecision | typeof PlannerBatchDecision>();
+
+/**
+ * The reply schema for a turn: PlannerBatchDecision when `maxBatch` is above 1, else PlannerDecision,
+ * without the actions in `unsupported`.
+ */
+export function plannerSchema(maxBatch?: number, unsupported: readonly string[] = []): typeof PlannerDecision | typeof PlannerBatchDecision {
+  const batch = (maxBatch ?? 1) > 1;
+  if (unsupported.length === 0) return batch ? PlannerBatchDecision : PlannerDecision;
+  const key = `${batch}:${[...unsupported].sort().join()}`;
+  let schema = reducedSchemas.get(key);
+  if (!schema) {
+    // Typed as the full union: a reply is one of its members.
+    const action = z.union(offeredVariants(unsupported)) as unknown as typeof ActionIntent;
+    schema = batch ? batchDecisionWith(action) : decisionWith(action);
+    reducedSchemas.set(key, schema);
+  }
+  return schema;
+}
 
 /** The actions of an `act` decision in order: `action`, then those in `then` (when batching). */
 export function decisionActions(decision: PlannerDecision['decision']): ActionIntent[] {
@@ -306,6 +326,8 @@ export interface PlanInput {
   /** What the earlier steps of the test did and kept (cut by fitPlannerPrompt). */
   earlier?: EarlierSteps;
   platform?: Platform;
+  /** Actions the device cannot do (Driver.unsupportedActions): not in the catalog, the schema or the policy lines. */
+  unsupported?: readonly DriverAction['type'][];
   signal: AbortSignal;
   /** Replaces secret values with their placeholders before anything reaches the prompt. */
   scrub?: Scrub;
@@ -346,15 +368,15 @@ const systemPrompts = new Map<string, string>();
  * System prompt: the ported planner prompt with the action catalog generated from Zod. The JSON schema
  * is not repeated here: the providers send it (natively or appended to the system prompt).
  */
-export function plannerSystemPrompt(platform?: Platform, maxBatch?: number): string {
+export function plannerSystemPrompt(platform?: Platform, maxBatch?: number, unsupported: readonly string[] = []): string {
   const name = platform === 'ios' ? 'iOS' : platform === 'android' ? 'Android' : 'mobile';
   const batch = Math.min(MAX_BATCH, Math.max(1, Math.floor(maxBatch ?? 1)));
-  const key = `${name}:${batch}`;
+  const key = `${name}:${batch}:${[...unsupported].sort().join()}`;
   let prompt = systemPrompts.get(key);
   if (prompt === undefined) {
     prompt = renderPrompt('planner', {
       platform: name,
-      actions: actionCatalog(),
+      actions: actionCatalog(unsupported),
       turn: batch > 1 ? 'one action per turn, or a short run of actions when <batching> allows it' : 'one action per turn',
       batching: batch > 1 ? `\n\n${renderPrompt('planner-batching', { max: String(batch), more: String(batch - 1) })}` : '',
     });
@@ -390,7 +412,7 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
     ...(input.limits ? { limits: input.limits } : {}),
     ...(input.platform ? { platform: input.platform } : {}),
   });
-  const policy = input.policy ? `\n\nAllowed outside the current screen:\n${describePolicy(input.policy)}` : '';
+  const policy = input.policy ? `\n\nAllowed outside the current screen:\n${describePolicy(input.policy, input.unsupported)}` : '';
   const memory = [
     ...earlierSections(input.earlier, scrub),
     ...(input.lastPlan ? [`${LAST_PLAN_LABEL}\n${oneLine(scrub(input.lastPlan))}`] : []),
@@ -406,18 +428,19 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
   return parts;
 }
 
-function describePolicy(p: ActionPolicy): string {
+function describePolicy(p: ActionPolicy, unsupported: readonly string[] = []): string {
   const apps = p.appIds?.length ? p.appIds.join(', ') : 'none';
   const yn = (b: boolean | undefined) => (b ? 'yes' : 'no');
+  const can = (action: string): boolean => !unsupported.includes(action);
   return [
-    `launch_app / kill_app / set_permissions: ${apps}`,
+    `launch_app / kill_app${can('set_permissions') ? ' / set_permissions' : ''}: ${apps}`,
     `deep_link: ${yn(p.allowDeepLinks)}`,
-    `set_permissions: ${yn(p.allowSetPermissions)}`,
+    can('set_permissions') ? `set_permissions: ${yn(p.allowSetPermissions)}` : undefined,
     `clearState: ${yn(p.allowClearState)}`,
     `leave the app (home, press_key ${LEAVE_APP_KEYS.join(' / ')}): ${yn(p.allowLeaveApp)}`,
-    `device settings (${DEVICE_SETTINGS_ACTIONS.join(', ')}): ${yn(p.allowDeviceSettings)}`,
-    `biometric: ${yn(p.allowBiometrics)}`,
-    p.allowedActions ? `only these actions: ${p.allowedActions.join(', ')}` : undefined,
+    `device settings (${DEVICE_SETTINGS_ACTIONS.filter(can).join(', ')}): ${yn(p.allowDeviceSettings)}`,
+    can('biometric') ? `biometric: ${yn(p.allowBiometrics)}` : undefined,
+    p.allowedActions ? `only these actions: ${p.allowedActions.filter(can).join(', ')}` : undefined,
   ].filter(Boolean).map((l) => `* ${l}`).join('\n');
 }
 
@@ -428,9 +451,9 @@ function describePolicy(p: ActionPolicy): string {
 export async function plan(input: PlanInput): Promise<PlanResult> {
   const res = await input.llm.generateStructured({
     role: 'planner',
-    system: plannerSystemPrompt(input.platform, input.maxBatch),
+    system: plannerSystemPrompt(input.platform, input.maxBatch, input.unsupported),
     messages: [{ role: 'user', content: plannerMessage(input) }],
-    schema: plannerSchema(input.maxBatch),
+    schema: plannerSchema(input.maxBatch, input.unsupported),
     schemaName: 'planner_decision',
     signal: input.signal,
     ...(input.testId !== undefined ? { testId: input.testId } : {}),

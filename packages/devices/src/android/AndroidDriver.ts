@@ -17,6 +17,7 @@ import { driverRoot } from '../core/driver-root.js';
 import {
   APOLLO_INSTRUMENTATION_CLASS, APOLLO_INSTRUMENTATION_RUNNER, AdbShellPolicy, InstallPolicy,
   EMULATOR_DELAY_PRESETS, EMULATOR_SPEED_PRESETS, assertDeepLink, assertPackageName, assertVirtualSceneImagePath, isEmulatorSerial,
+  type RunResult,
 } from '@apollo-run/security';
 import type { AppDataEntry, AppDataRead, AppPerf, BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState, RecordingStop } from '../types.js';
 import { androidAppPerf, androidListAppData, androidReadAppData } from './app-data.js';
@@ -31,7 +32,7 @@ import { CaptureProcess, RecordingSlot, ScreenRecording } from '../core/capture.
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
 import { defaultSpawner, LineRing, attachRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
-import { assertLocale } from '../core/quote.js';
+import { assertCoordinates, assertLocale } from '../core/quote.js';
 import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
 import { Adb, ANDROID_DRIVER_PACKAGE, ANDROID_HELPER_PACKAGES, ANDROID_KEYCODES, ANDROID_PERMISSIONS, ANDROID_TEST_PACKAGE } from './adb.js';
 
@@ -93,6 +94,8 @@ export function resolveAndroidArtifacts(env: NodeJS.ProcessEnv = process.env): A
 }
 
 export class AndroidDriver extends GrpcDriverBase {
+  /** Fingerprint simulation is an emulator console command. */
+  readonly unsupportedActions: readonly DriverAction['type'][];
   private readonly baseAdb: Adb;
   private adb: Adb;
   private readonly spawn: Spawner;
@@ -120,6 +123,7 @@ export class AndroidDriver extends GrpcDriverBase {
   constructor(opts: AndroidDriverOptions) {
     if (opts.device.platform !== 'android') throw new TypeError('AndroidDriver needs an android device');
     super({ ...opts, rpc: opts.rpc ?? new GrpcDriverClient() });
+    this.unsupportedActions = isEmulatorSerial(opts.device.id) ? [] : ['biometric'];
     this.baseAdb = opts.adb ?? new Adb();
     this.adb = this.baseAdb;
     this.spawn = opts.spawn ?? defaultSpawner;
@@ -211,8 +215,8 @@ export class AndroidDriver extends GrpcDriverBase {
       if (signal.aborted) throw e;
       throw new DriverNotReadyError('install_failed', e instanceof Error ? e.message : String(e), { cause: e });
     }
-    // Mock locations for SetLocation; failure here only affects that action.
-    await this.adb.shell(this.serial, ['appops', 'set', ANDROID_DRIVER_PACKAGE, 'android:mock_location', 'allow'], { signal });
+    // Mock locations for SetLocation; failure here only affects that action, which checks it again.
+    await this.allowMockLocation(signal);
 
     this.cleanup.add('port', () => this.ports.release(this.serial));
     // Registered before any forward exists, so an abort mid-command still removes it.
@@ -394,6 +398,27 @@ export class AndroidDriver extends GrpcDriverBase {
     await this.startOnFreePort(signal, true);
   }
 
+  private async allowMockLocation(signal?: AbortSignal): Promise<RunResult> {
+    return this.adb.shell(this.serial, ['appops', 'set', ANDROID_DRIVER_PACKAGE, 'android:mock_location', 'allow'], { signal });
+  }
+
+  private async mockLocationAllowed(signal?: AbortSignal): Promise<boolean> {
+    const r = await this.adb.shell(this.serial, ['appops', 'get', ANDROID_DRIVER_PACKAGE, 'android:mock_location'], { signal });
+    return /^\s*MOCK_LOCATION: allow\b/m.test(r.stdout);
+  }
+
+  /**
+   * Android ignores the mock calls of an app whose mock location app-op is `ignore` or `default`
+   * without an error, so the app-op is read back before each location is set.
+   */
+  private async assertMockLocationAllowed(signal?: AbortSignal): Promise<void> {
+    if (await this.mockLocationAllowed(signal)) return;
+    const set = await this.allowMockLocation(signal);
+    if (await this.mockLocationAllowed(signal)) return;
+    const why = (set.stderr || set.stdout).trim().slice(0, 500) || '`appops get` still does not report allow';
+    throw new DriverActionError('set_location', `the driver could not be allowed to mock locations: ${why} (on some phones, also turn on "USB debugging (Security settings)" in Developer options)`);
+  }
+
   protected async performOnHost(action: DriverAction, signal?: AbortSignal): Promise<boolean> {
     const s = this.serial;
     switch (action.type) {
@@ -414,6 +439,10 @@ export class AndroidDriver extends GrpcDriverBase {
       case 'set_appearance':
         await this.adb.shellChecked(s, ['cmd', 'uimode', 'night', action.mode === 'dark' ? 'yes' : 'no'], { signal });
         return true;
+      case 'set_location':
+        assertCoordinates(action.lat, action.lon);
+        await this.assertMockLocationAllowed(signal);
+        return false; // the driver mocks the GPS provider
       case 'set_locale':
         assertLocale(action.locale);
         return false; // the driver changes the configuration through UiAutomation's shell identity

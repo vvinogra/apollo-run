@@ -187,3 +187,11 @@ test('both drivers make the taps of a repeat themselves, a short gap apart, and 
   // Later than the lift before it: at the lift, XCTest adds a zero-length touch and no double tap is seen.
   assert.match(server, /offset: TimeInterval\(tap\) \* \(touch \+ 0\.08\)/);
 });
+
+test('the protocol declares no clipboard call: no driver implements one', () => {
+  for (const [file, pattern] of [
+    [read(root, 'proto/apollo/driver.proto'), /CopyText|PasteText/],
+    [read(android, 'grpc/DriverServiceImpl.kt'), /CopyTextRequest|PasteTextRequest/],
+    [read(ios, 'GrpcDriverServer.swift'), /APCopyTextRequest|APPasteTextRequest/],
+  ] as const) assert.doesNotMatch(file, pattern);
+});

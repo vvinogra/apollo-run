@@ -244,12 +244,14 @@ short summary (with no model call), and each step has an action limit.
 | Run cost | | `--max-run-cost-usd` (default $20, or `limits.max_run_cost_usd`) | running tests stop and no new test starts (exit 4) |
 
 A CLI cap only lowers a test's own limit, never raises it. Each step also has its own limit of 25
-actions; in a test with a single step and a larger `max_actions`, that step may use the test's
-whole total, so a long task written as one goal is not cut off at 25. Each tap counts as an action
+actions, or the test's `max_actions_per_step`; in a test with a single step and a larger
+`max_actions`, that step may use the test's whole total, so a long task written as one goal is not
+cut off at 25. Each tap counts as an action
 (a repeated tap once per tap), and typing right after a single tap counts with it: tapping a field
 and typing into it is one action.
 
-Teardown runs under its own budget. Spend against each limit is in the reports.
+Teardown runs under its own budget: the test's `max_cost_usd` again, and 30 seconds, or the test's
+`teardown_timeout_s`. Spend against each limit is in the reports.
 
 ## 7. Replay cache and self-heal
 

@@ -54,3 +54,65 @@ export function parseSelector(input: string): Selector {
   }
   return { [kind]: rest };
 }
+
+/** Role names of one control: the drivers name it differently (a view class on Android, an element type on iOS). */
+const SAME_CONTROL: readonly (readonly string[])[] = [
+  ['checkbox', 'check_box'],
+  ['radio', 'radio_button'],
+  ['text', 'text_view'],
+  ['image', 'image_view'],
+  ['slider', 'seek_bar'],
+  ['progress', 'progress_bar'],
+  // Android calls a field that can be edited `text_field`, and one that cannot `edit_text`.
+  ['text_field', 'edit_text'],
+  ['toggle', 'toggle_button'],
+];
+
+/** A role that also finds a narrower one, and not the other way round. */
+const ALSO_FINDS: Readonly<Record<string, readonly string[]>> = { button: ['image_button'] };
+
+/** Whether a node of role `nodeRole` is what `role:<wanted>` asks for, on either platform. */
+export function roleMatches(nodeRole: string, wanted: string): boolean {
+  const has = nodeRole.toLowerCase();
+  const want = wanted.toLowerCase();
+  if (has === want) return true;
+  return (ALSO_FINDS[want]?.includes(has) ?? false) || SAME_CONTROL.some((names) => names.includes(want) && names.includes(has));
+}
+
+/**
+ * Role names the drivers give: every iOS element type, and Android's common view classes. Android
+ * names a role after the node's class, so there are more; these are what a typo is measured against.
+ */
+export const KNOWN_ROLES: readonly string[] = [
+  // iOS element types (`@apollo-run/devices` parseHierarchy).
+  'other', 'application', 'group', 'window', 'alert', 'dialog', 'button', 'radio', 'checkbox', 'popup_button', 'combobox',
+  'keyboard', 'key', 'navigation_bar', 'tab_bar', 'toolbar', 'table', 'table_row', 'collection', 'slider', 'page_indicator',
+  'progress', 'activity_indicator', 'segmented', 'picker', 'picker_wheel', 'switch', 'toggle', 'link', 'image', 'icon',
+  'search_field', 'scroll_view', 'text', 'text_field', 'secure_text_field', 'date_picker', 'text_view', 'menu', 'menu_item',
+  'map', 'web_view', 'cell',
+  // Android view classes.
+  'view', 'view_group', 'edit_text', 'image_button', 'image_view', 'check_box', 'radio_button', 'radio_group', 'toggle_button',
+  'spinner', 'seek_bar', 'progress_bar', 'rating_bar', 'recycler_view', 'list_view', 'grid_view', 'horizontal_scroll_view',
+  'linear_layout', 'relative_layout', 'frame_layout', 'view_pager', 'tab_widget', 'number_picker', 'time_picker', 'compose_view',
+];
+
+/** Whether one inserted, dropped, changed or swapped character turns `a` into `b`. */
+function oneEditApart(a: string, b: string): boolean {
+  if (Math.abs(a.length - b.length) > 1 || a === b) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  if (a.length > b.length) return a.slice(i + 1) === b.slice(i);
+  if (b.length > a.length) return a.slice(i) === b.slice(i + 1);
+  return a.slice(i + 1) === b.slice(i + 1) || (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2));
+}
+
+/**
+ * The known role a `role:` selector most likely meant: its name is unknown and one typo away from
+ * one. Undefined for a known name, and for any other (a custom Android view is a role too).
+ */
+export function roleTypo(role: string): string | undefined {
+  const want = role.toLowerCase();
+  // A short name (`tab`, `chip`) is one edit from too much to guess.
+  if (want.length < 4 || KNOWN_ROLES.includes(want)) return undefined;
+  return KNOWN_ROLES.find((known) => known.length >= 4 && oneEditApart(want, known));
+}

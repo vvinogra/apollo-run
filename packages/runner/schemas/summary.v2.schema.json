@@ -58,6 +58,59 @@
       "type": "string",
       "description": "The run's name: the name of the workspace directory."
     },
+    "suite": {
+      "description": "The suite the run took with `--suite`, as its file describes itself. Absent from a run without a suite.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The `name` of the suite file."
+        },
+        "description": {
+          "description": "The `description` of the suite file. Null when it has none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ]
+    },
+    "flows": {
+      "description": "The flows the run's tests call, once each, sorted by `flow`; a test skipped for its platform adds none. Absent when they call none.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "flow": {
+            "type": "string",
+            "description": "The value of `flow:` that names the flow."
+          },
+          "name": {
+            "description": "The `name` of the flow file. Null when it has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "description": "The `description` of the flow file. Null when it has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "flow",
+          "name",
+          "description"
+        ]
+      }
+    },
     "startedAt": {
       "anyOf": [
         {

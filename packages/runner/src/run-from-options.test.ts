@@ -740,3 +740,24 @@ test('limits: in a --models file and sections apollo does not read are warned ab
   assert.equal((await quiet.run({ models: 'models.yaml' })).exitCode, 0, quiet.stderr.text);
   assert.doesNotMatch(quiet.stderr.text, /limits:|unknown section/);
 });
+
+test('a --suite run names the suite and its tests\' flows in summary.json; suiteName stays the workspace', async (t) => {
+  const w = await world(t, {
+    '.apollo/suites/nightly.yaml': 'name: Nightly checks\ndescription: Runs at night\ntests: [flowed.yaml]\n',
+    '.apollo/tests/flowed.yaml': 'name: flowed\nsteps:\n  - flow: outer\n',
+    '.apollo/flows/outer.yaml': 'name: Outer flow\ndescription: Calls the inner one\nsteps:\n  - flow: inner\n',
+    '.apollo/flows/inner.yaml': 'steps:\n  - Tap Next\n',
+    '.apollo/flows/unused.yaml': 'name: Unused\nsteps:\n  - Tap Next\n',
+  });
+  const result = await w.run({ suite: 'nightly', paths: [] });
+  assert.equal(result.exitCode, 0, w.stderr.text);
+  const summary = JSON.parse(await readFile(result.reports!.json, 'utf8')) as RunSummaryJson;
+  assert.equal(summary.suiteName, 'proj');
+  assert.deepEqual(summary.suite, { name: 'Nightly checks', description: 'Runs at night' });
+  assert.deepEqual(summary.flows, [
+    { flow: 'inner', name: null, description: null },
+    { flow: 'outer', name: 'Outer flow', description: 'Calls the inner one' },
+  ]);
+  assert.match(await readFile(result.reports!.summary, 'utf8'), /^## proj\n\nSuite Nightly checks: Runs at night\n/);
+  assert.match(await readFile(result.reports!.junit, 'utf8'), /<property name="flow\.outer\.name" value="Outer flow"\/>/);
+});

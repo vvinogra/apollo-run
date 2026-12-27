@@ -4,7 +4,8 @@ import { formatIssue } from './errors.js';
 import { FLOW_NAME, FlowLibrary } from './flows.js';
 import { normalizeSelectors, selectTestFiles } from './selection.js';
 import { duplicateIdIssues, loadSelected, loadSuite, selectForRun, type LoadedSuite } from './suite.js';
-import { isWithin, isYamlFile, listTestFiles, listYamlFiles, toPosix, type Workspace } from './workspace.js';
+import { isWithin, isYamlFile, listTestFiles, listYamlFiles, realpathOr, toPosix, type Workspace } from './workspace.js';
+import { YamlSource } from './yamlSource.js';
 
 export interface ListTestsQuery {
   /** Only these files, directories or globs (relative to the tests dir or the workspace root). */
@@ -109,8 +110,8 @@ export async function listWorkspaceTests(ws: Workspace, query: ListTestsQuery = 
   const full = !query.suite && normalizeSelectors(query.tests).length === 0 && !query.tags?.length && !query.excludeTags?.length && !query.platform;
   const { suites, suiteDetails } = await listSuites(ws, full ? problems : undefined, query.signal);
   if (full) {
-    await checkFlows(ws, flows, problems, query.signal);
-    await checkEnvs(ws, problems, query.signal);
+    if (!(await isShared(ws, ws.flowsDir))) await checkFlows(ws, flows, problems, query.signal);
+    if (!(await isShared(ws, ws.envDir))) await checkEnvs(ws, problems, query.signal);
   }
   const tests = selected.slice(0, query.limit ?? selected.length).map((t) => ({
     id: t.id,
@@ -137,8 +138,28 @@ export async function listWorkspaceTests(ws: Workspace, query: ListTestsQuery = 
 }
 
 /**
+ * Whether `dir` holds other kinds of files too: it is the workspace root (or above it), or the tests,
+ * flows, env or suites dir is the same folder. Nothing there says which kind a file is, and `run`
+ * reads such a file only when something names it, so the listing does not judge it on its own.
+ */
+async function isShared(ws: Workspace, dir: string): Promise<boolean> {
+  const real = await realpathOr(dir);
+  if (isWithin(real, await realpathOr(ws.root))) return true;
+  // `dir` is one of the four, so a second match is another kind of file in the same folder.
+  const reals = await Promise.all([ws.testsDir, ws.flowsDir, ws.envDir, ws.suitesDir].map(realpathOr));
+  return reals.filter((other) => other === real).length > 1;
+}
+
+/** Whether a file has the key every suite has; false for a file that cannot be read. */
+async function looksLikeSuite(file: string): Promise<boolean> {
+  const data = await YamlSource.read(file).then((s) => s.data, () => undefined);
+  return typeof data === 'object' && data !== null && 'tests' in data;
+}
+
+/**
  * The suites in the suites dir, each loaded as `--suite <name>` loads it. With `problems`, a suite
- * that does not load, or whose `tests` name no test, is reported there.
+ * that does not load, or whose `tests` name no test, is reported there; in a shared folder only a
+ * file with a `tests:` key counts as one.
  */
 async function listSuites(
   ws: Workspace,
@@ -150,6 +171,7 @@ async function listSuites(
   const nameOf = (file: string): string => path.basename(file).replace(/\.ya?ml$/i, '');
   const suites = [...new Set(files.map(nameOf))].sort();
   const suiteDetails: ListedSuite[] = [];
+  const mixed = problems ? await isShared(ws, ws.suitesDir) : false;
   for (const id of suites) {
     signal?.throwIfAborted();
     // The `.yaml` of the name before its `.yml`, as loadSuite picks them.
@@ -159,7 +181,7 @@ async function listSuites(
       suiteDetails.push({ id, file: toPosix(path.relative(ws.root, suite.file)), name: suite.name, description: suite.description ?? null });
       if (problems) await selectTestFiles(ws, suite.tests);
     } catch (err) {
-      problems?.push({ file: toPosix(path.relative(ws.root, file)), message: messageOf(err) });
+      if (problems && (!mixed || (await looksLikeSuite(file)))) problems.push({ file: toPosix(path.relative(ws.root, file)), message: messageOf(err) });
     }
   }
   return { suites, suiteDetails };

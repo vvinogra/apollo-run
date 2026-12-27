@@ -152,7 +152,7 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** install refuses before writing anything; a backup folder others can read is narrowed to the owner, and each backup is created readable by the owner only
 
 ### Requirement: Host-agent mode
-`observe_device` SHALL return the screen's compact element list, with its screenshot when the call asks for it or the image tells more than the list, and `act_on_device` SHALL perform one action, with no model configured. A host session SHALL lease its device from the pool the runs use, `act_on_device` SHALL apply the planner's action policy with opt-ins from the user-level config's `allow:` only, and a session SHALL be released on request, when idle and at shutdown.
+`observe_device` SHALL return the screen's compact element list, with its screenshot when the call asks for it or the image tells more than the list, and `act_on_device` SHALL perform one action or a short list of them, with no model configured. A host session SHALL lease its device from the pool the runs use, `act_on_device` SHALL apply the planner's action policy with opt-ins from the user-level config's `allow:` only, and a session SHALL be released on request, when idle and at shutdown.
 
 #### Scenario: No API key
 - **WHEN** no provider key is set

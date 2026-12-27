@@ -74,7 +74,7 @@ The runner SHALL obtain a one-time code from a TOTP seed or an email inbox and s
 - **THEN** the step fails with a timeout that names the inbox but not its key
 
 ### Requirement: Camera and gallery images
-The driver SHALL put a PNG or JPEG image in front of the Android emulator's virtual scene camera, and into the photo library on both platforms. Paths SHALL be validated before any command runs.
+The driver SHALL put a PNG or JPEG image in front of the Android emulator's virtual scene camera, and into the photo library on Android and iOS simulators. Paths SHALL be validated before any command runs.
 
 #### Scenario: QR code on the emulator camera
 - **WHEN** a test runs `device: { image: { file: qr.png, to: camera } }` on an Android emulator

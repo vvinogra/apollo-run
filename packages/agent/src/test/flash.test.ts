@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@apollo-run/devices';
+import type { DeviceInfo, Driver, DriverAction, PerformResult, Observation, StableObservation, UiNode } from '@apollo-run/devices';
 import { aboveKeyboard, actionsCost, flashPolicy, intentToAction, regionAround, runFlashStep, selectorOf, swipePoints, EDGE_INSET, type FlashEvent } from '../flash.js';
 import { keyboardTop } from '../keyboard.js';
 import { ActionIntent } from '../intents.js';
@@ -25,7 +25,7 @@ class FakeDriver implements Driver {
     this.signals.push(opts?.signal);
     return { ...(await this.observe()), stable: true, waitedMs: 0, polls: 1 };
   }
-  async perform(action: DriverAction, signal?: AbortSignal): Promise<void> {
+  async perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void> {
     signal?.throwIfAborted();
     this.signals.push(signal);
     this.performed.push(action);
@@ -289,6 +289,19 @@ test('a failed device action is recorded in the history and counts toward the ca
   assert.equal(res.status, 'passed');
   assert.deepEqual(res.actions, []);
   assert.match(JSON.stringify(calls[1]!.options.prompt), /back -> FAILED: back failed: driver busy/);
+});
+
+test('what the driver says about an action reaches the planner\'s history', async () => {
+  const { llm, calls } = fakeLlm({ planner: [act({ type: 'back' }), done('Back on home')] });
+  const driver = new FakeDriver([login(), home()]);
+  const perform = driver.perform.bind(driver);
+  driver.perform = async (action, signal) => {
+    await perform(action, signal);
+    return { note: 'takes effect after the next launch' };
+  };
+  const res = await runFlashStep({ goal: 'Go back', driver, llm, signal: new AbortController().signal, maxActions: 2 });
+  assert.equal(res.status, 'passed', res.reason);
+  assert.match(JSON.stringify(calls[1]!.options.prompt), /takes effect after the next launch/);
 });
 
 test('set_permissions: the planner list becomes the driver object keyed by permission', () => {

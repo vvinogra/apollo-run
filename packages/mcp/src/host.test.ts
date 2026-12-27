@@ -407,6 +407,20 @@ test('host-agent: a device error is reported and the rest of the action is not p
   assert.equal(acted.out.observation.seq, 2, 'a fresh observation follows');
 });
 
+test('host-agent: what the driver says about an action is in the reply', async (t) => {
+  const w = await world(t);
+  const session = await acquire(w);
+  await call<Observed>(w, 'observe_device', { session, includeScreenshot: false });
+  const app = w.drivers[0]!;
+  const perform = app.perform.bind(app);
+  app.perform = async (action, signal) => {
+    await perform(action, signal);
+    return { note: 'takes effect after the next launch' };
+  };
+  const acted = await call<Acted>(w, 'act_on_device', { session, action: { type: 'back' } });
+  assert.match(acted.out.performed[0]!, /back.* \(takes effect after the next launch\)$/);
+});
+
 test('host-agent: a session is for a workspace env\'s app only; another app needs the user\'s other-apps opt-in', async (t) => {
   const w = await world(t);
   await refused(w, 'acquire_device', { app: 'com.example.notes' }, /app "com\.example\.notes" is not the app of any env of this workspace \(their apps: com\.example\.shop\).*allow: other-apps in the user-level config/);

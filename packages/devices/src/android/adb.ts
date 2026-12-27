@@ -305,6 +305,8 @@ export function parseAdbDevices(out: string): AdbDevice[] {
 /** Portable permission names -> Android runtime permissions. */
 export const ANDROID_PERMISSIONS: Record<string, string[]> = {
   location: ['android.permission.ACCESS_FINE_LOCATION', 'android.permission.ACCESS_COARSE_LOCATION', 'android.permission.ACCESS_BACKGROUND_LOCATION'],
+  location_when_in_use: ['android.permission.ACCESS_FINE_LOCATION', 'android.permission.ACCESS_COARSE_LOCATION'],
+  motion: ['android.permission.ACTIVITY_RECOGNITION'],
   camera: ['android.permission.CAMERA'],
   contacts: ['android.permission.READ_CONTACTS', 'android.permission.WRITE_CONTACTS'],
   phone: ['android.permission.CALL_PHONE', 'android.permission.ANSWER_PHONE_CALLS'],

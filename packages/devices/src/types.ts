@@ -236,6 +236,11 @@ export interface AppPerf {
   notes: string[];
 }
 
+/** What a caller should know about an action that went through, such as an effect that does not show yet. */
+export interface PerformResult {
+  note?: string;
+}
+
 export interface Driver {
   readonly device: DeviceInfo;
   observe(signal?: AbortSignal): Promise<Observation>;
@@ -248,7 +253,7 @@ export interface Driver {
   observeAtQuality?(quality: number, signal?: AbortSignal): Promise<Observation>;
   /** Wait until consecutive screenshots stop changing, or the cap is hit. */
   waitForStable(opts?: WaitForStableOptions): Promise<StableObservation>;
-  perform(action: DriverAction, signal?: AbortSignal): Promise<void>;
+  perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void>;
   /**
    * Which of the actions the agent can choose `perform` always refuses on this device (an iOS
    * simulator cannot change the network, say), so that the agent is not offered them. Absent: none.

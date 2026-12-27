@@ -281,6 +281,8 @@ function match(a: readonly string[]): Match | null {
       if (!valid) return null;
       if (sub === 'get' && n === 4) return { pkgs: [] };
       if (sub === 'put' && n === 5 && valid(a[4]!)) return { pkgs: [] };
+      // Putting back a rotation setting that had no value before the session.
+      if (sub === 'delete' && n === 4 && a[2] === 'system' && oneOf('accelerometer_rotation', 'user_rotation')(a[3]!)) return { pkgs: [] };
       return null;
     }
     case 'wm':
@@ -313,7 +315,8 @@ function match(a: readonly string[]): Match | null {
       if (n === 2 && sub === '-p') return { pkgs: [] };
       return null;
     case 'cmd':
-      if (sub === 'uimode' && n === 4 && a[2] === 'night' && oneOf('yes', 'no')(a[3]!)) return { pkgs: [] };
+      // Without a mode it reports the current one; the other modes are for putting it back.
+      if (sub === 'uimode' && a[2] === 'night' && (n === 3 || (n === 4 && oneOf('yes', 'no', 'auto', 'custom_schedule', 'custom_bedtime', 'custom')(a[3]!)))) return { pkgs: [] };
       if (sub === 'connectivity' && n === 4 && a[2] === 'airplane-mode' && oneOf('enable', 'disable')(a[3]!)) return { pkgs: [] };
       // The receivers an app-targeted push broadcast would reach (checked before sending it).
       if (sub === 'package' && n === 7 && a[2] === 'query-receivers' && a[3] === '-a' && INTENT_NAME_RE.test(a[4]!)

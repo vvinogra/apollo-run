@@ -223,11 +223,14 @@ enum Appearance {
   APPEARANCE_DARK = 2;
 }
 
+// apollo-run: on iOS, UNSPECIFIED here and in SetOrientationRequest puts back
+// what it was before this driver first changed it.
 message SetAppearanceRequest {
   Appearance appearance = 1;
 }
 
-// BCP-47 tag such as "en-US" or "de-DE".
+// BCP-47 tag such as "en-US" or "de-DE". The Android driver also takes a
+// comma-separated list, which the host uses to put the system's list back.
 message SetLocaleRequest {
   string locale = 1;
 }

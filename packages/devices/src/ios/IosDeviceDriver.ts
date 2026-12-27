@@ -16,7 +16,7 @@ import { randomInt } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { driverRoot } from '../core/driver-root.js';
 import { InstallPolicy, assertDeepLink } from '@apollo-run/security';
-import type { DriverAction, InstallAppOptions, InstalledApp } from '../types.js';
+import type { DriverAction, InstallAppOptions, InstalledApp, PerformResult } from '../types.js';
 import { DriverActionError, DriverNotReadyError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
 import { CaptureProcess } from '../core/capture.js';
@@ -430,9 +430,10 @@ export class IosDeviceDriver extends GrpcDriverBase {
     }
   }
 
-  override async perform(action: DriverAction, signal?: AbortSignal): Promise<void> {
-    await super.perform(action, signal);
+  override async perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void> {
+    const result = await super.perform(action, signal);
     if (action.type === 'launch_app') await this.syncAppIds(this.withLease(signal));
+    return result;
   }
 
   private unsupported(action: string, why: string): never {
@@ -452,8 +453,18 @@ export class IosDeviceDriver extends GrpcDriverBase {
         this.unsupported('set_permissions', 'there is no simctl privacy on a device, and XCTest cannot grant or deny (its resetAuthorizationStatus could serve unset; not wired yet)');
         break;
       case 'set_location':
-        // The runner sets XCUIDevice.location; bad coordinates never reach it.
+        // The runner sets XCUIDevice.location; bad coordinates never reach it. It ends with the runner.
         assertCoordinates(action.lat, action.lon);
+        return false;
+      case 'set_appearance':
+        await this.restoreByDriver('appearance', async (s) => { await this.write('setAppearance', { appearance: 'APPEARANCE_UNSPECIFIED' }, s); });
+        return false;
+      case 'rotate':
+        await this.restoreByDriver('orientation', async (s) => { await this.write('setOrientation', { orientation: 'ORIENTATION_UNSPECIFIED' }, s); });
+        return false;
+      case 'set_locale':
+        // Only the runner's launch arguments change, and they end with it; the apps keep them.
+        await this.restoreLanguageOfApps(async (app, s) => { await this.write('killApp', { packageName: app }, s); });
         return false;
       case 'launch_app': {
         assertAppId(action.appId);

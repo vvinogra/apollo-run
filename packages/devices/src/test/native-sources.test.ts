@@ -188,6 +188,39 @@ test('both drivers make the taps of a repeat themselves, a short gap apart, and 
   assert.match(server, /offset: TimeInterval\(tap\) \* \(touch \+ 0\.08\)/);
 });
 
+test('iOS: input_text clear removes the old text before typing, and erase_text without a count clears the field', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  assert.match(server, /if request\.shouldEraseText \{[\s\S]{0,200}clearFocusedField\(\)[\s\S]{0,100}if !erased\.0 \{ return erased \}/);
+  assert.match(server, /request\.hasCount && request\.count > 0 \? performDeleteSync\(count: Int\(request\.count\)\) : clearFocusedField\(\)/);
+  assert.doesNotMatch(server, /Int\(request\.count\) : 100/);
+  // Select all then delete, so the cursor position does not matter; an empty field is checked for.
+  assert.match(server, /performShortcutSync\("a", modifiers: \.command\)/);
+  assert.match(server, /cannot clear: the field still holds/);
+  // Only a value of "" is taken as empty without deleting: typed text can equal the placeholder.
+  assert.match(server, /if before\.value == "" \{ return \(true, ""\) \}/);
+  // The field is waited for, and one that went away fails instead of reading as empty.
+  assert.match(server, /field\.waitForExistence\(timeout: 2\)/);
+  assert.match(server, /guard let snapshot = try\? field\.snapshot\(\) else \{ return nil \}/);
+});
+
+test('iOS: back taps a navigation back button, never whichever button is first', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  assert.doesNotMatch(server, /navigationBars\.buttons\.element\(boundBy: 0\)/);
+  assert.match(server, /button\.identifier == "BackButton" \|\| button\.label == "Back" \|\| flush/);
+});
+
+test('iOS: UNSPECIFIED puts back the orientation and appearance from before the first change', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  assert.match(server, /target = ApolloActions\.orientationBefore/);
+  assert.match(server, /request\.appearance == \.unspecified\s*\n\s*\? ApolloActions\.restoreAppearance\(\)/);
+  assert.match(read(ios, 'ApolloActions.swift'), /if appearanceBefore == nil \{ appearanceBefore = XCUIDevice\.shared\.appearance \}/);
+});
+
+test('Android: set_locale borrows the permissions that changing the system configuration needs', () => {
+  assert.match(read(android, 'action/ApolloActions.kt'),
+    /adoptShellPermissionIdentity\("android\.permission\.CHANGE_CONFIGURATION", "android\.permission\.WRITE_SETTINGS"\)/);
+});
+
 test('Android: every Home key and every injected gesture or key goes through AppSwitchGuard', () => {
   const actions = read(android, 'action/DeviceActions.kt');
   const gestures = read(android, 'action/ApolloActions.kt');

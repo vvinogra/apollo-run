@@ -371,3 +371,51 @@ test('scrub runs on raw text before it is trimmed, so a secret with spaces is ma
   assert.equal(ok.passed, true);
   assert.ok(!ok.reason.includes('hunter2pw'));
 });
+
+const controls = obs([
+  node({ id: 'news', label: 'Newsletter', role: 'checkbox', checked: false }),
+  node({ id: 'remember', label: 'Remember me', role: 'checkbox', checked: true }),
+  node({ id: 'terms', label: 'Terms', role: 'checkbox' }),
+  node({ id: 'pay', label: 'Pay', role: 'button', enabled: false }),
+  node({ id: 'back', label: 'Back', role: 'button' }),
+]);
+
+const stateCases: Array<[string, Assertion, boolean, RegExp]> = [
+  ['unchecked passes when off', { unchecked: 'id:news' }, true, /is unchecked/],
+  ['unchecked fails when on', { unchecked: 'id:remember' }, false, /is checked/],
+  ['unchecked fails on a control without the state', { unchecked: 'id:terms' }, false, /is not a checkbox or switch/],
+  ['unchecked fails when missing', { unchecked: 'id:nope' }, false, /is not visible/],
+  ['enabled passes', { enabled: 'id:back' }, true, /is enabled/],
+  ['enabled fails when disabled', { enabled: 'id:pay' }, false, /is disabled/],
+  ['disabled passes', { disabled: 'id:pay' }, true, /is disabled/],
+  ['disabled fails when enabled', { disabled: 'id:back' }, false, /is enabled/],
+  ['disabled fails when missing', { disabled: 'id:nope' }, false, /is not visible/],
+  ['enabled fails on an ambiguous selector', { enabled: 'role:button' }, false, /ambiguous selector \(2 matches\)/],
+];
+for (const [name, a, passed, reason] of stateCases) {
+  test(`evaluateAssertion: ${name}`, () => {
+    const r = evaluateAssertion(a, controls);
+    assert.equal(r.passed, passed, r.reason);
+    assert.match(r.reason, reason);
+  });
+}
+
+test('a control whose parent is disabled is disabled, as a Compose button\'s text is', () => {
+  const label = node({ text: 'Pay' });
+  const button = node({ role: 'view', clickable: true, enabled: false, children: [label.index] });
+  const compose = obs([button, label]);
+  assert.equal(evaluateAssertion({ enabled: 'Pay' }, compose).passed, false);
+  assert.equal(evaluateAssertion({ disabled: 'Pay' }, compose).passed, true);
+});
+
+test('app_in_foreground with an id per platform takes the device platform\'s', async () => {
+  const both: Assertion = { app_in_foreground: { android: 'com.other', ios: 'com.example.app' } };
+  assert.equal(evaluateAssertion(both, screen, { platform: 'ios' }).passed, true);
+  assert.match(evaluateAssertion(both, screen, { platform: 'android' }).reason, /expected "com.other"/);
+  assert.equal((await waitForAssertion({ observe: async () => screen }, both, { platform: 'ios' })).passed, true);
+  let calls = 0;
+  const driver: Pick<Driver, 'observe'> = { observe: async () => { calls++; return screen; } };
+  await assert.rejects(waitForAssertion(driver, both), /platform of the device is not known/);
+  await assert.rejects(waitForAssertion(driver, { app_in_foreground: { android: 'a' } }, { platform: 'ios' }), /no app id for ios/);
+  assert.equal(calls, 0);
+});

@@ -5,8 +5,9 @@
 // secrets fail only when a selected test needs them, and variable values keep their source text.
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
+import { inboxConfigProblem } from '@apollo-run/otp';
 import { SpecError, type SpecIssue } from './errors.js';
-import { REFERENCE_PATTERN } from './placeholders.js';
+import { REFERENCE_PATTERN, misspelledReferences } from './placeholders.js';
 import { EnvFile } from './schema.js';
 import { MIN_SCRUBBABLE_SECRET_LENGTH, SecretVault, ShortSecretError } from './secrets.js';
 import { assertRealWithin, isYamlFile, type Workspace } from './workspace.js';
@@ -40,6 +41,11 @@ export interface LoadedEnv {
    * `${secrets.x}` references; `@apollo-run/otp`'s createInbox resolves them through the test's vault).
    */
   inboxes?: Record<string, EnvInbox>;
+  /**
+   * Inboxes whose settings cannot work, by name, with the issue to report. Like `missingSecrets`,
+   * an error only for tests that read from the inbox.
+   */
+  inboxProblems?: Record<string, SpecIssue>;
   warnings: string[];
 }
 
@@ -84,6 +90,7 @@ export async function loadEnvFile(file: string, options: EnvLoadOptions & { name
         source.issue(['variables', key], `variable values cannot reference ${refs.join(', ')}; use the reference in the test instead (secrets belong under secrets:)`),
       );
     }
+    for (const problem of misspelledReferences(text)) issues.push(source.issue(['variables', key], problem));
     variables[key] = text;
   }
 
@@ -132,11 +139,16 @@ export async function loadEnvFile(file: string, options: EnvLoadOptions & { name
   const warnings = vault
     .unscrubbableNames()
     .map((n) => `${file}: secret "${n}" is shorter than ${MIN_SCRUBBABLE_SECRET_LENGTH} characters and cannot be scrubbed from logs`);
+  const inboxProblems: Record<string, SpecIssue> = {};
+  for (const [inbox, config] of Object.entries(env.inboxes)) {
+    const problem = inboxConfigProblem(config, inbox);
+    if (problem) inboxProblems[inbox] = source.issue(['inboxes', inbox], problem);
+  }
   const name = options.name ?? path.basename(file).replace(/\.ya?ml$/i, '');
   const dir = path.dirname(path.resolve(file));
   const appFile = Object.fromEntries(Object.entries(env.app_file).map(([p, f]) => [p, path.resolve(dir, f)])) as LoadedEnv['appFile'];
   const symbols = Object.fromEntries(Object.entries(env.symbols).map(([p, f]) => [p, path.resolve(dir, f)])) as LoadedEnv['symbols'];
-  return { name, file: path.resolve(file), app: { ...env.app }, appFile, symbols, variables, secretRefs, vault, missingSecrets, inboxes: { ...env.inboxes }, warnings };
+  return { name, file: path.resolve(file), app: { ...env.app }, appFile, symbols, variables, secretRefs, vault, missingSecrets, inboxes: { ...env.inboxes }, inboxProblems, warnings };
 }
 
 /**

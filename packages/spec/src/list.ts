@@ -2,7 +2,7 @@ import path from 'node:path';
 import { compileTestFile, type CompiledTest } from './compile.js';
 import { resolveEnv, type LoadedEnv } from './env.js';
 import { FlowLibrary } from './flows.js';
-import { selectTestFiles } from './selection.js';
+import { selectTests } from './selection.js';
 import { filterTests } from './suite.js';
 import { listTestFiles, listYamlFiles, toPosix, type Workspace } from './workspace.js';
 
@@ -68,13 +68,15 @@ export async function listWorkspaceTests(ws: Workspace, query: ListTestsQuery = 
   } catch (err) {
     problems.push({ file: null, message: `env: ${messageOf(err)}` });
   }
-  const files = query.tests?.length ? await selectTestFiles(ws, query.tests) : await listTestFiles(ws);
+  const selection = query.tests?.length ? await selectTests(ws, query.tests) : undefined;
+  const files = selection?.files ?? (await listTestFiles(ws));
   const flows = new FlowLibrary(ws.flowsDir);
   const compiled: CompiledTest[] = [];
   for (const file of files) {
     query.signal?.throwIfAborted();
     try {
-      compiled.push(...(await compileTestFile(file, { workspace: ws, flows, ...(env ? { env } : {}) })));
+      const cases = await compileTestFile(file, { workspace: ws, flows, ...(env ? { env } : {}) });
+      compiled.push(...cases.filter((t) => selection?.keeps(file, t.paramsRow) ?? true));
     } catch (err) {
       problems.push({ file: rel(file), message: messageOf(err) });
     }

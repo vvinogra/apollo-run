@@ -87,7 +87,7 @@ export async function loadRunLimits(userConfigPath: string | undefined, workspac
     ignored: [...granted.ignored],
   };
   const loaded = await loadUserLimits(userConfigPath, workspace, from);
-  out.ignored.unshift(...loaded.ignored);
+  out.ignored.unshift(...(workspace?.configWarnings ?? []), ...loaded.ignored);
   const l = loaded.limits;
   out.limits = {
     maxRunCostUsd: l.maxRunCostUsd ?? DEFAULT_RUN_LIMITS.maxRunCostUsd,

@@ -539,3 +539,19 @@ test('saved events: no memory, no rewrite; a crash before finish leaves the old 
   assert.deepEqual(observes.map((o) => o.event!.observation!.screenshot), [{ omitted: 'memory', bytes: 5 }, { file: 'screenshot-0002.png', bytes: 5 }]);
   assert.deepEqual((await readdir(ok)).sort(), [EVENTS_FILE, 'screenshot-0002.png']);
 });
+
+test('a remember selector may name a secret, as an assert selector may', async () => {
+  const vault = new SecretVault({ who: 'alice@example.com' });
+  const t = compiled({
+    steps: [remember('name', '${secrets.who}'), act('Open the profile')],
+    memory: ['name'],
+    secrets: ['who'],
+  });
+  const h = harness([done()], t);
+  h.alice.screen = [node({ text: 'alice@example.com' })];
+  const r = await runTest(h.input({ devices: undefined, vault }));
+  assert.equal(r.status, 'passed', r.message);
+  assert.match(r.steps[0]!.message, /remembered name \(17 characters\) from "\$\{secrets\.who\}"/);
+  const seen = JSON.stringify({ result: r, events: h.events });
+  assert.ok(!seen.includes('alice@example.com'), 'the secret value stays out of the records and events');
+});

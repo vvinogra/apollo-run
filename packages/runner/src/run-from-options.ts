@@ -2,7 +2,7 @@ import { existsSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import type { Profile, StructuredLlm } from '@apollo-run/agent';
 import { DeviceResetError, usableDevices, type DeviceFilter, type DeviceInfo, type DevicePool, type Driver } from '@apollo-run/devices';
-import { ROLES, createLlmClient, resolveRoleModel, type CostMeter, type Env, type ProvidersConfig } from '@apollo-run/providers';
+import { ROLES, createLlmClient, resolveRoleModel, type CostMeter, type Env, type ProvidersConfig, shownBaseUrl } from '@apollo-run/providers';
 import { RunNetworkCapture, NETWORK_HAR_FILE, preflightMitmdump, type RunNetworkCaptureOptions } from '@apollo-run/network';
 import { FileReplayCache } from '@apollo-run/replay';
 import {
@@ -32,7 +32,7 @@ import type { RunProblem } from './exit-codes.js';
 import type { LastFailed } from './last-failed.js';
 import { defaultUserConfigPath, loadModelsConfig, type ModelsConfigSource } from './models-config.js';
 import { progressReporter, type ProgressOutput } from './progress.js';
-import { runSuite, type DriverLease, type ReleaseOutcome, type RunSuiteResult, type SuiteTestOptions } from './run-suite.js';
+import { runSuite, type DriverLease, type ReleaseOutcome, type RunSkippedTest, type RunSuiteResult, type SuiteTestOptions } from './run-suite.js';
 import type { ArtifactSink, LlmHooks, TestEvent, TestResult } from './run-test.js';
 import { jsonlSink } from './sink.js';
 
@@ -434,33 +434,80 @@ function nothingToRun(plan: RunPlan, opts: RunFromOptions, platform: Platform | 
 /** Most tests a `--last-failed` warning names; the others are counted. */
 const MAX_GONE_NAMED = 10;
 
+/** A params row's test id without its row index: what the rows of one test share. */
+const rowsOf = (id: string): string => id.replace(/\[\d+\]$/, '');
+
+const sameRow = (a: Readonly<Record<string, string>>, b: Readonly<Record<string, string>>): boolean =>
+  Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([k, v]) => b[k] === v);
+
+interface KeptPlan {
+  plan: RunPlan;
+  /** How many of the previous run's tests have a test to run now. */
+  covered: number;
+  /** Tests of the previous run that no longer exist: the file is gone, or compiled without that id or row. */
+  gone: string[];
+  /** How many the selection leaves out (a tag filter, or a path or suite that does not name their file). */
+  outside: number;
+  /** Tests whose params row no longer has its values: the rows the previous run did not list run instead. */
+  edited: string[];
+  /** The tests that must run: they did not pass for another reason than a missing device. */
+  required: ReadonlySet<CompiledTest>;
+}
+
 /**
- * `--last-failed`: the plan with only the tests that did not pass in the previous run. Of those
- * that are not in the plan, `gone` no longer exist (the file is gone, or the plan compiled it and
- * it has no such id: a removed params row); `outside` counts the ones the selection leaves out
- * (a tag filter, or a path or suite that does not name their file).
+ * `--last-failed`: the plan with only the tests that did not pass in the previous run. A params
+ * row is found by its values, not by its index, so rows that were reordered, added or removed do
+ * not rerun another row. When several rows have them, the one at the same index is taken, else all.
  */
-function keepLastFailed(plan: RunPlan, workspace: Workspace, last: LastFailed): { plan: RunPlan; gone: string[]; outside: number } {
-  const want = new Set(last.tests.map((t) => t.id));
+function keepLastFailed(plan: RunPlan, workspace: Workspace, last: LastFailed): KeptPlan {
   const planned = [...plan.selected, ...plan.skipped.map((s) => s.test), ...plan.excluded];
-  const plannedIds = new Set(planned.map((t) => t.id));
+  const byId = new Map(planned.map((t) => [t.id, t]));
   const compiledFiles = new Set(planned.map((t) => path.resolve(t.file)));
+  const listed = last.rows ?? last.tests.flatMap((t) => (t.params ? [{ id: t.id, params: t.params }] : []));
+  const want = new Set<CompiledTest>();
+  const required = new Set<CompiledTest>();
   const gone: string[] = [];
+  const edited: string[] = [];
+  let covered = 0;
   let outside = 0;
   for (const t of last.tests) {
-    if (plannedIds.has(t.id)) {
-      if (plan.excluded.some((x) => x.id === t.id)) outside++;
+    let found: CompiledTest[];
+    if (t.params) {
+      const values = t.params;
+      const base = rowsOf(t.id);
+      const rows = planned.filter((c) => c.params !== undefined && rowsOf(c.id) === base);
+      const same = rows.filter((c) => sameRow(c.params!, values));
+      const atIndex = same.find((c) => c.id === t.id);
+      found = atIndex ? [atIndex] : same;
+      if (!found.length) {
+        found = rows.filter((c) => !listed.some((l) => rowsOf(l.id) === base && sameRow(l.params, c.params!)));
+        if (found.length) edited.push(t.id);
+      }
+    } else {
+      const exact = byId.get(t.id);
+      found = exact ? [exact] : [];
+    }
+    if (found.length) {
+      for (const c of found) {
+        want.add(c);
+        if (!t.noDevice) required.add(c);
+      }
+      if (found.every((c) => plan.excluded.includes(c))) outside++;
+      else covered++;
       continue;
     }
-    const stem = path.join(workspace.testsDir, ...t.id.replace(/\[\d+\]$/, '').split('/'));
+    const stem = path.join(workspace.testsDir, ...rowsOf(t.id).split('/'));
     const files = t.file !== null ? [path.resolve(workspace.root, t.file)] : [`${stem}.yaml`, `${stem}.yml`];
     if (files.some((f) => compiledFiles.has(f)) || !files.some((f) => existsSync(f))) gone.push(t.id);
     else outside++;
   }
   return {
-    plan: { ...plan, selected: plan.selected.filter((t) => want.has(t.id)), skipped: plan.skipped.filter((s) => want.has(s.test.id)) },
+    plan: { ...plan, selected: plan.selected.filter((t) => want.has(t)), skipped: plan.skipped.filter((s) => want.has(s.test)) },
+    covered,
     gone,
     outside,
+    edited,
+    required,
   };
 }
 
@@ -665,22 +712,29 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
   }
 
   // --last-failed: of the planned tests, only those that did not pass in the previous run.
+  let required: ReadonlySet<CompiledTest> = new Set();
   if (plan && workspace && opts.lastFailed) {
     const last = opts.lastFailed;
     const kept = keepLastFailed(plan, workspace, last);
     plan = kept.plan;
+    required = kept.required;
+    for (const id of kept.edited.slice(0, MAX_GONE_NAMED)) {
+      stderr.write(`warning: ${scrub(`--last-failed: no row of ${id} has the values it had in the previous run; running the rows that run did not have`)}\n`);
+    }
+    if (kept.edited.length > MAX_GONE_NAMED) stderr.write(`warning: --last-failed: ${kept.edited.length - MAX_GONE_NAMED} more params rows changed since the previous run\n`);
     for (const id of kept.gone.slice(0, MAX_GONE_NAMED)) {
       stderr.write(`warning: ${scrub(`--last-failed: test ${id} did not pass in the previous run and no longer exists; it is left out`)}\n`);
     }
     if (kept.gone.length > MAX_GONE_NAMED) stderr.write(`warning: --last-failed: ${kept.gone.length - MAX_GONE_NAMED} more tests of the previous run no longer exist\n`);
     const running = plan.selected.length + plan.skipped.length;
     const notes = [
+      ...(running > kept.covered ? [`${running - kept.covered} more params rows run for edited or identical ones`] : []),
       ...(kept.outside ? [`${kept.outside} left out by the selection`] : []),
       ...(kept.gone.length ? [`${kept.gone.length} no longer exist`] : []),
       ...(last.unfinished ? ['that run did not finish'] : []),
     ];
     // With none left the problem below says it all.
-    if (running > 0) info(scrub(`last-failed: ${running} of the ${last.tests.length} tests that did not pass in the previous run (${last.from})${notes.length ? `; ${notes.join('; ')}` : ''}\n`));
+    if (running > 0) info(scrub(`last-failed: ${kept.covered} of the ${last.tests.length} tests that did not pass in the previous run (${last.from})${notes.length ? `; ${notes.join('; ')}` : ''}\n`));
     debug?.(`last-failed: ${last.tests.length} of ${last.total} tests did not pass in ${last.from}: ${last.tests.slice(0, 20).map((t) => `${t.id} (${t.status}${t.type ? ` ${t.type}` : ''})`).join(', ')}`);
     if (running === 0) {
       problems.push({
@@ -714,7 +768,7 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
       for (const role of ROLES) {
         try {
           const m = resolveRoleModel(role, models, env);
-          debug(`model for ${role}: ${m.id} (provider ${m.provider}, timeout ${m.timeoutMs}ms${m.baseUrl ? `, base url ${m.baseUrl}` : ''})`);
+          debug(`model for ${role}: ${m.id} (provider ${m.provider}, timeout ${m.timeoutMs}ms${m.baseUrl ? `, base url ${shownBaseUrl(m.baseUrl)}` : ''})`);
         } catch (err) {
           debug(`model for ${role}: none (${messageOf(err)})`);
         }
@@ -741,9 +795,10 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
     const selected = plan.selected.map((test) => ({ test, needs: deviceNeeds(test) }));
     const listed = selected.some(({ needs }) => needs.some((n) => n.platform)) ? await listDevices() : undefined;
     if (listed && !deps.signal?.aborted) {
-      noDevice = selected.flatMap(({ test, needs }) => noDeviceSkip(test, needs, listed.devices, listed.quarantined) ?? []);
+      // A test --last-failed must run is not skipped: its lease fails, so the run does not pass without it.
+      noDevice = selected.flatMap(({ test, needs }) => (required.has(test) ? [] : noDeviceSkip(test, needs, listed.devices, listed.quarantined) ?? []));
       const skip = new Set(noDevice.map((s) => s.test));
-      const skipped = noDevice.map(({ test, reason }): SkippedTest => ({ test, reason }));
+      const skipped = noDevice.map(({ test, reason }): RunSkippedTest => ({ test, reason, noDevice: true }));
       if (noDevice.length) plan = { ...plan, selected: plan.selected.filter((t) => !skip.has(t)), skipped: [...plan.skipped, ...skipped] };
     }
   }
@@ -871,8 +926,8 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   const vault = plan?.env.vault;
 
   const app = plan?.env.app ?? {};
-  const appIds = platform ? [app[platform]] : [app.android, app.ios];
-  const ids = [...new Set(appIds.filter((a): a is string => !!a))];
+  // The app a leased device is tested with: its platform's, never the other platform's.
+  const appIdsOn = (on: 'android' | 'ios'): string[] => (app[on] ? [app[on]] : []);
   const config = models;
   const llm = (meter: CostMeter, test: CompiledTest, hooks: LlmHooks): StructuredLlm =>
     deps.llm ? deps.llm(config!, meter, test, hooks) : createLlmClient({ config: config!, env, meter });
@@ -1022,16 +1077,16 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       }
     }
     try {
-      const devices: Record<string, { driver: Driver; platform: 'android' | 'ios'; appIds?: string[] }> = {};
+      const devices: Record<string, { driver: Driver; platform: 'android' | 'ios'; appIds: string[] }> = {};
       for (const [i, r] of roles.entries()) {
         const driver = drivers[i]!;
         const platform = driver.device.platform;
-        const own = app[platform];
-        devices[r.role] = { driver, platform, ...(own ? { appIds: [own] } : {}) };
+        devices[r.role] = { driver, platform, appIds: appIdsOn(platform) };
       }
       return {
         driver: drivers[0]!,
         platform: drivers[0]!.device.platform,
+        appIds: appIdsOn(drivers[0]!.device.platform),
         devices,
         release: ({ reset }) => releaseAll(reset),
       };
@@ -1117,6 +1172,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       return {
         driver,
         platform: driver.device.platform,
+        appIds: appIdsOn(driver.device.platform),
         release: ({ reset }) => giveBack(p, driver, reset, test.id),
       };
     },
@@ -1134,7 +1190,6 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       profile: opts.profile,
       ...(vault ? { vault } : {}),
       ...(plan?.env.inboxes && Object.keys(plan.env.inboxes).length ? { inboxes: plan.env.inboxes } : {}),
-      ...(ids.length ? { appIds: ids } : {}),
       ...(cache ? { cache } : {}),
       ...(allow.length ? { allow: allowPolicy(allow) } : {}),
       ...(models && models.batchActions > 1 ? { maxBatch: models.batchActions } : {}),
@@ -1152,6 +1207,8 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   }));
 
   stdout.write(`${formatBudgetSummary(result.budget)}\n`);
+  // A failed teardown changes no verdict, so it is said here, whoever prints the run's end.
+  for (const p of result.problems) if (p.kind === 'teardown') stderr.write(`warning: ${scrub(p.message)}\n`);
   if (deps.ending !== 'caller') {
     // The run log's form (the MCP server's `get_run` log). Warnings (a quarantined device) were
     // printed as they happened; they are in the reports too.

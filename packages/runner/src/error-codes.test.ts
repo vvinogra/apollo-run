@@ -53,12 +53,14 @@ const PINNED: Record<string, [exitCode: number | null, retryable: boolean]> = {
   device_listing_failed: [3, false],
   device_unavailable: [3, true],
   device_setup_failed: [3, false],
+  app_file_invalid: [3, false],
   device_release_failed: [3, true],
   device_quarantined: [null, true],
   artifacts_write_failed: [3, false],
   reports_write_failed: [3, false],
   network_capture_incomplete: [3, true],
   retry_incomplete: [3, true],
+  teardown_failed: [null, false],
   cancelled_by_signal: [4, true],
   cost_limit_reached: [4, false],
 };
@@ -87,7 +89,7 @@ test('every code is snake_case with a meaning; a hint is a sentence; the exit co
   // Every code but a usage error (its hint names the command's --help) has a hint of its own.
   assert.deepEqual(entries().filter(([, e]) => e.hint === undefined).map(([code]) => code), ['usage_error']);
   // The one warning: it never changes the exit code.
-  assert.deepEqual(entries().filter(([, e]) => e.exitCode === null).map(([code]) => code), ['device_quarantined']);
+  assert.deepEqual(entries().filter(([, e]) => e.exitCode === null).map(([code]) => code), ['device_quarantined', 'teardown_failed']);
 });
 
 test('retryable is true only where the same command, with nothing changed, can succeed', () => {

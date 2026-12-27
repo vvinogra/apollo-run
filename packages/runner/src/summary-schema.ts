@@ -120,6 +120,10 @@ const Test = z
     flakyFailures: z
       .array(z.string())
       .describe('The messages of the attempts before the reported one, oldest first, secrets masked: for a `flaky` test the failures it recovered from, for a `failed` one its earlier failures. Empty when not retried.'),
+    noDevice: z
+      .boolean()
+      .optional()
+      .describe('True for a test skipped because no usable device of its platform was connected. `apollo-run run --last-failed` runs it again. Absent otherwise, also for a test skipped for the platform the run asked for.'),
   })
   .meta({ id: 'test', description: 'One test, or one params row of a test.' });
 
@@ -129,14 +133,14 @@ const Problem = z
       .string()
       .describe(
         'What went wrong: `spec` (a test, flow, suite or env file, or a selection that leaves no test), `config` (a models, limits or allow config, or a run setting), '
-        + '`no-device`, `device` (a release, reset or install), `sink` (a test\'s artifacts), `reports`, `network` (a test\'s capture) or `retry` '
-        + '(a retry that ended in an error, so the earlier failed result stands). New values may be added.',
+        + '`no-device`, `device` (a release, reset or install), `sink` (a test\'s artifacts), `reports`, `network` (a test\'s capture), `retry` '
+        + '(a retry that ended in an error, so the earlier failed result stands) or `teardown` (a test\'s teardown did not pass). New values may be added.',
       ),
     testId: z.string().nullable().describe('The test it happened in. Null for a problem of the run.'),
     message: z.string().describe('The problem in a sentence, secrets masked.'),
     warning: z
       .boolean()
-      .describe('true: the run recovered (a device set aside after its reset failed), and the exit code did not change for it. false: it is counted in the exit code.'),
+      .describe('true: the run recovered (a device set aside after its reset failed) or the test\'s result stands (a failed teardown), and the exit code did not change for it. false: it is counted in the exit code.'),
   })
   .meta({ id: 'problem', description: 'A problem of the run that is not one test\'s result.' });
 
@@ -182,7 +186,7 @@ export const RunSummary = z
         failed: count().describe('Tests with status `failed`.'),
         errors: count().describe('Tests with status `error`.'),
         skipped: count().describe('Tests with status `skipped`: those the run did not start (they make the exit code 4), the `notFinished` ones and the `platformSkipped` ones.'),
-        platformSkipped: count().describe('Of the skipped tests, those skipped for their platform. They never change the exit code.'),
+        platformSkipped: count().describe('Of the skipped tests, those skipped for their platform, the run\'s or one with no connected device. They never change the exit code.'),
         notFinished: count()
           .optional()
           .describe('Of the skipped tests, those with type `not-finished`: without a result yet when the file was written. 0 once `state` is `done`. In every file `apollo-run run` writes.'),

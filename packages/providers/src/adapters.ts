@@ -7,7 +7,7 @@ import { createVertex } from '@ai-sdk/google-vertex';
 import { createVertexAnthropic } from '@ai-sdk/google-vertex/anthropic';
 import { createAmazonBedrock } from '@ai-sdk/amazon-bedrock';
 import { ConfigError } from './errors.js';
-import type { Env, ProviderSettings } from './config.js';
+import { shownBaseUrl, type Env, type ProviderSettings } from './config.js';
 import type { ModelRef, ProviderKind } from './types.js';
 
 /**
@@ -98,7 +98,7 @@ export const defaultModelFactory: ModelFactory = (ref, settings, env, warn = def
   const baseURL = ref.baseUrl;
   if (baseURL && ref.ambientCredentials !== true && (ref.kind === 'google-vertex' || ref.kind === 'amazon-bedrock')) {
     // These authenticate with ambient credentials (ADC, AWS keys) that must not reach an untrusted endpoint.
-    throw new ConfigError(`${ref.provider}: refusing to send ${ref.kind} credentials to an untrusted baseUrl (${baseURL})`);
+    throw new ConfigError(`${ref.provider}: refusing to send ${ref.kind} credentials to an untrusted baseUrl (${shownBaseUrl(baseURL)})`);
   }
   let model: LanguageModel;
   switch (ref.kind) {

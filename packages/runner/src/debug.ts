@@ -41,13 +41,12 @@ const point = (p: { x: number; y: number } | undefined): string => (p ? `(${Math
 export function stepPhase(test: Pick<CompiledTest, 'setup' | 'steps' | 'expected_state' | 'teardown'>, index: number): StepPhase | 'after' {
   if (index < test.setup.length) return 'setup';
   if (index < test.setup.length + test.steps.length) return 'steps';
-  // After the steps, as runTest plans them: a check-only step when expected_state has text and no
-  // step is an action, the expected_state asserts, then teardown.
+  // After the steps, as runTest plans them: a check-only step when expected_state has text and the
+  // last step is not an action, the expected_state asserts, then teardown.
   const asserts = test.expected_state.filter((s) => s.kind === 'assert').length;
   const past = index - test.setup.length - test.steps.length;
   const hasText = test.expected_state.some((s) => s.kind === 'action');
-  const hasActionStep = test.steps.some((s) => s.kind === 'action');
-  const check = hasText && !hasActionStep ? 1 : 0;
+  const check = hasText && test.steps.at(-1)?.kind !== 'action' ? 1 : 0;
   if (past < check) return 'check';
   if (past < check + asserts) return 'expected';
   return past < check + asserts + test.teardown.length ? 'teardown' : 'after';

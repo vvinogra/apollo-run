@@ -94,12 +94,12 @@ One of three tests failed, after a retry:
 | `totals.failed` | integer | Tests with status `failed`. |
 | `totals.errors` | integer | Tests with status `error`. |
 | `totals.skipped` | integer | Tests that did not run: those the run did not start, and the `platformSkipped` ones. |
-| `totals.platformSkipped` | integer | Of the skipped tests, those skipped for their platform. They never change the exit code and are not in `notPassed`. |
+| `totals.platformSkipped` | integer | Of the skipped tests, those skipped for their platform, the run's or one with no connected device. They never change the exit code and are not in `notPassed`. |
 | `durationMs` | number or null | How long the run took, in milliseconds. Null when there was no run: `--last-failed` with nothing to rerun. |
 | `cost` | object | The run's model spend against its cost limit. |
 | `cost.usedUsd` | number | What the run spent on model calls, in USD, teardown and every attempt included. |
 | `cost.limitUsd` | number or null | The run's cost limit in USD. Null when it has none. |
-| `notPassed` | array of notPassed | The tests that did not pass, in the run's order: failed and errored tests, tests the run did not start, and with `--strict` the flaky ones. Exactly the tests `apollo-run run --last-failed` would run again. Passed tests are counted in `totals`, not listed. |
+| `notPassed` | array of notPassed | The tests that did not pass, in the run's order: failed and errored tests, tests the run did not start, and with `--strict` the flaky ones. `apollo-run run --last-failed` runs these again, and the tests skipped for lack of a connected device (`noDevice` in `summary.json`). Passed tests are counted in `totals`, not listed. |
 | `problems` | array of problem | The run's problems, each with its code: what failed before or outside a test, and why a stopped run stopped (`cancelled_by_signal`, `cost_limit_reached`). Empty when there were none. |
 | `reports` | object or null | The report files this run wrote. Paths are relative to the directory the command ran in when they are inside it, else absolute. Null when the run wrote none: its configuration failed, it had nothing to run, or the files could not be written. |
 | `reports.junit` | string | `junit.xml`. |
@@ -142,8 +142,9 @@ A problem in `problems`:
 
 How to read it:
 
-- **`exitCode` and `outcome`** say how the run ended. `notPassed` is exactly what
-  `apollo-run run --last-failed` would run again.
+- **`exitCode` and `outcome`** say how the run ended. `notPassed` is what
+  `apollo-run run --last-failed` would run again, together with the tests skipped for lack of a
+  connected device.
 - **`problems`** is what went wrong outside a test's own result. Branch on `code`, never on
   `message`. `retryable: true` means the same command may succeed if you run it again as it is;
   `false` means something must be fixed first, and `hint` says what.
@@ -177,7 +178,7 @@ before its first test, with the same problems:
 | --- | --- |
 | 0 | A run could start. Some tests may have no usable device now: each test's `device` says so. |
 | 2 | A usage or configuration error: the run's own problems (a path that names no test, an env that does not load, no model, ...). |
-| 3 | No selected test has a usable device (`no_usable_device`), or the devices could not be listed (`device_listing_failed`). |
+| 3 | No selected test has a usable device (`no_usable_device`), the devices could not be listed (`device_listing_failed`), an app build cannot be installed (`app_file_invalid`), or the artifacts directory cannot be written (`reports_write_failed`). |
 | 4 | The dry run itself was cancelled. |
 
 Without `--json` the plan is a table for a person, on stdout, and its problems are errors on
@@ -354,8 +355,11 @@ A test in `tests`:
 
 A problem in `problems` has the fields of a result's problem, above.
 
+A dry run also reads each `app_file` the run would install (the file, that it is an app build, and
+its app id) and checks that the artifacts directory can be made and written.
+
 What a dry run cannot know: whether a device that is connected now is still there when the run
-leases it, whether the app build installs, and whether the model's key works. A device counts as
+leases it, whether the app build installs on that device, and whether the model's key works. A device counts as
 usable when a run would lease it or wait for it (`ready`, `booting`, `offline`).
 
 When a run would lease devices on its own (no test names a platform and there is no `--platform`),
@@ -438,12 +442,14 @@ plan, with three more fields:
 | `device_listing_failed` | The devices could not be listed (adb, simctl or devicectl failed). | 3 | no |
 | `device_unavailable` | A retry of a test could not lease a device: it dropped or is busy. | 3 | yes |
 | `device_setup_failed` | A leased device could not be prepared for a retry: the app build did not install. | 3 | no |
+| `app_file_invalid` | A dry run found an app build it cannot install: the file is missing, is not a build, or is another app. | 3 | no |
 | `device_release_failed` | A device could not be released or reset after a test. | 3 | yes |
 | `device_quarantined` | A warning: a device was set aside after its reset failed, and the run went on with the others. | none (a warning) | yes |
 | `artifacts_write_failed` | A test's events or artifacts could not be written. | 3 | no |
 | `reports_write_failed` | The reports (junit.xml, summary.md, summary.json) could not be written. | 3 | no |
 | `network_capture_incomplete` | A test's network capture is incomplete or missing; the test's own result stands. | 3 | yes |
 | `retry_incomplete` | A retry of a failed test ended in an error, not a verdict, so the failed result stands. Exit 4 when the retry was stopped with the run. | 3 | yes |
+| `teardown_failed` | A warning: a test's teardown did not pass; the test's own result stands. | none (a warning) | no |
 | `cancelled_by_signal` | The run was cancelled (Ctrl-C or SIGTERM) before it finished. | 4 | yes |
 | `cost_limit_reached` | The run reached its cost limit before it finished. | 4 | no |
 
@@ -509,14 +515,21 @@ The tests and suites `run` would select, without running anything or reading a s
     }
   ],
   "omittedTests": 0,
-  "suites": [],
+  "suites": ["smoke"],
+  "suiteDetails": [
+    { "id": "smoke", "file": ".apollo/suites/smoke.yaml", "name": "Smoke", "description": null }
+  ],
   "problems": []
 }
 ```
 
-`platforms` null means any platform; `devices` lists the roles of a multi-device test; `problems`
-has each file that does not compile (`file`, `message`) and an env that could not be loaded. With
-any problem the listing is still printed and the command exits 2.
+`platforms` null means any platform; `devices` lists the roles of a multi-device test. `suites`
+names every suite file; `suiteDetails` has the `name` and `description` of each one that loads.
+`problems` (`file`, `message`; `file` is null for the env the tests were compiled with) has each
+test file the selection takes that does not compile, two files with one test id, and an env that
+could not be loaded; without paths, `--suite`, `--tag`, `--exclude-tag` or `--platform`, also every
+suite, flow and env file that does not load and every suite that names no test. With any problem
+the listing is still printed and the command exits 2.
 
 ### `devices --json`
 

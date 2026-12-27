@@ -30,6 +30,9 @@ const allowed: string[][] = [
   ['dumpsys', 'window', 'windows'], ['dumpsys', 'activity', 'top'], ['dumpsys', 'package', 'com.example.app'],
   ['screencap', '-p'],
   ['cmd', 'uimode', 'night', 'yes'], ['cmd', 'uimode', 'night', 'no'],
+  // Reading the mode and putting back the one from before a session.
+  ['cmd', 'uimode', 'night'], ['cmd', 'uimode', 'night', 'auto'], ['cmd', 'uimode', 'night', 'custom_schedule'], ['cmd', 'uimode', 'night', 'custom_bedtime'], ['cmd', 'uimode', 'night', 'custom'],
+  ['settings', 'delete', 'system', 'user_rotation'], ['settings', 'delete', 'system', 'accelerometer_rotation'],
   ['monkey', '-p', 'com.example.app', '-c', 'android.intent.category.LAUNCHER', '1'],
   ['pidof', 'com.example.app'],
   ['svc', 'wifi', 'disable'],
@@ -117,7 +120,8 @@ const denied: string[][] = [
   ['dumpsys'],
   ['dumpsys', 'package', '$(id)'],
   ['screencap', '-p', '/sdcard/x.png'],
-  ['cmd', 'uimode', 'night', 'auto'],
+  ['cmd', 'uimode', 'night', 'auto; id'], ['cmd', 'uimode', 'night', 'yes', 'now'], ['cmd', 'uimode', 'car'],
+  ['settings', 'delete', 'system', 'system_locales'], ['settings', 'delete', 'secure', 'ui_night_mode'], ['settings', 'delete', 'system', 'user_rotation', 'x'],
   ['cmd', 'package', 'uninstall', 'dev.mobile.maestro'],
   ['input', 'text', 'a\0b'],
   ['dumpsys', 'gfxinfo'], ['dumpsys', 'gfxinfo', 'com.example.app', 'framestats'], ['dumpsys', 'gfxinfo', '$(id)'],
@@ -232,6 +236,7 @@ test('the exact appops and am instrument shapes the Android driver uses are allo
     '-e', 'class', 'app.apollo.android.ApolloDriverTest#testDriver', 'app.apollo.android.test/androidx.test.runner.AndroidJUnitRunner'];
   assert.doesNotThrow(() => assertAllowedAdbShell(instrument));
   assert.doesNotThrow(() => assertAllowedAdbShell(['appops', 'set', 'app.apollo.android', 'android:mock_location', 'allow']));
+  assert.doesNotThrow(() => assertAllowedAdbShell(['appops', 'get', 'app.apollo.android', 'android:mock_location']));
   const variants: string[][] = [
     instrument.slice(0, -1),
     [...instrument.slice(0, -1), 'com.evil/androidx.test.runner.AndroidJUnitRunner'],
@@ -242,6 +247,8 @@ test('the exact appops and am instrument shapes the Android driver uses are allo
     ['appops', 'set', 'app.apollo.android', 'android:camera', 'allow'],
     ['appops', 'set', 'app.apollo.android;id', 'android:mock_location', 'allow'],
     ['appops', 'reset'],
+    ['appops', 'get', 'app.apollo.android'],
+    ['appops', 'get', 'app.apollo.android', 'android:camera'],
   ];
   for (const v of variants) assert.throws(() => assertAllowedAdbShell(v), CommandNotAllowed, v.join(' '));
 });

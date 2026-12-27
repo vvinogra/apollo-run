@@ -125,6 +125,13 @@ test('set_network_faults: refused without the network-faults opt-in (naming it),
     { session: s3, rules: [{ match: 'api.example.com/a', status: 500 }, { match: '/checkout', status: 500 }, { match: 'checkout', drop: true }] },
     /fault rules 2, 3: match must start with the server's host.*every app on the device/,
   );
+  // HTTPS passes through undecrypted on Android: an https rule would be accepted and never apply.
+  await refused(
+    allowed.w,
+    'set_network_faults',
+    { session: s3, rules: [{ match: 'http://api.example.com/a', status: 500 }, { match: 'https://api.example.com/a', status: 500 }] },
+    /fault rule 2: HTTPS is not captured on Android/,
+  );
   const { out: none } = await call<Net>(allowed.w, 'get_network_requests', { session: s3 });
   assert.deepEqual(none.faults, [], 'a refused list changes nothing');
   await call(allowed.w, 'release_device', { session: s3 });
@@ -145,11 +152,11 @@ test('set_network_faults: the host addon reads fault rules only with the opt-in;
   const withOptIn = await argsOf('allow: [network-faults]\n', path.join(dir, 'on.log'));
   assert.ok(withOptIn.length >= 2, 'warm-up and the session segment');
   for (const args of withOptIn) {
-    assert.equal(args[args.lastIndexOf('-s') + 1], HOST_ADDON);
+    assert.equal(args[args.indexOf('-s') + 1], HOST_ADDON);
     assert.ok(args.some((a) => /^apollo_faults=.*faults\.json$/.test(a)), args.join(' '));
   }
   for (const args of await argsOf(undefined, path.join(dir, 'off.log'))) {
-    assert.equal(args[args.lastIndexOf('-s') + 1], HOST_ADDON);
+    assert.equal(args[args.indexOf('-s') + 1], HOST_ADDON);
     assert.ok(!args.some((a) => a.startsWith('apollo_faults=')), args.join(' '));
     assert.ok(args.some((a) => /^apollo_flows=.*flows\.jsonl$/.test(a)) && args.includes('apollo_watch_stdin=true'), args.join(' '));
     assert.ok(!args.some((a) => a.startsWith('proxyauth=')), 'no proxy auth on a loopback capture');
@@ -205,4 +212,28 @@ test('set_network_faults scope: a match names a server when it starts with a hos
   assert.equal(faultScopeRefusal([{ match: '/checkout', status: 500 }], true), undefined, 'an iOS simulator\'s local capture takes a path alone');
   assert.match(faultScopeRefusal([{ match: '/checkout', status: 500 }], false) ?? '', /fault rule 1: match must start with the server's host/);
   assert.equal(faultScopeRefusal([{ match: 'api.example.com/checkout', status: 500 }], false), undefined);
+});
+
+test('set_network_faults: on Android a rule for a server seen only over HTTPS is refused; http:// is always taken', async (t) => {
+  const up = await upstream(t);
+  const { w, proxy } = await captureWorld(t, 'allow: [network-faults]\n');
+  const session = await acquire(w, { app: SHOP_APP, captureNetwork: true });
+  const h = new URL(up.base).host;
+  // The app reaches the server over TLS: the tunnel passes through, and no rule can touch it.
+  await new Promise<void>((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: proxy(), method: 'CONNECT', path: h });
+    req.on('connect', (_res, socket) => {
+      socket.destroy();
+      resolve();
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  await refused(w, 'set_network_faults', { session, rules: [{ match: `${h}/checkout`, status: 500 }] }, /fault rule 1: HTTPS is not captured on Android/);
+  await call(w, 'set_network_faults', { session, rules: [{ match: `http://${h}/checkout`, status: 500 }] });
+  // Seen over plain HTTP too: the same rule without a scheme applies to those requests.
+  assert.equal(await send(proxy(), 'GET', `${up.base}/feed`), 200);
+  await call(w, 'set_network_faults', { session, rules: [{ match: `${h}/checkout`, status: 500 }] });
+  assert.equal(await send(proxy(), 'GET', `${up.base}/checkout`), 500);
+  await call(w, 'release_device', { session });
 });

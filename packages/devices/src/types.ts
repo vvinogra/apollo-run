@@ -236,6 +236,11 @@ export interface AppPerf {
   notes: string[];
 }
 
+/** What a caller should know about an action that went through, such as an effect that does not show yet. */
+export interface PerformResult {
+  note?: string;
+}
+
 export interface Driver {
   readonly device: DeviceInfo;
   observe(signal?: AbortSignal): Promise<Observation>;
@@ -248,11 +253,17 @@ export interface Driver {
   observeAtQuality?(quality: number, signal?: AbortSignal): Promise<Observation>;
   /** Wait until consecutive screenshots stop changing, or the cap is hit. */
   waitForStable(opts?: WaitForStableOptions): Promise<StableObservation>;
-  perform(action: DriverAction, signal?: AbortSignal): Promise<void>;
+  perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void>;
+  /**
+   * Which of the actions the agent can choose `perform` always refuses on this device (an iOS
+   * simulator cannot change the network, say), so that the agent is not offered them. Absent: none.
+   */
+  readonly unsupportedActions?: readonly DriverAction['type'][];
   /**
    * Network capture: route the device's HTTP(S) traffic through a proxy listening on this host's
    * loopback `port`. Android: `adb reverse tcp:<port>` and `http_proxy 127.0.0.1:<port>` (a stale
-   * loopback proxy from a crashed run is cleared first). iOS simulator: `caCertPath` becomes a
+   * loopback proxy from a crashed run is cleared first); `caCertPath` is not installed (that needs
+   * root or a person at the device), so the proxy must pass TLS through. iOS simulator: `caCertPath` becomes a
    * trusted root; the simulator uses the host's network and proxy settings, so its traffic is
    * captured only when the host routes it through the proxy. Android's changes are undone by
    * `detachProxy` and on dispose; the iOS root certificate stays in the simulator's keychain.

@@ -201,8 +201,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
     /// than returning an error: the caller cannot tell "done" from "silently
     /// ignored", so a test passes having never performed the step. The Android
     /// driver answers its own unimplemented actions the same way — false plus a
-    /// message naming the action (see DriverServiceImpl.copyText / pasteText /
-    /// hideKeyboard) — and so does `back` below.
+    /// message naming the action — and so does `back` below.
     private nonisolated func unsupportedOnIOS(_ action: String) -> APActionResponse {
         var response = APActionResponse()
         response.success = false
@@ -260,44 +259,42 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
     }
     
     nonisolated func enterText(request: APEnterTextRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
-        let success = await MainActor.run {
-            performEnterTextSync(text: request.value)
+        // apollo-run: honour should_erase_text / erase_count. When the old text cannot be
+        // removed nothing is typed, so it is never appended to.
+        let result = await MainActor.run { () -> (Bool, String) in
+            if request.shouldEraseText {
+                let count = request.hasEraseCount ? Int(request.eraseCount) : 0
+                let erased = count > 0 ? performDeleteSync(count: count) : clearFocusedField()
+                if !erased.0 { return erased }
+            }
+            return (performEnterTextSync(text: request.value), "")
         }
         
         var response = APActionResponse()
-        response.success = success
+        response.success = result.0
+        if !result.1.isEmpty { response.message = result.1 }
         return response
     }
     
     nonisolated func eraseText(request: APEraseTextRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
-        let success = await MainActor.run {
-            // apollo-run: honour `count`; 0/unset clears up to 100 characters.
-            let count = request.hasCount && request.count > 0 ? Int(request.count) : 100
-            let deleteText = String(repeating: XCUIKeyboardKey.delete.rawValue, count: count)
-            return performEnterTextSync(text: deleteText)
+        // apollo-run: honour `count`; 0/unset clears the whole focused field.
+        let result = await MainActor.run { () -> (Bool, String) in
+            request.hasCount && request.count > 0 ? performDeleteSync(count: Int(request.count)) : clearFocusedField()
         }
         
         var response = APActionResponse()
-        response.success = success
+        response.success = result.0
+        if !result.1.isEmpty { response.message = result.1 }
         return response
     }
     
-    nonisolated func copyText(request: APCopyTextRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
-        return unsupportedOnIOS("CopyText")
-    }
-    
-    nonisolated func pasteText(request: APPasteTextRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
-        return unsupportedOnIOS("PasteText")
-    }
-    
     nonisolated func back(request: APBackRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
-        // apollo-run: iOS has no system back. Use the navigation bar's back button
+        // apollo-run: iOS has no system back. Use a navigation bar's back button
         // when there is one; otherwise report failure instead of pretending.
         let result = await MainActor.run { () -> (Bool, String) in
             let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds)
                 ?? XCViewHierarchyManager.springboardApplication
-            let backButton = app.navigationBars.buttons.element(boundBy: 0)
-            guard backButton.exists, backButton.isHittable else {
+            guard let backButton = navigationBackButton(in: app) else {
                 return (false, "Back not available: no navigation bar back button on screen")
             }
             backButton.tap()
@@ -839,14 +836,29 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
     }
 
     nonisolated func setOrientation(request: APSetOrientationRequest, context: GRPCCore.ServerContext) async throws -> APRotateResponse {
-        let landscape = request.orientation == .landscape
-        let orientation = await MainActor.run { () -> UIDeviceOrientation in
-            XCUIDevice.shared.orientation = landscape ? .landscapeLeft : .portrait
-            Thread.sleep(forTimeInterval: 0.3)
-            return XCUIDevice.shared.orientation
+        // apollo-run: UNSPECIFIED puts back the orientation from before the first change.
+        let (target, orientation) = await MainActor.run { () -> (UIDeviceOrientation?, UIDeviceOrientation) in
+            let device = XCUIDevice.shared
+            let target: UIDeviceOrientation?
+            switch request.orientation {
+            case .landscape, .portrait:
+                if ApolloActions.orientationBefore == nil {
+                    // Face up, face down and unknown say nothing about the screen: portrait.
+                    let now = device.orientation
+                    ApolloActions.orientationBefore = now.isLandscape || now == .portraitUpsideDown ? now : .portrait
+                }
+                target = request.orientation == .landscape ? .landscapeLeft : .portrait
+            default:
+                target = ApolloActions.orientationBefore
+            }
+            if let target {
+                device.orientation = target
+                Thread.sleep(forTimeInterval: 0.3)
+            }
+            return (target, device.orientation)
         }
         var response = APRotateResponse()
-        response.success = landscape ? orientation.isLandscape : orientation == .portrait
+        response.success = target == nil || (target?.isLandscape == true ? orientation.isLandscape : orientation == target)
         response.orientation = orientationToString(orientation)
         if !response.success { response.message = "device did not reach the requested orientation" }
         return response
@@ -863,9 +875,11 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
     }
 
     nonisolated func setAppearance(request: APSetAppearanceRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
-        let dark = request.appearance == .dark
         let result = await MainActor.run { () -> (Bool, String) in
-            ApolloActions.setAppearance(dark: dark)
+            // apollo-run: UNSPECIFIED puts back the appearance from before the first change.
+            request.appearance == .unspecified
+                ? ApolloActions.restoreAppearance()
+                : ApolloActions.setAppearance(dark: request.appearance == .dark)
         }
         var response = APActionResponse()
         response.success = result.0
@@ -1134,8 +1148,102 @@ private func performEnterTextSync(text: String) -> Bool {
         success = result
         semaphore.signal()
     }
-    _ = semaphore.wait(timeout: .now() + 10.0)
+    // apollo-run: keys are typed one by one, so a long text takes longer.
+    _ = semaphore.wait(timeout: .now() + 10.0 + Double(text.count) / 50.0)
     return success
+}
+
+// apollo-run: going back.
+
+/// The navigation bar's back button, never another button of the bar (Edit, Cancel, Done...).
+/// iOS 26 names it "BackButton". Before that it has no identifier and is the one button flush
+/// with a side of its bar (the right side in right-to-left languages): other items are inset.
+/// A back button an app draws itself is found by its label "Back".
+@MainActor
+private func navigationBackButton(in app: XCUIApplication) -> XCUIElement? {
+    // A sheet or a pushed screen can leave a covered bar behind: only a hittable button counts.
+    for bar in app.navigationBars.allElementsBoundByIndex {
+        let edge = bar.frame
+        for button in bar.buttons.allElementsBoundByIndex {
+            let frame = button.frame
+            let flush = frame.width < edge.width / 2
+                && (abs(frame.minX - edge.minX) < 1 || abs(frame.maxX - edge.maxX) < 1)
+            if (button.identifier == "BackButton" || button.label == "Back" || flush) && button.isHittable { return button }
+        }
+    }
+    return nil
+}
+
+// apollo-run: erasing.
+
+@MainActor
+private func performDeleteSync(count: Int) -> (Bool, String) {
+    performEnterTextSync(text: String(repeating: XCUIKeyboardKey.delete.rawValue, count: count))
+        ? (true, "") : (false, "deleting failed")
+}
+
+/// A key with modifiers, as a hardware keyboard sends it.
+@MainActor
+private func performShortcutSync(_ key: String, modifiers: KeyModifierFlags) {
+    var eventPath = PointerEventPath.pathForTextInput()
+    eventPath.typeKey(key, modifiers: modifiers)
+    let eventRecord = EventRecord(orientation: .portrait)
+    _ = eventRecord.add(eventPath)
+    let semaphore = DispatchSemaphore(value: 0)
+    RunnerDaemonProxy().synthesize(eventRecord: eventRecord) { _ in semaphore.signal() }
+    _ = semaphore.wait(timeout: .now() + 5.0)
+}
+
+/// Empty the field that has the keyboard, and check that it is empty.
+@MainActor
+private func clearFocusedField() -> (Bool, String) {
+    let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds)
+        ?? XCViewHierarchyManager.springboardApplication
+    let field = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
+    // Right after a tap the focus may still be on its way.
+    guard field.waitForExistence(timeout: 2) else {
+        return (false, "cannot clear: no field has the keyboard; tap the field first")
+    }
+    // One snapshot a read: querying a field that went away records a test failure and reads as empty.
+    /// The field's value, and the text in it; nil once no field has the keyboard.
+    func read() -> (value: String?, text: String)? {
+        guard let snapshot = try? field.snapshot() else { return nil }
+        let value = snapshot.value as? String
+        // An empty field reports its placeholder as the value.
+        return (value, value == snapshot.placeholderValue ? "" : value ?? "")
+    }
+    // The keys can still be arriving when they have been sent: wait until the text stops changing.
+    func settledText() -> String? {
+        var last = read()?.text
+        for _ in 0..<20 where last?.isEmpty == false {
+            Thread.sleep(forTimeInterval: 0.3)
+            let now = read()?.text
+            if now == last { break }
+            last = now
+        }
+        return last
+    }
+    let lost = (false, "cannot clear: the field lost the keyboard, so it cannot be checked")
+    guard let before = read() else { return lost }
+    // Only a value of "" is surely empty: typed text can be the same as the placeholder.
+    if before.value == "" { return (true, "") }
+
+    // Select everything and delete it: any length, wherever the cursor is.
+    performShortcutSync("a", modifiers: .command)
+    var erased = performDeleteSync(count: 1)
+    if !erased.0 { return erased }
+    guard var left = settledText() else { return lost }
+
+    // A field that ignores the shortcut: go to its end and delete backwards until nothing moves.
+    for _ in 0..<3 where !left.isEmpty {
+        performShortcutSync(XCUIKeyboardKey.downArrow.rawValue, modifiers: .command)
+        erased = performDeleteSync(count: left.count)
+        if !erased.0 { return erased }
+        guard let now = settledText() else { return lost }
+        if now == left { break }
+        left = now
+    }
+    return left.isEmpty ? (true, "") : (false, "cannot clear: the field still holds \(left.count) characters after deleting")
 }
 
 @MainActor

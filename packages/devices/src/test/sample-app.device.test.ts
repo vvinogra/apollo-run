@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { adbShellArgs } from '@apollo-run/security';
 import { AndroidDriver } from '../android/AndroidDriver.js';
 import type { Driver, Observation, UiNode } from '../types.js';
 
@@ -40,6 +41,12 @@ async function observeUntil(driver: Driver, check: (obs: Observation) => boolean
   return obs;
 }
 
+/** The driver's and the keyboard's last log lines about typing, for a field that did not get its text. */
+async function typingLog(): Promise<string> {
+  const { stdout } = await run('adb', ['-s', serial!, 'logcat', '-d', '-v', 'time', '-s', 'ApolloAndroid:D', 'ImeTracker:I', 'GoogleInputMethodService:I', 'InputDispatcher:W'], { maxBuffer: 32 * 1024 * 1024 });
+  return stdout.split('\n').filter((l) => /EnterText|awaitTextInputReady|typed text:|Ime|InputMethod|InputDispatcher/.test(l)).slice(-80).join('\n');
+}
+
 test('sample app on Android: launch, read the screen, type and tap', { skip }, async () => {
   await run('adb', ['-s', serial!, 'install', '-r', '-g', sampleApk!]);
   const driver = await new AndroidDriver({
@@ -71,6 +78,7 @@ test('sample app on Android: launch, read the screen, type and tap', { skip }, a
     await driver.perform({ type: 'input_text', text: 'qa@example.com' });
     await driver.perform({ type: 'hide_keyboard' }).catch(() => undefined);
     obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email' && n.text === 'qa@example.com'));
+    if (byId(obs, 'email').text !== 'qa@example.com') console.error(await typingLog());
     assert.equal(byId(obs, 'email').text, 'qa@example.com');
     await driver.perform({ type: 'tap', target: centre(byId(obs, 'sign_in')) });
     obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'status' && n.text?.startsWith('Welcome') === true));
@@ -80,6 +88,33 @@ test('sample app on Android: launch, read the screen, type and tap', { skip }, a
     await driver.perform({ type: 'back' });
     obs = await observeUntil(driver, (o) => o.foregroundApp !== SAMPLE);
     assert.notEqual(obs.foregroundApp, SAMPLE);
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('sample app on Android: launch_app gives a running app a new process, which stays in front', { skip }, async () => {
+  await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
+  const pid = async (): Promise<string> => (await run('adb', ['-s', serial!, 'shell', 'pidof', SAMPLE])).stdout.trim();
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: {},
+  }).start();
+  try {
+    await driver.perform({ type: 'launch_app', appId: SAMPLE, clearState: true });
+    let before = await pid();
+    for (let i = 0; i < 6; i++) {
+      // In front and, every other time, in the background.
+      if (i % 2 === 1) await driver.perform({ type: 'home' });
+      await driver.perform({ type: 'launch_app', appId: SAMPLE });
+      const after = await pid();
+      assert.notEqual(after, before, `launch ${i + 1} kept the process`);
+      // Android's "remove task" kill comes up to 1 s late; it must not take the new process.
+      await new Promise((r) => setTimeout(r, 1500));
+      assert.equal(await pid(), after, `the process of launch ${i + 1} was killed`);
+      assert.equal((await driver.observe()).foregroundApp, SAMPLE);
+      before = after;
+    }
   } finally {
     await driver.dispose();
   }
@@ -117,6 +152,55 @@ test('sample app on Android: input_text with clear replaces the text while the k
     await driver.perform({ type: 'input_text', text: 'qa@example.com', clear: true });
     obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email' && n.text === 'qa@example.com'));
     assert.equal(byId(obs, 'email').text, 'qa@example.com');
+  } finally {
+    await driver.dispose();
+  }
+});
+
+/**
+ * Starts the sample app with one of its test switches. Not `launch_app` with `args`: the Android
+ * driver drops those (appolo-1vc).
+ */
+async function startSampleWith(extra: string): Promise<void> {
+  const start = adbShellArgs(['am', 'start', '-S', '-W', '-n', `${SAMPLE}/.MainActivity`, '--es', extra, 'true']);
+  await run('adb', ['-s', serial!, ...start], { timeout: 120_000 });
+}
+
+test('sample app on Android: a key lost in the middle of input_text is put right', { skip }, async () => {
+  await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: {},
+  }).start();
+  try {
+    // The app drops the second key typed, so the field reads "q@example.com" after the keys (seen on
+    // a CI emulator, where the driver reported success).
+    await startSampleWith('lose_a_key');
+    let obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
+    await driver.perform({ type: 'tap', target: centre(byId(obs, 'email')) });
+    await driver.perform({ type: 'input_text', text: 'qa@example.com' });
+    obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email' && n.text === 'qa@example.com'));
+    assert.equal(byId(obs, 'status').text, 'A key was lost', 'the app did drop a key');
+    assert.equal(byId(obs, 'email').text, 'qa@example.com');
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('sample app on Android: characters a field refuses are not forced into it', { skip }, async () => {
+  await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: {},
+  }).start();
+  try {
+    await startSampleWith('refuse_a');
+    let obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
+    await driver.perform({ type: 'tap', target: centre(byId(obs, 'email')) });
+    // No user can type an "a" here: setting the whole text would get past the field's rule.
+    await driver.perform({ type: 'input_text', text: 'qa@example.com' });
+    obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email' && n.text === 'q@exmple.com'));
+    assert.equal(byId(obs, 'email').text, 'q@exmple.com');
   } finally {
     await driver.dispose();
   }

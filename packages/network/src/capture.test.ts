@@ -1,13 +1,19 @@
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import * as http from 'node:http';
+import * as https from 'node:https';
+import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import * as tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { defaultSpawner, type ChildHandle, type Clock, type Runner, type Spawner } from '@apollo-run/devices';
 import {
   allocateLoopbackPort,
+  announced,
+  CAPTURE_ADDON,
   MitmdumpStartError,
   MitmdumpUnavailableError,
   NetworkCapture,
@@ -153,13 +159,13 @@ test('argv: mitmdump runs on 127.0.0.1 with hardump, confdir and flow_detail=0; 
     assert.equal(port, given);
     assert.deepEqual(spy.calls[0]?.args, [
       FAKE,
-      '-s', fileURLToPath(new URL('../addons/line_buffered.py', import.meta.url)),
       '--listen-host', '127.0.0.1',
       '--listen-port', String(given),
       '--set', `hardump=${rawHarPath}`,
       '--set', `confdir=${confdir}`,
       '--set',
       'flow_detail=0',
+      '-s', CAPTURE_ADDON,
     ]);
     assert.equal(cap.caCertPath, path.join(confdir, 'mitmproxy-ca-cert.pem'));
     assert.ok(!rawHarPath.startsWith(confdir), 'the HAR never lives next to the CA key');
@@ -422,15 +428,78 @@ function onPath(name: string): string | undefined {
 }
 
 const realMitmdump = onPath('mitmdump');
+/** A self-signed certificate for localhost, or undefined without openssl. */
+function selfSigned(dir: string): { key: Buffer; cert: Buffer } | undefined {
+  const key = path.join(dir, 'key.pem');
+  const cert = path.join(dir, 'cert.pem');
+  const r = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-keyout', key, '-out', cert]);
+  return r.status === 0 ? { key: readFileSync(key), cert: readFileSync(cert) } : undefined;
+}
+
+/** An HTTPS GET through the proxy that trusts `ca` alone, as an app that does not know the proxy's CA. */
+function httpsViaProxy(proxyPort: number, port: number, ca: Buffer): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: proxyPort, method: 'CONNECT', path: `localhost:${port}` });
+    req.on('connect', (_res, socket) => {
+      const secure = tls.connect({ socket, ca, servername: 'localhost' }, () => secure.write('GET /secure HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'));
+      let text = '';
+      secure.on('data', (d: Buffer) => { text += d.toString(); });
+      secure.on('end', () => resolve(Number(/^HTTP\/1\.1 (\d+)/.exec(text)?.[1])));
+      secure.on('error', reject);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+test('real mitmdump with passthroughTls: the app\'s HTTPS works with the server\'s certificate and is not in the HAR', { skip: realMitmdump ? false : 'mitmdump is not on PATH' }, async (t) => {
+  const root = tmpRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pair = selfSigned(root);
+  if (!pair) {
+    t.skip('openssl is not installed');
+    return;
+  }
+  const secure = https.createServer(pair, (_req, res) => res.end('ok'));
+  await new Promise<void>((r) => secure.listen(0, '127.0.0.1', r));
+  const port = (secure.address() as { port: number }).port;
+  const srv = await upstream();
+  const cap = new NetworkCapture({ tmpRoot: root, signalCleanup: null, readyTimeoutMs: 30_000, passthroughTls: true });
+  try {
+    const { port: proxy } = await cap.start();
+    assert.equal(await httpsViaProxy(proxy, port, pair.cert), 200);
+    assert.equal(await getViaProxy(proxy, `http://127.0.0.1:${srv.port}/plain`), 200);
+    const raw = await cap.stop();
+    const har: unknown = JSON.parse(readFileSync(raw!, 'utf8'));
+    assertHar(har);
+    assert.deepEqual(har.log.entries.map((e) => new URL(e.request.url).pathname), ['/plain']);
+    assert.deepEqual(cap.passedThrough, { [`localhost:${port}`]: 1 });
+  } finally {
+    await cap.dispose();
+    secure.close();
+    await srv.close();
+  }
+});
+
+test('real mitmdump does not start on a port another program holds', { skip: realMitmdump ? false : 'mitmdump is not on PATH' }, async () => {
+  const root = tmpRoot();
+  const other = net.createServer();
+  await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));
+  const cap = new NetworkCapture({ tmpRoot: root, signalCleanup: null, readyTimeoutMs: 30_000 });
+  try {
+    await assert.rejects(cap.start({ port: (other.address() as { port: number }).port }), (e: unknown) => e instanceof MitmdumpStartError && /exited before it was ready/.test(e.message));
+  } finally {
+    await cap.dispose();
+    other.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('real mitmdump captures a request to a local server', { skip: realMitmdump ? false : 'mitmdump is not on PATH' }, async () => {
   await preflightMitmdump();
   const root = tmpRoot();
   const srv = await upstream();
-  // Python must not be told from outside to write at once, and no probe connects: enough "client
-  // connect" lines would push the listening line out of its buffer by luck.
-  const env = { ...process.env };
-  delete env.PYTHONUNBUFFERED;
-  const cap = new NetworkCapture({ tmpRoot: root, signalCleanup: null, env, probe: async () => true });
+  const cap = new NetworkCapture({ tmpRoot: root, signalCleanup: null, readyTimeoutMs: 30_000 });
   try {
     const { port } = await cap.start();
     assert.equal(await getViaProxy(port, `http://127.0.0.1:${srv.port}/api`), 200);
@@ -447,11 +516,109 @@ test('real mitmdump captures a request to a local server', { skip: realMitmdump 
   }
 });
 
-test('listening line: only mitmdump announcing this port counts', async () => {
-  const { listening } = await import('./capture.js');
-  assert.equal(listening('HTTP(S) proxy listening at 127.0.0.1:8080.\n', 8080), true);
-  assert.equal(listening('[12:00:00.000] HTTP(S) proxy listening at *:8080.', 8080), true);
-  assert.equal(listening('HTTP(S) proxy listening at 127.0.0.1:80801.', 8080), false);
-  assert.equal(listening('HTTP(S) proxy listening at 127.0.0.1:9090.', 8080), false);
-  assert.equal(listening('', 8080), false);
+test('readiness line: only the addon announcing this port counts, not mitmdump\'s own log line', () => {
+  assert.equal(announced('apollo-run: proxy listening on port 8080\n', 8080), true);
+  assert.equal(announced('some warning\napollo-run: proxy listening on port 8080\r\n', 8080), true);
+  assert.equal(announced('apollo-run: proxy listening on port 80801\n', 8080), false);
+  assert.equal(announced('apollo-run: proxy listening on port 9090\n', 8080), false);
+  assert.equal(announced('HTTP(S) proxy listening at 127.0.0.1:8080.\n', 8080), false);
+  assert.equal(announced('', 8080), false);
+});
+
+test('a port that answers without our mitmdump saying it listens is never ready', async () => {
+  const root = tmpRoot();
+  const cap = fake('never-ready', { tmpRoot: root, probe: async () => true, clock: virtualClock(), readyTimeoutMs: 500, pollMs: 100, stopTimeoutMs: 1 });
+  try {
+    await assert.rejects(cap.start(), /did not report that it listens on 127\.0\.0\.1:\d+ within 500 ms/);
+  } finally {
+    await cap.dispose();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** Opens a tunnel through the proxy, as an app's HTTPS client does, sends `bytes` and returns what comes back. */
+function tunnel(proxyPort: number, target: string, bytes: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: proxyPort, method: 'CONNECT', path: target });
+    req.on('connect', (_res, socket) => {
+      socket.once('data', (d: Buffer) => { socket.destroy(); resolve(d); });
+      socket.write(bytes);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+test('passthroughTls: tunnelled connections are counted per server, and only then is the option set', async () => {
+  const root = tmpRoot();
+  const echo = net.createServer((c) => c.pipe(c));
+  await new Promise<void>((r) => echo.listen(0, '127.0.0.1', r));
+  const target = `127.0.0.1:${(echo.address() as { port: number }).port}`;
+  const spy = recordingSpawner();
+  const cap = fake('', { tmpRoot: root, spawn: spy.spawn, passthroughTls: true });
+  try {
+    const { port, rawHarPath } = await cap.start();
+    assert.ok(spy.calls[0]?.args.some((a) => a.startsWith(`apollo_passthrough=${path.dirname(rawHarPath)}`)), 'the list is in the private directory');
+    assert.deepEqual(cap.passedThrough, {});
+    const hello = Buffer.from([0x16, 0x03, 0x01]);
+    assert.deepEqual(await tunnel(port, target, hello), hello);
+    await tunnel(port, target, hello);
+    await cap.stop();
+    assert.deepEqual(cap.passedThrough, { [target]: 2 });
+    await cap.start();
+    assert.deepEqual(cap.passedThrough, {}, 'a new start counts from zero');
+  } finally {
+    await cap.dispose();
+    echo.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** Runs the addon against a stand-in for `mitmproxy.ctx`: a port it does not hold yet, then holds. */
+const PY_ADDON_TEST = `
+import asyncio, io, json, os, runpy, sys, types
+
+addresses = []
+server = types.SimpleNamespace(listen_addrs=lambda: list(addresses))
+options = types.SimpleNamespace(listen_port=8080, apollo_passthrough="")
+ctx = types.SimpleNamespace(options=options, master=types.SimpleNamespace(addons={"proxyserver": server}))
+sys.modules["mitmproxy"] = types.SimpleNamespace(ctx=ctx)
+addon = runpy.run_path(sys.argv[1])["addons"][0]
+out, real = io.StringIO(), sys.stderr
+sys.stderr = out
+
+async def main():
+    addon.running()
+    addresses.append(("127.0.0.1", 9999))
+    await asyncio.sleep(0.12)
+    assert out.getvalue() == "", "not before our port listens"
+    addresses.append(("127.0.0.1", 8080, 0, 0))
+    await asyncio.sleep(0.12)
+    assert out.getvalue() == "apollo-run: proxy listening on port 8080\\n", out.getvalue()
+
+asyncio.run(main())
+
+def hello(sni, address):
+    return types.SimpleNamespace(ignore_connection=False, client_hello=types.SimpleNamespace(sni=sni), context=types.SimpleNamespace(server=types.SimpleNamespace(address=address)))
+
+decrypted = hello("a.example.com", ("10.0.0.1", 443))
+addon.tls_clienthello(decrypted)
+assert decrypted.ignore_connection is False, "without apollo_passthrough TLS is decrypted as usual"
+options.apollo_passthrough = sys.argv[2]
+for d in (hello("a.example.com", ("10.0.0.1", 443)), hello(None, ("10.0.0.2", 8443))):
+    addon.tls_clienthello(d)
+    assert d.ignore_connection is True
+assert [json.loads(l) for l in open(sys.argv[2])] == [{"host": "a.example.com", "port": 443}, {"host": "10.0.0.2", "port": 8443}]
+assert os.stat(sys.argv[2]).st_mode & 0o777 == 0o600
+`;
+
+test('the capture addon announces its port once mitmdump holds it, and passes TLS through only when asked (python3)', (t) => {
+  if (spawnSync('python3', ['--version']).status !== 0) {
+    t.skip('python3 is not installed');
+    return;
+  }
+  const root = tmpRoot();
+  const r = spawnSync('python3', ['-I', '-B', '-c', PY_ADDON_TEST, CAPTURE_ADDON, path.join(root, 'tls.jsonl')], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  rmSync(root, { recursive: true, force: true });
 });

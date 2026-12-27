@@ -10,7 +10,7 @@ keys, the file format, the store and the re-find logic.
 `stepKeys(scope, steps)` chains each step's text onto a base key (`baseKey`) that covers the test,
 the platform, the app version, the sha256 of the app build (`appBinaryHash`, from the env file's
 `app_file`), the logical screen size and `CACHE_SCHEMA_VERSION`. Because the keys chain, editing a
-step's text changes its key and the keys of every step after it, so those steps run live again,
+step changes its key and the keys of every step after it, so those steps run live again,
 while the steps before it still replay. The runner reads the cache only when the build hash is
 known (`isUnversioned` is false), so a cached step never replays on another build.
 

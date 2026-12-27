@@ -58,7 +58,7 @@ test('the npm package installs without @apollo-run/* and its CLI finds its asset
 
   assert.equal(existsSync(path.join(project, 'node_modules/@apollo-run')), false, 'no @apollo-run/* package may be installed');
   const pkg = path.join(project, 'node_modules/apollo-run');
-  for (const asset of ['dist/bin.js', 'dist/app/main.js', 'static/index.html', 'prompts/planner.md', 'proto/apollo/driver.proto', 'addons/apollo_host.py', 'addons/line_buffered.py', 'schemas/summary.v2.schema.json', 'schemas/run-result.v1.schema.json', 'schemas/run-plan.v1.schema.json', 'schemas/cli-error.v1.schema.json', 'NOTICE', 'LICENSE']) {
+  for (const asset of ['dist/bin.js', 'dist/app/main.js', 'static/index.html', 'prompts/planner.md', 'proto/apollo/driver.proto', 'addons/apollo_host.py', 'addons/apollo_capture.py', 'schemas/summary.v2.schema.json', 'schemas/run-result.v1.schema.json', 'schemas/run-plan.v1.schema.json', 'schemas/cli-error.v1.schema.json', 'NOTICE', 'LICENSE']) {
     assert.ok(existsSync(path.join(pkg, asset)), `${asset} is in the package`);
   }
   // The code is dist/bin.js and its chunks, all in dist/ itself: each finds the assets relative to its own file.

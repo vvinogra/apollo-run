@@ -118,7 +118,7 @@ in three groups, which is also how you [expose fewer of them](#fewer-tools).
 
 | Tool | What it does |
 | --- | --- |
-| `list_tests` | The workspace's tests, suites, and files that don't compile |
+| `list_tests` | The workspace's tests, suites, and files that don't compile or load |
 | `run_tests` | Start a run of a suite, some tests or every test, in the background, and return its id at once |
 | `get_run` | A run's progress and per-test verdicts; `waitS` waits for it to end |
 | `answer_run` | When your agent decides the steps: answer the run's question and get the next one |
@@ -144,7 +144,7 @@ in three groups, which is also how you [expose fewer of them](#fewer-tools).
 | Tool | What it does |
 | --- | --- |
 | `get_app_logs` | The app's own log lines since the last action, with crashes and ANRs pulled out, secrets masked. Crashes are mapped back to source when the build's symbols are known (see [Crash symbols](#crash-symbols)) |
-| `get_network_requests` | The app's HTTP(S) requests: method, URL, status, time, sizes (needs `mitmdump`; Android, or iOS with an opt-in) |
+| `get_network_requests` | The app's requests: method, URL, status, time, sizes (needs `mitmdump`; Android plain HTTP only, or iOS with an opt-in) |
 | `set_network_faults` | Make matching requests fail: an error status, a delay, a dropped connection or a replaced body. Needs the `network-faults` opt-in |
 | `get_app_state` | Read what the app stored: its files, preferences, a text file, or one read-only SQLite query. Never writes; secret-looking values are masked. Android needs a debuggable build; iOS works on simulators |
 | `get_app_performance` | Frame statistics (Android: janky frames, percentile frame times) and memory, to measure jank or a leak around an action |
@@ -295,7 +295,7 @@ time, money or a device:
 | The agent can run any shell command on the device. | There is no shell. Every device command goes through an allowlist and is started without a shell. |
 | Two agents, or an agent and a CI job, use the same emulator and break each other's state. | A device is leased with a lock file that other apollo processes respect. A run and the host session never share a device, and the session gives it back on release, after 10 idle minutes, or at shutdown. |
 | `adb logcat` is every app's noise, and it may hold tokens and passwords. | `get_app_logs` keeps your app's lines, pulls crashes and ANRs out with their stack traces, and masks your env secrets, bearer tokens and JWTs. |
-| Seeing the app's requests means setting up a proxy and a certificate by hand, and cleaning up after. | `acquire_device { captureNetwork: true }` sets up `mitmdump` with a private certificate. `get_network_requests` lists the requests with tokens redacted. Release resets the proxy and deletes the certificate. |
+| Seeing the app's requests means setting up a proxy and cleaning up after. | `acquire_device { captureNetwork: true }` sets up `mitmdump` and the device proxy. `get_network_requests` lists the requests with tokens redacted. Release resets the proxy. On Android only plain HTTP is recorded: HTTPS passes through untouched, and the result names the servers it went to. |
 | Android and iOS need different commands and different tools. | The same tools and the same actions work on Android emulators and phones, iOS simulators and real iPhones. A few things differ by platform: network capture on iOS needs an opt-in and some setup, biometrics need an emulator or simulator, real iPhones can't set permissions or be recorded, and frame statistics are Android only. |
 | When the bug is found, the steps live only in the chat. | `save_as_test` turns the session into a YAML test that runs in CI, and `run_tests` proves the fix. |
 | Output is unbounded: one dump can fill the agent's context. | Every result has a size limit, a cut result says how to get the rest (`get_ui_tree`, a higher `limit`, a narrower `match`), and the screenshot is left out when a secret is on screen. |

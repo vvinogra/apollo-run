@@ -127,7 +127,7 @@ export const RunResult = z
         failed: count().describe('Tests with status `failed`.'),
         errors: count().describe('Tests with status `error`.'),
         skipped: count().describe('Tests that did not run: those the run did not start, and the `platformSkipped` ones.'),
-        platformSkipped: count().describe('Of the skipped tests, those skipped for their platform. They never change the exit code and are not in `notPassed`.'),
+        platformSkipped: count().describe('Of the skipped tests, those skipped for their platform, the run\'s or one with no connected device. They never change the exit code and are not in `notPassed`.'),
       })
       .describe('How many tests ended how. The same numbers as `totals` in `summary.json`.'),
     durationMs: z.number().nullable().describe('How long the run took, in milliseconds. Null when there was no run: `--last-failed` with nothing to rerun.'),
@@ -141,7 +141,7 @@ export const RunResult = z
       .array(NotPassed)
       .describe(
         'The tests that did not pass, in the run\'s order: failed and errored tests, tests the run did not start, and with `--strict` the flaky ones. '
-        + 'Exactly the tests `apollo-run run --last-failed` would run again. Passed tests are counted in `totals`, not listed.',
+        + '`apollo-run run --last-failed` runs these again, and the tests skipped for lack of a connected device (`noDevice` in `summary.json`). Passed tests are counted in `totals`, not listed.',
       ),
     problems: z
       .array(Problem)

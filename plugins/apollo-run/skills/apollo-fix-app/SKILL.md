@@ -67,7 +67,8 @@ Then:
 - `get_app_logs { since: "session" }`: no crash in `crashes`, no error lines for the path you fixed. A
   crash's stack names the source file and line when symbols are known; go there.
 - `get_network_requests { failedOnly: true }` (with `captureNetwork`): the request that failed now succeeds, or
-  the app handles its failure.
+  the app handles its failure. On Android only plain HTTP is recorded: an HTTPS request is never listed
+  (`warnings` names the servers), so check those in `get_app_logs` and on screen, and fault rules cannot reach them.
 - When the fix is about handling a backend failure, make that failure happen again with
   `set_network_faults` (the user's `network-faults` opt-in; each `match` starts with the server's host,
   for example `api.example.com/checkout`) and check the app now shows an error or retries instead

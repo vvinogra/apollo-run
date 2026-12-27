@@ -96,7 +96,7 @@ import {
 import type { HostRecordings } from './host-recording.js';
 import { rememberInstall, resolveGivenSymbols, symbolicateCrashes, type FoundSymbols, type SymbolicatedCrash } from './host-symbols.js';
 import { IOS_CAPTURE_OPT_IN, planIosCapture, type IosNetworkOptions } from './host-network-ios.js';
-import { faultScopeRefusal, faultsOf, type FaultSummary } from './host-network-fault.js';
+import { faultScopeRefusal, faultsOf, faultTlsRefusal, type FaultSummary } from './host-network-fault.js';
 import { readAppState, type AppStateRequest, type AppStateResult } from './host-appstate.js';
 import { readPerf, type PerfResult } from './host-perf.js';
 import { MIN_SECRET_VALUE_LENGTH } from './redaction.js';
@@ -939,6 +939,12 @@ export class HostSessions {
           'user\'s ios-network-capture opt-in; needs mitmdump), to wait for a request',
       );
     }
+    if (session.device.platform === 'android' && /^\s*(?:[a-z]+\s+)?(?:https|wss):\/\//i.test(text)) {
+      throw new HostRefusal(
+        'refused: HTTPS is not captured on Android (the app does not trust the capture\'s certificate, so it passes through untouched), ' +
+          'so an https:// request can never be seen; wait for an element or a log line instead',
+      );
+    }
     const stopped = (when: string): HostRefusal =>
       new HostRefusal(
         `network capture stopped ${when}, so no request can be waited for: ${capture.problems.join('; ') || 'no problem was recorded'}; ` +
@@ -1109,6 +1115,7 @@ export class HostSessions {
     for (const [i, step] of steps.entries()) {
       try {
         signal.throwIfAborted();
+        let note: string | undefined;
         if (step.type === 'wait') await sleep(step.ms, undefined, { signal });
         else {
           if (i > 0) {
@@ -1122,9 +1129,10 @@ export class HostSessions {
             }
           }
           if (step.type === 'deep_link') admitScheme(session, step.url);
-          await clock('performMs', () => this.#device(session, (s) => session.driver.perform(step, s), signal));
+          const result = await clock('performMs', () => this.#device(session, (s) => session.driver.perform(step, s), signal));
+          note = result?.note;
         }
-        performed.push(describeAction(step));
+        performed.push(note === undefined ? describeAction(step) : `${describeAction(step)} (${note})`);
       } catch (err) {
         if (signal.aborted) throw err;
         // A driver error may echo what it was sent or what the screen shows: masked.
@@ -1190,13 +1198,14 @@ export class HostSessions {
   /**
    * The session's captured requests (host-network.ts): read from the capture's live flows file, so
    * nothing restarts and the device proxy stays as it is. Off unless acquire had captureNetwork.
-   * `cut` says what the result left out and which parameters get it (networkCutNotes).
+   * `https` names the servers whose requests were never recorded (Android); `cut` says what the
+   * result left out and which parameters get it (networkCutNotes).
    */
   network(
     session: HostSession,
     query: NetworkQuery,
     ctx: HostCallContext,
-  ): Promise<{ capture: string | null; requests: HostRequest[]; matched: number; problems: string[]; cut: string[]; faults: FaultSummary[] }> {
+  ): Promise<{ capture: string | null; requests: HostRequest[]; matched: number; problems: string[]; https: string[]; cut: string[]; faults: FaultSummary[] }> {
     return this.#call(session, ctx, 'get_network_requests', async (signal, scrub) => {
       const capture = session.network;
       if (!capture) {
@@ -1205,6 +1214,7 @@ export class HostSessions {
           requests: [],
           matched: 0,
           problems: [],
+          https: [],
           cut: [],
           faults: [],
         };
@@ -1221,6 +1231,7 @@ export class HostSessions {
         requests,
         matched,
         problems: [...capture.problems],
+        https: capture.httpsNotes(scrub.text),
         cut: networkCutNotes({ left: matched - requests.length, limit: query.max, dropped }),
         faults: faultsOf(capture.faults, scrub.text),
       };
@@ -1241,7 +1252,9 @@ export class HostSessions {
       if (!capture) throw new HostRefusal('set_network_faults needs a captured session: release_device, then acquire_device with captureNetwork: true');
       if (!capture.faultsLoaded || !capture.running) throw new HostRefusal('the network capture is not running (see the warnings of get_network_requests); release_device and acquire again to set faults');
       try {
-        const scope = faultScopeRefusal(validateFaultRules(rules), capture.setup?.mode === 'simulator');
+        const valid = validateFaultRules(rules);
+        const scope = faultScopeRefusal(valid, capture.setup?.mode === 'simulator')
+          ?? (session.device.platform === 'android' ? faultTlsRefusal(valid, capture.httpsServers(), capture.poll(scrub.text).map((r) => r.url)) : undefined);
         if (scope) throw new HostRefusal(`refused: ${scope}`);
         return { faults: faultsOf(capture.setFaults(rules), scrub.text) };
       } catch (err) {

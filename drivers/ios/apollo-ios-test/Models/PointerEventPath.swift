@@ -81,12 +81,13 @@ struct PointerEventPath {
         method(path, selector, modifiers.rawValue, false, offset)
     }
     
-    mutating func typeKey(_ key: String) {
+    // apollo-run: `modifiers`, for shortcuts such as select all.
+    mutating func typeKey(_ key: String, modifiers: KeyModifierFlags = []) {
         // Use the typeKey:modifiers:atOffset: method from XCPointerEventPath
         let selector = NSSelectorFromString("typeKey:modifiers:atOffset:")
         let imp = path.method(for: selector)
         typealias Method = @convention(c) (NSObject, Selector, NSString, UInt64, TimeInterval) -> ()
         let method = unsafeBitCast(imp, to: Method.self)
-        method(path, selector, key as NSString, 0, offset)
+        method(path, selector, key as NSString, modifiers.rawValue, offset)
     }
 }

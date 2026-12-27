@@ -6,6 +6,8 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.Spanned;
+import android.text.method.DigitsKeyListener;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -52,6 +54,11 @@ public class MainActivity extends Activity {
         help.setText("Need help?");
         help.setPadding(0, pad / 2, 0, pad / 2);
 
+        // Launched with refuse_a, the email field refuses every typed "a", as android:digits does.
+        if (getIntent().hasExtra("refuse_a")) {
+            email.setKeyListener(DigitsKeyListener.getInstance("bcdefghijklmnopqrstuvwxyz@."));
+        }
+
         // A field that keeps at most 6 characters: typing more is reported, not silently cut.
         EditText code = new EditText(this);
         code.setId(R.id.code);
@@ -66,6 +73,22 @@ public class MainActivity extends Activity {
         help.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { status.setText("Help opened"); }
         });
+
+        // Launched with lose_a_key, the email field loses the second key typed into it, as a keyboard
+        // that is still connecting does, and says so. A text set all at once is not a key and is kept.
+        if (getIntent().hasExtra("lose_a_key")) {
+            email.setFilters(new InputFilter[] { new InputFilter() {
+                private int keys;
+
+                @Override
+                public CharSequence filter(CharSequence source, int start, int end, Spanned dest, int dstart, int dend) {
+                    boolean oneMore = (end - start) - (dend - dstart) == 1;
+                    if (!oneMore || ++keys != 2) return null;
+                    status.setText("A key was lost");
+                    return dest.subSequence(dstart, dend);
+                }
+            } });
+        }
 
         Button signIn = new Button(this);
         signIn.setId(R.id.sign_in);

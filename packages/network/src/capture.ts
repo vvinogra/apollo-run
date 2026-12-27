@@ -1,7 +1,8 @@
-import { chmodSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   CleanupStack,
   defaultRunner,
@@ -21,6 +22,9 @@ export const MIN_MITMDUMP_VERSION = { major: 10, minor: 1 } as const;
 export const MITMDUMP_INSTALL_HINT =
   'Install mitmproxy 10.1 or newer: `pipx install mitmproxy` (or `brew install mitmproxy` on macOS), then make sure `mitmdump` is on PATH.';
 
+/** The addon every capture loads: says when mitmdump listens, and passes TLS through when asked. */
+export const CAPTURE_ADDON = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'addons', 'apollo_capture.py');
+
 /** `mitmdump` is missing, too old or broken. The message carries the install hint. */
 export class MitmdumpUnavailableError extends Error {
   constructor(reason: string, options?: { cause?: unknown }) {
@@ -29,7 +33,7 @@ export class MitmdumpUnavailableError extends Error {
   }
 }
 
-/** mitmdump started but did not become ready (it exited, or the readiness budget ran out). */
+/** mitmdump started but did not become ready (it exited, or the readiness budget ran out). `stderr`: what it printed, stdout included. */
 export class MitmdumpStartError extends Error {
   constructor(message: string, readonly stderr: string) {
     super(stderr ? `${message}\n${stderr}` : message);
@@ -130,6 +134,11 @@ export interface NetworkCaptureOptions extends MitmdumpCommand {
   /** Arguments put after mitmdump's own (start only, not the preflight): addons (`-s`), `--mode`, options. */
   extraArgs?: readonly string[];
   /**
+   * Do not decrypt TLS: forward each TLS connection unchanged and count it in `passedThrough`.
+   * For a device that does not trust the confdir's CA, whose HTTPS would otherwise fail.
+   */
+  passthroughTls?: boolean;
+  /**
    * Spawn mitmdump with a stdin pipe this process holds open (SpawnOptions.stdin), for the host
    * addon's `apollo_watch_stdin`: mitmdump then exits when this process dies, even by SIGKILL.
    */
@@ -182,9 +191,9 @@ export function probeLoopbackPort(port: number, timeoutMs = 1000): Promise<boole
 
 const MAX_STDERR = 8 * 1024;
 
-/** mitmdump's info line: "HTTP(S) proxy listening at 127.0.0.1:8080." (10.x and 11.x). */
-export function listening(output: string, port: number): boolean {
-  return new RegExp(`proxy listening at (?:\\*|127\\.0\\.0\\.1|localhost|\\[?::1?\\]?):${port}\\b`, 'i').test(output);
+/** The line CAPTURE_ADDON writes once mitmdump's own proxy server listens on `port`. */
+export function announced(output: string, port: number): boolean {
+  return new RegExp(`apollo-run: proxy listening on port ${port}\\b`).test(output);
 }
 const CRASH_STDERR_TAIL = 2 * 1024;
 const BIND_FAILURE = /address already in use|EADDRINUSE|could not bind|bind\(\) failed|error binding/i;
@@ -206,9 +215,10 @@ export class NetworkCapture {
   private tmpDir: string | undefined;
   private child: ChildHandle | undefined;
   private rawHar: string | undefined;
+  private tlsLog: string | undefined;
   private seq = 0;
   private stderr = '';
-  /** Tail of stdout, scanned for the listening line. */
+  /** Tail of stdout, where mitmdump prints why it cannot start. */
   private stdout = '';
   private disposed = false;
   private crashInfo: CaptureCrash | null = null;
@@ -249,6 +259,31 @@ export class NetworkCapture {
     return this.crashInfo;
   }
 
+  /**
+   * With `passthroughTls`: the TLS connections forwarded without decryption since the last
+   * `start()`, counted per `host:port`. Read it before `dispose()`, which removes the list.
+   */
+  get passedThrough(): Record<string, number> {
+    const counts: Record<string, number> = {};
+    let text: string;
+    try {
+      text = this.tlsLog ? readFileSync(this.tlsLog, 'utf8') : '';
+    } catch {
+      return counts;
+    }
+    for (const line of text.split('\n')) {
+      try {
+        const { host, port } = JSON.parse(line) as { host?: unknown; port?: unknown };
+        if (typeof host !== 'string' || typeof port !== 'number') continue;
+        const server = `${host}:${port}`;
+        counts[server] = (counts[server] ?? 0) + 1;
+      } catch {
+        // An empty or half-written line.
+      }
+    }
+    return counts;
+  }
+
   async start(opts: StartOptions = {}): Promise<StartedCapture> {
     if (this.disposed) throw new Error('NetworkCapture is disposed');
     if (this.child) throw new Error('NetworkCapture is already running; stop() it first');
@@ -280,6 +315,7 @@ export class NetworkCapture {
     const confdir = this.ensureConfdir();
     const rawHarPath = path.join(tmp, `raw-${++this.seq}.har`);
     this.rawHar = rawHarPath;
+    this.tlsLog = this.opts.passthroughTls ? path.join(tmp, `tls-${this.seq}.jsonl`) : undefined;
     this.stderr = '';
     this.stdout = '';
 
@@ -291,11 +327,12 @@ export class NetworkCapture {
       '--listen-port', String(port),
       '--set', `hardump=${rawHarPath}`,
       '--set', `confdir=${confdir}`,
-      // No -q: the info log line "proxy listening at <host>:<port>" proves that mitmdump itself
-      // owns the port (the TCP probe alone could reach another process). flow_detail=0 keeps
-      // per-request lines out of stdout.
+      // flow_detail=0 keeps per-request lines out of stdout.
       '--set', 'flow_detail=0',
       ...(this.opts.extraArgs ?? []),
+      // Last, so its readiness line also means the addons before it are loaded.
+      '-s', CAPTURE_ADDON,
+      ...(this.tlsLog ? ['--set', `apollo_passthrough=${this.tlsLog}`] : []),
     ];
     const command = this.opts.command ?? 'mitmdump';
     let child: ChildHandle;
@@ -328,7 +365,7 @@ export class NetworkCapture {
     const child = this.child;
     if (!child) return null;
     if (child.hasExited()) {
-      await this.drainStderr(child);
+      await this.drainOutput(child);
       const { signal } = await child.exited;
       const tail = this.stderr.trim();
       this.crashInfo = { exitCode: child.exitCode(), signal, stderrTail: tail.slice(-CRASH_STDERR_TAIL) };
@@ -391,10 +428,16 @@ export class NetworkCapture {
     }
   }
 
+  /** What mitmdump has printed, for a start error: stdout first, where it says why. */
+  private printed(): string {
+    return `${this.stdout}\n${this.stderr}`.trim();
+  }
+
   private async waitReady(child: ChildHandle, port: number, command: string, signal?: AbortSignal): Promise<void> {
     const probe = this.opts.probe ?? ((p: number) => probeLoopbackPort(p));
     const deadline = this.clock.now() + (this.opts.readyTimeoutMs ?? 15_000);
     const pollMs = this.opts.pollMs ?? 50;
+    let accepted = false;
     for (;;) {
       throwIfAborted(signal);
       const spawnError = child.spawnError?.();
@@ -403,33 +446,37 @@ export class NetworkCapture {
         throw new MitmdumpUnavailableError(code === 'ENOENT' ? `\`${command}\` was not found` : spawnError.message, { cause: spawnError });
       }
       if (child.hasExited()) {
-        await this.drainStderr(child);
-        throw new MitmdumpStartError(`mitmdump exited before it was ready (code ${String(child.exitCode())})`, this.stderr.trim());
+        await this.drainOutput(child);
+        throw new MitmdumpStartError(`mitmdump exited before it was ready (code ${String(child.exitCode())})`, this.printed());
       }
-      // Ready only when mitmdump says it listens on this port AND the port accepts connections:
-      // a probe alone could reach another process that grabbed the port first.
-      if (await probe(port) && listening(this.stdout + this.stderr, port)) {
+      // Ready only when mitmdump says it listens on this port (CAPTURE_ADDON, from inside it) AND
+      // the port accepts connections: a probe alone could reach another process that grabbed it.
+      const open = await probe(port);
+      accepted ||= open;
+      if (open && announced(this.stderr, port)) {
         await this.clock.sleep(this.opts.readyGraceMs ?? 100, signal);
         if (!child.hasExited()) return;
         continue;
       }
       if (this.clock.now() >= deadline) {
-        throw new MitmdumpStartError(`mitmdump did not accept connections on 127.0.0.1:${port} within ${this.opts.readyTimeoutMs ?? 15_000} ms`, this.stderr.trim());
+        const what = accepted ? 'did not report that it listens' : 'did not accept connections';
+        throw new MitmdumpStartError(`mitmdump ${what} on 127.0.0.1:${port} within ${this.opts.readyTimeoutMs ?? 15_000} ms`, this.printed());
       }
       await this.clock.sleep(pollMs, signal);
     }
   }
 
-  /** stderr may still be in flight when exit is seen; wait (bounded) for the stream to end. */
-  private async drainStderr(child: ChildHandle): Promise<void> {
-    const stream = child.stderr;
-    if (!stream || stream.readableEnded || stream.destroyed) return;
-    await new Promise<void>((resolve) => {
-      const t = setTimeout(resolve, 1000);
-      const done = (): void => { clearTimeout(t); resolve(); };
-      stream.once('end', done);
-      stream.once('close', done);
-    });
+  /** Waits for the exited process's last output (at most 1 s per stream). */
+  private async drainOutput(child: ChildHandle): Promise<void> {
+    await Promise.all([child.stdout, child.stderr].map(async (stream) => {
+      if (!stream || stream.readableEnded || stream.destroyed) return;
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 1000);
+        const done = (): void => { clearTimeout(t); resolve(); };
+        stream.once('end', done);
+        stream.once('close', done);
+      });
+    }));
   }
 
   private ensureTmpDir(): string {

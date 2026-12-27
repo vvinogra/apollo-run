@@ -637,6 +637,10 @@ export class AndroidDriver extends GrpcDriverBase {
    * for it. A loopback `http_proxy` already on the device (or parked by offline) whose matching
    * `adb reverse` exists is a leftover of a crashed run: both are cleared first. A failed attach
    * puts everything back.
+   *
+   * `opts.caCertPath` is not used: adb cannot install a certificate an app trusts (user
+   * certificates need the app's network security config, system ones root). The capture therefore
+   * passes TLS through undecrypted, or the app's HTTPS would fail while the proxy is set.
    */
   async attachProxy(opts: { port: number; caCertPath?: string }, signal?: AbortSignal): Promise<void> {
     const port = opts.port;

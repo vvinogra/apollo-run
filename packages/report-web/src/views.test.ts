@@ -421,6 +421,25 @@ test('network panel: a problem is shown, an unknown HAR name is not linked, no c
   assert.equal(byClass(none, 'network-panel').length, 0);
 });
 
+test('network panel: HTTPS that passed through and roles not captured are shown, not as a problem', () => {
+  const render = (network: Record<string, unknown>) => renderTest(doc, { runId: '.', suiteName: 'smoke', test: summary.tests[0]!, events: {
+    timeline: buildTimeline(withNetwork({ har: 'network.har', total: 0, failed: 0, slowest: [], byHost: {}, ...network })), dir: 'tests/login', badLines: 0,
+  } });
+  const el = render({ httpsNotCaptured: { 'api.example.com:443': 3, [`${HOSTILE}:443`]: 1 }, devicesNotCaptured: ['web', 7] });
+  assert.equal(byClass(el, 'network-note').length, 1);
+  assert.match(byClass(el, 'network-note')[0]!.textContent, /^HTTPS was not captured/);
+  assert.deepEqual(byClass(el, 'network-empty').map((p) => p.textContent), ['No plain HTTP requests went through the capture proxy.']);
+  assert.deepEqual(byClass(el, 'network-problem').map((p) => p.textContent), ['Not captured: the device of role web.']);
+  assert.deepEqual(elements(byClass(el, 'network-panel')[0], 'tr').map((r) => r.children.map((c) => c.textContent)), [
+    ['Host', 'Connections'],
+    ['api.example.com:443', '3'],
+    [`${HOSTILE}:443`, '1'],
+  ]);
+  assertInert(el);
+  const plain = render({});
+  assert.equal(byClass(plain, 'network-note').length, 0);
+});
+
 test('network summary parsing caps hosts and slow requests and drops malformed rows', () => {
   const byHost = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`h${String(i).padStart(2, '0')}.test`, i + 1]));
   const slowest = [...Array.from({ length: 7 }, (_, i) => ({ method: 'GET', url: `http://x.test/${i}`, status: 200, timeMs: 100 - i })), { method: 1, url: 'bad' }, 'junk'];

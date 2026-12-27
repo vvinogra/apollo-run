@@ -307,7 +307,7 @@ Details: [packages/replay/README.md](../packages/replay/README.md).
 | `summary.md` | The same as a Markdown table, for a CI job summary. |
 | `tests/<id>/events.jsonl` | Every step, action, grounding, verdict and model call of an attempt, plus its screenshots. A retried test's attempts are in `attempts/<n>/<id>/`. |
 | `video.mp4` | With `--record-video`, next to the attempt's `events.jsonl`: its screen, in step with the events (`video-<role>.mp4` per role of a multi-device test). |
-| `network.har` | With `--capture-network` (Android), next to the attempt's `events.jsonl`: its HTTP(S) traffic through mitmdump, redacted. |
+| `network.har` | With `--capture-network` (Android), next to the attempt's `events.jsonl`: its plain HTTP traffic through mitmdump, redacted (see [Network capture](#network-capture)). |
 
 `junit.xml` and `summary.md` are written once, when the run ends, whatever its outcome.
 `apollo-run run` also keeps `summary.json` up to date while the run goes: it is written when the run's first test
@@ -340,6 +340,23 @@ JUnit, summaries and HAR files, including URL-encoded, JSON-escaped, HTML-escape
 Screenshots and video cannot be scrubbed, so once a test's events reference a secret its later
 screenshots are not written, and a test that uses secrets is not recorded at all. Remembered
 values (`${memory.x}`) are masked in every attempt's saved events and HAR once the test ends.
+
+### Network capture
+
+`apollo-run run --capture-network` (Android) starts a `mitmdump` per device of each test attempt,
+points the device's proxy at it over `adb reverse`, and writes what went through to the attempt's
+`network.har`. A multi-device test captures every Android role into the one file, each entry naming
+its role (`_device`); a role that cannot be captured (an iOS simulator) is listed in
+`network.devicesNotCaptured`.
+
+**Only plain HTTP is recorded.** An Android app trusts a certificate authority the capture could
+add only if its network security config says so (or, on a rooted device, a system certificate),
+and apollo installs neither. So the capture leaves TLS alone: HTTPS connections pass through to the
+server unchanged and the app behaves as it does without capture. The run warns about this once, and
+each test's `network.httpsNotCaptured` and the report's Network panel name the servers whose
+connections were not recorded, with how many. That is expected and does not change a test's status
+or the exit code. An app that does not use the system proxy is not captured at all. To record an
+app's API calls, run it against a build or backend that speaks plain HTTP.
 
 Details: [packages/report-web/README.md](../packages/report-web/README.md),
 [packages/network/README.md](../packages/network/README.md),
@@ -542,7 +559,7 @@ apollo model, provider key or budget:
 | `get_app_logs` | The device log since the last action (or the session), only the app's lines, with crashes pulled out and secrets masked. Crashes are mapped back to source when the build's symbols are known (Android `mapping.txt`, iOS dSYM: the env's `symbols:` or `install_app`'s `symbols`). |
 | `save_as_test` | What the session did, as a YAML test in the tests directory, to keep a reproduced bug fixed. |
 | `get_ui_tree` | Every node on screen with its id, to find the code that renders it. |
-| `get_network_requests` | The app's HTTP(S) requests since the last action (Android, when `acquire_device` had `captureNetwork`), redacted. iOS simulators and iPhones need an opt-in and some setup: [ios-network-capture.md](ios-network-capture.md). |
+| `get_network_requests` | The app's requests since the last action (when `acquire_device` had `captureNetwork`), redacted. On Android only plain HTTP ([Network capture](#network-capture)); iOS simulators and iPhones need an opt-in and some setup: [ios-network-capture.md](ios-network-capture.md). |
 | `install_app` | Install a fresh build of the session's app and relaunch it, to check a fix; `symbols` names its mapping file or dSYM. |
 | `set_network_faults` | Make matching requests fail (a status, a delay, a dropped connection, a replaced body), with the user's `network-faults` opt-in. Rules affect every app on the device, so each must name the server's host (a path alone only on an iOS simulator). |
 | `get_app_state` | Read, never write, the app's own data: files, preferences, a text file, or one read-only SQLite query. Secret-looking values are masked. Android needs a debuggable build; iOS works on simulators. |

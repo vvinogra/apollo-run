@@ -257,7 +257,8 @@ export interface Driver {
   /**
    * Network capture: route the device's HTTP(S) traffic through a proxy listening on this host's
    * loopback `port`. Android: `adb reverse tcp:<port>` and `http_proxy 127.0.0.1:<port>` (a stale
-   * loopback proxy from a crashed run is cleared first). iOS simulator: `caCertPath` becomes a
+   * loopback proxy from a crashed run is cleared first); `caCertPath` is not installed (that needs
+   * root or a person at the device), so the proxy must pass TLS through. iOS simulator: `caCertPath` becomes a
    * trusted root; the simulator uses the host's network and proxy settings, so its traffic is
    * captured only when the host routes it through the proxy. Android's changes are undone by
    * `detachProxy` and on dispose; the iOS root certificate stays in the simulator's keychain.

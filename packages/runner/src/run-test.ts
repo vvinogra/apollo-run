@@ -215,8 +215,8 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * `eventErrors`. `finish` is called exactly once; if it throws, runTest rejects with a SinkError
  * that carries the result and the cause.
  *
- * Network capture (`networkCapture`, `apollo-run run --capture-network`): started on the default
- * device (the first role's, in a multi-device test) before the first step, so setup, steps and
+ * Network capture (`networkCapture`, `apollo-run run --capture-network`): started on the test's
+ * device (every role's, in a multi-device test) before the first step, so setup, steps and
  * teardown are all captured. A start that fails makes the test an `infra` error and no step runs
  * (nor teardown); the device is reported unsettled, since a failed attach may have left its proxy. After teardown, and also after an abort or an unexpected error, the session's
  * `finish` stops the capture and writes the HAR redacted with the test's own scrub (the vault, its
@@ -251,6 +251,13 @@ export interface NetworkSummary {
    * finish): runTest then reports the device as not settled, so a pool resets it before reuse.
    */
   proxyReset?: false;
+  /**
+   * TLS connections the capture forwarded without decrypting, so not in the HAR, per `host:port`.
+   * Expected on Android, whose apps do not trust the capture's certificate: not a `problem`.
+   */
+  httpsNotCaptured?: Record<string, number>;
+  /** Roles of a multi-device test whose device could not be captured. */
+  devicesNotCaptured?: string[];
 }
 
 /** A started capture (see "Network capture" at the top of this file). */
@@ -272,8 +279,9 @@ export interface NetworkCaptureHook {
   /**
    * Routes `driver`'s traffic through a capture proxy. `signal` is the test's budget signal. A
    * throw makes the test an `infra` error; the hook must release whatever it started first.
+   * A multi-device test also passes every role's driver (`driver` being the first role's).
    */
-  start(driver: Driver, signal: AbortSignal): Promise<NetworkCaptureSession>;
+  start(driver: Driver, signal: AbortSignal, devices?: readonly { role: string; driver: Driver }[]): Promise<NetworkCaptureSession>;
 }
 
 /** How long runTest waits for `NetworkCaptureSession.finish` before giving up on it. */
@@ -1358,13 +1366,13 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       message: `test ${test.id} declares devices: (${test.devices!.map((d) => d.role).join(', ')}) but has no device for ${missingRoles.join(', ')}`,
     };
   }
-  // ---- Network capture: on the default device, before the first step ----
+  // ---- Network capture: on the test's device (every role's), before the first step ----
   let capture: NetworkCaptureSession | undefined;
   let captureFailed = false;
   if (!unsupported && input.networkCapture) {
     try {
       if (signal.aborted) throw signal.reason;
-      capture = await input.networkCapture.start(driver, signal);
+      capture = await input.networkCapture.start(driver, signal, multi ? test.devices!.map((d) => ({ role: d.role, driver: roleDevices.get(d.role)!.driver })) : undefined);
     } catch (err) {
       captureFailed = true;
       // A failed start may have left the proxy set (a rollback that failed too): reset before reuse.

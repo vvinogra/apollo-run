@@ -53,7 +53,8 @@ export const setNetworkFaultsTool = defineTool({
     'active rule; [] clears them, and so does release_device. The first rule a request matches applies: after delayMs it drops the ' +
     'connection (drop), or answers with status and/or body without contacting the server, or (delayMs alone) lets the request ' +
     'through late. The rules apply to every app on the device, so each `match` starts with the app server\'s host. ' +
-    'get_network_requests lists the active rules (faults) and marks each request one changed (faulted). Needs the user\'s network-faults opt-in.',
+    'get_network_requests lists the active rules (faults) and marks each request one changed (faulted). Android ' +
+    'refuses https:// rules. Needs the user\'s network-faults opt-in.',
   input: z.object({
     session: SessionArg,
     rules: z.array(FaultRuleArg).max(MAX_FAULT_RULES).describe('The rules, in order (first match wins); [] clears them'),

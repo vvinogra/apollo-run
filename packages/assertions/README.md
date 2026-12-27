@@ -47,10 +47,13 @@ Several matches are not an error for `findNodes`, `visible` or `not_visible`.
 | `visible: <selector>` | at least one node matches |
 | `not_visible: <selector>` | no node matches |
 | `text_equals: {target, value}` | exactly one node matches `target` and its text or its label equals `value` (an iOS switch labelled `Wi-Fi` with value `1` passes for both) |
-| `app_in_foreground: <app id>` | the foreground app id is exactly that |
+| `app_in_foreground: <app id>` or `{android, ios}` | the foreground app id is exactly that (the device platform's, for the pair) |
 | `checked: <selector>` | exactly one node matches and it has `checked: true` |
+| `unchecked: <selector>` | exactly one node matches and it has `checked: false`; a node with no checked state fails |
+| `enabled: <selector>` | exactly one node matches and neither it nor a node above it is disabled |
+| `disabled: <selector>` | exactly one node matches and it or a node above it is disabled |
 
-`text_equals` and `checked` read one node, so a selector matching several fails with
+`text_equals` and the state checks read one node, so a selector matching several fails with
 `ambiguous selector (N matches)` and lists up to three; narrow it with `id:` or `role:`. Every
 assertion except `app_in_foreground` fails with `hierarchy empty` on an observation whose
 hierarchy is empty: that is no reading, not an empty screen.
@@ -58,7 +61,8 @@ hierarchy is empty: that is no reading, not an empty screen.
 `evaluateAssertion(assertion, observation)` checks one observation.
 `waitForAssertion(driver, assertion, { timeoutMs = 5000, pollMs = 300, finalReadingMs = 1000, signal })`
 observes, evaluates and polls until the assertion passes or the timeout runs out; the last poll
-lands on the deadline. It uses only `driver.observe`, and each observe is told the time left before
+lands on the deadline. The per-platform form of `app_in_foreground` needs
+`opts.platform`. It uses only `driver.observe`, and each observe is told the time left before
 the deadline (a second `budgetMs` argument) but gets a signal that aborts only after
 `max(time left, finalReadingMs)`: the poll on the deadline has about 0 ms left, and a real capture
 needs time, so that last observe may end up to `finalReadingMs` past the timeout and a failing

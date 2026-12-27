@@ -18,7 +18,10 @@ The workspace root is the nearest directory (walking up from the current one) th
 ```
 
 `apollo.config.yaml` may move these directories (paths are relative to the root and must stay
-inside it). This package reads only the `paths:` section; other sections belong to other packages.
+inside it). This package reads only the `paths:` section; `models:` belongs to the runner, and
+`allow:` and `limits:` count only in the user-level config. Any other section (a `path:` typo, a
+`tests:` that belongs under `paths:`) and a `limits:` here are warnings from `list`, `run` and
+`doctor`, not errors.
 An empty `paths:` (or an empty entry) means the defaults. When the tests directory contains the
 other directories (`tests: .`), flow, env and suite files and the config file are not tests.
 Symlinks are followed only when their real target stays inside the workspace, both when listing
@@ -70,7 +73,11 @@ Unknown fields are errors (a typo such as `retry:` fails the file instead of bei
 | `{ not_visible: "text" }` | no such element is on screen |
 | `{ text_equals: { target: "label", value: "text" } }` | the target element's text equals `value` |
 | `{ app_in_foreground: "com.example.app" }` | that app is in the foreground |
+| `{ app_in_foreground: { android: "com.example.app", ios: "com.example.App" } }` | the same, with the app id of the device's platform |
 | `{ checked: "label" }` | the target checkbox or switch is on |
+| `{ unchecked: "label" }` | the target checkbox or switch is off |
+| `{ enabled: "label" }` | the target control is enabled |
+| `{ disabled: "label" }` | the target control is disabled |
 
 If an `assert:` fails, the test fails, whatever the model says.
 
@@ -106,6 +113,20 @@ attempt (see Runtime secrets). `totp` names the secret that holds the base32 see
 entry of the env file's `inboxes:` (below). An `image` file is relative to the tests directory and
 must exist when the test loads. What each platform supports is in
 `openspec/specs/environment-actions/spec.md`.
+
+### What loading checks
+
+`list` and `run --dry-run` report these, so they do not wait for the step that would meet them:
+
+- a near miss of a reference, which would be typed or matched as written: `${secret.password}`,
+  `${variable.user}`, `{secrets.x}`, `$secrets.x`. `description` is not checked;
+- an empty or malformed selector in an `assert:` or a `remember`'s `text_of`;
+- push content no device accepts: an empty or multi-line `title` or `body`, a bad `data` key, a
+  bad `android_action`;
+- a step the only platform it can run on refuses: `device: {network: ...}` and an `image` with `to: camera` on iOS,
+  `android_action` or a payload over 4096 bytes on iOS, `data` without `android_action` on
+  Android. A test or role with both platforms, and `teardown`, are left to the run;
+- an inbox a test's `otp: {email}` reads that is incomplete (a `mailpit` without `url`, say).
 
 ### Multi-device tests
 
@@ -191,11 +212,17 @@ secrets:
   email: ${APP_TEST_EMAIL}        # must be exactly ${ENV_VAR}
   password: ${APP_TEST_PASSWORD}
   mailpit_key: ${MAILPIT_API_KEY}
+  mailosaur_key: ${MAILOSAUR_API_KEY}
 inboxes:                          # optional: for device: {otp: {email: {inbox: qa}}}
   qa:
     provider: mailpit             # mailpit | mailosaur
-    url: https://mailpit.example.com
-    api_key: ${secrets.mailpit_key}   # credentials must be ${secrets.<name>} references
+    url: https://mailpit.example.com   # required for mailpit; written out, no ${...}
+    username: apollo                   # optional, with password: for a protected Mailpit
+    password: ${secrets.mailpit_key}   # credentials must be ${secrets.<name>} references
+  hosted:
+    provider: mailosaur
+    server: abc123                     # the Mailosaur server id
+    api_key: ${secrets.mailosaur_key}
 ```
 
 `app_file:` names the app build under test per platform: an `.apk`, an `.ipa` or an iOS simulator
@@ -350,9 +377,12 @@ exclude_tags: [slow]      # drop tests with any of these tags
 
 Selectors (CLI arguments or suite `tests:`) can be a file (`auth/login.yaml` or `auth/login`), a
 folder (`auth`), or a glob (`**/*.yaml`, `auth/*.y{a,}ml`, `log?n.yaml`, `[ab]*.yaml`), and may
-be comma-separated. They must stay inside the tests directory. A missing file suggests close
-matches, and a glob that cannot be compiled (`[z-a]`) is a clear selector error (`GlobError`).
-Braces nest: `{a,b{c,d}}`.
+be comma-separated (commas inside `{...}` or `[...]` belong to the glob). They must stay inside
+the tests directory. A missing file suggests close matches, and a glob that cannot be compiled
+(`[z-a]`) is a clear selector error (`GlobError`). Braces nest: `{a,b{c,d}}`.
+
+A file with `params:` also takes a row, as `list` prints its id: `auth/login[1]` runs the second
+row only. A file whose name ends in such brackets wins over a row.
 
 Filters: `--tag a --tag b` keeps tests tagged `a` **or** `b`; `--exclude-tag` drops a test with
 any listed tag and wins over `--tag`. A test whose `platforms` exclude the device platform is

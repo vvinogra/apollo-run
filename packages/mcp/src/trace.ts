@@ -603,7 +603,7 @@ function assertSelector(text: string): string | undefined {
     return undefined;
   }
   if (!isRec(a)) return undefined;
-  const selector = a.visible ?? a.not_visible ?? a.checked ?? (isRec(a.text_equals) ? a.text_equals.target : undefined);
+  const selector = a.visible ?? a.not_visible ?? a.checked ?? a.unchecked ?? a.enabled ?? a.disabled ?? (isRec(a.text_equals) ? a.text_equals.target : undefined);
   return typeof selector === 'string' && MEMORY_PLACEHOLDER.test(selector) ? selector : undefined;
 }
 

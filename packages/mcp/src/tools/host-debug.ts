@@ -5,6 +5,7 @@
  * `get_ui_tree` shows the whole view hierarchy; `get_network_requests` lists the requests a
  * captureNetwork session saw (`../host-network.ts`); `install_app` installs a new build.
  */
+import type { Assertion } from '@apollo-run/spec';
 import { z } from 'zod';
 import { DEFAULT_UI_TREE_NODES, HOST_SESSION_ID, HostObservation, MAX_UI_TREE_NODES, type HostCallContext } from '../host.js';
 import { DEFAULT_LOG_LINES, LOG_LEVELS, MAX_LOG_LINES } from '../host-logs.js';
@@ -91,13 +92,16 @@ export const getAppLogsTool = defineTool({
 
 const Text = z.string().min(1).max(200);
 
+/** The checks whose value is one selector: one schema for all keeps the tool text small. */
+const SelectorCheck = z
+  .partialRecord(z.enum(['visible', 'not_visible', 'checked', 'unchecked', 'enabled', 'disabled']), Text)
+  .refine((a) => Object.keys(a).length === 1, 'one check per entry');
+
 /** One `assert:` of the test DSL (spec Assertion), with bounded texts. */
 const SaveAssertion = z.union([
-  z.strictObject({ visible: Text }),
-  z.strictObject({ not_visible: Text }),
+  SelectorCheck,
   z.strictObject({ text_equals: z.strictObject({ target: Text, value: z.string().max(200) }) }),
   z.strictObject({ app_in_foreground: Text }),
-  z.strictObject({ checked: Text }),
 ]);
 
 export const saveAsTestTool = defineTool({
@@ -145,7 +149,8 @@ export const saveAsTestTool = defineTool({
         name: input.name,
         file: input.file,
         ...(input.steps ? { steps: input.steps } : {}),
-        ...(input.assert ? { assert: input.assert } : {}),
+        // The refine above leaves exactly one key, which the inferred type cannot say.
+        ...(input.assert ? { assert: input.assert as Assertion[] } : {}),
         ...(input.tags ? { tags: input.tags } : {}),
         ...(input.overwrite ? { overwrite: true } : {}),
         ...(input.dryRun ? { dryRun: true } : {}),

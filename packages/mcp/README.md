@@ -627,7 +627,8 @@ it; `release_device { session }` gives it back.
   dryRun? }` turns them into a test: natural-language steps (`Tap the "Log in" button`, `Type
   "ada@example.com" in the "Email" field`), `device: {network: ...}` and `device: {biometric: ...}`
   for set_network and biometric, then one `assert:` step per check given in `assert` (`visible`,
-  `not_visible`, `text_equals`, `checked`, `app_in_foreground`). The
+  `not_visible`, `text_equals`, `checked`, `unchecked`, `enabled`, `disabled`, `app_in_foreground`
+  with one app id). The
   YAML is compiled like a run compiles it (the session env) before anything is written; `file` is
   a relative `.yaml` or `.yml` path inside the tests directory (no `..`, `#`, absolute path, symlink
   out, dot directory, config, env, flows or suites, nor a file with an existing test's id in another extension or case),

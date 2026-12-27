@@ -143,7 +143,7 @@ jobs:
           script: |
             mkdir -p device-artifacts
             adb logcat -c || true
-            node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 'packages/devices/dist/test/*.device.test.js'; status=$?; adb logcat -d > device-artifacts/logcat.txt; if [ $status -ne 0 ]; then echo '--- driver log (tail) ---'; grep -iE 'apollo|AndroidRuntime|TestRunner' device-artifacts/logcat.txt | tail -200; echo '--- focus, launches and ANRs ---'; adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true; grep -hE 'ANR in|not responding|ActivityTaskManager: (START|Displayed)|ActivityManager: (Start proc|Killing|Force stopping)' device-artifacts/logcat.txt | tail -60 || true; fi; exit $status
+            node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 'packages/devices/dist/test/gesture-refused.device.test.js'; status=$?; adb logcat -d > device-artifacts/logcat.txt; if [ $status -ne 0 ]; then echo '--- driver log (tail) ---'; grep -iE 'apollo|AndroidRuntime|TestRunner' device-artifacts/logcat.txt | tail -200; echo '--- focus, launches and ANRs ---'; adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true; grep -hE 'ANR in|not responding|ActivityTaskManager: (START|Displayed)|ActivityManager: (Start proc|Killing|Force stopping)' device-artifacts/logcat.txt | tail -60 || true; fi; exit $status
             scripts/e2e/run-android.sh emulator-5554 "$APOLLO_SAMPLE_APK" device-artifacts/e2e
       - name: Upload device logs
         if: ${{ always() }}

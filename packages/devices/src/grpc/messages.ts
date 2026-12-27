@@ -34,8 +34,9 @@ export interface DriverInfoResponse extends Ack {
 }
 export interface AppListResponse extends Ack { apps: { packageName: string; name: string; version?: string }[] }
 
-export type Appearance = 'APPEARANCE_LIGHT' | 'APPEARANCE_DARK';
-export type Orientation = 'ORIENTATION_PORTRAIT' | 'ORIENTATION_LANDSCAPE';
+/** UNSPECIFIED (iOS driver): put back what it was before this driver first changed it. */
+export type Appearance = 'APPEARANCE_UNSPECIFIED' | 'APPEARANCE_LIGHT' | 'APPEARANCE_DARK';
+export type Orientation = 'ORIENTATION_UNSPECIFIED' | 'ORIENTATION_PORTRAIT' | 'ORIENTATION_LANDSCAPE';
 
 /** method name (lowerCamel, as proto-loader exposes it) -> [request, response] */
 export interface RpcMap {

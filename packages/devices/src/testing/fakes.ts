@@ -47,7 +47,14 @@ export class FakeHost {
       if (r) return r;
     }
     if (file === 'plutil') return ok(JSON.stringify(Object.fromEntries(this.appIds.map((id) => [id, {}]))));
-    if (file === 'xcrun') return ok('');
+    if (file === 'xcrun') {
+      // The settings a driver reads before it changes them.
+      const words = args.join(' ');
+      if (/^simctl ui \S+ appearance$/.test(words)) return ok('light\n');
+      if (words.endsWith('defaults read -g AppleLanguages')) return ok('(\n    "en-US"\n)\n');
+      if (words.endsWith('defaults read -g AppleLocale')) return ok('en_US\n');
+      return ok('');
+    }
     const { serial, rest } = stripAdbPrefix([...args]);
     const [cmd, ...more] = rest;
     if (cmd === 'devices') return ok('List of devices attached\nemulator-5554 device product:sdk model:Pixel_7 transport_id:1\n');
@@ -80,6 +87,9 @@ export class FakeHost {
       if (line.startsWith('getprop sys.boot_completed')) return ok('1\n');
       if (line.startsWith('getprop ro.build.version.release')) return ok('14\n');
       if (line.startsWith('getprop')) return ok('\n');
+      if (line === 'cmd uimode night') return ok('Night mode: no\n');
+      if (line === 'settings get system system_locales') return ok('en-US\n');
+      if (line === 'settings get system accelerometer_rotation' || line === 'settings get system user_rotation') return ok('0\n');
       return ok('');
     }
     return ok('');

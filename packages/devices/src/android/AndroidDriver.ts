@@ -25,7 +25,7 @@ import { AppMetadataError } from '../ios/app-metadata.js';
 import { assertPushContent } from '../core/push.js';
 import { ImageStage } from '../core/image.js';
 import { DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
-import { GrpcDriverBase, toProtoPermissions, type BaseDriverOptions } from '../core/base-driver.js';
+import { GrpcDriverBase, toProtoPermissions, type BaseDriverOptions, type Restore } from '../core/base-driver.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { CaptureProcess, RecordingSlot, ScreenRecording } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
@@ -136,6 +136,9 @@ export class AndroidDriver extends GrpcDriverBase {
   }
 
   private get serial(): string { return this.device.id; }
+
+  /** `<app> <permission>` pairs whose state from before this session is already kept. */
+  private readonly keptPermissions = new Set<string>();
 
   /** The app every device command is locked to, if any. */
   get lockedPackage(): string | undefined { return this.adb.policy.lockedPackage; }
@@ -418,11 +421,16 @@ export class AndroidDriver extends GrpcDriverBase {
         return true;
       }
       case 'set_appearance':
+        await this.restoreAtDispose('appearance', () => this.readNightMode(signal), signal);
         await this.adb.shellChecked(s, ['cmd', 'uimode', 'night', action.mode === 'dark' ? 'yes' : 'no'], { signal });
         return true;
       case 'set_locale':
         assertLocale(action.locale);
+        await this.restoreAtDispose('system locales', () => this.readLocales(signal), signal);
         return false; // the driver changes the configuration through UiAutomation's shell identity
+      case 'rotate':
+        await this.restoreAtDispose('rotation', () => this.readRotation(signal), signal);
+        return false;
       case 'set_permissions':
         await this.applyPermissions(action.appId, action.permissions, signal);
         return true;
@@ -821,12 +829,86 @@ export class AndroidDriver extends GrpcDriverBase {
     const expanded: Record<string, PermissionState> = {};
     for (const [name, state] of Object.entries(perms)) {
       const targets = ANDROID_PERMISSIONS[name] ?? (ANDROID_PERMISSION_NAME.test(name) ? [name] : undefined);
-      if (!targets) { errors.push(`unknown permission ${name}`); continue; }
+      if (!targets) {
+        errors.push(`unknown permission ${name} on Android: use ${Object.keys(ANDROID_PERMISSIONS).sort().join(', ')}, or a full name such as android.permission.CAMERA`);
+        continue;
+      }
       for (const perm of targets) expanded[perm] = state;
     }
     if (errors.length) throw new DriverActionError('set_permissions', errors.join('; '));
     if (Object.keys(expanded).length === 0) return;
+    await this.keepPermissions(appId, Object.keys(expanded), signal);
     await this.write('setPermissions', { packageName: appId, permissions: toProtoPermissions(expanded) }, signal, 30_000);
+  }
+
+  private async readNightMode(signal?: AbortSignal): Promise<Restore> {
+    const out = await this.adb.shellChecked(this.serial, ['cmd', 'uimode', 'night'], { signal });
+    const mode = /Night mode:\s*(yes|no|auto|custom_schedule|custom_bedtime|custom)\b/.exec(out)?.[1];
+    if (!mode) throw new Error(`cmd uimode reports ${JSON.stringify(out.trim().slice(0, 100))}`);
+    return async (s) => { await this.baseAdb.shellChecked(this.serial, ['cmd', 'uimode', 'night', mode], { signal: s }); };
+  }
+
+  /** Auto-rotate and the user's rotation; rotating through UiAutomation changes both. */
+  private async readRotation(signal?: AbortSignal): Promise<Restore> {
+    const before: [string, string][] = [];
+    // Restored in this order: turning auto-rotate back on comes last.
+    for (const key of ['user_rotation', 'accelerometer_rotation']) {
+      const value = (await this.adb.shellChecked(this.serial, ['settings', 'get', 'system', key], { signal })).trim();
+      if (value !== 'null' && !/^[0-3]$/.test(value)) throw new Error(`setting ${key} is ${JSON.stringify(value.slice(0, 100))}`);
+      before.push([key, value]);
+    }
+    return async (s) => {
+      for (const [key, value] of before) {
+        await this.baseAdb.shellChecked(this.serial, value === 'null' ? ['settings', 'delete', 'system', key] : ['settings', 'put', 'system', key, value], { signal: s });
+      }
+    };
+  }
+
+  /** The system's locale list. Put back through the driver: writing the setting alone changes nothing. */
+  private async readLocales(signal?: AbortSignal): Promise<Restore> {
+    const stored = async (adb: Adb, s?: AbortSignal): Promise<string> =>
+      (await adb.shellChecked(this.serial, ['settings', 'get', 'system', 'system_locales'], { signal: s })).trim();
+    const before = await stored(this.adb, signal);
+    const locales = (before !== 'null' && before)
+      || await this.adb.getprop(this.serial, 'persist.sys.locale', { signal })
+      || await this.adb.getprop(this.serial, 'ro.product.locale', { signal });
+    if (!locales) throw new Error('the device reports no locale');
+    return async (s) => {
+      // The change may have failed, or set what was there already: then nothing is written.
+      if (await stored(this.baseAdb, s) === before) return;
+      await this.write('setLocale', { locale: locales }, s);
+    };
+  }
+
+  /** Before the first change of each permission of an app: its grant and whether the user chose it. */
+  private async keepPermissions(appId: string, permissions: string[], signal?: AbortSignal): Promise<void> {
+    const fresh = permissions.filter((p) => !this.keptPermissions.has(`${appId} ${p}`));
+    if (fresh.length === 0) return;
+    await this.restoreAtDispose(`permissions of ${appId} (${fresh.join(', ')})`, () => this.readPermissions(appId, fresh, signal), signal);
+    for (const p of fresh) this.keptPermissions.add(`${appId} ${p}`);
+  }
+
+  private async readPermissions(appId: string, permissions: string[], signal?: AbortSignal): Promise<Restore> {
+    // Read with the base policy: the lock guards what a test may do, and this only reads.
+    const dump = await this.baseAdb.shellChecked(this.serial, ['dumpsys', 'package', appId], { signal });
+    const now = runtimePermissions(dump);
+    const before: Record<string, PermissionState> = {};
+    let sdk: number | undefined;
+    for (const permission of permissions) {
+      const state = now.get(permission);
+      if (!state) continue; // not requested by the app: the driver sets nothing
+      if (state.granted) before[permission] = 'grant';
+      else if (state.flags.includes('USER_SET') || state.flags.includes('USER_FIXED')) before[permission] = 'deny';
+      else {
+        sdk ??= Number(await this.baseAdb.getprop(this.serial, 'ro.build.version.sdk', { signal }));
+        // Clearing the user's choice needs Android 11; older ones only revoke.
+        before[permission] = sdk >= 30 ? 'unset' : 'deny';
+      }
+    }
+    return async (s) => {
+      if (Object.keys(before).length === 0) return;
+      await this.write('setPermissions', { packageName: appId, permissions: toProtoPermissions(before) }, s);
+    };
   }
 
   protected assertLaunchable(appId: string): void {
@@ -957,4 +1039,18 @@ function stripUndefined<T extends object>(o: T): Partial<T> {
  */
 export function isWirelessAdbSerial(serial: string): boolean {
   return /:\d+$/.test(serial) || /\._adb(-tls-connect)?\._tcp\.?$/.test(serial);
+}
+
+/** Runtime permissions as `dumpsys package` lists them: `NAME: granted=false, flags=[ USER_SET|USER_FIXED]`. */
+export function runtimePermissions(dump: string): Map<string, { granted: boolean; flags: string[] }> {
+  const out = new Map<string, { granted: boolean; flags: string[] }>();
+  let runtime = false;
+  for (const line of dump.split('\n')) {
+    const text = line.trim();
+    if (text.endsWith('permissions:')) { runtime = text === 'runtime permissions:'; continue; }
+    const m = runtime ? /^([A-Za-z0-9_.]+): granted=(true|false)(?:, flags=\[\s*([^\]]*)\])?/.exec(text) : null;
+    // The first user listed is the one `pm` changes by default.
+    if (m && !out.has(m[1]!)) out.set(m[1]!, { granted: m[2] === 'true', flags: (m[3] ?? '').split('|').map((f) => f.trim()).filter(Boolean) });
+  }
+  return out;
 }

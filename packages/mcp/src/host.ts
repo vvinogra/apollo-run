@@ -1115,6 +1115,7 @@ export class HostSessions {
     for (const [i, step] of steps.entries()) {
       try {
         signal.throwIfAborted();
+        let note: string | undefined;
         if (step.type === 'wait') await sleep(step.ms, undefined, { signal });
         else {
           if (i > 0) {
@@ -1128,9 +1129,10 @@ export class HostSessions {
             }
           }
           if (step.type === 'deep_link') admitScheme(session, step.url);
-          await clock('performMs', () => this.#device(session, (s) => session.driver.perform(step, s), signal));
+          const result = await clock('performMs', () => this.#device(session, (s) => session.driver.perform(step, s), signal));
+          note = result?.note;
         }
-        performed.push(describeAction(step));
+        performed.push(note === undefined ? describeAction(step) : `${describeAction(step)} (${note})`);
       } catch (err) {
         if (signal.aborted) throw err;
         // A driver error may echo what it was sent or what the screen shows: masked.

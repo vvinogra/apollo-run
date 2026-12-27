@@ -1,6 +1,6 @@
 # apollo-run plugin
 
-**Give your coding agent a phone.** This plugin adds the apollo-run MCP server and six skills to Claude Code and Cursor. Your agent can then open your Android or iOS app on an emulator, simulator or real device, tap through it, read its logs and network traffic, check its own fixes, and save what it did as a plain YAML test that runs in CI.
+**Give your coding agent a phone.** This plugin adds the apollo-run MCP server and six skills to Claude Code, Cursor and Codex. Your agent can then open your Android or iOS app on an emulator, simulator or real device, tap through it, read its logs and network traffic, check its own fixes, and save what it did as a plain YAML test that runs in CI.
 
 Ask your agent something like:
 
@@ -19,6 +19,13 @@ Claude Code:
 ```
 
 Cursor: install **apollo-run** from the Cursor Marketplace, or add this repository's marketplace.
+
+Codex:
+
+```sh
+codex plugin marketplace add vvinogra/apollo-run
+codex plugin add apollo-run@apollo-run
+```
 
 ## What you need
 

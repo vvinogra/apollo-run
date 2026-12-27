@@ -18,12 +18,19 @@ fix what you find, **apollo-fix-app**.
 
 - **Do no harm.** The app may talk to a real backend and a real account. Never do what cannot be
   undone or what reaches other people: pay, order, send, post, invite, call, delete data you did
-  not create, change a password, close an account. Walk up to such a button, note it as not
-  tested, and go back. Do it only when the user said this build uses test data and that action is fine.
+  not create, change a password, close an account. This rules out the final button, not the
+  screens before it: open the checkout, fill its fields, look at what it says, then go back
+  without pressing "Place order" and note that button as not tested. Don't submit such a form to try
+  its validation either: it may go through. Press it only when the user said this build uses test
+  data and that action is fine.
 - **Evidence, not impressions.** A bug has something to show for it: a crash trace, a failed
   request, a log line, a wrong text on the screen. What only looks odd is a question for the user.
-- **Confirm before you call it a bug.** Trigger it a second time from a fresh launch. What happened
+- **Confirm before you call it a bug.** Trigger it a second time from a fresh start. What happened
   once is reported as "seen once".
+- **A fresh start is two actions:** `kill_app`, then `launch_app`. `launch_app` alone can bring back the
+  running process, with everything it still holds in memory.
+- **One call at a time.** A session refuses a call while another one runs, so never send two calls
+  for it in parallel.
 - **Save each bug when you confirm it**, not at the end: recorded steps are gone when the session
   ends, and it ends after 10 minutes without a host tool call.
 - **Breadth first.** See every screen once before you dig into one. A bug on a main screen
@@ -69,7 +76,7 @@ Keep a map as you go, and write it in your reply text so it survives a long sess
 Home            seen   -> Search, Cart, Profile
 Search          seen   -> Product
 Product         open
-Cart            seen   BUG 1 (crash on promo code)
+Cart            seen   BUG 1 (total wrong after removing an item)
 Profile         signed out only
 ```
 
@@ -83,10 +90,11 @@ reached:
 3. Use its controls: each kind of control once, not each row of a list. Scroll to the end.
 4. Check what happened (below), then go `back` and see that you land where you came from.
 
-Steps you need not look at in between go in one `act_on_device` as `actions: [...]`. For anything
-that loads, use `wait_for_condition { gone: "Loading" }` rather than observing in a loop.
+Steps you need not look at in between go in one `act_on_device` as `actions: [...]`. Start a new call
+after anything that changes the screen (a launch, typing that opens the keyboard) when the next
+target is a point or an element you have not seen yet. For anything that loads, use `wait_for_condition { gone: "Loading" }` rather than observing in a loop.
 
-**After every new screen and every submit, check:**
+**After every new screen and every submit, make all of these checks**, also when the screen looks fine:
 
 | Look at | Bug when |
 | --- | --- |
@@ -94,6 +102,9 @@ that loads, use `wait_for_condition { gone: "Loading" }` rather than observing i
 | `get_app_logs { minLevel: "warn", since: "last_read" }` | `crashes` is not empty, or an error follows from what you did |
 | `get_network_requests { failedOnly: true, since: "last_read" }` | the app's own backend answers 4xx or 5xx, or not at all, for something that should work |
 | the screen | a spinner that never ends, an empty screen with no message, a raw error or `null` / `NaN` / `undefined` in a text, a button that does nothing |
+
+A crash can look like going back: Android may restart the app on the screen before. When you land
+on a screen you did not ask for, read the log before you explain it any other way.
 
 `since: "last_read"` leaves no gap between two checks. A failed request to an analytics or ad host,
 or a 401 before login, is usually not a bug.
@@ -107,7 +118,7 @@ first, and try what users do by accident:
 - tap a submit button twice fast (`{ type: "tap", target, repeat: 2 }`): one result, not two. Only
   where one submit would be fine too;
 - go `back` in the middle of a flow, then open it again;
-- `launch_app` again in the middle of a flow (it restarts the app): is saved data still there?
+- change each setting and fill the cart, then `kill_app` and `launch_app`: is it all still there?
 - a search with no results, a list with nothing in it.
 
 With the user's opt-ins, also: `rotate`, `set_appearance` and `set_network` (`device-settings`),
@@ -121,17 +132,27 @@ As soon as something looks like a bug:
 
 1. **Same bug?** The same top app frame in the crash, or the same request and status, is a bug you
    already have: note the second way to reach it and move on.
-2. **Again, from the start.** `launch_app`, then the shortest path to it, without detours. These
-   clean steps are the ones to save. If it does not come back after two tries, list it as "seen
+2. **Again, from the start.** `kill_app`, `launch_app`, then the shortest path to it, without detours.
+   These clean steps are the ones to save. If it does not come back after two tries, list it as "seen
    once" with its evidence.
 3. `save_as_test { session, name, file, dryRun: true }` lists the recorded steps by number. Keep the
-   ones from that last `launch_app` on (`steps: [...]`).
+   ones from that last `kill_app` on (`steps: [...]`), with the `kill_app` and `launch_app` steps: without
+   them the test starts wherever the last one stopped.
 4. Add `assert` checks for what **should** be there, so the test fails now and passes after the
-   fix: `[{ "visible": "Discount" }]` for the screen a crash kept you from,
-   `[{ "not_visible": "Something went wrong" }]` for an error. Assert only what you know is right.
+   fix: `[{ "visible": "Order history" }]` for the screen a crash kept you from,
+   `[{ "not_visible": "Something went wrong" }]` for an error. An assert matches an element's whole
+   text or label, so copy it letter by letter from the element list, without the role: for
+   `[7] ProgressBar "Loading"` write `Loading`, not `Loading spinner`. Assert only what you know is right.
    If you would have to guess the expected behaviour, ask the user instead.
-5. Read the YAML, then save it without `dryRun` under `bugs/`, for example
-   `bugs/promo-code-crash.yaml`. Leave out steps that typed a credential: only env secrets are
+5. **Check that the assert fails now**, while the bug is on the screen. For a `not_visible` text,
+   `wait_for_condition { gone: "Loading", timeoutS: 2 }` must not match; for a `visible` text,
+   `wait_for_condition { element: "Order history", timeoutS: 2 }` must not match. If it matches, the test
+   would pass with the bug in the app: fix the text.
+6. **Make it pass after the fix, too, on every run.** A value that depends on what earlier runs left
+   behind (a cart total, a number of items) breaks the second time. Assert something that does
+   not depend on it, or add steps that empty the cart first.
+7. Read the YAML, then save it without `dryRun` under `bugs/`, for example
+   `bugs/cart-total-after-remove.yaml`. Leave out steps that typed a credential: only env secrets are
    masked. Never pass `overwrite`.
 
 **Some bugs do not fit a test.** A test checks the screen. A bug that only shows in the log or the
@@ -139,7 +160,7 @@ requests, a layout problem, or a failure you caused with `set_network_faults` (a
 replay the fault) would give a test that passes today. Don't save one; report the bug with its
 evidence.
 
-After a crash, `launch_app` and go on with the map. If the app cannot start any more, stop and report.
+After a crash, start the app again and go on with the map. If the app cannot start any more, stop and report.
 
 ### 6. Finish
 
@@ -155,14 +176,14 @@ Then report, worst first, in this shape:
 ```text
 Explored 14 screens of Acme Shop on emulator-5554 (Android 14), 82 actions. 2 bugs, 1 to check.
 
-1. Crash: applying a promo code closes the app
-   Cart > type "SAVE10" > Apply. 2 of 2 tries.
-   NumberFormatException at PromoParser.kt:42 (log)
-   Test: .apollo/tests/bugs/promo-code-crash.yaml
+1. Crash: opening a past order closes the app
+   Profile > Orders > first order. 2 of 2 tries.
+   NullPointerException at OrderDetailFragment.kt:57 (log)
+   Test: .apollo/tests/bugs/order-detail-crash.yaml
 2. ...
 
 Seen once: ...
-Not tested: payment (would place a real order), Profile (needs an account)
+Not tested: the "Place order" button (would place a real order), Profile (needs an account)
 Report: .apollo/reports/2026-12-27-exploration-of-acme-shop.md
 ```
 

@@ -1,10 +1,17 @@
 ## ADDED Requirements
 
 ### Requirement: Exploration skill
-The bundled skills SHALL include `apollo-explore-app`, which has the agent walk an app through the host-mode tools to find bugs nobody reported. It SHALL set a limit of actions or screens and SHALL have the agent check the log, the requests and the screen as it goes. A bug SHALL count as confirmed only when it was triggered a second time from a fresh launch. A confirmed bug SHALL be saved as a test that asserts the expected behaviour, unless a test cannot check it.
+The bundled skills SHALL include `apollo-explore-app`, which has the agent walk an app through the host-mode tools to find bugs nobody reported. It SHALL set a limit of actions or screens and SHALL have the agent check the log, the requests and the screen as it goes. A bug SHALL count as confirmed only when it was triggered a second time after the app was stopped and launched again.
+
+#### Scenario: Seen once
+- **WHEN** a problem does not come back after a fresh start
+- **THEN** the agent reports it as seen once and saves no test for it
+
+### Requirement: Explored bugs become failing tests
+`apollo-explore-app` SHALL have the agent save each confirmed bug as a test that asserts the expected behaviour and starts by stopping and launching the app, unless a test cannot check it. The agent SHALL check that the assert does not hold while the bug is on the screen.
 
 #### Scenario: A crash is found
-- **WHEN** the agent, following the skill, triggers a crash twice from a fresh launch
+- **WHEN** the agent, following the skill, triggers a crash twice, the second time after stopping and launching the app
 - **THEN** it saves the shortest steps with `save_as_test` and an assert for the state the crash prevented, and reports the crash with its trace
 
 #### Scenario: A bug no test can check

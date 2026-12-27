@@ -24,6 +24,9 @@ See `openspec/specs/` for the requirements this package implements.
 - Every error has one form: `apollo-run <command>: <message>` on stderr, then a hint on its own
   line when there is one (`errorText` in `args.ts`; errors that share a hint share one hint line).
   A warning is `warning: <message>`. The exit code is not printed.
+- A flag that takes one value may be given once: parseArgs would keep the last one and say
+  nothing, so `parseFlags` makes a second one a usage error. `--tag`, `--exclude-tag`,
+  `--device`, `--allow` and `--tools` add to a list and may repeat.
 - Every error has a stable code, from one catalogue (`@apollo-run/runner/error-codes`). Text does
   not show it (text is for people; `--debug` adds an `error code <code>: ...` line); `--json` does.
 - `--json` on `run`, `list`, `devices` and `doctor` means stdout is exactly one JSON document,
@@ -56,7 +59,11 @@ Starts a workspace in the current directory: `.apollo/env/dev.yaml` (the app ids
 first test. An `apollo.config.yaml` already there decides the folders (`paths:`). It never
 overwrites a file. `--model <provider/model>` also writes the user-level models config
 (`~/.config/apollo/config.yaml`) when that file does not exist yet. It refuses the home directory
-and a directory inside another workspace (exit 2).
+and a directory inside another workspace (exit 2). The next steps are about the files that are
+there: an app id is looked for only when the env file is new (a `--android` or `--ios` that a kept
+file does not hold is reported as not written), replacing the placeholder is asked for only while
+the env file holds it, and naming a model only while neither `APOLLO_MODEL` nor the models config a
+run would read names one. A `.yml` env file or test counts as the `.yaml` init would write.
 
 The app ids come from `--android` and `--ios`, else from the project: the `applicationId` of the
 Android app module's Gradle file (Groovy or Kotlin DSL, with its flavors and build-type suffixes)
@@ -74,10 +81,16 @@ apollo-run init --model anthropic/claude-sonnet-5-5
 ## `apollo-run list [paths...]`
 
 Lists the tests as `apollo-run run` would compile them (id, file, tags, platforms or device roles)
-and the suites, without running anything or reading a secret. `--tag`, `--platform` and `--env`
-narrow and compile it as `run` does; `--json` prints the MCP `list_tests` shape with `schemaVersion`
-(1) as its first key. A file that does not compile is listed with its error, and the command exits
-2. A path that names no test, or no workspace, is an error (with `--json`, the error document).
+and the suites with their names and descriptions, without running anything, taking a device or
+model or reading a secret. Paths, `--suite`, `--tag`, `--exclude-tag`, `--platform` and `--env`
+select and compile as they do for `run`, through the same code (`loadSelected` in
+`@apollo-run/spec`), so a listing shows what that run would take. A file that does not compile and
+two files with one test id are listed as problems, and the command exits 2; a test the selection
+leaves out is not checked. With none of paths, `--suite`, `--tag`, `--exclude-tag` and
+`--platform`, every suite file (it must load and name tests), flow and env file is checked too.
+`--json` prints the MCP `list_tests` shape plus `suiteDetails`, with `schemaVersion` (1) as its
+first key. A path or suite that names no test, a suite that does not load, or no workspace, is an
+error (with `--json`, the error document).
 
 ## `apollo-run devices`
 
@@ -89,9 +102,11 @@ devices cannot be listed it exits 3 (code `device_listing_failed`).
 ## `apollo-run doctor`
 
 Checks this machine and says how to fix each problem: Node.js, the workspace and env files, the
-models config and provider keys (names only), adb, the Android SDK and
+models config and provider keys (names only), the user-level config's `limits:` and `allow:` (an
+unknown key or name fails; a section a run would ignore warns), adb, the Android SDK and
 devices, the driver builds, scrcpy, Xcode, iOS simulators and devices, and mitmdump. The checks are
-the MCP server's `diagnose_setup`; nothing is changed. `--platform android|ios` limits them, `--json`
+the MCP server's `diagnose_setup` (which reports the user config with its own limits, as
+`mcp-config`); nothing is changed. `--platform android|ios` limits them, `--json`
 prints the report as JSON (its first key is `schemaVersion`, 1). Exits 0 when no check failed (warnings allowed), 1 when one failed.
 
 ## `apollo-run run [paths...]`
@@ -218,11 +233,11 @@ clear the app's data (`launch_app` with `clearState`: `clear-state`), change dev
 (rotate, location, appearance, locale, network: `device-settings`), answer fingerprint or Face ID
 prompts (`biometrics`), open deep links (`deep-links`) or set permissions itself
 (`set-permissions`). A test may leave the app without an opt-in (tap Allow on a permission dialog,
-open Settings, go to the home screen) unless its file has `stay_in_app: true`. `leave-app` and
-`other-apps` (a session for an app no env names) are for the MCP server's host mode only and change
-nothing for a run. An unknown name is a usage error that lists the
-valid ones. The
-user-level config can grant them too, with a top-level `allow:` list (or comma-separated string);
+open Settings, go to the home screen) unless its file has `stay_in_app: true`. `leave-app`,
+`other-apps` (a session for an app no env names), `network-faults` and `ios-network-capture` are for
+the MCP server's host mode only: they change nothing for a run, and `--allow` with one of them says so
+in a warning. An unknown name is a usage error that lists
+the valid ones. The user-level config can grant them too, with a top-level `allow:` list (or comma-separated string);
 it is merged with `--allow`, and the run prints the result (`allow: ...`). The workspace
 `apollo.config.yaml` arrives through pull requests and cannot grant them: an `allow:` there, or in
 a user-level config inside the workspace or its git checkout (or a symlink into it), is ignored

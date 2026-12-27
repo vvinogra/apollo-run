@@ -118,7 +118,7 @@ in three groups, which is also how you [expose fewer of them](#fewer-tools).
 
 | Tool | What it does |
 | --- | --- |
-| `list_tests` | The workspace's tests, suites, and files that don't compile |
+| `list_tests` | The workspace's tests, suites, and files that don't compile or load |
 | `run_tests` | Start a run of a suite, some tests or every test, in the background, and return its id at once |
 | `get_run` | A run's progress and per-test verdicts; `waitS` waits for it to end |
 | `answer_run` | When your agent decides the steps: answer the run's question and get the next one |

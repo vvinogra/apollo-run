@@ -9,6 +9,9 @@
 export const DOCS_URL = 'https://github.com/vvinogra/apollo-run/blob/main/docs/how-it-works.md';
 export const ISSUES_URL = 'https://github.com/vvinogra/apollo-run/issues';
 
+/** The `--allow` names only the MCP server's host mode reads: a run gets nothing from them (null in ALLOW_NAMES, and `leave-app`: a run's tests may leave the app without it). */
+export const HOST_ONLY_ALLOW_NAMES = ['leave-app', 'other-apps', 'network-faults', 'ios-network-capture'] as const;
+
 /** `--allow`'s names, in ALLOW_NAMES order (@apollo-run/runner). */
 export const ALLOW_NAMES_HELP = ['clear-state', 'device-settings', 'biometrics', 'deep-links', 'set-permissions', 'leave-app', 'other-apps', 'network-faults', 'ios-network-capture'] as const;
 /** `mcp install --client`'s values, in CLIENT_IDS order (@apollo-run/mcp). */
@@ -412,6 +415,8 @@ The agent:
                            off: do not read or write the cache (.apollo/cache)
   --allow <list>           Let the agent do what it may not by default, comma-separated (repeat to add):
                            ${wrapList(ALLOW_NAMES_HELP, ' '.repeat(27))}
+                           ${HOST_ONLY_ALLOW_NAMES.join(', ')} change nothing in a run:
+                           only the MCP server's host mode reads them
 
 Limits and retries:
   --retries <n>            Retry a failed test up to n times, at most 10 (overrides each test's
@@ -504,9 +509,9 @@ Exit codes: 0 done, 1 a file could not be written, 2 usage error or a directory 
 export const DOCTOR_USAGE = `Usage: apollo-run doctor [--platform android|ios] [--json] [--debug]
 
 Check what running tests on this machine needs, and say how to fix each problem: Node.js, the
-workspace and its env files, the models config and provider keys (variable names only), adb,
-the Android SDK and devices, the driver builds, scrcpy, Xcode, iOS
-simulators and devices, and mitmdump. Nothing is changed: every check is a version or list call.
+workspace and its env files, the models config and provider keys (variable names only), the user
+config's limits: and allow:, adb, the Android SDK and devices, the driver builds, scrcpy, Xcode,
+iOS simulators and devices, and mitmdump. Nothing is changed: every check is a version or list call.
 
   --platform android|ios  Only the checks for this platform, plus the common ones
   --json                  Print the report as one JSON document on stdout; when the checks cannot
@@ -524,16 +529,26 @@ Examples:
 Exit codes: 0 no check failed (warnings allowed), 1 a check failed, 2 usage error or the checks could not run.
 `;
 
-export const LIST_USAGE = `Usage: apollo-run list [paths...] [--tag <list>] [--platform android|ios] [--env <name>] [--json]
-       [--debug]
+export const LIST_USAGE = `Usage: apollo-run list [paths...] [--suite <name|file>] [--tag <list>] [--exclude-tag <list>]
+       [--platform android|ios] [--env <name|file>] [--json] [--debug]
 
 List the workspace's tests as "apollo-run run" would compile them: id, file, tags, platforms and
-device roles, plus the suites. Runs nothing and reads no secret. A file that does not compile is
-listed with its error.
+device roles, plus the suites with their names and descriptions. Paths, --suite, --tag,
+--exclude-tag and --platform select as they do for run, so this shows what that run would run.
+Runs nothing, takes no device or model, and reads no secret.
 
+A test file that does not compile is listed with its error, and so are two files with one test id.
+With no paths, --suite, --tag, --exclude-tag or --platform, every suite, flow and env file is
+checked too.
+
+  --suite <name|file>     Only what a run of this suite runs: a name in the suites dir, or a suite
+                          file path relative to the current directory; paths and tags narrow it
   --tag <list>            Only tests with one of these tags, comma-separated (repeat to add)
+  --exclude-tag <list>    Leave out tests with any of these tags, comma-separated (repeat to add);
+                          wins over --tag
   --platform android|ios  Only tests that can run on this platform
-  --env <name>            Env name or file the tests are compiled with (default: dev, or the only env)
+  --env <name|file>       Env name, or an env file path relative to the current directory, the
+                          tests are compiled with (default: dev, or the only env)
   --json                  Print the listing as one JSON document on stdout; when there is none
                           to print (no workspace), {"error": {...}} with a stable code (apollo-run
                           help json)
@@ -542,11 +557,13 @@ listed with its error.
   -h, --help              Show this help
 
 Examples:
-  apollo-run list                          Every test and suite
-  apollo-run list auth --tag smoke         The smoke tests under auth/
-  apollo-run list --platform ios --json    What can run on iOS, as JSON
+  apollo-run list                                     Every test and suite, all files checked
+  apollo-run list auth --tag smoke                    The smoke tests under auth/
+  apollo-run list --suite smoke --exclude-tag slow    What that run would run
+  apollo-run list --platform ios --json               What can run on iOS, as JSON
 
-Exit codes: 0 listed, 2 usage error, no workspace, or a file that does not compile.
+Exit codes: 0 listed; 2 usage error, no workspace, a suite or selection that cannot be used, or a
+file with a problem.
 `;
 
 export const DEVICES_USAGE = `Usage: apollo-run devices [--platform android|ios] [--json] [--debug]

@@ -240,6 +240,10 @@ test('list prints nothing from the workspace files that could rewrite the termin
   assert.match(w.stdout.text, /sly +Sly +abc/);
   // eslint-disable-next-line no-control-regex -- matching control characters is the point
   assert.doesNotMatch(w.stdout.text, /[\x00-\x08\x0b-\x1f\u202E]/);
+  // The same name quoted by an error.
+  await w.put('.apollo/suites/narrow.yaml', 'name: "Narrow\\e[2J"\ntests: [login.yaml]\n');
+  assert.equal(await w.cli(['list', '--suite', 'narrow', 'cart.yaml']), 2);
+  assert.match(w.stderr.text, /no test of suite "Narrow" matches cart\.yaml/);
 });
 
 test('list checks one file per flow name, and a blank path is no selection', async (t) => {

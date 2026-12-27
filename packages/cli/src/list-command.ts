@@ -136,7 +136,10 @@ export async function listCommand(args: readonly string[], deps: ListCommandDeps
     // The code a run gives the same error (no workspace, a path that names no test): the catalogue
     // is one small module, loaded only now.
     const { loaderError } = await import('@apollo-run/runner/error-codes');
-    return commandError({ stderr: deps.stderr, json, debug: deps.debug }, 'list', loaderError(stage, err), EXIT_USAGE);
+    const { sanitizeForTerminal } = await import('@apollo-run/security');
+    const error = loaderError(stage, err);
+    // The message can quote a workspace file (a suite's name).
+    return commandError({ stderr: deps.stderr, json, debug: deps.debug }, 'list', { ...error, message: sanitizeForTerminal(error.message) }, EXIT_USAGE);
   }
   if (deps.debug) {
     const files = new Set(listing.tests.map((t) => t.file));

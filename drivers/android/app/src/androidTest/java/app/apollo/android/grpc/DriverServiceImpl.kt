@@ -143,7 +143,7 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
         } else {
             DeviceActions.enterText(value, false, 0)
         }
-        ApolloActions.repairTypedText(field, value)
+        ApolloActions.repairTypedText(field, value) { DeviceActions.enterText(it, false, 0) }
     }
 
     override fun eraseText(request: EraseTextRequest, responseObserver: StreamObserver<ActionResponse>) {

@@ -1,0 +1,92 @@
+// Written for apollo-run (Apache-2.0).
+
+package app.apollo.android.action
+
+/** What a field that was empty before typing holds, against what was typed into it. */
+enum class TypedText {
+    /** The text, as typed. */
+    WHOLE,
+
+    /** The same characters in another order: the keys were delivered out of order. */
+    REORDERED,
+
+    /** Only the start of the text: the end was lost. */
+    CUT_OFF,
+
+    /** Only some of the characters, in their order, and not just the start: some went missing on the way. */
+    GAPPED,
+
+    /** Only the start, at the length limit the field declares: the field cut it off. */
+    TOO_LONG,
+
+    /** Anything else: a formatter, or a field that cleared itself, which is the app's doing. */
+    CHANGED,
+}
+
+/** Compares what the field reads ([actual]) with what was typed. [maxLength] is -1 when the field declares no limit. */
+fun typedText(actual: String, expected: String, maxLength: Int): TypedText {
+    if (actual == expected) return TypedText.WHOLE
+    val prefix = actual.length < expected.length && expected.startsWith(actual)
+    if (prefix && maxLength in 0 until expected.length && actual.length >= maxLength) return TypedText.TOO_LONG
+    val reordered = actual.length == expected.length && actual.toList().sorted() == expected.toList().sorted()
+    if (reordered) return TypedText.REORDERED
+    if (actual.isEmpty() || actual.length >= expected.length) return TypedText.CHANGED
+    if (prefix) return TypedText.CUT_OFF
+    return if (isSubsequence(actual, expected)) TypedText.GAPPED else TypedText.CHANGED
+}
+
+/** Whether the characters of [part] all appear in [whole], in the same order. */
+private fun isSubsequence(part: String, whole: String): Boolean {
+    var next = 0
+    for (c in whole) if (next < part.length && part[next] == c) next++
+    return next == part.length
+}
+
+/** The field that was empty before typing, as [checkTypedText] reads and changes it. */
+interface TypedField {
+    /** The length limit the field declares, -1 for none. */
+    val maxLength: Int
+
+    /** What the field reads, once it reads [expected] or the wait ran out; null when it cannot be checked. */
+    fun read(expected: String): String?
+
+    /** Puts [text] into the field in one go, past the keyboard and its key restrictions; false when refused. */
+    fun set(text: String): Boolean
+
+    /** Types [text] into the field as keys. */
+    fun type(text: String)
+}
+
+/**
+ * Puts right what typing [expected] into the empty [field] got wrong on the way. Keys out of order and
+ * a missing end are set whole. Characters missing before the end are either keys that were lost or ones
+ * the field refuses (`android:digits`, a numeric keyboard), and setting the text would slip past such
+ * a rule: so the text is typed once more. The field's own rule drops the same characters again, and its
+ * result is kept; a keyboard that lost a key does not, and whatever is still missing is then set.
+ *
+ * Throws when the field declares a length limit and kept only the start, with counts only (the text
+ * may be a secret).
+ */
+fun checkTypedText(field: TypedField, expected: String, log: (String) -> Unit) {
+    val actual = field.read(expected) ?: return
+    val trouble = when (typedText(actual, expected, field.maxLength)) {
+        TypedText.WHOLE, TypedText.CHANGED -> return
+        TypedText.TOO_LONG -> throw IllegalStateException(
+            "the field kept only the first ${actual.length} of the ${expected.length} characters typed (it allows ${field.maxLength})"
+        )
+        TypedText.REORDERED -> "keys arrived out of order"
+        TypedText.CUT_OFF -> "the end of the text was lost"
+        TypedText.GAPPED -> {
+            val at = actual.commonPrefixWith(expected).length
+            log("typed text: characters are missing (${actual.length} of ${expected.length}, the first at $at); typing it again")
+            // Typing into a field that could not be cleared would add to what it holds.
+            if (!field.set("")) return
+            field.type(expected)
+            val again = field.read(expected) ?: return
+            if (again == actual || again == expected) return
+            "keys were lost again (${again.length} of ${expected.length})"
+        }
+    }
+    log("typed text: $trouble (${actual.length} of ${expected.length} characters); setting the text")
+    field.set(expected)
+}

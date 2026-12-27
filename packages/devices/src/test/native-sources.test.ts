@@ -50,10 +50,12 @@ test('Android: long text goes in whole, and a cut-off text is put right or repor
   assert.doesNotMatch(impl, /debugLog\([^)]*request\.value\}/, 'the typed text is not logged');
   const actions = read(android, 'action/ApolloActions.kt');
   assert.match(actions, /if \(node != field \|\| node\.isPassword\) return null/, 'focus moved: not checked');
-  assert.match(actions, /prefix && limit in 0 until expected\.length && actual\.length >= limit/, 'reported only for a declared length limit');
-  assert.match(actions, /val cutOff = prefix && actual\.isNotEmpty\(\)/);
+  // What the field holds is judged in TypedText.kt, which the driver's JVM unit tests cover.
+  assert.match(actions, /checkTypedText\(typed, expected, ::debugLog\)/);
+  const judge = read(root, 'drivers/android/app/src/main/java/app/apollo/android/action/TypedText.kt');
+  assert.match(judge, /prefix && maxLength in 0 until expected\.length && actual\.length >= maxLength/, 'reported only for a declared length limit');
   // Counts only: the typed text may be a secret.
-  assert.doesNotMatch(actions, /(IllegalStateException|debugLog)\([^)]*\$\{?expected(?!\.length)/);
+  for (const source of [actions, judge]) assert.doesNotMatch(source, /(IllegalStateException|debugLog|log)\([^)]*\$\{?(expected|actual|again)(?!\.length)/);
 });
 
 test('Android: session token interceptor, device id echoed, keyboard check sees windows, unset permission', () => {

@@ -450,18 +450,12 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             // apollo-run: a locale set through SetLocale applies to apps launched afterwards.
             launchArgs.append(contentsOf: ApolloActions.localeLaunchArguments())
 
-            let hasArgs = !launchArgs.isEmpty
-            
-            if !hasArgs && app.state == .runningForeground {
-                // No arguments and already in foreground - just activate (no-op but ensures focus)
-                app.activate()
-            } else {
-                // Need to launch (applies arguments, or app not running)
-                if !launchArgs.isEmpty {
-                    app.launchArguments = launchArgs
-                }
-                app.launch()
+            if !launchArgs.isEmpty {
+                app.launchArguments = launchArgs
             }
+            // apollo-run: launch means a new process, also when the app is in front: XCTest's launch()
+            // terminates a running instance first.
+            app.launch()
             
             Thread.sleep(forTimeInterval: 0.5)
             

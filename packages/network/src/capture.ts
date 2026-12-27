@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   CleanupStack,
   defaultRunner,
@@ -181,6 +182,8 @@ export function probeLoopbackPort(port: number, timeoutMs = 1000): Promise<boole
 }
 
 const MAX_STDERR = 8 * 1024;
+/** The addon that makes mitmdump write each log line at once. An addon, not PYTHONUNBUFFERED: mitmdump's standalone builds may not read Python's environment variables. */
+const LINE_BUFFERED_ADDON = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'addons', 'line_buffered.py');
 
 /** mitmdump's info line: "HTTP(S) proxy listening at 127.0.0.1:8080." (10.x and 11.x). */
 export function listening(output: string, port: number): boolean {
@@ -287,6 +290,8 @@ export class NetworkCapture {
     this.cleanup.add('mitmdump', async () => { await this.kill(); });
     const args = [
       ...(this.opts.commandArgs ?? []),
+      // Before any other addon: into a pipe mitmdump would keep the line that says it is listening.
+      '-s', LINE_BUFFERED_ADDON,
       '--listen-host', this.opts.listenHost ?? '127.0.0.1',
       '--listen-port', String(port),
       '--set', `hardump=${rawHarPath}`,

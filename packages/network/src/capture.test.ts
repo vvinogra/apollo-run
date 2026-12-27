@@ -153,6 +153,7 @@ test('argv: mitmdump runs on 127.0.0.1 with hardump, confdir and flow_detail=0; 
     assert.equal(port, given);
     assert.deepEqual(spy.calls[0]?.args, [
       FAKE,
+      '-s', fileURLToPath(new URL('../addons/line_buffered.py', import.meta.url)),
       '--listen-host', '127.0.0.1',
       '--listen-port', String(given),
       '--set', `hardump=${rawHarPath}`,
@@ -425,7 +426,11 @@ test('real mitmdump captures a request to a local server', { skip: realMitmdump 
   await preflightMitmdump();
   const root = tmpRoot();
   const srv = await upstream();
-  const cap = new NetworkCapture({ tmpRoot: root, signalCleanup: null, readyTimeoutMs: 30_000 });
+  // Python must not be told from outside to write at once, and no probe connects: enough "client
+  // connect" lines would push the listening line out of its buffer by luck.
+  const env = { ...process.env };
+  delete env.PYTHONUNBUFFERED;
+  const cap = new NetworkCapture({ tmpRoot: root, signalCleanup: null, env, probe: async () => true });
   try {
     const { port } = await cap.start();
     assert.equal(await getViaProxy(port, `http://127.0.0.1:${srv.port}/api`), 200);

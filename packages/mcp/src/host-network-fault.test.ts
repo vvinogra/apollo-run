@@ -145,11 +145,11 @@ test('set_network_faults: the host addon reads fault rules only with the opt-in;
   const withOptIn = await argsOf('allow: [network-faults]\n', path.join(dir, 'on.log'));
   assert.ok(withOptIn.length >= 2, 'warm-up and the session segment');
   for (const args of withOptIn) {
-    assert.equal(args[args.indexOf('-s') + 1], HOST_ADDON);
+    assert.equal(args[args.lastIndexOf('-s') + 1], HOST_ADDON);
     assert.ok(args.some((a) => /^apollo_faults=.*faults\.json$/.test(a)), args.join(' '));
   }
   for (const args of await argsOf(undefined, path.join(dir, 'off.log'))) {
-    assert.equal(args[args.indexOf('-s') + 1], HOST_ADDON);
+    assert.equal(args[args.lastIndexOf('-s') + 1], HOST_ADDON);
     assert.ok(!args.some((a) => a.startsWith('apollo_faults=')), args.join(' '));
     assert.ok(args.some((a) => /^apollo_flows=.*flows\.jsonl$/.test(a)) && args.includes('apollo_watch_stdin=true'), args.join(' '));
     assert.ok(!args.some((a) => a.startsWith('proxyauth=')), 'no proxy auth on a loopback capture');

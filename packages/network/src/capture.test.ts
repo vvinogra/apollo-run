@@ -749,8 +749,14 @@ for d in (hello("a.example.com", ("10.0.0.1", 443)), hello(None, ("10.0.0.2", 84
 def connection(address):
     return types.SimpleNamespace(server=types.SimpleNamespace(id="c", address=address, error=None))
 
+# As mitmproxy runs hooks: on Python 3.12 and later a new task runs at once, up to its first wait.
+async def hooks(*connections):
+    if hasattr(asyncio, "eager_task_factory"):
+        asyncio.get_running_loop().set_task_factory(asyncio.eager_task_factory)
+    await asyncio.gather(*(addon.server_connect(c) for c in connections))
+
 def connect(c):
-    asyncio.run(addon.server_connect(c))
+    asyncio.run(hooks(c))
 
 assert asyncio.run(addon.addresses("127.0.0.1", 80))[:1] == ["127.0.0.1"]
 # Names are looked up on the computer; a stand-in, so the test needs no DNS.
@@ -867,13 +873,15 @@ assert asked == [4000]
 
 async def both():
     a, b = connection(("localhost", 4001)), connection(("127.0.0.1", 4001))
-    await asyncio.gather(addon.server_connect(a), addon.server_connect(b))
+    await hooks(a, b)
     return a.server.address, b.server.address
 
 sys.stderr = ApolloRun()
 together = asyncio.run(both())
 sys.stderr = real
-assert together == (("127.0.0.1", 40014),) * 2 and asked == [4000, 4001], (together, asked)
+assert together == (("127.0.0.1", 40014),) * 2, together
+# Run at once, the first has its forward before the second starts; otherwise the second waits for it.
+assert asked == [4000, 4001], asked
 # No forward: the request fails, never to the computer's port of that number, and the next one asks again.
 for _ in range(2):
     c = connect_asking(("localhost", 5000))
@@ -883,6 +891,13 @@ assert asked == [4000, 4001, 5000, 5000]
 addon.ask.__func__.__globals__["FORWARD_SECONDS"] = 0.1
 c = connect_asking(("localhost", 6000))
 assert c.server.address == ("localhost", 6000) and c.server.error and asked[-1] == 6000
+# Whatever goes wrong: mitmproxy would connect to the address as asked after a hook that raised.
+async def broken(port, path):
+    raise KeyError()
+forward, addon.forward = addon.forward, broken
+c = connect_asking(("localhost", 6001))
+assert c.server.address == ("localhost", 6001) and c.server.error, "any failure fails the request"
+addon.forward = forward
 # A forward that is gone (the connection to it fails): the next one asks for a new one.
 c = connect_asking(("localhost", 4000))
 addon.server_connect_error(c)

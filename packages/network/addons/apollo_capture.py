@@ -49,7 +49,7 @@ class Capture:
         self.aliased = {}
         # Ports of this computer that lead to the device: device port -> computer port.
         self.forwards = {}
-        # Device ports asked for and not yet answered: port -> task.
+        # The last ask for each device port: port -> task.
         self.asking = {}
 
     def load(self, loader):
@@ -113,17 +113,18 @@ class Capture:
             return 0
         except (OSError, ValueError):
             return 0
-        finally:
-            del self.asking[port]
 
     async def forward(self, port, path):
         """The port of this computer that leads to the device's `port`; 0 when apollo-run could not make one."""
         if port in self.forwards:
             return self.forwards[port]
-        if port not in self.asking:
-            self.asking[port] = asyncio.ensure_future(self.ask(port, path))
+        task = self.asking.get(port)
+        # A finished task stays until the next ask replaces it: it cannot remove itself, because
+        # mitmproxy runs tasks eagerly and one may finish before it is stored here.
+        if task is None or task.done():
+            task = self.asking[port] = asyncio.ensure_future(self.ask(port, path))
         # Shielded: one connection given up does not take the answer from the others waiting for it.
-        return await asyncio.shield(self.asking[port])
+        return await asyncio.shield(task)
 
     async def reversed_to(self, port):
         """
@@ -169,9 +170,10 @@ class Capture:
             return
         try:
             target = await self.on_this_computer(address[0], address[1], ctx.options)
-        except OSError as error:
-            # Never this computer's port of the same number instead: another server would answer.
-            data.server.error = str(error)
+        except Exception as error:
+            # mitmproxy would go on to the address as asked, after a hook that raised too: this
+            # computer's port of the same number, where another server would answer.
+            data.server.error = str(error) if isinstance(error, OSError) else "apollo-run: %r" % error
             return
         if target is None or target[1] == ctx.options.listen_port:
             return

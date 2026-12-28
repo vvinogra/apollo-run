@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { AndroidDriver } from '../android/AndroidDriver.js';
 import { IosSimulatorDriver } from '../ios/IosSimulatorDriver.js';
@@ -86,6 +86,16 @@ test('smoke: iOS simulator', { skip: !ios && 'set APOLLO_SMOKE_IOS=<udid>' }, as
     const expected = [0, 1].flatMap((dw) => [0, 1].map((dh) => iosScreenshotSize(native.width - dw, native.height - dh)));
     assert.ok(expected.some((e) => e.width === shot.width && e.height === shot.height),
       `the driver sent ${shot.width}x${shot.height}; for a ${native.width}x${native.height} screen the rule gives ${expected.map((e) => `${e.width}x${e.height}`).join(' or ')}`);
+    // A recording stopped with SIGINT ends cleanly, so a test's video is kept: stopRecording throws when it does not.
+    const video = join(testTempDir('apollo-smoke-video-'), 'video.mp4');
+    const { width, height } = (await driver.observe()).screen!;
+    await driver.startRecording(video);
+    // The recorder writes a frame when the screen changes: page the home screen and back.
+    for (const [from, to] of [[0.8, 0.2], [0.2, 0.8]] as const) {
+      await driver.perform({ type: 'swipe', from: { x: Math.round(width * from), y: Math.round(height / 2) }, to: { x: Math.round(width * to), y: Math.round(height / 2) } });
+    }
+    await driver.stopRecording();
+    assert.ok(statSync(video).size > 0, 'the recording was written');
   } finally {
     await driver.dispose();
   }

@@ -14,3 +14,9 @@
 ## 3. Docs and release (bead appolo-n2y.13)
 
 - [x] 3.1 Docs, help, skill, schemas, changeset
+
+## 4. Follow-up (bead appolo-n2y.13)
+
+- [x] 4.1 Show the check the screens around the last step's final action
+- [x] 4.2 Tell the planner the wait limit; drop what a replayed step's look keeps
+- [x] 4.3 Docs and help that still said a replay makes no model call

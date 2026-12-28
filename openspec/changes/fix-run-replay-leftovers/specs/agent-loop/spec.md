@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A check only looks
-The check of a finished step (the check-only step of `expected_state`, and the check after a replayed step) SHALL perform no action other than a wait. A wait SHALL NOT count against the action limit, and at most five SHALL be made. An action the model asks for SHALL NOT be performed, and the test SHALL fail, saying that the check may only look.
+The check of a finished step (the check-only step of `expected_state`, and the check after a replayed step) SHALL perform no action other than a wait. A wait SHALL NOT count against the action limit, at most five SHALL be made, and the planner SHALL be told that limit. An action the model asks for SHALL NOT be performed, and the test SHALL fail, saying that the check may only look.
 
 #### Scenario: The model tries to fix the screen
 - **WHEN** the expected state is not shown and the model asks to tap during the check

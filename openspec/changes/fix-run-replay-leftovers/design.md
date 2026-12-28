@@ -16,6 +16,10 @@ check's. A replay ran a step's actions and returned passed, whatever its text as
 - **Flash always checks `expected_state` in its own step.** It costs one more planner call on a live
   run when the last step is plain language. No opt-in can close the false pass, so this is the
   default. The last step's cache key still holds the expected text, so editing it invalidates.
+- **The check is shown what the last action produced**, as `pro`'s verifier is: the screens before
+  and after it, with the same rule for a short-lived message. A step of its own runs after the last
+  step's final planner call, by which time a toast is often gone. Appending the check to the acting
+  step again would bring the false pass back. The cost is one more screenshot in that call.
 - **`--verify-expected` reuses that step** with the `pro` profile: planner to look, verifier to judge.
 - **`notRerun` in `summary.json`** instead of copying old results into `tests`: totals, JUnit and the
   exit code describe the run that happened. The field is optional, so `schemaVersion` stays 2.

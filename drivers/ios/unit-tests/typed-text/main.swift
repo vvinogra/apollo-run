@@ -1,0 +1,30 @@
+// Written for apollo-run (Apache-2.0). Not part of the driver: a command-line front for the
+// driver's typed text comparison, so it can be tested without Xcode or a simulator.
+//
+// Arguments come in groups of three: the field before typing, the typed text, the field after
+// (for `--secure`, three lengths). Each group prints "<outcome> <arrived> <cutOff> <rest>"; the
+// outcome ends in "+taken" when the field may have taken the start (startTaken), and in "+breaks"
+// when only line breaks did not arrive.
+// packages/devices/src/test/ios-typed-text.test.ts builds it with the host's swiftc. By hand:
+//
+//   swiftc drivers/ios/apollo-ios-test/TypedText.swift drivers/ios/unit-tests/typed-text/main.swift -o /tmp/typed-text
+//   /tmp/typed-text "" qa@example.com q@example.com     # prints missing 13 false
+
+var arguments = Array(CommandLine.arguments.dropFirst())
+let secure = arguments.first == "--secure"
+if secure { arguments.removeFirst() }
+guard arguments.count % 3 == 0 else { fatalError("arguments come in groups of three") }
+
+for at in stride(from: 0, to: arguments.count, by: 3) {
+    let group = arguments[at..<(at + 3)].map { $0 }
+    let result = secure
+        ? TypedText.compareSecure(before: Int(group[0])!, typed: Int(group[1])!, after: Int(group[2])!)
+        : TypedText.compare(before: group[0], typed: group[1], after: group[2])
+    var outcome = result.outcome.rawValue
+    if result.startTaken { outcome += "+taken" }
+    if !secure, result.outcome == .missing || result.outcome == .reordered, group[1].contains(where: \.isNewline),
+       TypedText.allButLineBreaksArrived(before: group[0], typed: group[1], after: group[2]) {
+        outcome += "+breaks"
+    }
+    print("\(outcome) \(result.arrived) \(result.cutOff) \(result.rest)")
+}

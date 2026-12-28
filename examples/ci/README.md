@@ -164,7 +164,7 @@ It reruns the failed and errored tests, and the ones a killed or stopped run nev
 ## Replay cache
 
 The cache is read by default. A passing test's steps are recorded under `.apollo/cache/` in the
-workspace, and the next run replays them on the device with no model call. A replayed step whose
+workspace, and the next run replays them on the device with no model call (a step that asks to check something is still looked at once). A replayed step whose
 element is gone, renamed, hidden or ambiguous, or whose screen differs, runs live instead.
 Assertions still decide the verdict.
 

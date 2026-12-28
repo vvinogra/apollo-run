@@ -49,6 +49,8 @@ struct XCViewHierarchy: Codable {
     var parent_uuid: String?
     var children: [String]?
     var is_focused: Bool?
+    /// apollo-run: false for an element under the keyboard (KeyboardCover.swift), else left out.
+    var is_visible_to_user: Bool?
     
     init(_ dict: [XCUIElement.AttributeName: Any], uuid: String?, parentUUID: String?, children: [String]?) {
         func valueFor(_ name: String) -> Any {
@@ -116,6 +118,6 @@ struct XCViewHierarchy: Codable {
 
 extension XCViewHierarchy: Equatable {
     static func == (lhs: XCViewHierarchy, rhs: XCViewHierarchy) -> Bool {
-        return  lhs.elementType == rhs.elementType && lhs.identifier == rhs.identifier && lhs.value == rhs.value && lhs.title == rhs.title && lhs.label == rhs.label && lhs.placeholderValue == rhs.placeholderValue && lhs.is_selected == rhs.is_selected && lhs.is_enabled == rhs.is_enabled && lhs.bounds == rhs.bounds && lhs.is_focused == rhs.is_focused
+        return  lhs.elementType == rhs.elementType && lhs.identifier == rhs.identifier && lhs.value == rhs.value && lhs.title == rhs.title && lhs.label == rhs.label && lhs.placeholderValue == rhs.placeholderValue && lhs.is_selected == rhs.is_selected && lhs.is_enabled == rhs.is_enabled && lhs.bounds == rhs.bounds && lhs.is_focused == rhs.is_focused && lhs.is_visible_to_user == rhs.is_visible_to_user
     }
 }

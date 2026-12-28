@@ -167,6 +167,20 @@ test('the previous screenshot is dropped last, and an impossible budget ends the
   await assert.rejects(runFlashStep({ goal: 'g', driver: new StepDriver(), llm, signal: new AbortController().signal, maxActions: 3, context: { keepRecent: 0 } }), RangeError);
 });
 
+test('the earlier screens of a check lose their screenshot, then go whole, before the check errors', () => {
+  const alone = { goal: 'g', observation: screen(1), observeOnly: true, platform: 'android' as const };
+  const input = { ...alone, ended: { before: screen(2), after: screen(3) } };
+  const floor = fitPlannerPrompt(alone, []);
+  const all = fitPlannerPrompt(input, []);
+  assert.ok(floor.ok && all.ok && !all.reduced);
+  const listsOnly = fitPlannerPrompt(input, [], cap(all.tokens - 500));
+  assert.ok(listsOnly.ok && listsOnly.value.ended);
+  assert.equal(listsOnly.reduced?.droppedScreenshot, true);
+  const none = fitPlannerPrompt(input, [], cap(floor.tokens + 50));
+  assert.ok(none.ok, 'a budget that fits the check without them');
+  assert.equal(none.value.ended, undefined);
+});
+
 test('default budget: an ordinary step is sent unchanged under DEFAULT_MAX_PROMPT_TOKENS', async () => {
   const { llm, calls } = fakeLlm({ planner: [act({ type: 'back' }), act({ type: 'back' }), done()] });
   const events: FlashEvent[] = [];

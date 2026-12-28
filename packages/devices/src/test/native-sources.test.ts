@@ -213,6 +213,28 @@ test('iOS: input_text clear removes the old text before typing, and erase_text w
   assert.match(server, /guard let snapshot = try\? field\.snapshot\(\) else \{ return nil \}/);
 });
 
+test('iOS: input_text is typed through the check, and what the keyboard covers is marked', () => {
+  assert.match(read(ios, 'GrpcDriverServer.swift'), /return typeCheckedSync\(request\.value\)/);
+  assert.match(read(ios, 'Managers/XCViewHierarchyManager.swift'), /markCoveredByKeyboard\(&flattenedHierarchy, screenSize: screenSize\)/);
+});
+
+test('iOS: a text with a line break is never typed again, and re-fetched subtrees keep their parent', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  const erase = server.indexOf('let erased = before.isEmpty');
+  const lineBreak = server.indexOf('if text.contains(where: \\.isNewline) {');
+  assert.ok(lineBreak > 0 && lineBreak < erase, 'the line break rule comes before anything is deleted');
+  const taken = server.indexOf('if result.startTaken {');
+  assert.ok(taken > 0 && taken < erase, 'so does the rule for a field that may have taken the start');
+  assert.match(server, /value\.replacingOccurrences\(of: "\\r\\n", with: "\\n"\)/, 'CR LF is one return');
+  assert.match(read(ios, 'Managers/XCViewHierarchyManager.swift'), /xcChildren\?\[index\]\.parentUUID = hierarchy\.uuid/);
+});
+
+test("iOS: the runner accepts the host's keepalive pings, or a quiet call loses its connection", () => {
+  const every = Number(/'grpc\.keepalive_time_ms': ([\d_]+)/.exec(read(root, 'packages/devices/src/grpc/client.ts'))?.[1]?.replaceAll('_', ''));
+  const allowed = Number(/minPingIntervalWithoutCalls = \.seconds\((\d+)\)/.exec(read(ios, 'GrpcDriverServer.swift'))?.[1]);
+  assert.ok(allowed * 1000 <= every, `the host pings every ${every} ms, the runner allows one every ${allowed} s`);
+});
+
 test('iOS: back taps a navigation back button, never whichever button is first', () => {
   const server = read(ios, 'GrpcDriverServer.swift');
   assert.doesNotMatch(server, /navigationBars\.buttons\.element\(boundBy: 0\)/);

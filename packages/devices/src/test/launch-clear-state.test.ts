@@ -30,8 +30,8 @@ const OLD_STOPS = `--------- beginning of system\n${stopLine('01.000', 'clear da
 const CLEARED = OLD_STOPS + stopLine('03.000', 'clear data');
 const QUEUED_RAN = CLEARED + stopLine('03.400', 'clearApplicationUserData');
 
-/** A driver whose device shows the dumps in turn, the last one from then on; the logs likewise. */
-function driverShowing(dumps: string[], logs: string[] = ['']) {
+/** A driver whose device shows the dumps in turn, the last one from then on; the logs likewise, null for a failed read. */
+function driverShowing(dumps: string[], logs: (string | null)[] = ['']) {
   const host = new FakeHost();
   const clock = new FakeClock();
   const made = makeAndroid({ host, clock });
@@ -41,7 +41,8 @@ function driverShowing(dumps: string[], logs: string[] = ['']) {
   host.hooks.push((call) => {
     if (call.args.includes('logcat') && call.args.includes('-d')) {
       order.push('log');
-      return { code: 0, stdout: logs[Math.min(logReads++, logs.length - 1)]!, stderr: '' };
+      const log = logs[Math.min(logReads++, logs.length - 1)]!;
+      return log === null ? { code: 1, stdout: '', stderr: 'logcat failed' } : { code: 0, stdout: log, stderr: '' };
     }
     const command = call.args.slice(call.args.indexOf('shell')).join(' ');
     if (command === `shell am force-stop ${APP}`) order.push('stop');
@@ -54,7 +55,7 @@ function driverShowing(dumps: string[], logs: string[] = ['']) {
   return { ...made, clock, order };
 }
 
-async function clearAndLaunch(dumps: string[], logs?: string[]) {
+async function clearAndLaunch(dumps: string[], logs?: (string | null)[]) {
   const made = driverShowing(dumps, logs);
   await made.driver.start();
   try {
@@ -117,4 +118,13 @@ test('Android launch_app with clearState stops waiting for the queued force-stop
   const { order, waitedMs } = await clearAndLaunch([GONE], [OLD_STOPS, CLEARED]);
   assert.equal(waitedMs, 5_000);
   assert.deepEqual(order.slice(-2), ['log', 'launch']);
+});
+
+test('Android launch_app with clearState launches when the device log cannot be read', async () => {
+  // Unreadable from the start, then only after the clear.
+  for (const [logs, reads] of [[[null], ['log', 'clear']], [[OLD_STOPS, null], ['log', 'clear', 'log']]] as const) {
+    const { order, waitedMs } = await clearAndLaunch([GONE], [...logs]);
+    assert.deepEqual(order, ['read', 'stop', 'read', ...reads, 'launch']);
+    assert.equal(waitedMs, 0);
+  }
 });

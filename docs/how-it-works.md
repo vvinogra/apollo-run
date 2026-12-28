@@ -408,7 +408,8 @@ to it) during capture as without it, and the requests are recorded under the add
 `localhost:3000` reaches port 8081 there. Any other port is the device's own, so a server running on
 the device answers (the capture reaches it over an `adb forward`, which it removes with the proxy).
 Both are recorded as the app asked. To reach a server on your computer through `localhost`, set the
-`adb reverse` up, as you would without capture. The list is read when the capture starts (for each
+`adb reverse` up, as you would without capture; the same goes for a name that only your computer
+resolves to loopback (a hosts-file entry). The list is read when the capture starts (for each
 test attempt of a run, and at `acquire_device`); a forward added later works too, but a forward
 removed or changed later is not noticed. With an adb server on another computer, a `localhost` port
 with no forward leads to the same port on the computer that runs apollo-run.

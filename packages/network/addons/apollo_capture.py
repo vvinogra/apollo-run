@@ -125,6 +125,18 @@ class Capture:
         # Shielded: one connection given up does not take the answer from the others waiting for it.
         return await asyncio.shield(self.asking[port])
 
+    async def reversed_to(self, port):
+        """
+        The computer's `port` as `adb reverse` reaches it: over IPv4, and over IPv6 when nothing
+        listens there. "localhost" alone would try ::1 first, where another server may listen.
+        """
+        try:
+            _, writer = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), 1)
+        except (OSError, asyncio.TimeoutError):
+            return ("localhost", port)
+        writer.close()
+        return ("127.0.0.1", port)
+
     async def on_this_computer(self, host, port, options):
         """
         Where on this computer the device's connection to `host`:`port` belongs; None to leave it.
@@ -142,8 +154,7 @@ class Capture:
         if (forwarded is None and not options.apollo_forwards) or not self.is_device_loopback(host, found):
             return None
         if forwarded is not None:
-            # "localhost", not an address: a server that listens on ::1 only is found too.
-            return ("localhost", int(forwarded))
+            return await self.reversed_to(int(forwarded))
         local = await self.forward(port, options.apollo_forwards)
         if not local:
             raise OSError("apollo-run: port %d of the device could not be reached" % port)

@@ -38,6 +38,10 @@ While an Android device's traffic goes through the capture proxy, a request for 
 - **WHEN** the device has `adb reverse tcp:3000 tcp:3000` and the app requests `http://localhost:3000/me`
 - **THEN** the computer's server on port 3000 answers, and `network.har` holds `http://localhost:3000/me`
 
+#### Scenario: Another server at the port over IPv6
+- **WHEN** servers listen on 127.0.0.1 and on ::1 at a reversed port
+- **THEN** the one on 127.0.0.1 answers, as it does without capture
+
 #### Scenario: HTTPS over a forward
 - **WHEN** the app requests `https://localhost:3000/me` with a forward of port 3000
 - **THEN** the TLS connection reaches the computer's server unchanged, and the test's result lists `localhost:3000` as not captured

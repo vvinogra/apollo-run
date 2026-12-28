@@ -529,13 +529,16 @@ test('real mitmdump with reversedPorts: the app\'s localhost at a port adb rever
     t.skip('openssl is not installed');
     return;
   }
-  let connections = 0;
-  const plain = http.createServer((_req, res) => res.end('ok'));
+  // The connections that carried a request; the proxy also opens one to see that the server is there.
+  const sockets = new Set<net.Socket>();
+  const plain = http.createServer((req, res) => { sockets.add(req.socket); res.end('ok'); });
   plain.keepAliveTimeout = 60_000;
-  plain.on('connection', () => { connections++; });
   const secure = https.createServer(pair, (_req, res) => res.end('ok'));
   const listen = (s: net.Server): Promise<number> => new Promise((r) => s.listen(0, '127.0.0.1', () => r((s.address() as { port: number }).port)));
   const [port, securePort] = [await listen(plain), await listen(secure)];
+  // Another server holds the same port on ::1, as macOS AirPlay holds 5000: adb connects over IPv4, and so must the proxy.
+  const six = http.createServer((_req, res) => { res.statusCode = 418; res.end(); });
+  await new Promise<void>((r) => six.once('error', () => r()).listen(port, '::1', () => r()));
   // The ports on the device: nothing on this computer listens on them.
   const [devicePort, secureDevicePort] = [await allocateLoopbackPort(), await allocateLoopbackPort()];
   const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
@@ -544,7 +547,7 @@ test('real mitmdump with reversedPorts: the app\'s localhost at a port adb rever
     const { port: proxy } = await cap.start();
     // More than the five connections mitmproxy allows a server: each must find the one before.
     for (let i = 0; i < 8; i++) assert.equal(await getViaProxy(proxy, `http://localhost:${devicePort}/r${i}`, {}, agent), 200);
-    assert.equal(connections, 1);
+    assert.equal(sockets.size, 1);
     assert.equal(await getViaProxy(proxy, `http://127.0.0.1:${devicePort}/ip`), 200);
     // A port with no forward stays where the app asked.
     assert.equal(await getViaProxy(proxy, `http://127.0.0.1:${port}/direct`), 200);
@@ -563,6 +566,7 @@ test('real mitmdump with reversedPorts: the app\'s localhost at a port adb rever
     agent.destroy();
     plain.closeAllConnections();
     plain.close();
+    six.close();
     secure.close();
   }
 });
@@ -773,6 +777,19 @@ for address in (("10.0.2.3", 3000), ("example.com", 80), ("gone.test", 80), ("10
     assert c.server.address == address, address
     addon.server_connected(c)
 assert addon.aliased == {}
+
+# A reversed port is connected to as adb does: 127.0.0.1, and ::1 only when nothing listens there.
+server = socket.socket()
+server.bind(("127.0.0.1", 0))
+server.listen()
+live = server.getsockname()[1]
+assert asyncio.run(addon.reversed_to(live)) == ("127.0.0.1", live)
+server.close()
+assert asyncio.run(addon.reversed_to(live)) == ("localhost", live), "nothing listens on 127.0.0.1"
+# The rest is about which port: whatever this computer listens on, the answer is the same.
+async def reversed_to(port):
+    return ("localhost", port)
+addon.reversed_to = reversed_to
 
 # adb reverse to another port: only the device's own loopback, only the forwarded port.
 options.apollo_reverse_ports = "3000:8081,9000:8080"

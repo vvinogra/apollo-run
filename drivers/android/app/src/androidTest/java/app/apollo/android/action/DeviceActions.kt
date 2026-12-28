@@ -62,13 +62,6 @@ object DeviceActions {
     /** What getLauncherPackageName() returns when there is no real launcher to wait for. */
     private val NOT_A_LAUNCHER = setOf("android", "com.android.settings")
 
-    private const val DATA_TYPE_STRING = "String"
-    private const val DATA_TYPE_BOOLEAN = "Boolean"
-    private const val DATA_BOOL_TRUE = "true"
-    private const val DATA_BOOL_FALSE = "false"
-    private const val DATA_TYPE_DECIMAL = "Decimal"
-    private const val DATA_TYPE_INTEGER = "Integer"
-
     const val DEFAULT_QUALITY = 5
     const val SCREENSHOT_SCALE = 0.7f // Scaled down to improve performance
     private const val FINAL_RUN_ANDROID = "app.apollo.android"
@@ -655,61 +648,14 @@ object DeviceActions {
         return launchAppViaIntent(targetContext, intent)
     }
 
-    private fun addArgumentsToIntent(
-        intent: Intent,
-        arguments: Map<String, SingleArgument?>?
-    ) {
-        intent.apply {
-            arguments?.forEach { (key, args) ->
-                if (args == null) {
-                    errorLog("Missing or invalid SingleArguments args key: $key. Skipping extra.")
-                    return@forEach
-                }
-
-                when (args.type) {
-                    DATA_TYPE_STRING -> {
-                        putExtra(key, args.value)
-//                        debugLog("Valid $DATA_TYPE_STRING: key: $key, value: ${args.value}")
-                    }
-
-                    DATA_TYPE_BOOLEAN -> {
-                        when (args.value.lowercase()) {
-                            DATA_BOOL_TRUE -> {
-                                putExtra(key, true)
-//                                debugLog("Valid $DATA_TYPE_BOOLEAN: key: $key, value: true")
-                            }
-
-                            DATA_BOOL_FALSE -> {
-                                putExtra(key, false)
-//                                debugLog("Valid $DATA_TYPE_BOOLEAN: key: $key, value: false")
-                            }
-
-                            else -> errorLog("Invalid Boolean value for key: $key. Received: ${args.value}. Skipping extra.")
-                        }
-                    }
-
-                    DATA_TYPE_DECIMAL -> {
-                        val doubleValue = args.value.toDoubleOrNull()
-                        if (doubleValue == null || !doubleValue.isFinite()) {
-                            errorLog("Invalid or out-of-range Decimal value for key: $key. Received: ${args.value}. Skipping extra.")
-                        } else {
-                            putExtra(key, doubleValue)
-//                            debugLog("Valid $DATA_TYPE_DECIMAL: key: $key, value: $doubleValue")
-                        }
-                    }
-
-                    DATA_TYPE_INTEGER -> {
-                        val intValue = args.value.toIntOrNull()
-                        if (intValue == null) {
-                            errorLog("Invalid or out-of-range Integer value for key: $key. Received: ${args.value}. Skipping extra.")
-                        } else {
-                            putExtra(key, intValue)
-//                            debugLog("Valid $DATA_TYPE_INTEGER: key: $key, value: $intValue")
-                        }
-                    }
-
-                    else -> errorLog("Unsupported Type: $type for key: $key, Skipping extra.")
-                }
+    /** apollo-run: every argument becomes an extra, or the launch fails (see [launchExtra]). */
+    private fun addArgumentsToIntent(intent: Intent, arguments: Map<String, SingleArgument?>) {
+        arguments.forEach { (key, argument) ->
+            when (val extra = launchExtra(key, argument?.type.orEmpty(), argument?.value.orEmpty())) {
+                is Boolean -> intent.putExtra(key, extra)
+                is Int -> intent.putExtra(key, extra)
+                is Double -> intent.putExtra(key, extra)
+                else -> intent.putExtra(key, extra.toString())
             }
         }
     }

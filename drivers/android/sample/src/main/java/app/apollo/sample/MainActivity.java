@@ -16,6 +16,8 @@ import android.widget.LinearLayout;
 import android.widget.Switch;
 import android.widget.TextView;
 
+import java.util.TreeSet;
+
 /**
  * The main screen, with known widgets. Device tests assert on these exact labels,
  * ids and states, so change them together with
@@ -118,6 +120,22 @@ public class MainActivity extends Activity {
         root.addView(help);
         root.addView(code);
         root.addView(details);
+
+        // Shows each intent extra with its type, for the launch_app args test. Below everything, so it
+        // moves nothing.
+        Bundle extras = getIntent().getExtras();
+        if (extras != null) {
+            StringBuilder got = new StringBuilder();
+            for (String key : new TreeSet<>(extras.keySet())) {
+                Object value = extras.get(key);
+                if (value == null) continue;
+                got.append(key).append(':').append(value.getClass().getSimpleName()).append('=').append(value).append('\n');
+            }
+            TextView launched = new TextView(this);
+            launched.setId(R.id.launched);
+            launched.setText(got.toString().trim());
+            root.addView(launched);
+        }
         setContentView(root);
     }
 }

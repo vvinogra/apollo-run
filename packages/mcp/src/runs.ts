@@ -32,10 +32,11 @@ import {
   type TestResult,
   withBuildAppIds,
 } from '@apollo-run/runner';
-import { findWorkspace, isWithin, planRun, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@apollo-run/spec';
+import { isWithin, planRun, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@apollo-run/spec';
 import { z } from 'zod';
 import { HostSessions, type HostSessionsDeps } from './host.js';
 import { HOST_ANSWER_IDLE_MS, HOST_TEARDOWN_TIMEOUT_MS, HostModel, RunQuestion } from './host-model.js';
+import { ProjectDir } from './project-dir.js';
 import { DEFAULT_CLOSE_TIMEOUT_MS, type InflightCalls } from './registry.js';
 import { loadRunLimits, type LoadedRunLimits, type RunLimits } from './run-config.js';
 
@@ -78,6 +79,8 @@ export interface RunServiceOptions {
 export interface RunServiceDeps {
   /** Where the workspace is searched from. */
   cwd: string;
+  /** The agent names the project with `set_workspace`; `cwd` is not searched (`ServerBaseDeps.chooseWorkspace`). */
+  chooseWorkspace?: boolean;
   home: string;
   /** The process environment: model credentials and the env files' secrets are read from it. */
   env: Env;
@@ -560,6 +563,8 @@ export class Run {
 /** Starts, tracks and stops runs; owns the device pool and the host-agent sessions. See the top of this file. */
 export class RunService {
   readonly #deps: RunServiceDeps;
+  /** Where the workspace is searched from, for every tool of the server. */
+  readonly project: ProjectDir;
   /** Host-agent sessions (observe / act): they lease from this service's pool, so a run and a session never share a device. */
   readonly host: HostSessions;
   readonly #runs = new Map<string, Run>();
@@ -571,6 +576,7 @@ export class RunService {
 
   constructor(deps: RunServiceDeps) {
     this.#deps = deps;
+    this.project = new ProjectDir(deps.cwd, deps.home, deps.chooseWorkspace);
     this.host = new HostSessions({
       pool: () => this.#pooled(),
       limits: (workspace) => this.limits(workspace),
@@ -588,15 +594,24 @@ export class RunService {
     return this.#deps.options?.userConfigPath ?? defaultUserConfigPath(this.#deps.env, this.#deps.home);
   }
 
+  /** Look for the workspace from `dir` from now on (`set_workspace`). Refused while a run or a host session uses the current project. */
+  async setProject(dir: string): Promise<void> {
+    await this.project.choose(dir, () => {
+      const run = [...this.#runs.values()].find((r) => !r.ended);
+      if (run) throw new ToolError('busy', `run ${run.id} is still running in the current project; wait for it with get_run, or cancel it with stop_run`);
+      if (this.host.active) throw new ToolError('busy', `host session ${this.host.active.id} is open in the current project; call release_device first`);
+    });
+  }
+
   /** What `runDoctor` (`diagnose_setup`) needs to check the machine as this server's runs see it. */
   doctorOptions(): Omit<DoctorOptions, 'platform' | 'signal'> {
-    const { cwd, home, env, options } = this.#deps;
-    return { cwd, home, env, ...(this.userConfigPath !== undefined ? { userConfigPath: this.userConfigPath } : {}), ...options?.doctor };
+    const { home, env, options } = this.#deps;
+    return { cwd: this.project.dir, home, env, ...(this.userConfigPath !== undefined ? { userConfigPath: this.userConfigPath } : {}), ...options?.doctor };
   }
 
   async limits(workspace: Workspace | undefined): Promise<LoadedRunLimits> {
     // Without a workspace (none, or its config does not load) trust is judged from where it is looked for.
-    const loaded = await loadRunLimits(this.userConfigPath, workspace, { cwd: this.#deps.cwd, home: this.#deps.home });
+    const loaded = await loadRunLimits(this.userConfigPath, workspace, { cwd: this.project.dir, home: this.#deps.home });
     const override = this.#deps.options?.limits;
     return override ? { ...loaded, limits: { ...loaded.limits, ...override } } : loaded;
   }
@@ -626,7 +641,7 @@ export class RunService {
       if (this.#deps.shutdown.aborted) throw new ToolError('unavailable', 'the server is shutting down; no new run starts');
     };
     refuseIfStopping();
-    const workspace = await findWorkspace(this.#deps.cwd, { home: this.#deps.home });
+    const workspace = await this.project.workspace();
     const { limits, source } = await this.limits(workspace);
     const raise = source === 'defaults'
       ? `the user can raise it with limits.max_run_cost_usd in ${this.userConfigPath ?? '~/.config/apollo/config.yaml'}`

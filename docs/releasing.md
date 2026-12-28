@@ -33,7 +33,7 @@ A release happens when a commit on `main` changes the version in the root `packa
    npm version 0.2.0 --no-git-tag-version
    ```
 
-   `1.2.3` publishes under the `latest` dist-tag; a prerelease such as `1.2.3-rc.1` under `next`. `npm version` also runs `npm run plugin:sync`, which moves the [plugin](#claude-code-and-cursor-plugin) to the new version; commit those files too. CI fails (`npm run check:plugin`) if they are out of step.
+   `1.2.3` publishes under the `latest` dist-tag; a prerelease such as `1.2.3-rc.1` under `next`. `npm version` also runs `npm run plugin:sync`, which moves the [plugin](#claude-code-cursor-and-codex-plugin) to the new version; commit those files too. CI fails (`npm run check:plugin`) if they are out of step.
 2. Merge the PR. The [release workflow](../.github/workflows/release.yml) then publishes `apollo-run@0.2.0` to npm, tags `v0.2.0` on that commit and creates the [GitHub release](https://github.com/vvinogra/apollo-run/releases), with notes generated from the PRs merged since the last release and the npm tarball attached.
 
 The workflow builds the Android driver APKs (Linux) and the universal iOS simulator runner (macOS, `scripts/build-drivers-ios.sh --universal`), compiles their SHA-256 into the bundle (`scripts/pin-helper-checksums.mjs`), runs `npm test` and packs the package with that version. Those jobs have no secrets. The `npm` environment job only runs `npm publish --provenance` on that tarball. A last job tags the commit and creates the GitHub release. If a release fails partway, re-run its failed jobs: the version stays untagged until the GitHub release exists.
@@ -71,9 +71,9 @@ Every later release publishes from the workflow, with provenance.
 
 For a second pair of eyes, add yourself as a required reviewer on the `npm` environment: each publish then waits for your approval.
 
-## Claude Code and Cursor plugin
+## Claude Code, Cursor and Codex plugin
 
-`plugins/apollo-run/` is one plugin folder for both Claude Code (`.claude-plugin/plugin.json`, `.mcp.json`) and Cursor (`.cursor-plugin/plugin.json`, `mcp.json`). The repository root lists it in `.claude-plugin/marketplace.json` and `.cursor-plugin/marketplace.json`, so `/plugin install apollo-run --marketplace vvinogra/apollo-run` works without any directory listing.
+`plugins/apollo-run/` is one plugin folder for Claude Code (`.claude-plugin/plugin.json`, `.mcp.json`), Cursor (`.cursor-plugin/plugin.json`, `mcp.json`) and Codex (`.codex-plugin/plugin.json`, `.mcp.json`). The repository root lists it in `.claude-plugin/marketplace.json` and `.cursor-plugin/marketplace.json`, so `/plugin install apollo-run --marketplace vvinogra/apollo-run` works without any directory listing. Codex reads the same `.claude-plugin/marketplace.json`.
 
 `scripts/sync-plugin.mjs` generates its copy of `skills/` and `LICENSE`, and pins the MCP entries to `npx -y apollo-run@<root package.json version>`: Claude's directory refuses an unpinned launcher. Edit the skills in `skills/`, never in the plugin folder, then run `npm run plugin:sync`.
 

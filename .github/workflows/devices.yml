@@ -322,9 +322,6 @@ jobs:
           APOLLO_IOS_RUNNER_APP: ${{ github.workspace }}/resources/ios/apollo-ios-test-Runner.app
           # Naming the simulator is consent to install the runner on this throwaway simulator.
           APOLLO_SMOKE_IOS: ${{ steps.sim.outputs.udid }}
-          # A shared CI macOS runner can take well over the 60s default to bring the XCTest
-          # runner up on a fresh simulator; the budget covers both launch attempts.
-          APOLLO_READINESS_TIMEOUT_MS: '180000'
         run: |
           status=0
           node --test --test-concurrency=1 --test-reporter=spec --test-timeout=900000 'packages/devices/dist/test/*.device.test.js' || status=$?

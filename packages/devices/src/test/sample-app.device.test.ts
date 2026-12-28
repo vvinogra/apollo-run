@@ -93,6 +93,33 @@ test('sample app on Android: launch, read the screen, type and tap', { skip }, a
   }
 });
 
+test('sample app on Android: launch_app gives a running app a new process, which stays in front', { skip }, async () => {
+  await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
+  const pid = async (): Promise<string> => (await run('adb', ['-s', serial!, 'shell', 'pidof', SAMPLE])).stdout.trim();
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: {},
+  }).start();
+  try {
+    await driver.perform({ type: 'launch_app', appId: SAMPLE, clearState: true });
+    let before = await pid();
+    for (let i = 0; i < 6; i++) {
+      // In front and, every other time, in the background.
+      if (i % 2 === 1) await driver.perform({ type: 'home' });
+      await driver.perform({ type: 'launch_app', appId: SAMPLE });
+      const after = await pid();
+      assert.notEqual(after, before, `launch ${i + 1} kept the process`);
+      // Android's "remove task" kill comes up to 1 s late; it must not take the new process.
+      await new Promise((r) => setTimeout(r, 1500));
+      assert.equal(await pid(), after, `the process of launch ${i + 1} was killed`);
+      assert.equal((await driver.observe()).foregroundApp, SAMPLE);
+      before = after;
+    }
+  } finally {
+    await driver.dispose();
+  }
+});
+
 /** True when the on-screen keyboard is up, read from the input method service. */
 async function keyboardShown(): Promise<boolean> {
   const { stdout } = await run('adb', ['-s', serial!, 'shell', 'dumpsys', 'input_method']);

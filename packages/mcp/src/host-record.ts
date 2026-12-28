@@ -192,6 +192,30 @@ export function stepOf(rec: RecordedAct): { step: SavedStep | undefined; warning
   return { step, warnings };
 }
 
+/**
+ * The steps of `records`, in order, with their warnings. Stopping an app and launching it again right
+ * after is one step, so that no step ends with the app closed (a run may fail it for that).
+ */
+export function stepsOf(records: readonly RecordedAct[]): { steps: SavedStep[]; warnings: string[] } {
+  const steps: SavedStep[] = [];
+  const warnings: string[] = [];
+  for (let k = 0; k < records.length; k++) {
+    const rec = records[k]!;
+    const next = records[k + 1];
+    if (rec.intent.type === 'kill_app' && next?.intent.type === 'launch_app' && next.intent.appId === rec.intent.appId) {
+      const app = rec.sessionApps.includes(rec.intent.appId) ? 'the app' : `the app ${q(rec.intent.appId)}`;
+      warnings.push(...stepOf(rec).warnings, ...stepOf(next).warnings);
+      steps.push(`Stop ${app} and launch it again${next.intent.clearState ? ' with its data cleared' : ''}`);
+      k++;
+      continue;
+    }
+    const s = stepOf(rec);
+    warnings.push(...s.warnings);
+    if (s.step !== undefined) steps.push(s.step);
+  }
+  return { steps, warnings };
+}
+
 /** A one-line view of a record, for save_as_test's `recorded` list. */
 export function recordLine(rec: RecordedAct): string {
   const { step } = stepOf(rec);

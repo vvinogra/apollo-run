@@ -1,10 +1,14 @@
 # apollo-run plugin
 
-**Give your coding agent a phone.** This plugin adds the apollo-run MCP server and five skills to Claude Code and Cursor. Your agent can then open your Android or iOS app on an emulator, simulator or real device, tap through it, read its logs and network traffic, check its own fixes, and save what it did as a plain YAML test that runs in CI.
+**Give your coding agent a phone.** This plugin adds the apollo-run MCP server and six skills to Claude Code, Cursor and Codex. Your agent can then open your Android or iOS app on an emulator, simulator or real device, tap through it, read its logs and network traffic, check its own fixes, and save what it did as a plain YAML test that runs in CI.
 
 Ask your agent something like:
 
 > Users say the app crashes when they apply a promo code. Reproduce it on the emulator, fix it and add a test.
+
+Or, when you don't know of a bug yet:
+
+> Explore my app and find bugs.
 
 ## Install
 
@@ -15,6 +19,13 @@ Claude Code:
 ```
 
 Cursor: install **apollo-run** from the Cursor Marketplace, or add this repository's marketplace.
+
+Codex:
+
+```sh
+codex plugin marketplace add vvinogra/apollo-run
+codex plugin add apollo-run@apollo-run
+```
 
 ## What you need
 
@@ -28,7 +39,7 @@ After installing, ask the agent to call `diagnose_setup`. It checks the machine 
 ## What's in it
 
 - **MCP server `apollo`**: started with `npx -y apollo-run@<version> mcp serve`, pinned to the release this plugin was built with. Device tools (`acquire_device`, `observe_device`, `act_on_device`, `save_as_test`, logs, network, install) and test tools (`run_tests`, `answer_run`, `get_run`, `inspect_trace`).
-- **Skills**: `apollo-test-and-fix`, `apollo-reproduce-bug`, `apollo-fix-app`, `apollo-generate-test` and `apollo-use-cli`, which teach the agent these workflows.
+- **Skills**: `apollo-explore-app`, `apollo-test-and-fix`, `apollo-reproduce-bug`, `apollo-fix-app`, `apollo-generate-test` and `apollo-use-cli`, which teach the agent these workflows.
 
 ## What it runs, sends and stores
 

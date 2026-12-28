@@ -412,3 +412,26 @@ test('sample app on Android: launch_app args arrive as intent extras', { skip },
   }
 });
 
+/** Sends an argument type no `launch_app` action can express, which only the raw request can. */
+class OddArgumentDriver extends AndroidDriver {
+  async launchWithType(type: string): Promise<void> {
+    await this.write('launchApp', {
+      appUpload: { packageName: SAMPLE }, allowAllPermissions: false,
+      arguments: { user: { type, value: 's3cret' } }, permissions: {}, shouldUninstallBeforeLaunch: false,
+    });
+  }
+}
+
+test('sample app on Android: a launch argument of an unknown type fails the launch', { skip }, async () => {
+  const driver = new OddArgumentDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: {},
+  });
+  await driver.start();
+  try {
+    await assert.rejects(driver.launchWithType('Float'), (e: Error) =>
+      /launch argument "user" has the unsupported type "Float"/.test(e.message) && !e.message.includes('s3cret'));
+  } finally {
+    await driver.dispose();
+  }
+});

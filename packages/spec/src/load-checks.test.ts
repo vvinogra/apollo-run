@@ -129,6 +129,8 @@ test('a part of a name before a brace, or before a reference that lacks the oute
     assert.match(problemsOf(written), /a reference cannot be built around another/, written);
     assert.doesNotMatch(problemsOf(written), /did you mean/, written);
   }
+  // A closed reference is judged by itself, whatever follows it.
+  for (const written of ['${secrets}${x}', '${memory}${']) assert.match(problemsOf(written), /is not a reference/, written);
   // A whole name followed by another reference is still a suggestion.
   assert.match(problemsOf('${secret.password${secrets.password}'), /did you mean \$\{secrets\.password\}\?/);
 });
@@ -143,8 +145,8 @@ test('a reference that is the whole name of a braceless or $-less one is a near 
     assert.equal(problems.length, 1, `${written}: ${problems.join('; ')}`);
     assert.match(problems[0]!, /a reference cannot be built around another/, written);
   }
-  // Without a reference to build around, an empty name is left as written.
-  for (const text of ['Costs $env.', '$vars.${HOME}', '{env.${HOME}}', '{secrets.}', '{env.prod && ${memory.a}}', '${params${x}}']) {
+  // Without a reference to build around, an empty name is left as written; next to one is not around it.
+  for (const text of ['Costs $env.', '$vars.${HOME}', '{env.${HOME}}', '{secrets.}', '{env.prod && ${memory.a}}', '${params${x}}', '{secrets.}${memory.a}']) {
     assert.deepEqual(substitute(text, bindings).problems, [], text);
   }
 });

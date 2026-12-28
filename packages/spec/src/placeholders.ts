@@ -153,7 +153,7 @@ export function misspelledReferences(text: string): string[] {
     const tail = m[2]!;
     if (!like) continue;
     // A word that only resembles a namespace needs the `.name` that makes it a reference.
-    const bare = tail || (rest.startsWith('${', m.index + m[0].length) ? '$' : '');
+    const bare = tail || (!m[0].endsWith('}') && rest.startsWith('${', m.index + m[0].length) ? '$' : '');
     if (!/^\s*\./.test(tail) && !(like.exact && /^($|[\s:[/])/.test(bare))) continue;
     if (m[0].endsWith('}')) {
       flag(m[0], like.ns, /^\s*[.:/[]?\s*['"]?([A-Za-z0-9_-]+)['"]?\]?\s*$/.exec(tail)?.[1]);
@@ -174,7 +174,7 @@ export function misspelledReferences(text: string): string[] {
     const name = m[2]!;
     const end = m.index + m[0].length;
     const around = builtAround(rest.slice(m.index));
-    const held = referenceAt(end, name) && (!name || m[0].endsWith(name));
+    const held = !m[0].endsWith('}') && referenceAt(end, name) && (!name || m[0].endsWith(name));
     // With no name there is nothing to report, unless a reference stands in its place.
     if (!name && !held && !around) continue;
     if (!(like.exact || held || m[0].endsWith('}') || end === rest.length)) continue;

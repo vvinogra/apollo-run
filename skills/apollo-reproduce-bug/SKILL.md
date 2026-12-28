@@ -7,9 +7,9 @@ license: Apache-2.0
 # Reproduce a bug with apollo host mode
 
 In host mode **you** drive the device: the apollo MCP server leases it, shows you the screen and
-performs one action at a time. It calls no model and needs no API key. You read the screen, the
-app's log, its network requests and its view tree, so you can tell what the app did and why, then
-save what you did as a test that fails until the bug is fixed.
+performs the actions you choose, one or a short list per call. It calls no model and needs no API
+key. You read the screen, the app's log, its network requests and its view tree, so you can tell
+what the app did and why, then save what you did as a test that fails until the bug is fixed.
 
 Use this skill to go from a bug report to evidence and a failing test. To look for bugs nobody has
 reported yet, use **apollo-explore-app**. To change the app and check
@@ -50,7 +50,8 @@ run them, **apollo-use-cli**.
    `captureNetwork: true` when the bug may involve the backend: a wrong value, an error banner, a
    spinner that never ends, an empty list. It routes the device through a local proxy for the
    session. On Android only plain HTTP requests are recorded: HTTPS passes through untouched, and
-   `get_network_requests` warnings name the servers. On iOS it needs the user's `ios-network-capture` opt-in and, on a real iPhone, manual
+   `get_network_requests` warnings name the servers. An app that ignores the system proxy (Flutter) is not seen at
+   all, so an empty list does not mean it sent nothing. On iOS it needs the user's `ios-network-capture` opt-in and, on a real iPhone, manual
    setup: point the user to docs/ios-network-capture.md and give them the steps from the result.
 4. If the report names a build you do not have on the device, `install_app { file }` (an .apk,
    .app or .ipa inside the workspace; without `file`, the session env's `app_file` for the device's

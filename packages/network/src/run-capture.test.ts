@@ -72,6 +72,27 @@ function device(platform: 'android' | 'ios' = 'android', attach?: (port: number)
 
 const signal = (): AbortSignal => new AbortController().signal;
 
+test('the ports a device reverses to others reach its mitmdump, also after a taken port', async (t) => {
+  const root = await tmp(t);
+  const args: (readonly string[])[] = [];
+  const spawn: typeof defaultSpawner = (command, a, opts) => {
+    args.push(a);
+    return defaultSpawner(command, a, opts);
+  };
+  const run = await RunNetworkCapture.open(options(root, '', { capture: { spawn } }));
+  t.after(() => run.dispose());
+  let tries = 0;
+  const forwards = async (): Promise<ReadonlyMap<number, number>> => new Map([[3000, 8081], [4000, 4001]]);
+  const d = Object.assign(device('android', async () => { if (++tries === 1) throw new Error(TAKEN); }), { reversedPorts: forwards });
+  args.length = 0;
+  await (await run.hook(path.join(root, 'a')).start(d, signal())).finish(scrub);
+  assert.equal(args.length, 2);
+  for (const a of args) assert.ok(a.includes('apollo_reverse_ports=3000:8081,4000:4001'), a.join(' '));
+  args.length = 0;
+  await (await run.hook(path.join(root, 'b')).start(device('android'), signal())).finish(scrub);
+  assert.ok(!args.flat().some((x) => x.startsWith('apollo_reverse_ports=')), 'no forwards, no option');
+});
+
 test('a session writes a redacted network.har (0600) and returns its summary; nothing is left behind', async (t) => {
   const root = await tmp(t);
   const backend = await upstream(t);
@@ -117,8 +138,42 @@ test('a device that cannot route through the proxy (iOS) is refused; nothing is 
   const run = await RunNetworkCapture.open(options(root));
   t.after(() => run.dispose());
   const d = device('ios');
-  await assert.rejects(run.hook(path.join(root, 'a')).start(d, signal()), /Android only/);
+  await assert.rejects(run.hook(path.join(root, 'a')).start(d, signal()), (e: Error) => /Android only/.test(e.message) && !/simulator/.test(e.message));
+  const simulator = Object.assign(device('ios'), { device: { id: 'sim-1', platform: 'ios' as const, kind: 'simulator' as const } });
+  await assert.rejects(run.hook(path.join(root, 'b')).start(simulator, signal()), /Android only: an iOS simulator shares the host's network/);
   assert.deepEqual(d.log, []);
+  assert.deepEqual((await leftovers(root)).filter((f) => f.startsWith('apollo-network-')), []);
+});
+
+const TAKEN = 'adb reverse tcp:40908 tcp:40908 failed (1): adb: error: cannot bind listener: Address already in use';
+
+test('a port the device already uses is given up for another, with its own mitmdump', async (t) => {
+  const root = await tmp(t);
+  const backend = await upstream(t);
+  const run = await RunNetworkCapture.open(options(root));
+  const tried: number[] = [];
+  const d = device('android', async (port) => {
+    tried.push(port);
+    if (tried.length < 3) throw new Error(TAKEN);
+    await viaProxy(port, `http://127.0.0.1:${backend}/api`);
+  });
+  const session = await run.hook(path.join(root, 'a')).start(d, signal());
+  const summary = await session.finish(scrub);
+  assert.equal(tried.length, 3);
+  assert.equal(new Set(tried).size, 3, 'each try takes another port');
+  assert.equal(summary.total, 1);
+  assert.equal(summary.problem, undefined);
+  await run.dispose();
+  assert.deepEqual(await leftovers(root), []);
+});
+
+test('after three ports the device has taken, the start fails and nothing is left running', async (t) => {
+  const root = await tmp(t);
+  const run = await RunNetworkCapture.open(options(root));
+  t.after(() => run.dispose());
+  const d = device('android', async () => { throw new Error(TAKEN); });
+  await assert.rejects(run.hook(path.join(root, 'a')).start(d, signal()), /Address already in use/);
+  assert.equal(d.log.filter((l) => l.startsWith('attach')).length, 3);
   assert.deepEqual((await leftovers(root)).filter((f) => f.startsWith('apollo-network-')), []);
 });
 
@@ -128,6 +183,7 @@ test('an attach that fails stops mitmdump and leaves no raw HAR dir', async (t) 
   t.after(() => run.dispose());
   const d = device('android', async () => { throw new Error('adb reverse refused'); });
   await assert.rejects(run.hook(path.join(root, 'a')).start(d, signal()), /adb reverse refused/);
+  assert.equal(d.log.length, 1, 'only a taken port is tried again');
   assert.deepEqual((await leftovers(root)).filter((f) => f.startsWith('apollo-network-')), []);
 });
 

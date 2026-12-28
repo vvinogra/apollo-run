@@ -1,4 +1,4 @@
-# Run with: apollo-run run --suite smoke
+# Run with: apollo-run run --suite smoke --allow clear-state   (the tests call flows/open-app.yaml)
 name: Smoke
 description: Fast checks for every build
 tests:

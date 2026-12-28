@@ -146,6 +146,16 @@ test('a role without a device is an infra error and nothing runs on any device',
   assert.equal((await runTest(h2.input({ devices: undefined }))).reason, 'infra');
 });
 
+test('devices that leave every step out are an infra error, not a pass', async () => {
+  const t = compiled({ devices: TWO, steps: [{ ...act('Send hi', 'alice'), platform: 'ios' }] });
+  const h = harness([], t);
+  const r = await runTest(h.input());
+  assert.equal(r.reason, 'infra');
+  assert.match(r.message, /no step is left to run on the devices it got/);
+  assert.equal(h.alice.performed.length + h.alice.observed, 0);
+  assert.equal(h.calls.length, 0);
+});
+
 test('shared memory: a value read on alice reaches bob\'s goal and assertion; nothing else is typed', async () => {
   const t = compiled({
     devices: TWO,

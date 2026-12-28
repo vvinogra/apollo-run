@@ -1,9 +1,10 @@
 import type { StructuredLlm } from '@apollo-run/agent';
+import type { LastFailedTest } from './last-failed.js';
 import type { Driver, Platform } from '@apollo-run/devices';
 import type { CostMeter } from '@apollo-run/providers';
 import path from 'node:path';
 import { safeJoin } from '@apollo-run/security';
-import { MAX_RETRIES, testForPlatforms, type CompiledTest, type SkippedTest } from '@apollo-run/spec';
+import { MAX_RETRIES, noStepLeft, testForPlatforms, type CompiledTest, type SkippedTest } from '@apollo-run/spec';
 import {
   BudgetConfigError,
   RunBudget,
@@ -32,8 +33,10 @@ import {
   type ReportNotFinished,
   type ReportNotStarted,
   type ReportOptions,
+  type ReportFlow,
   type ReportRun,
   type ReportSkipped,
+  type ReportSuite,
   type ReportTest,
   type RunSummaryJson,
 } from './reports.js';
@@ -214,12 +217,17 @@ export type RunSkippedTest = SkippedTest & { noDevice?: boolean };
 export interface RunSuiteInput {
   /** The JUnit suite name and summary heading. */
   suiteName: string;
+  /** The `--suite` the tests came from, for the reports. */
+  suite?: ReportSuite;
   tests: readonly CompiledTest[];
   /**
    * Tests skipped for the run's platform (planRun's `skipped`): never run, listed in the reports as
-   * skipped with their reason (scrubbed with `testOptions.vault`), never in the exit code.
+   * skipped with their reason (scrubbed with `testOptions.vault`); by themselves they are not in the
+   * exit code (`--fail-on-no-device` adds a problem, which is).
    */
   skipped?: readonly RunSkippedTest[];
+  /** `--last-failed`: what the previous run left failed and this run does not rerun; listed in summary.json. */
+  notRerun?: readonly LastFailedTest[];
   /**
    * Lease a device for `test`. `signal` is the run's cancel signal. A throw makes the test an `infra`
    * error ("no device"; a DeviceSetupError gives its own message).
@@ -606,6 +614,15 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
   const startedAt = clock.now();
   const { signal, testOptions = {} } = input;
   const scrub = (text: string): string => (testOptions.vault ? testOptions.vault.scrub(text) : text);
+  /** A suite's or a flow's own words, with secret values masked like every report text. */
+  const scrubTexts = <T extends { name?: string; description?: string }>(of: T): T => ({
+    ...of,
+    ...(of.name !== undefined ? { name: scrub(of.name) } : {}),
+    ...(of.description !== undefined ? { description: scrub(of.description) } : {}),
+  });
+  const flows: ReportFlow[] = [...new Map(input.tests.flatMap((t) => t.flows ?? []).map((f) => [f.flow, f])).values()]
+    .sort((a, b) => a.flow.localeCompare(b.flow))
+    .map(scrubTexts);
   /** The run's own problems (the caller's, config); each test's go in its slot. */
   const suiteProblems: RunProblem[] = [...(input.problems ?? [])];
   /** Per test, in suite order: what it reported. Workers fill their own slots, so order holds. */
@@ -665,9 +682,12 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
     };
     const reportRun = {
       suiteName: input.suiteName,
+      ...(input.suite ? { suite: scrubTexts(input.suite) } : {}),
+      ...(flows.length ? { flows } : {}),
       tests: entries.map((e): ReportTest => ({ ...e.result, ...where(e.test), ...(e.artifacts ? { artifacts: e.artifacts } : {}) })),
       notStarted,
       skipped,
+      ...(input.notRerun?.length ? { notRerun: input.notRerun } : {}),
       // Every problem known so far (a failed report write is added after): CI sees them in the reports.
       problems: [...problems],
       startedAt,
@@ -820,6 +840,8 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
       });
       let reset = false;
       try {
+        const emptied = noStepLeft(test, planned);
+        if (emptied !== undefined) return { kind: 'not-run', problem: 'config', message: `not run: ${emptied}` };
         let budget: TestBudget;
         try {
           budget = rb.startTest({ ...planned, id: budgetId });
@@ -930,6 +952,11 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         const { teardown } = result;
         if (teardown && teardown.status !== 'passed' && !teardown.skipped && (teardown.reason !== 'cancelled' || teardown.stepFailed)) {
           slots[i]!.problems.push({ kind: 'teardown', code: 'teardown_failed', testId: test.id, message: scrub(`teardown of test ${test.id}${attempt} failed; its result stands: ${teardown.message}`), warning: true });
+        }
+        // A step that passed but did less than it reads like: the verdict stands, and the run says so.
+        for (const step of [...result.steps, ...(teardown?.steps ?? [])]) {
+          if (step.warning === undefined) continue;
+          slots[i]!.problems.push({ kind: 'spec', code: 'push_not_delivered', testId: test.id, message: scrub(`test ${test.id}${attempt}: ${step.warning}`), warning: true });
         }
         reset = needsDeviceReset(result);
         return { kind: 'ran', result, artifacts: [...(artifacts ?? [])], saved };
@@ -1180,7 +1207,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
     }
 
     if (programmerError) throw programmerError.error;
-    // Skipped tests are not passed: they never change the exit code.
+    // Skipped tests are not passed: by themselves they never change the exit code.
     const exitCode = exitCodeFor({ tests: results, notStarted, cancelled, problems }, { strict: input.strict ?? false });
     const devices: Record<string, TestDevice[]> = {};
     // A duplicate id never leased a device, so the first test of an id keeps its entry.

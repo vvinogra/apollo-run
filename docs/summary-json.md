@@ -43,7 +43,7 @@ run leaves `summary.json` (`state: running`) and no `junit.xml` or `summary.md`.
 `apollo-run run --last-failed` reads this file to pick the tests to run again: the ones with status
 `failed` or `error`, the skipped ones whose type is not `platform` (not finished, or not started),
 those with `noDevice: true` (no device of their platform was connected), and with `--strict` the
-`flaky` ones. Under `--last-failed` a test listed for another reason than `noDevice` is not skipped
+`flaky` ones, and the same from `notRerun` (what a narrowed rerun left out). Under `--last-failed` a test listed for another reason than `noDevice` is not skipped
 for a missing device: it ends as `not run: no device`. A row of `params` is found by its `params`,
 not by the number in its `id`.
 
@@ -213,6 +213,8 @@ Every field is always present unless the table says otherwise; a value that does
 | `outcome` | string or null | The name of `exitCode`: `passed`, `failed`, `config_error`, `infra_error` or `stopped`. Null while `state` is `running`; otherwise null only from a writer that did not know it, and `apollo-run run` always does. `config_error` is rare in a file, as a run whose configuration fails before its first test writes none. |
 | `exitCode` | `0` to `4`, or null | The exit code of `apollo-run run`: 0 every test passed, 1 a test failed, 2 a usage or configuration error, 3 an infrastructure error (a device, driver, install or provider), 4 the run was stopped (its cost limit, or a cancel). When several apply, the first of 2, 4, 3, 1 wins. Null while `state` is `running`. A failure to write the reports themselves is in the process exit code only. |
 | `suiteName` | string | The run's name: the name of the workspace directory. |
+| `suite` | object, absent without `--suite` | The suite the run took: `name` (string) and `description` (string or null), as the suite file has them. |
+| `flows` | array, absent when no flow is called | The flows the run's tests call, once each, sorted by `flow`: `flow` (the value of `flow:`), `name` and `description` (string or null, as the flow file has them). A test skipped for its platform adds none; a `flow:` call limited to another `platform:` is still listed. |
 | `startedAt` | string or null | When the run started: ISO 8601, UTC, to the second (`2026-12-20T09:30:00Z`). |
 | `durationMs` | number or null | How long the run took, in milliseconds (so far, while `state` is `running`). |
 | `totals` | object | How many tests ended how; see below. |
@@ -220,6 +222,7 @@ Every field is always present unless the table says otherwise; a value that does
 | `cache` | object or null | The tests' replay-cache counts, summed; null when no test read the cache. |
 | `timings` | object or null | Where the run's time went per action phase, summed over its tests; see below. Null when no test reported any. |
 | `tests` | array | The tests that have a result in suite order, then the tests the run did not start, then (while `state` is `running`) the tests not finished yet, then the tests skipped for their platform. Every test of the run is in every file. |
+| `notRerun` | array, optional | In a `--last-failed` run narrowed by paths, a suite, tags or `--platform`: the tests of the previous run that did not pass and that this run did not rerun, each with `id`, `file`, `params`, `status`, `type` and, when set, `noDevice`. This run did not run them: they count in neither `totals` nor the exit code, and are not in `tests`, except that one skipped for `--platform` is also listed there as skipped. The next `--last-failed` still runs them. Absent when there are none. |
 | `problems` | array | The run's problems: its own first, then each test's in suite order. Empty when there were none. |
 | `budget` | object | The run's spend against its cost limit. In every file `apollo-run run` writes; the schema marks it optional for other writers. |
 
@@ -235,7 +238,7 @@ All are whole numbers, 0 or more.
 | `failed` | Tests with status `failed`. |
 | `errors` | Tests with status `error`. |
 | `skipped` | Tests with status `skipped`: those the run did not start (they make the exit code 4), the `notFinished` ones and the `platformSkipped` ones. |
-| `platformSkipped` | Of the skipped tests, those skipped for their platform, the run's or one with no connected device. They never change the exit code. |
+| `platformSkipped` | Of the skipped tests, those skipped for their platform, the run's or one with no connected device. They change the exit code only with `--fail-on-no-device`, and then only those with no connected device. |
 | `notFinished` | Of the skipped tests, those with type `not-finished`: without a result yet when the file was written. 0 once `state` is `done`. Added with `state`; absent from a file of an older apollo-run. |
 
 ### `tests[]`
@@ -276,7 +279,7 @@ Replay-cache counts of action steps; whole numbers, 0 or more.
 
 | Field | What |
 | --- | --- |
-| `hits` | Action steps replayed from the cache, with no model call. |
+| `hits` | Action steps replayed from the cache. They take no model call, except the one look at a step that asks to check something. |
 | `misses` | Action steps that ran live. |
 | `healQueued` | Of the misses, steps queued to self-heal: to be stored in the cache again. |
 | `healed` | Of the queued steps, those the write after the test stored. |
@@ -369,6 +372,8 @@ A new version gets a new schema file beside the old one (`summary.v3.schema.json
 notes say what changed. Version 1 (apollo-run 0.1) had no `outcome` or `exitCode`, and no schema.
 
 Added to version 2 since it was first published, each as an addition under the rule above:
+
+- `suite` and `flows`, what the run's suite and flows call themselves; `suiteName` is unchanged.
 
 - `state`, `totals.notFinished` and the `type` value `not-finished`, when `summary.json` began to
   be written while a run goes. A test without a result yet is `skipped`, as "it did not run, and

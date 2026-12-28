@@ -195,6 +195,8 @@ export const TestCase = z.strictObject({
   assert_timeout_s: z.number().positive().max(600).optional(),
   /** The time teardown may take, in place of the run's default. */
   teardown_timeout_s: z.number().positive().max(600).optional(),
+  /** What teardown may spend, in place of the test's `max_cost_usd`. */
+  teardown_max_cost_usd: z.number().positive().optional(),
   /** Device actions each step may take, in place of the run's default; `max_actions` still bounds the test. */
   max_actions_per_step: z.number().int().positive().optional(),
   setup: z.array(Step).default([]),

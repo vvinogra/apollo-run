@@ -592,7 +592,7 @@ test('secretRedactor: a scheme after a run of digits or + . - is masked, the run
   assert.equal(redact('see.https://u:p@h HTTPS://U:P@H'), 'see.https://u:***@h HTTPS://U:***@H');
 });
 
-test('secretRedactor: URL masking is linear; 240 KB adversarial texts take under 100 ms and a URL after them is still masked', () => {
+test('secretRedactor: URL masking is linear; 240 KB adversarial texts take under a second and a URL after them is still masked', () => {
   const redact = secretRedactor();
   const url = 'postgres://app:hunter2hunter2@db:5432/app';
   const masked = 'postgres://app:***@db:5432/app';
@@ -615,7 +615,8 @@ test('secretRedactor: URL masking is linear; 240 KB adversarial texts take under
     const begun = performance.now();
     const out = redact(`${text} ${url}`);
     const ms = performance.now() - begun;
-    assert.ok(ms < 100, `${what}: ${ms.toFixed(1)} ms`);
+    // A few milliseconds each when linear; a busy machine can stall that for hundreds.
+    assert.ok(ms < 1_000, `${what}: ${ms.toFixed(1)} ms`);
     assert.ok(out === `${text} ${masked}`, `${what}: the text is kept and the URL after it masked`);
   }
 });

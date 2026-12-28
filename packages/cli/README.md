@@ -86,8 +86,14 @@ model or reading a secret. Paths, `--suite`, `--tag`, `--exclude-tag`, `--platfo
 select and compile as they do for `run`, through the same code (`loadSelected` in
 `@apollo-run/spec`), so a listing shows what that run would take. A file that does not compile and
 two files with one test id are listed as problems, and the command exits 2; a test the selection
-leaves out is not checked. With none of paths, `--suite`, `--tag`, `--exclude-tag` and
+leaves out is not checked. What a listed test loads with but likely does not check (a flow call
+that does nothing on its platform, say) is a `warning:` line on stderr and, with `--json`, in
+`warnings`. With none of paths, `--suite`, `--tag`, `--exclude-tag` and
 `--platform`, every suite file (it must load and name tests), flow and env file is checked too.
+In a folder that holds more than one kind of file (the workspace root, or one folder for two of
+tests, flows, env and suites), only a file with a `tests:` key is listed as a suite, env files are
+not checked on their own, and flows are not either, except the files with a `steps:` key in the
+subfolders of a folder shared only with suites or env files.
 `--json` prints the MCP `list_tests` shape plus `suiteDetails`, with `schemaVersion` (1) as its
 first key. A path or suite that names no test, a suite that does not load, or no workspace, is an
 error (with `--json`, the error document).
@@ -163,7 +169,8 @@ its values, so reordered rows do not rerun another one; when no row has them, th
 run did not list run, with a warning. The other selectors narrow it. No usable summary is an error (exit 2, code `no_previous_run`); nothing left to rerun is a line
 on stdout and exit 0, with the previous reports untouched; a test that no longer exists is a
 warning. The rerun's reports replace the previous ones, so the next `--last-failed` reruns what
-still does not pass.
+still does not pass. What a narrowed rerun left out (paths, `--suite`, tags, `--platform`) did not
+pass either: it is kept in the new `summary.json` under `notRerun` and rerun by a later one.
 
 `--cache replay|update|off` sets the replay cache mode (default `replay`). `--device <id>` may be
 repeated: the run leases only those devices, shards share them, and a multi-device test leases one
@@ -194,8 +201,9 @@ counts when a lease takes it or waits for it: ready, booting or offline, busy or
 simulator (Xcode lists every one) or an unauthorized or needs-action device does not, as a lease
 fails on it at once; the reason then names the devices (the first three, by id, never by name) and
 what to do about each (`no usable ios device (sim-1 is shut down: boot it first; phone-2 is
-unauthorized: not paired: unlock the device and tap Trust); connect or boot one, ...`). A skip never
-changes the exit code. A run whose every test was skipped for lack of a connected device exits 3,
+unauthorized: not paired: unlock the device and tap Trust); connect or boot one, ...`). A skip does
+not change the exit code, unless `--fail-on-no-device` is given: then a test skipped for lack of a
+connected device makes the run exit 3 (the other tests still run). A run whose every test was skipped for lack of a connected device exits 3,
 with a problem that names the platforms with no usable device; one where `--platform` or `--device`
 leaves no test to run exits 2 (`no_test_matched`). Ctrl-C while the devices are listed
 cancels the run without waiting for discovery to time out.
@@ -326,6 +334,14 @@ A video holds every frame of the attempt and cannot be scrubbed:
   after a `remember` step still masks. A process that exits before the attempt finishes, or a
   rewrite that fails (a warning), leaves the file as it was written, with the keys of its last
   rewrite (none before one); a value the app sent URL-encoded is not masked in the HAR.
+
+## `apollo-run report [dir]`
+
+Serves a run's artifacts directory (default `./artifacts`) in the local report viewer
+(`@apollo-run/report-web`): it listens on 127.0.0.1 only, prints the URL to open, which holds a
+random token, and keeps serving until Ctrl-C or SIGTERM, then exits 0. `--port <n>` picks the port
+(1 to 65535; a free one by default). A directory that is not there, a bad port, more than one
+directory or a viewer that cannot start exits 2.
 
 ## `apollo-run mcp serve | install | uninstall`
 

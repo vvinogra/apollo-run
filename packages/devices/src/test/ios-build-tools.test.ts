@@ -50,6 +50,56 @@ test('build script option checks', () => {
   assert.match(simPrefix.err, /only applies to --device/);
 });
 
+test('build script: a Swift code generator that does not match the pins stops the build and says what to install', () => {
+  // A copy of the script and the pins, so nothing in this repo is generated or removed.
+  const dir = testTempDir('apollo-codegen-');
+  const pins = join('drivers', 'ios', 'apollo-ios.xcodeproj', 'project.xcworkspace', 'xcshareddata', 'swiftpm', 'Package.resolved');
+  for (const [rel, from] of [[join('scripts', 'build-drivers-ios.sh'), buildScript], [pins, join(root, pins)]] as const) {
+    mkdirSync(join(dir, rel, '..'), { recursive: true });
+    copyFileSync(from, join(dir, rel));
+  }
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  const tool = (name: string, body: string): void => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  const generators = (swift: string, grpc: string): void => {
+    tool('protoc-gen-swift', `echo "protoc-gen-swift ${swift}"`);
+    tool('protoc-gen-grpc-swift-2', `echo "protoc-gen-grpc-swift-2 ${grpc}"`);
+  };
+  // protoc is the step right after the check: its exit code shows the check let the build through.
+  tool('protoc', 'exit 7');
+  tool('xcodebuild', 'exit 1');
+  tool('node', `exec '${process.execPath}' "$@"`);
+  const run = (env: Record<string, string> = {}, input = ''): { code: number | null; err: string } => {
+    const r = spawnSync(join(dir, 'scripts', 'build-drivers-ios.sh'), [], { env: { PATH: `${bin}:/usr/bin:/bin`, ...env }, encoding: 'utf8', input });
+    return { code: r.status, err: r.stderr };
+  };
+
+  generators('1.33.9', '2.1.0');
+  assert.equal(run().code, 7, 'a patch release apart is the same code');
+  generators('1.38.1', '2.1.2');
+  const newer = run();
+  assert.equal(newer.code, 1);
+  assert.match(newer.err, /protoc-gen-swift is 1\.38\.1, and the driver needs 1\.33\.x/);
+  assert.match(newer.err, /--branch 1\.33\.3 https:\/\/github\.com\/apple\/swift-protobuf\.git/);
+  // The plugin's own dependencies come from the driver's pins: without them it writes code that does not compile.
+  assert.match(newer.err, /cp ".*Package\.resolved" grpc-swift-protobuf\/Package\.resolved\n\s+swift build/);
+  assert.equal(run({ APOLLO_IOS_ANY_CODEGEN: '1' }).code, 7, 'the override builds with what is installed');
+  generators('1.33.3', '2.4.4');
+  assert.match(run().err, /protoc-gen-grpc-swift-2 is 2\.4\.4, and the driver needs 2\.1\.x/);
+  // A plugin too old to know --version reads a request from stdin: it gets none, and nothing to wait for.
+  tool('protoc-gen-swift', 'cat');
+  assert.match(run({}, 'from-stdin 1.33.3\n').err, /protoc-gen-swift is of an unknown version/);
+  // A plugin of the pinned version built against a newer grpc-swift-2: told apart by what it writes.
+  generators('1.33.3', '2.1.2');
+  const writes = (line: string): void => tool('protoc',
+    `for a in "$@"; do case "$a" in --swift_out=*) d="\${a#*=}/apollo"; mkdir -p "$d"; : > "$d/driver.pb.swift"; echo '${line}' > "$d/driver.grpc.swift";; esac; done`);
+  writes('    type: .unary');
+  assert.match(run().err, /built against a newer grpc-swift-2/);
+  assert.match(run().err, /rm -rf grpc-swift-protobuf\/\.build\n\s+cp ".*Package\.resolved"/);
+  writes('    method: "Tap"');
+  assert.doesNotMatch(run().err, /newer grpc-swift-2/);
+});
+
 test('build script: App Store Connect API key options are all-or-nothing and validated', () => {
   const team = { APOLLO_IOS_TEAM_ID: 'ABCDE12345' };
   const dir = testTempDir('apollo-asc-');

@@ -140,7 +140,7 @@ const Problem = z
     message: z.string().describe('The problem in a sentence, secrets masked.'),
     warning: z
       .boolean()
-      .describe('true: the run recovered (a device set aside after its reset failed) or the test\'s result stands (a failed teardown), and the exit code did not change for it. false: it is counted in the exit code.'),
+      .describe('true: the run recovered (a device set aside after its reset failed) or the test\'s result stands (a failed teardown, a push that only the shell posted), and the exit code did not change for it. false: it is counted in the exit code.'),
   })
   .meta({ id: 'problem', description: 'A problem of the run that is not one test\'s result.' });
 
@@ -173,6 +173,23 @@ export const RunSummary = z
         + '4 the run was stopped (its cost limit, or a cancel). When several apply, the first of 2, 4, 3, 1 wins. Null while `state` is `running`, and when the writer did not know it.',
       ),
     suiteName: z.string().describe('The run\'s name: the name of the workspace directory.'),
+    suite: z
+      .strictObject({
+        name: z.string().describe('The `name` of the suite file.'),
+        description: z.string().nullable().describe('The `description` of the suite file. Null when it has none.'),
+      })
+      .optional()
+      .describe('The suite the run took with `--suite`, as its file describes itself. Absent from a run without a suite.'),
+    flows: z
+      .array(
+        z.strictObject({
+          flow: z.string().describe('The value of `flow:` that names the flow.'),
+          name: z.string().nullable().describe('The `name` of the flow file. Null when it has none.'),
+          description: z.string().nullable().describe('The `description` of the flow file. Null when it has none.'),
+        }),
+      )
+      .optional()
+      .describe('The flows the run\'s tests call, once each, sorted by `flow`; a test skipped for its platform adds none. Absent when they call none.'),
     startedAt: z.iso
       .datetime({ precision: 0 })
       .nullable()
@@ -200,6 +217,22 @@ export const RunSummary = z
       .describe(
         'The tests that have a result, in suite order; then the tests the run did not start; then, while `state` is `running`, the tests not finished yet; '
         + 'then the tests skipped for their platform. Every test of the run is in every file of the run.',
+      ),
+    notRerun: z
+      .array(
+        z.strictObject({
+          id: z.string().describe('The test id, as in `tests`.'),
+          file: z.string().nullable().describe('The test file, as in `tests`.'),
+          params: z.record(z.string(), z.string()).nullable().describe('The params row, as in `tests`. Null for a test without params.'),
+          status: z.string().describe('The status it had when it last ran, or was last meant to.'),
+          type: z.string().nullable().describe('The `type` it had then.'),
+          noDevice: z.boolean().optional().describe('As in `tests`.'),
+        }),
+      )
+      .optional()
+      .describe(
+        'In a `--last-failed` run narrowed by paths, a suite, tags or `--platform`: the tests of the previous run that did not pass and that this run did not rerun. '
+        + 'The next `apollo-run run --last-failed` still runs them. This run did not run them: they count in neither `totals` nor the exit code, and are not in `tests`, except that one skipped for `--platform` is also listed there as skipped. Absent when there are none.',
       ),
     problems: z
       .array(Problem)

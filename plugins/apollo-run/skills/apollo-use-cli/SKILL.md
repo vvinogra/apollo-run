@@ -97,7 +97,7 @@ apollo-run run --suite smoke --dry-run --json     # what would run, and whether 
 apollo-run run --suite smoke --quiet --json       # stdout: one JSON document, the result
 apollo-run list --json                            # the tests and suites, without running anything
 apollo-run devices --json                         # the devices this machine can test on
-apollo-run report                                 # open the last run's reports in the local viewer
+apollo-run report                                 # serve the last run's reports; prints a URL, Ctrl-C stops
 ```
 
 | Flag | Meaning |
@@ -112,13 +112,18 @@ apollo-run report                                 # open the last run's reports 
 | `--retries <n>` | Retry a failed test up to n times (0-10; overrides the test's `retries`) |
 | `--shards <n>` | Up to n tests at once, each on its own device (1-32) |
 | `--strict` | Flaky tests count as failed |
+| `--fail-on-no-device` | A test skipped because no device of its platform is connected makes the run exit 3 |
+| `--verify-expected` | With `flash`, the verifier model judges `expected_state` text too |
 | `--max-cost-usd <usd>` / `--timeout-s <s>` / `--max-actions <n>` | Caps on each test's budget |
 | `--max-run-cost-usd <usd>` | Cost limit for the whole run (default 20); reaching it stops the run (exit 4) |
 | `--artifacts <dir>` | Reports and per-test artifacts (default `./artifacts`) |
 | `--models <file>` | Models config (trusted unless it is inside the workspace or its git checkout) |
 | `--cache replay\|update\|off` | Replay cache mode: `off` skips it, `update` runs every step live and rewrites it |
 | `--no-install` | Do not install the env's `app_file` (the app is already installed) |
-| `--last-failed` | Only the tests that did not pass in the previous run (read from `summary.json` in the artifacts dir); paths, `--suite` and tags narrow it |
+| `--allow <list>` | Let the agent do what it may not by default, comma-separated: `clear-state`, `device-settings`, `biometrics`, `deep-links`, `set-permissions` (added to the user config's `allow:`) |
+| `--record-video` | Record each device's screen per test attempt, for the report viewer |
+| `--capture-network` | Record each test's plain HTTP traffic (Android; HTTPS passes through unrecorded) into a redacted `network.har`; needs `mitmdump` |
+| `--last-failed` | Only the tests that did not pass in the previous run (read from `summary.json` in the artifacts dir); paths, `--suite` and tags narrow it, and what they leave out is run by a later one |
 | `--dry-run` | Resolve and print the plan; lease, install, call and write nothing |
 | `--json` | stdout is one JSON document when the command ends; everything else goes to stderr |
 | `-q`, `--quiet` | No progress or informational lines on stderr |
@@ -197,7 +202,8 @@ Read before you summarize:
    `<artifacts>/tests/<test id>/`, the id's `/` as subdirectories; one JSON event per line: steps,
    actions, assertions, verdicts) and the screenshots next to it; retries are under
    `<artifacts>/attempts/<n>/<test id>/`. MCP runs write to `artifacts/mcp/<run id>/` in the
-   workspace. `apollo-run report [dir]` opens the same files in the local viewer.
+   workspace. `apollo-run report [dir]` serves the same files in the local viewer: it prints a URL and
+   runs until Ctrl-C.
 
 Then explain what the test tried to do, where it failed, what the screen showed, and whether the
 app, the test or the environment is at fault (see **apollo-test-and-fix**). Do not ask the user to
@@ -206,8 +212,8 @@ find artifact files: the paths are in the results.
 | Verdict source | Means |
 | --- | --- |
 | `assertion` | an `assert:` failed (or could not be evaluated): deterministic, the screen did not match |
-| `verifier` | the verifier model judged an expected state false |
-| `step` | the agent could not complete a step: element not found, stuck, the step's action cap, a refused action, a model or device error |
+| `verifier` | the verifier model (`pro` profile) judged an expected state false |
+| `step` | the agent could not complete a step: element not found, stuck, the step's action cap, a refused action, a model or device error. In the default `flash` profile also a false expected state |
 | `replay` | a step replayed from the cache with no model call |
 | `budget` | a time, cost or action limit was reached, or the run was cancelled |
 | `infra` | no device, a driver, install or config failure |
@@ -219,10 +225,10 @@ Safe without asking: `apollo-run --help`, `apollo-run list`, `apollo-run devices
 `inspect_trace`, reading artifacts, `stop_run` on a run you started.
 
 Ask first: `apollo-run run` (`--last-failed` included), `run_tests` (a real device, and model spend when a model is configured),
-and anything that installs the app or changes the user's config.
+anything that installs the app or changes the user's config, and any `--allow` opt-in (say which, and why).
 
-Never: print or write secret values, change the user-level config's limits, or work around a cost
-limit.
+Never: print or write secret values, change the user-level config's limits or `allow:` list, or work
+around a cost limit.
 
 ## Troubleshooting
 
@@ -253,7 +259,7 @@ prompt, a screenshot or a secret.
   each device it leases, Android and iOS, before that device's first test), or install it yourself
   and run with `--no-install` / `install: false`.
 - **Replay cache:** cached steps replay without a model call only when the env names the build
-  (`app_file`). If the app changed and replays fail, rerun with `--cache update` /
+  (`app_file`); a step that asks to check something is still looked at once. If the app changed and replays fail, rerun with `--cache update` /
   `cache: "update"`; to rule the cache out, `--cache off` / `cache: "off"`.
 - **Budget stops:** raise the test's `max_cost_usd` / `timeout_s` / `max_actions` only when the flow
   really needs it; a step that loops is usually a test or app problem.

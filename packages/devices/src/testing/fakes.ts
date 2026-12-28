@@ -98,13 +98,15 @@ export class FakeHost {
 
   /** What a runner started with `simctl launch --console` prints as it comes up. Null: nothing. */
   launchOutput: string | null = "Test Suite 'All tests' started";
+  /** What a spawned `simctl io recordVideo` prints once it records; null: it says nothing. */
+  recorderOutput: string | null = 'Recording started';
 
   readonly spawn = (file: string, args: readonly string[], opts?: { env?: NodeJS.ProcessEnv }): FakeChild => {
     const child = new FakeChild(file, [...args], opts?.env);
     this.spawned.push(child);
     if (args.includes('instrument')) { this.running.add('app.apollo.android'); this.running.add('app.apollo.android.test'); }
-    const line = this.launchOutput;
-    if (line !== null && args.includes('--console')) queueMicrotask(() => { if (!child.hasExited()) child.stderr.write(`${line}\n`); });
+    const line = args.includes('recordVideo') ? this.recorderOutput : args.includes('--console') ? this.launchOutput : null;
+    if (line !== null) queueMicrotask(() => { if (!child.hasExited()) child.stderr.write(`${line}\n`); });
     return child;
   };
 
@@ -217,7 +219,7 @@ export class FakeRpc implements DriverRpc {
       case 'tap': case 'longPress': return { success: true, x: 0, y: 0 };
       case 'setOrientation': return { success: true, orientation: 'portrait' };
       case 'getDriverInfo':
-        return { success: true, protocolVersion: 'apollo.driver/1', platform: '', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: this.deviceId ?? '' };
+        return { success: true, protocolVersion: 'apollo.driver/1', platform: '', osVersion: '', hierarchyReady: true, capabilities: ['reset_location'], deviceId: this.deviceId ?? '' };
       default: return { success: true };
     }
   }

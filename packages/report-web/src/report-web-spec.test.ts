@@ -124,6 +124,9 @@
 //   packages/cli/src/report-command.test.ts > report serves ./artifacts by default, prints the URL, and stops on Ctrl-C
 // Scenario: No run yet
 //   packages/cli/src/report-command.test.ts > report without an artifacts dir says what to do and exits 2
+// Requirement: The run page names the suite and the flows
+// Scenario: A summary with a suite
+//   packages/report-web/src/views.test.ts > run view: names the suite and the flows that say what they are, as text
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';

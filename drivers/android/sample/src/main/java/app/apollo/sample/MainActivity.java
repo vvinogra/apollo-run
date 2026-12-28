@@ -3,18 +3,25 @@ package app.apollo.sample;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.Selection;
 import android.text.Spanned;
+import android.text.TextWatcher;
 import android.text.method.DigitsKeyListener;
 import android.view.View;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.Switch;
 import android.widget.TextView;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 import java.util.TreeSet;
 
@@ -24,6 +31,14 @@ import java.util.TreeSet;
  * packages/devices/src/test/*.device.test.ts.
  */
 public class MainActivity extends Activity {
+    /** The digits of a phone number as (555) 123-4567, as far as they go. */
+    private static String masked(String text) {
+        String digits = text.replaceAll("[^0-9]", "");
+        if (digits.length() <= 3) return digits.isEmpty() ? "" : "(" + digits;
+        if (digits.length() <= 6) return "(" + digits.substring(0, 3) + ") " + digits.substring(3);
+        return "(" + digits.substring(0, 3) + ") " + digits.substring(3, 6) + "-" + digits.substring(6);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -40,6 +55,17 @@ public class MainActivity extends Activity {
         email.setId(R.id.email);
         email.setHint("Email");
         email.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+
+        // Launched with prefilled, the email field already holds "me@", the cursor after it.
+        if (getIntent().hasExtra("prefilled")) {
+            email.setText("me@");
+            email.setSelection(email.length());
+        }
+
+        // Launched with password, the email field is a password field: it shows dots.
+        if (getIntent().hasExtra("password")) {
+            email.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        }
 
         CheckBox remember = new CheckBox(this);
         remember.setId(R.id.remember);
@@ -92,6 +118,139 @@ public class MainActivity extends Activity {
             } });
         }
 
+        // Launched with deaf, no typed character reaches the email field; with lose_first_try the first
+        // 14 (as many as "qa@example.com" has) do not. A text set all at once is kept.
+        if (getIntent().hasExtra("deaf") || getIntent().hasExtra("lose_first_try")) {
+            final int lose = getIntent().hasExtra("deaf") ? Integer.MAX_VALUE : 14;
+            email.setFilters(new InputFilter[] { new InputFilter() {
+                private int lost;
+
+                @Override
+                public CharSequence filter(CharSequence source, int start, int end, Spanned dest, int dstart, int dend) {
+                    boolean oneMore = (end - start) - (dend - dstart) == 1;
+                    if (!oneMore || lost >= lose) return null;
+                    lost++;
+                    status.setText("A key was lost");
+                    return dest.subSequence(dstart, dend);
+                }
+            } });
+        }
+
+        // Launched with auto_submit, the code field takes its 6 characters as the whole code: it says so
+        // and empties itself, as a one-time-code field does.
+        if (getIntent().hasExtra("auto_submit")) {
+            code.addTextChangedListener(new TextWatcher() {
+                private int submitted;
+
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+                @Override public void afterTextChanged(Editable s) {
+                    if (s.length() != 6) return;
+                    status.setText("Submitted " + ++submitted);
+                    s.clear();
+                }
+            });
+        }
+
+        // Launched with prefix, the email field keeps "+1 " in front: it is put back when it is removed. With
+        // mask as well, the digits after it are shown as (555) 123-4567.
+        final boolean mask = getIntent().hasExtra("mask");
+        if (getIntent().hasExtra("prefix")) {
+            email.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+                @Override public void afterTextChanged(Editable s) {
+                    String text = s.toString();
+                    if (!text.startsWith("+1 ")) {
+                        s.replace(0, s.length(), "+1 ");
+                        Selection.setSelection(s, s.length());
+                    } else if (mask) {
+                        String shown = "+1 " + masked(text.substring(3));
+                        if (shown.equals(text)) return;
+                        s.replace(0, s.length(), shown);
+                        Selection.setSelection(s, s.length());
+                    }
+                }
+            });
+            email.setText("+1 ");
+        }
+
+        // Launched with refill, the email field puts "x" back whenever it is emptied, as a field with a default does.
+        if (getIntent().hasExtra("refill")) {
+            email.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+                @Override public void afterTextChanged(Editable s) { if (s.length() == 0) email.setText("x"); }
+            });
+        }
+
+        // Launched with refuse_set, the email field cannot be set or cleared through accessibility; with
+        // no_select, nothing in it can be selected.
+        final boolean refuseSet = getIntent().hasExtra("refuse_set");
+        final boolean noSelect = getIntent().hasExtra("no_select");
+        if (refuseSet || noSelect) {
+            email.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override public boolean performAccessibilityAction(View host, int action, Bundle args) {
+                    if (refuseSet && action == AccessibilityNodeInfo.ACTION_SET_TEXT) return false;
+                    if (noSelect && action == AccessibilityNodeInfo.ACTION_SET_SELECTION) return false;
+                    return super.performAccessibilityAction(host, action, args);
+                }
+            });
+        }
+
+        // Launched with all_caps, the email field upper-cases what it is given.
+        if (getIntent().hasExtra("all_caps")) {
+            email.setInputType(InputType.TYPE_CLASS_TEXT);
+            email.setFilters(new InputFilter[] { new InputFilter.AllCaps() });
+        }
+
+        // Launched with no_spaces, the email field removes every space, as a card number field may. With
+        // lose_a_key as well, a key is lost too.
+        if (getIntent().hasExtra("no_spaces")) {
+            email.setInputType(InputType.TYPE_CLASS_TEXT);
+            email.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+                @Override public void afterTextChanged(Editable s) {
+                    for (int i = s.length() - 1; i >= 0; i--) if (s.charAt(i) == ' ') s.delete(i, i + 1);
+                }
+            });
+        }
+
+        // Launched with minimum, the email field holds a number of at least 10: below that it shows 10 again.
+        if (getIntent().hasExtra("minimum")) {
+            email.setInputType(InputType.TYPE_CLASS_NUMBER);
+            email.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+                @Override public void afterTextChanged(Editable s) {
+                    if (s.length() > 0 && s.length() < 9 && Integer.parseInt(s.toString()) >= 10) return;
+                    s.replace(0, s.length(), "10");
+                    Selection.setSelection(s, s.length());
+                }
+            });
+            email.setText("10");
+        }
+
+        // Launched with composer, the email field sends what stands before a line break; with tags, it
+        // makes a tag of what stands before a comma. Both say how many they have taken and keep the rest.
+        final String separator = getIntent().hasExtra("composer") ? "\n" : getIntent().hasExtra("tags") ? "," : null;
+        if (separator != null) {
+            email.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            email.addTextChangedListener(new TextWatcher() {
+                private int taken;
+
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+                @Override public void afterTextChanged(Editable s) {
+                    int at = s.toString().lastIndexOf(separator);
+                    if (at < 0) return;
+                    status.setText((separator.equals(",") ? "Tags: " : "Sent ") + ++taken);
+                    s.delete(0, at + 1);
+                }
+            });
+        }
+
         Button signIn = new Button(this);
         signIn.setId(R.id.sign_in);
         signIn.setText("Sign in");
@@ -137,5 +296,33 @@ public class MainActivity extends Activity {
             root.addView(launched);
         }
         setContentView(root);
+
+        // apollosample://get?url=<http url> requests it and shows the status, so a test can see the
+        // app's traffic go through network capture (packages/runner/src/network-capture.device.test.ts).
+        Uri link = getIntent().getData();
+        if (link != null && "get".equals(link.getHost()) && link.getQueryParameter("url") != null) {
+            get(link.getQueryParameter("url"), status);
+        }
+    }
+
+    private static void get(final String url, final TextView status) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String result;
+                try {
+                    HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+                    connection.setConnectTimeout(20000);
+                    connection.setReadTimeout(20000);
+                    result = "GET " + connection.getResponseCode();
+                    connection.disconnect();
+                } catch (Exception e) {
+                    result = "GET failed: " + e.getClass().getSimpleName();
+                }
+                final String shown = result;
+                status.post(new Runnable() {
+                    @Override public void run() { status.setText(shown); }
+                });
+            }
+        }).start();
     }
 }

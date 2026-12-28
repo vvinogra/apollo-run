@@ -15,15 +15,15 @@ export function omittedTestsNotes(omitted: number, limit = MAX_TESTS_LISTED): st
 /**
  * Lists the workspace's tests as `apollo-run run` would compile them, without reading any secret: the
  * env file is loaded against an empty environment, so its secrets stay unset placeholders. What does
- * not load (a test; with no selection, also a suite, flow or env file) is listed in `problems`, not a
- * failure of the call.
+ * not load (a test; with no selection, also a suite, flow or env file, with the shared-folder limits
+ * of `listWorkspaceTests`) is listed in `problems`, not a failure of the call.
  */
 export const listTestsTool = defineTool({
   name: 'list_tests',
   title: 'List apollo tests',
   description:
     'List the workspace\'s tests (id, name, file, tags, platforms, device roles, params rows), its suites, and the problems: ' +
-    'tests that do not compile and, without tests, tags or platform, suite, flow and env files that do not load. Read-only; runs nothing. Pass a test\'s `file`, a directory or a glob as `tests`, or a suite ' +
+    'tests that do not compile and, without tests, tags or platform, broken suite, flow, env files (fewer if folders are shared). Read-only; runs nothing. Pass a test\'s `file`, a directory or a glob as `tests`, or a suite ' +
     `name as \`suite\`, to run_tests. At most ${MAX_TESTS_LISTED} tests a call: warnings says how to narrow a longer list.`,
   input: z.object({
     tests: z.array(Selector).max(50).optional().describe('Only these (default: every test)'),
@@ -58,7 +58,7 @@ export const listTestsTool = defineTool({
     omittedTests: z.number().int(),
     suites: z.array(z.string()),
     problems: z.array(z.object({ file: z.string().nullable(), message: z.string() })),
-    /** What the list left out (`omittedTests`) and which arguments narrow it. */
+    /** What the list left out (`omittedTests`) and which arguments narrow it; steps that pass but do less than they read like. */
     warnings: z.array(z.string()),
   }),
   hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -73,6 +73,6 @@ export const listTestsTool = defineTool({
     });
     // The suites' names and descriptions are `apollo-run list`'s; run_tests takes a suite by the name in `suites`.
     const { suiteDetails: _suiteDetails, ...result } = listed;
-    return { ...result, warnings: omittedTestsNotes(listed.omittedTests) };
+    return { ...result, warnings: [...omittedTestsNotes(listed.omittedTests), ...listed.warnings.map((w) => `${w.file}: ${w.message}`)] };
   },
 });

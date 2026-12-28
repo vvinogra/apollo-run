@@ -51,6 +51,7 @@ stay_in_app: true                        # optional, default false: the agent ma
 max_actions_per_step: 40                 # actions one step may use (default as above; clamped by the runner's cap)
 assert_timeout_s: 20                     # how long an assert: or a remember: waits (default 5, at most 600)
 teardown_timeout_s: 90                   # time for the whole teardown (default 30, at most 600, and at most --timeout-s)
+teardown_max_cost_usd: 0.10              # LLM budget for the whole teardown (default max_cost_usd, and at most --max-cost-usd)
 retries: 1                               # extra attempts after a failure (integer 0 to 10)
 params:                                  # optional: one test case per row
   - { user: ann }
@@ -60,13 +61,15 @@ steps:                                   # required, at least one
   - assert: { visible: "Home" }          # deterministic check, no LLM
   - flow: login                          # inline a sub-flow
     with: { email: "${secrets.email}" }
-expected_state:                          # checked at the end: text for the verifier, or assert
+expected_state:                          # checked at the end: text for a model to judge, or assert
   - The home screen greets the user
   - assert: { not_visible: "Sign in" }
 teardown: []                             # steps run after the test, pass or fail
 ```
 
 Unknown fields are errors (a typo such as `retry:` fails the file instead of being ignored).
+`expected_state` text is judged by the planner in the default `flash` profile, and by an
+independent verifier model in `pro`.
 
 ### Assertions
 
@@ -77,8 +80,8 @@ Unknown fields are errors (a typo such as `retry:` fails the file instead of bei
 | `{ text_equals: { target: "label", value: "text" } }` | the target element's text equals `value` |
 | `{ app_in_foreground: "com.example.app" }` | that app is in the foreground |
 | `{ app_in_foreground: { android: "com.example.app", ios: "com.example.App" } }` | the same, with the app id of the device's platform |
-| `{ checked: "label" }` | the target checkbox or switch is on |
-| `{ unchecked: "label" }` | the target checkbox or switch is off |
+| `{ checked: "label" }` | the target checkbox, switch or radio button is on |
+| `{ unchecked: "label" }` | the target checkbox, switch or radio button is off |
 | `{ enabled: "label" }` | the target control is enabled |
 | `{ disabled: "label" }` | the target control is disabled |
 
@@ -98,6 +101,9 @@ If an `assert:` fails, the test fails, whatever the model says.
 Every object form takes `on: <role>` in a multi-device test, and `platform: android` or
 `platform: ios` to run only there (see below).
 
+On iOS the agent's only keys are Return, Delete and Home, and it can hide the keyboard only when the keyboard has a dismiss key (an iPhone keyboard usually has
+none). Write such a step around the app's own Done button or a tap outside the field.
+
 ### Platform-limited steps
 
 ```yaml
@@ -112,8 +118,10 @@ steps:
 
 A step limited to the other platform is left out of the run, and of its report. `platform:` on a
 `flow:` step limits every step of the flow. A step written in a test that its `platforms:` and
-`devices:` can never run is a load error; one that comes from a flow is left out, since flows are
-shared. Every platform a test can run on must keep at least one step of `steps`. A value that
+`devices:` can never run is a load error, and so is a `flow:` step with `platform:` that keeps no
+step it can run; a step that comes from a flow is left out, since flows are shared, with a warning
+when that leaves a `flow:` call doing nothing, or a flow with asserts checking nothing on one of
+its platforms. Every platform a test can run on must keep at least one step of `steps`. A value that
 `remember` stores in a limited step exists only on that platform, so loading fails when a step that
 also runs elsewhere uses it.
 
@@ -121,10 +129,11 @@ also runs elsewhere uses it.
 
 A `device:` step runs one action on the device without the model; it takes exactly one key.
 `push` and `image` are only available here: the agent never chooses them. On Android, a `push`
-without `android_action` is posted by the shell, not delivered to the app; the report says which.
+without `android_action` is posted by the shell, not delivered to the app, although the step passes:
+`apollo-run list` and a run warn about such a step, and the run's summary says when it happened.
 
 ```yaml
-- device: { biometric: match }          # enroll | match | no_match
+- device: { biometric: match }          # enroll | match | no_match (enroll: iOS simulators only)
 - device: { network: offline }          # online | offline | {mode?, speed?, delay?} (emulator presets)
 - device: { push: { title: "Sale", body: "50% off", data: { id: 7 }, android_action: com.example.PUSH } }
 - device: { image: { file: fixtures/receipt.png, to: camera } }   # camera | gallery
@@ -134,16 +143,19 @@ without `android_action` is posted by the shell, not delivered to the app; the r
 
 An `otp` step stores the code as the runtime secret `${secrets.<save_as>}` for the rest of the test
 attempt (see Runtime secrets). `totp` names the secret that holds the base32 seed; `email` names an
-entry of the env file's `inboxes:` (below). An `image` file is relative to the tests directory and
-must exist when the test loads. What each platform supports is in
-`openspec/specs/environment-actions/spec.md`.
+entry of the env file's `inboxes:` (below). An `image` file is relative to the folder of the file
+that holds the step (a test or a flow) and must exist when the test loads. On an Android emulator
+`biometric: enroll` enrolls nothing: it passes when a fingerprint is already enrolled (`match` touches
+finger 1, so enroll that one). What each platform supports is in `openspec/specs/environment-actions/spec.md`.
 
 ### What loading checks
 
 `list` and `run --dry-run` report these, so they do not wait for the step that would meet them:
 
 - a near miss of a reference, which would be typed or matched as written: `${secret.password}`,
-  `${variable.user}`, `{secrets.x}`, `$secrets.x`. `description` is not checked;
+  `${variable.user}`, `{secrets.x}`, `$secrets.x`, `{secret.password`. A reference built around
+  another (`${secrets.otp_${memory.n}}`, `$secrets.${memory.n}`) is refused too, and no name is
+  suggested for its parts. `description` is not checked;
 - an empty or malformed selector in an `assert:` or a `remember`'s `text_of`;
 - push content no device accepts: an empty or multi-line `title` or `body`, a bad `data` key, a
   bad `android_action`;
@@ -151,6 +163,11 @@ must exist when the test loads. What each platform supports is in
   `android_action` or a payload over 4096 bytes on iOS, `data` without `android_action` on
   Android. A test or role with both platforms, and `teardown`, are left to the run;
 - an inbox a test's `otp: {email}` reads that is incomplete (a `mailpit` without `url`, say).
+
+They also warn, and `run` lists the warnings in its reports, about what loads but likely checks
+less than it says: a `flow:` call that does nothing or checks nothing on a platform (above), and a
+role under `not_visible` that no control has (`packages/assertions/README.md`, "Roles"). A warning
+changes neither what runs nor the exit code.
 
 ### Multi-device tests
 
@@ -210,6 +227,17 @@ their text as written: `zip: 01234` is `"01234"`, not `1234`.
 
 An error inside a flow names the call sites that led to it:
 `flows/inner.yaml:2:5: steps[0]: unknown variable ... (in flow "inner" called at flows/outer.yaml:3, flow "outer" called at tests/t.yaml:4)`.
+
+To type or match such text as written, put a backslash before it: `\${env.HOME}`, `\$vars.user`,
+`\{secrets.x}`, `\${variables.x}`. The backslash is removed, only where the text would otherwise
+be substituted or refused (elsewhere it stays), in tests, flows, params rows and env variables.
+Before a real `${...}` reference it counts only where a word starts (the start of the text, or after
+a space, a quote or backtick, an opening bracket or `=`): in `DOMAIN\${variables.user}` or
+`C:\logs\${params.file}` it is a plain backslash and the value is filled in. A
+`description` is only shown, so an escape there stays as written, backslash and all.
+`${secrets.x}` and `${memory.x}` are filled in while the run goes, so they cannot be written
+literally. In a double-quoted YAML string the backslash is written twice (`"\\${env.HOME}"`);
+single-quoted and unquoted strings take it as is.
 
 YAML note: in a flow-style list (`[...]`) or map (`{...}`), quote values that contain `${...}`:
 `steps: ["Search ${params.q}"]`. Block lists (`- Search ${params.q}`) need no quotes.

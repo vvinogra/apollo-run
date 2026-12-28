@@ -87,8 +87,8 @@ export const acquireDeviceTool = defineTool({
   name: 'acquire_device',
   title: 'Acquire a device to drive yourself',
   description:
-    'Lease a device and start a session on it, for driving it yourself with observe_device and act_on_device. Returns the session id and what the ' +
-    'session may do (`allowed`: the user\'s opt-ins). One session at a time. `app` is the app the session is for and must stay in: ' +
+    'Lease a device and start a session on it, for driving it yourself with observe_device and act_on_device. Returns the session id, what the ' +
+    'session may do (`allowed`: the user\'s opt-ins) and what the device cannot do (`unsupportedActions`). One session at a time. `app` is the app the session is for and must stay in: ' +
     'by default the workspace env\'s app for the device\'s platform. Starting a session clears the Android device log buffer; ' +
     'captureNetwork replaces the device\'s HTTP proxy until release. The session ends at release_device, after idleTimeoutS without ' +
     'a call, or when the server stops.',
@@ -128,6 +128,8 @@ export const acquireDeviceTool = defineTool({
       biometrics: z.boolean(),
       otherApps: z.boolean(),
     }),
+    /** Actions act_on_device refuses on this device whatever the opt-ins: the device cannot do them. */
+    unsupportedActions: z.array(z.string()),
     idleTimeoutS: z.number(),
     /** The session captures network traffic (captureNetwork). */
     networkCapture: z.boolean(),
@@ -177,6 +179,7 @@ export const acquireDeviceTool = defineTool({
         biometrics: p.allowBiometrics ?? false,
         otherApps: s.otherApps,
       },
+      unsupportedActions: [...(s.driver.unsupportedActions ?? [])],
       idleTimeoutS: Math.round(ctx.runs.host.idleMs / 1000),
       networkCapture: s.network !== undefined,
       networkSetup: s.network?.setup ?? null,

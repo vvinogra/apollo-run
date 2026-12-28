@@ -128,7 +128,7 @@ test('later steps are told the values that were filled in, and nothing of a step
 test('the check after a replay is told the replayed step too', async () => {
   const { cache } = cacheOf();
   const t = compiled([step('Add the item Milk'), step('Add the item Bread')], { expected_state: [step('The item you added last is at the top')] });
-  const first = await run(t, [tap(), done(), tap(), done()], cache);
+  const first = await run(t, [tap(), done(), tap(), done(), done()], cache);
   assert.equal(first.res.status, 'passed', first.res.message);
   const second = await run(t, [done()], cache);
   assert.equal(second.res.status, 'passed', second.res.message);

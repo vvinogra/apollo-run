@@ -137,6 +137,19 @@ test('set_network_faults: refused without the network-faults opt-in (naming it),
   await call(allowed.w, 'release_device', { session: s3 });
 });
 
+test('get_network_requests: while a session has recorded nothing, the warnings say why it may be empty', async (t) => {
+  const up = await upstream(t);
+  const { w, proxy } = await captureWorld(t, undefined);
+  const session = await acquire(w, { app: SHOP_APP, captureNetwork: true });
+  const silent = /none may have finished yet, or it may ignore the system proxy/;
+  const { out: empty } = await call<Net>(w, 'get_network_requests', { session });
+  assert.match(empty.warnings.join('\n'), silent);
+  assert.equal(await send(proxy(), 'GET', `${up.base}/feed`), 200);
+  const { out } = await call<Net>(w, 'get_network_requests', { session });
+  assert.doesNotMatch(out.warnings.join('\n'), silent);
+  await call(w, 'release_device', { session });
+});
+
 test('set_network_faults: the host addon reads fault rules only with the opt-in; it always logs flows and watches stdin', async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'apollo-fault-args-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -161,6 +174,20 @@ test('set_network_faults: the host addon reads fault rules only with the opt-in;
     assert.ok(args.some((a) => /^apollo_flows=.*flows\.jsonl$/.test(a)) && args.includes('apollo_watch_stdin=true'), args.join(' '));
     assert.ok(!args.some((a) => a.startsWith('proxyauth=')), 'no proxy auth on a loopback capture');
   }
+});
+
+test('acquire with captureNetwork: the ports the device reverses to others reach mitmdump', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-host-reverse-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const log = path.join(dir, 'args.log');
+  const w = await world(t, {}, {
+    driver: (app: FakeApp) => Object.assign(app, { attachProxy: async () => undefined, detachProxy: async () => undefined, reversedPorts: async () => new Map([[3000, 8081]]) }),
+    runs: { host: { networkCapture: { command: process.execPath, commandArgs: [FAKE_MITMDUMP], env: { ...process.env, FAKE_MITM_ARGS_LOG: log } } } },
+  });
+  await call(w, 'release_device', { session: await acquire(w, { app: SHOP_APP, captureNetwork: true }) });
+  // The last start is the session's (the first is the warm-up, with no device).
+  const args = JSON.parse(readFileSync(log, 'utf8').trim().split('\n').at(-1)!) as string[];
+  assert.ok(args.includes('apollo_reverse_ports=3000:8081'), args.join(' '));
 });
 
 test('set_network_faults: a delay-only rule whose upstream then fails is listed as faulted with status 0; get_network_requests calls restart nothing', async (t) => {

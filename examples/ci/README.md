@@ -11,8 +11,8 @@ that in this repository.
 The example runs the CLI from a checkout of apollo-run, which also builds the Android driver from
 source. `npm install -g apollo-run@<exact version>` works as well (the npm package ships the driver
 APKs with their checksums compiled in); pin an exact version and bump it deliberately. The
-example checks out `vvinogra/apollo-run` at a pinned commit into `./apollo`
-(`actions/checkout` with `repository:`, `ref:` set to a full commit SHA, `path: apollo` and
+example checks out `vvinogra/apollo-run` into `./apollo`
+(`actions/checkout` with `repository:`, `ref: main`, `path: apollo` and
 `persist-credentials: false`), runs `npm ci && npm run build` there, and then runs
 `node apollo/packages/cli/dist/bin.js run ...` from your repository's root, where your apollo
 workspace is. Pin `ref:` to a commit you have reviewed and bump it deliberately. Do not install
@@ -47,7 +47,7 @@ the app to be installed already, as the example does.
 | 0 | Every test passed (flaky tests count as passed unless `--strict` is set). |
 | 1 | A test failed: a step verdict, a failed assertion, a stuck agent, or the test's own time, cost or action limit. With `--strict`, a flaky test. |
 | 2 | Usage or config error: a bad flag, a test, env, suite or models file that does not load, or a selection that leaves no test. Fix the repository or the command. |
-| 3 | A test errored outside its verdict: no device, a device or driver failure, a failed app install, a refused action, a report or artifact that could not be written. Usually the CI machine, not the app. |
+| 3 | A test errored outside its verdict: no device, a device or driver failure, a failed app install, a refused action, a report or artifact that could not be written, or, with `--fail-on-no-device`, a test skipped for lack of a connected device. Usually the CI machine, not the app. |
 | 4 | Stopped: the run's cost limit (`--max-run-cost-usd`, default $20) was reached, or the run was cancelled (the first SIGINT or SIGTERM). |
 | 130 | Interrupted: a second SIGINT or SIGTERM arrived while apollo was cancelling, so it exited at once without finishing the reports. The first signal (a cancelled job, or a newer push to the pull request) cancels the run gracefully, writes the reports and exits 4. |
 
@@ -164,7 +164,7 @@ It reruns the failed and errored tests, and the ones a killed or stopped run nev
 ## Replay cache
 
 The cache is read by default. A passing test's steps are recorded under `.apollo/cache/` in the
-workspace, and the next run replays them on the device with no model call. A replayed step whose
+workspace, and the next run replays them on the device with no model call (a step that asks to check something is still looked at once). A replayed step whose
 element is gone, renamed, hidden or ambiguous, or whose screen differs, runs live instead.
 Assertions still decide the verdict.
 

@@ -176,7 +176,7 @@ The order is the one `tools/list` uses: the two always-on tools, then the `tests
 | --- | --- | --- | --- |
 | `get_server_info` | always | Server and Node.js version, the tool interface version (`apiVersion`: 4 since the tools got names that say what they act on; 3 since `observe_device` no longer sends a screenshot with every call; 2 in 0.2.0), the exposed tool names, `groups` (each tool group, whether it is enabled, its tools), the workspace found (or why none was) | read-only, idempotent, closed-world |
 | `diagnose_setup` | always | What testing on this machine needs: each check `ok`, `warn`, `fail` or `skip`, with a fix | read-only, idempotent, closed-world |
-| `list_tests` | tests | The workspace's tests (id, name, file, tags, platforms, device roles, params rows), suite names, problems (tests that do not compile; unfiltered, also suite, flow and env files that do not load) | read-only, idempotent, closed-world |
+| `list_tests` | tests | The workspace's tests (id, name, file, tags, platforms, device roles, params rows), suite names, problems (tests that do not compile; unfiltered, also suite, flow and env files that do not load; fewer of the flow and env files in a folder shared between kinds of files) | read-only, idempotent, closed-world |
 | `run_tests` | tests | Start a run of a suite by name, of tests (files, ids, directories or globs), or of every test; with both `suite` and `tests`, `tests` narrows the suite. Returns its run id at once | destructive, open-world |
 | `get_run` | tests | A run's state, progress, per-test verdicts, cost, problems, artifacts dir and log; `waitS` waits for it to end | read-only, idempotent, closed-world |
 | `answer_run` | tests | Answer the question a run waits on when the calling agent is its model; returns the next question or the end | destructive, open-world |
@@ -185,7 +185,7 @@ The order is the one `tools/list` uses: the two always-on tools, then the `tests
 | `list_devices` | device | Android devices and emulators, iOS simulators and devices: state, why not ready, and whether a run or the host session uses them | read-only, idempotent, closed-world |
 | `acquire_device` | device | Host-agent mode: lease a device for `observe_device` / `act_on_device` (from the runs' pool); returns a session id | destructive (the device log buffer, the device proxy), closed-world |
 | `observe_device` | device | The session's screen: the agent's compact element list, and the screenshot as an image when asked for or when it tells more than the list (with its pixel size and the scale to screen units); `changes: true` returns only the elements added, re-indexed (`moved`, with their new index) and removed since the previous observation (the whole list on a new screen) | read-only, closed-world |
-| `act_on_device` | device | One action of the planner's schema, as one flat object (`type` and its fields; an element by `[index]` or a point), under the planner's policy; returns a fresh observation | destructive, open-world |
+| `act_on_device` | device | One action of the planner's schema (`action`), or up to 10 run in order (`actions`), each one flat object (`type` and its fields; an element by `[index]` or a point), under the planner's policy; returns a fresh observation | destructive, open-world |
 | `wait_for_condition` | device | Wait (up to 60 s) for one condition: a log line of the app, a captured request, an element that appears or is gone; returns whether it matched, what matched (masked), the time it took and a fresh observation | read-only, closed-world |
 | `get_ui_tree` | device | The whole view hierarchy of the session's screen as an indented tree (ids, roles, texts, bounds, flags, window package), masked, no screenshot | read-only, idempotent, closed-world |
 | `install_app` | device | Install a build of the session's app (a workspace file or the env's `app_file`), checked to be that app, then launch it; optional `symbols` for crash symbolication | destructive, open-world |
@@ -491,14 +491,19 @@ same way.
 The host's own model drives a device: no apollo model, provider key or budget is involved, so it
 works with no models config at all.
 `acquire_device { platform?, device?, app?, env?, captureNetwork? }` leases a device and starts its driver;
-`observe_device { session, includeScreenshot?, changes? }` and `act_on_device { session, action, includeScreenshot? }` drive
+`observe_device { session, includeScreenshot?, changes? }` and `act_on_device { session, action | actions, includeScreenshot? }` drive
 it; `release_device { session }` gives it back.
+`acquire_device` also answers `unsupportedActions`: what the leased device cannot do (`set_network` on iOS,
+`biometric` on a physical device, ...), which `act_on_device` refuses before anything is performed.
 
 - **Sessions.** One at a time per server (a second `acquire_device` is refused, naming the session
   that holds a device). The device comes from the pool the runs use, so a run and the host session
   never hold one device at once: a device a run of this server leases is refused (`list_devices`
   marks it `inUse: run`), and acquire picks another matching device when one is free. A device
-  locked by another process is waited for, at most 180 s. A session ends on `release_device`,
+  locked by another process is waited for. `acquire_device` gives up after 180 s, or after 480 s when
+  it may lease an iOS simulator, whose driver waits up to 300 s for its runner to launch; what
+  `APOLLO_READINESS_TIMEOUT_MS` raises the driver's readiness budget above 60 s is added to both. It
+  sends no progress: a client with a shorter request timeout cancels it first. A session ends on `release_device`,
   after 10 minutes without a host tool call on the session (`save_as_test` alone does not count), or at shutdown (before the pool's release,
   which also waits for a session that was already being given back); a call on an ended session
   says why it ended, and `release_device` on one still being given back resolves once it is. One `observe_device` or `act_on_device` runs at a time per session,
@@ -557,7 +562,9 @@ it; `release_device { session }` gives it back.
 - **Network.** `acquire_device { ..., captureNetwork: true }` (needs mitmdump 10.1+) on Android
   starts the run capture's mitmdump with its own private CA and points the device's proxy at it.
   Android apps do not trust that CA, so TLS passes through undecrypted and only plain HTTP is
-  recorded; `get_network_requests` and `export_bug_report` say so, naming the servers,
+  recorded; `get_network_requests` and `export_bug_report` say so, naming the servers (an app that
+  ignores the system proxy, as Flutter's `HttpClient` does, is not seen at all, and both warn about that
+  while the session has recorded nothing),
   `set_network_faults` refuses an `https://` rule and one for a server reached over HTTPS only, and
   `wait_for_condition` refuses to wait for an `https://` request. Without mitmdump, or on iOS without the user's `ios-network-capture` opt-in, the acquire is
   refused and the device given back. On iOS (opt-in) a simulator is captured with mitmdump's local
@@ -677,11 +684,14 @@ it; `release_device { session }` gives it back.
   sent with `quality: 40` when that one fits and its screen shows no masked value; otherwise
   `screenshot.note` says why none was sent.
 - **Act.** `action` is one flat object, `type` and that action's fields
-  (`act_on_device { session, action: { type: "tap", target: { index: 12 } } }`). The actions are the planner's (`ACTION_VARIANTS` in `@apollo-run/agent`: tap,
+  (`act_on_device { session, action: { type: "tap", target: { index: 12 } } }`); `actions` is up to
+  10 of them in place of it (Batches, below). The actions are the planner's (`ACTION_VARIANTS` in `@apollo-run/agent`: tap,
   long_press, input_text, erase_text, swipe (a scroll: the finger's direction), drag, pinch, back,
   home, hide_keyboard, press_key, rotate, deep_link, launch_app, kill_app, set_location,
   set_appearance, set_locale, set_permissions, set_network, biometric, wait), with each `target` /
-  `to` an element `{ index }` or a point `{ x, y }` in screen units. Its schema
+  `to` an element `{ index }` or a point `{ x, y }` in screen units. On iOS `press_key` takes only
+  `home`, `enter` / `return` and `delete` / `backspace`, and `hide_keyboard` works only when the
+  keyboard has a dismiss key (an iPhone keyboard usually has none); otherwise the action fails. Its schema
   (`HostActionArg` in `host-action.ts`) is generated from those variants as one flat object
   with no `oneOf`, `anyOf`, `allOf`, `const` or `$ref`: `type` is an enum whose description has
   one line per action, and every other field is defined once, optional, with the actions that use
@@ -689,7 +699,7 @@ it; `release_device { session }` gives it back.
   type's own strict rule (`hostAction`, the `HostAction` union): a field the type does
   not use, a missing one or a target that is not one element or one point fails with `invalid:`,
   naming the action and the field, with a valid call of that type
-  (`act tap: \`text\` is not a field of tap (it takes \`target\`, \`repeat\`); leave it out. A valid
+  (`act_on_device tap: \`text\` is not a field of tap (it takes \`target\`, \`repeat\`); leave it out. A valid
   tap call: {"session":"hs-…","action":{"type":"tap","target":{"index":12}}}`). A field no action
   has, or an action's field next to `session`, is an input validation error. The schema and the
   check are the two pieces a tool that takes actions is built from (both exported from `host.ts`;
@@ -716,6 +726,16 @@ it; `release_device { session }` gives it back.
   commands, not touches). A device error stops the action's remaining device actions and is
   returned in `error`; a fresh observation always follows (its screenshot only with
   `includeScreenshot`).
+- **Batches.** `actions` (1 to 10) instead of `action` runs them in order in one call, with 20 s
+  more for each action after the first. The placeholder and policy checks run on every action
+  first: one refused there refuses the call, and nothing is performed. The first action is judged
+  on a fresh observation, each later one on the stable observation after the one before it, with
+  its `{ index }` targets looked up in the observation the agent named them from. A point of a
+  later action runs only when the element that point named is still in place and still holds it
+  (for a swipe or drag its scroll container may stand in for it, and for a swipe either may have
+  new bounds). A later action that is refused there, or a device error, stops the batch: `error`
+  names the action and `completed` counts those that ran through. One observation is returned,
+  the last. `timings` says where the call's time went (observing, performing, settling; ms).
 - **The session's app.** `app` must be the `app:` of one of the workspace's env files for the
   device's platform (default: the session env's app, and only devices of the platforms it names an
   app for are leased). A session needs an app: with none (no env, or none naming an app for the

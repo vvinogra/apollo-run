@@ -416,7 +416,7 @@ test('network panel: a problem is shown, an unknown HAR name is not linked, no c
   const empty = renderTest(doc, { runId: '.', suiteName: 'smoke', test: summary.tests[0]!, events: {
     timeline: buildTimeline(withNetwork({ har: 'network.har', total: 0, failed: 0, slowest: [], byHost: {} })), dir: 'tests/login', badLines: 0,
   } });
-  assert.deepEqual(byClass(empty, 'network-empty').map((p) => p.textContent), ['No requests went through the capture proxy.']);
+  assert.deepEqual(byClass(empty, 'network-empty').map((p) => p.textContent), ['No finished request was recorded. A request never answered is not recorded, and an app that ignores the system proxy (Dart/Flutter HttpClient does) is not seen, so this does not mean it sent none.']);
   const none = renderTest(doc, { runId: '.', suiteName: 'smoke', test: summary.tests[0]!, events: { timeline: buildTimeline(LOGIN_EVENTS), dir: 'tests/login', badLines: 0 } });
   assert.equal(byClass(none, 'network-panel').length, 0);
 });
@@ -428,7 +428,7 @@ test('network panel: HTTPS that passed through and roles not captured are shown,
   const el = render({ httpsNotCaptured: { 'api.example.com:443': 3, [`${HOSTILE}:443`]: 1 }, devicesNotCaptured: ['web', 7] });
   assert.equal(byClass(el, 'network-note').length, 1);
   assert.match(byClass(el, 'network-note')[0]!.textContent, /^HTTPS was not captured/);
-  assert.deepEqual(byClass(el, 'network-empty').map((p) => p.textContent), ['No plain HTTP requests went through the capture proxy.']);
+  assert.deepEqual(byClass(el, 'network-empty').map((p) => p.textContent), ['No finished plain HTTP request was recorded. A request never answered is not recorded, and an app that ignores the system proxy (Dart/Flutter HttpClient does) is not seen, so this does not mean it sent none.']);
   assert.deepEqual(byClass(el, 'network-problem').map((p) => p.textContent), ['Not captured: the device of role web.']);
   assert.deepEqual(elements(byClass(el, 'network-panel')[0], 'tr').map((r) => r.children.map((c) => c.textContent)), [
     ['Host', 'Connections'],
@@ -636,4 +636,18 @@ test('test view of a multi-device test: a role without a recording shows its own
   const alice = view(0);
   assert.equal(elements(alice, 'video')[0]!.attrs.get('src'), '/files/tests/pairing/video-alice.mp4');
   assert.equal(byClass(alice, 'media-note').length, 0, 'bob\'s note is not shown for alice');
+});
+
+test('run view: names the suite and the flows that say what they are, as text', () => {
+  const suite = { name: 'Nightly <checks>', description: 'Runs at night' };
+  const flows = [{ flow: 'auth/login', name: 'Sign in' }, { flow: 'quiet' }];
+  const s = parseSummary(runSummaryJson({ ...RUN, suite, flows }))!;
+  const view = renderRun(doc, '.', s);
+  assert.deepEqual(byClass(view, 'analysis-copy').map((n) => n.textContent), [
+    'Suite: Nightly <checks> · Runs at night',
+    'Flow auth/login: Sign in',
+  ]);
+  assertInert(view);
+  assert.equal('suite' in summary || 'flows' in summary, false);
+  assert.equal(byClass(renderRun(doc, '.', summary), 'analysis-card').length, 0);
 });

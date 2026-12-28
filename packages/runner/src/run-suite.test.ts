@@ -1470,6 +1470,25 @@ test('a multi-device lease: devices reach runTest, a timeout with a hung role re
   assert.equal(out.exitCode, 3);
 });
 
+test('roles whose devices leave every step out are not run, never passed', async (t) => {
+  const h = await harness([]);
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  h.input.tests = [{
+    ...compiled('ios-steps'),
+    devices: [{ role: 'alice' }],
+    steps: [{ kind: 'action', text: 'Tap Next', source, device: 'alice', platform: 'ios' }],
+  }];
+  h.input.acquireDriver = async (test): Promise<DriverLease> => {
+    const alice = new FakeApp(counterApp());
+    return { driver: alice, platform: 'android', devices: { alice: { driver: alice, platform: 'android' } }, release: ({ reset }) => { h.released.push({ testId: test.id, reset }); } };
+  };
+  const out = await runSuite(h.input);
+  assert.equal(out.results[0]!.status, 'error');
+  assert.match(out.results[0]!.message, /not run: no step is left to run on the devices it got/);
+  assert.equal(out.exitCode, 3);
+  assert.deepEqual(h.released, [{ testId: 'ios-steps', reset: false }]);
+});
+
 // ---- progress, and the reports while a run goes (openspec/specs/ci-reporting) ----
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -1764,6 +1783,19 @@ test('debug: model calls are logged from the run\'s meter, and no listener is at
   assert.ok(retried.some((line) => /^test r: attempt 1 ended: failed /.test(line)), retried.join('\n'));
   assert.ok(retried.some((line) => /^test r: .*retr/.test(line)), retried.join('\n'));
   assert.ok(retried.some((line) => /^test r: attempt 2 of 2 starts on /.test(line)));
+});
+
+test('a push only the shell posted is a warning of the run and its summary; verdict and exit code stay', async (t) => {
+  const h = await harness(['a']);
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  h.input.tests = [{ ...compiled('a'), steps: [{ kind: 'device', action: { type: 'push', title: 'Hi', body: 'There' }, source }] }];
+  const out = await runSuite(h.input);
+  assert.equal(out.exitCode, 0);
+  assert.equal(out.results[0]!.status, 'passed', out.results[0]!.message);
+  assert.deepEqual(out.problems.map((p) => [p.kind, p.code, p.testId, p.warning]), [['spec', 'push_not_delivered', 'a', true]]);
+  const json = await summary(out);
+  assert.deepEqual(json.problems.map((p) => [p.kind, p.testId, p.warning]), [['spec', 'a', true]]);
+  assert.match(json.problems[0]!.message, /^test a: a push step passed, but .+ never received the push/);
 });
 
 test('a failed teardown is reported in summary.json, junit.xml and the problems; verdict and exit code stay', async (t) => {

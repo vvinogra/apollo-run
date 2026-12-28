@@ -218,6 +218,21 @@ export const ERROR_CODES = {
     hint: 'Run the command again with --last-failed to give the test another attempt.',
   },
 
+  // A step that passed but did less than it reads like (kind `spec`).
+  push_not_delivered: {
+    meaning: 'A warning: a push step without android_action passed on Android, but only the shell posted a notification; the app never received the push.',
+    exitCode: null,
+    retryable: false,
+    hint: 'Set android_action on the push step to send it to the app, or limit the step with platform: ios.',
+  },
+
+  load_warning: {
+    meaning: 'A warning: a test file loaded, but a step of it does less than it reads like, such as a flow call that checks nothing on a platform.',
+    exitCode: null,
+    retryable: false,
+    hint: 'Fix the step the message names; "apollo-run list" shows these without running anything.',
+  },
+
   // Teardown (kind `teardown`).
   teardown_failed: {
     meaning: 'A warning: a test\'s teardown did not pass; the test\'s own result stands.',

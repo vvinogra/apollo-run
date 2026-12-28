@@ -152,7 +152,7 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** install refuses before writing anything; a backup folder others can read is narrowed to the owner, and each backup is created readable by the owner only
 
 ### Requirement: Host-agent mode
-`observe_device` SHALL return the screen's compact element list, with its screenshot when the call asks for it or the image tells more than the list, and `act_on_device` SHALL perform one action, with no model configured. A host session SHALL lease its device from the pool the runs use, `act_on_device` SHALL apply the planner's action policy with opt-ins from the user-level config's `allow:` only, and a session SHALL be released on request, when idle and at shutdown.
+`observe_device` SHALL return the screen's compact element list, with its screenshot when the call asks for it or the image tells more than the list, and `act_on_device` SHALL perform one action or a short list of them, with no model configured. A host session SHALL lease its device from the pool the runs use, `act_on_device` SHALL apply the planner's action policy with opt-ins from the user-level config's `allow:` only, and a session SHALL be released on request, when idle and at shutdown.
 
 #### Scenario: No API key
 - **WHEN** no provider key is set
@@ -809,7 +809,7 @@ Every text that points at a tool SHALL name a registered tool: titles, descripti
 - **THEN** the name test fails, saying the name and where it is
 
 ### Requirement: Tool groups
-`get_server_info` and `diagnose_setup` SHALL always be exposed; the other tools form three groups: `tests` (`list_tests`, `run_tests`, `get_run`, `stop_run`, `inspect_trace`), `device` (`list_devices`, `acquire_device`, `observe_device`, `act_on_device`, `wait_for_condition`, `get_ui_tree`, `install_app`, `save_as_test`, `release_device`) and `debug` (`get_app_logs`, `get_network_requests`, `set_network_faults`, `get_app_state`, `get_app_performance`, `record_screen`, `export_bug_report`).
+`get_server_info` and `diagnose_setup` SHALL always be exposed; the rest form the groups `tests` (`list_tests`, `run_tests`, `get_run`, `answer_run`, `stop_run`, `inspect_trace`), `device` (`list_devices`, `acquire_device`, `observe_device`, `act_on_device`, `wait_for_condition`, `get_ui_tree`, `install_app`, `save_as_test`, `release_device`) and `debug` (`get_app_logs`, `get_network_requests`, `set_network_faults`, `get_app_state`, `get_app_performance`, `record_screen`, `export_bug_report`).
 
 #### Scenario: Default
 - **WHEN** the server starts with no group selection
@@ -820,7 +820,7 @@ The user SHALL choose the tool groups when the server starts, and every group SH
 
 #### Scenario: Tests only
 - **WHEN** the server starts with the `tests` group alone
-- **THEN** `tools/list` holds exactly `get_server_info`, `diagnose_setup` and the five tools of the tests group
+- **THEN** `tools/list` holds exactly `get_server_info`, `diagnose_setup` and the six tools of the tests group
 
 #### Scenario: Tool of a disabled group
 - **WHEN** the server runs with the `tests` group alone and a host calls `acquire_device`
@@ -862,3 +862,128 @@ What the server says SHALL fit the tools it exposes. The server instructions SHA
 #### Scenario: Uninstall
 - **WHEN** the entry holds `--tools tests` and the user runs uninstall
 - **THEN** the entry is removed
+
+### Requirement: Batched host actions
+`act_on_device` SHALL accept a list of up to 10 actions instead of one and perform them in order in one call. Every action SHALL pass the placeholder and policy checks before any is performed. Each action after the first SHALL be judged on the stable observation after the one before it, with its element indices looked up in the observation the agent named them from. A refused action or a device error SHALL stop the batch, and the result SHALL say which action stopped it and how many ran through.
+
+#### Scenario: Filling a form in one call
+- **WHEN** the agent sends typing into two fields and a tap on Log in as one `act_on_device` call
+- **THEN** all three run, `completed` is 3, and the observation shows the screen after Log in
+
+#### Scenario: A later target is gone
+- **WHEN** the fourth action of a batch names an element the screen after the third no longer shows
+- **THEN** the first three stay done, the fourth is not performed, and `error` names action 4
+
+#### Scenario: One action breaks the policy
+- **WHEN** any action of the batch is refused by the session's policy
+- **THEN** nothing is performed and the call is refused
+
+### Requirement: Runs answered by the calling agent
+`run_tests` SHALL run tests without a configured model or provider key by asking the calling agent for every decision a model would make. It SHALL do so when called with `model: host`, or when `model` is left out and the configured planner model cannot be called. The run status SHALL carry the open question, and `answer_run` SHALL take the answer, check it against the schema of a model's reply and return the next question or the end.
+
+#### Scenario: No key
+- **WHEN** no model is configured and the agent calls run_tests, then answers each question with answer_run
+- **THEN** the tests run on the device to a verdict, at no cost, with the same reports as any run
+
+#### Scenario: An answer that does not fit
+- **WHEN** an answer does not match the question's schema
+- **THEN** the call is refused with the validation error and the question stays open
+
+### Requirement: Questions keep secrets
+No secret value SHALL be in a question to the calling agent, and a screenshot of a screen that shows one SHALL NOT be sent.
+
+#### Scenario: A secret on the screen
+- **WHEN** a step typed a secret and the next question shows that screen
+- **THEN** the screenshot is held back, and the prompt lists the screen's texts with the secret masked
+
+### Requirement: Waiting for the calling agent
+The time a question waits SHALL NOT count against the test's time limit, and a question that is never answered SHALL NOT hold the device for good.
+
+#### Scenario: A slow answer
+- **WHEN** the agent takes longer to answer than the test's time limit
+- **THEN** the test goes on where it was
+
+#### Scenario: Nobody answers
+- **WHEN** a question is left unanswered for 10 minutes
+- **THEN** the run is stopped, its reports are written and its device is released
+
+### Requirement: Points in later batched host actions are checked
+When an `act_on_device` call holds several actions, a point target of any action after the first SHALL run only when the element that point named in the observation before the call is still in place on the screen the action is judged on and still holds the point; for a swipe or drag, its scroll container may stand in for it, and for a swipe that element or container may have new bounds. Otherwise it SHALL NOT be performed and the batch SHALL stop with an `error` saying the screen changed.
+
+#### Scenario: Point on an element that is still there
+- **WHEN** a batch types into two fields by index and then taps Log in by its point
+- **THEN** all three actions run
+
+#### Scenario: Point picked on a screen that is gone
+- **WHEN** a batch taps Log in and then taps a point where the Email field was on the sign-in form
+- **THEN** the first actions stay done, the tap at the point is not performed, and `error` names action 4 and says the screen changed
+
+#### Scenario: Repeated swipe on a scrolling list
+- **WHEN** a batch swipes twice at the same point on a list, and the first swipe moved the row under the point
+- **THEN** the second swipe runs, because the list that holds the point is still in place
+
+#### Scenario: Swipe after the window was laid out again
+- **WHEN** a batch hides the keyboard, which resizes the window's root view, and then swipes at a point on that view
+- **THEN** the swipe runs, because the same view is still shown holding the point, while a tap at that point is refused
+
+### Requirement: Host capture on Android records plain HTTP
+On Android, a captured host session SHALL NOT decrypt TLS: the app's HTTPS SHALL work as without capture, `get_network_requests` SHALL list plain HTTP requests and, like `export_bug_report`, say which servers' TLS connections passed through unrecorded. What could never match an unrecorded request SHALL be refused: a `set_network_faults` rule for an `https://` URL or for a server reached over TLS only, and a `wait_for_condition` for an `https://` request.
+
+#### Scenario: HTTPS in a captured session
+- **WHEN** the app of a captured Android session calls `https://api.example.com/me`
+- **THEN** the call succeeds, it is not listed, and get_network_requests warns that 1 connection to api.example.com:443 passed through uncaptured
+
+#### Scenario: A rule for HTTPS
+- **WHEN** set_network_faults gets a rule matching `https://api.example.com/checkout` in an Android session
+- **THEN** the rule is refused and the refusal says HTTPS is not captured on Android
+
+#### Scenario: A rule without a scheme for an HTTPS server
+- **WHEN** the app has reached `api.example.com` over TLS only and set_network_faults gets a rule matching `api.example.com/checkout`
+- **THEN** the rule is refused, and the same rule with `http://` is taken
+
+#### Scenario: A bug report of a session with HTTPS traffic
+- **WHEN** export_bug_report is called after the app made TLS connections in a captured Android session
+- **THEN** its failed requests say which servers were not captured
+
+#### Scenario: Waiting for an HTTPS request
+- **WHEN** wait_for_condition waits for the request `https://api.example.com/me` in a captured Android session
+- **THEN** it is refused at once instead of timing out
+
+### Requirement: Exploration skill
+The bundled skills SHALL include `apollo-explore-app`, which has the agent walk an app through the host-mode tools to find bugs nobody reported. It SHALL set a limit of actions or screens and SHALL have the agent check the log, the requests and the screen as it goes. A bug SHALL count as confirmed only when it was triggered a second time after the app was stopped and launched again.
+
+#### Scenario: Seen once
+- **WHEN** a problem does not come back after a fresh start
+- **THEN** the agent reports it as seen once and saves no test for it
+
+### Requirement: Explored bugs become failing tests
+`apollo-explore-app` SHALL have the agent save each confirmed bug as a test that asserts the expected behaviour and starts by stopping and launching the app, unless a test cannot check it. The agent SHALL check that the assert does not hold while the bug is on the screen.
+
+#### Scenario: A crash is found
+- **WHEN** the agent, following the skill, triggers a crash twice, the second time after stopping and launching the app
+- **THEN** it saves the shortest steps with `save_as_test` and asserts for the state the crash prevented and for the app being in the foreground, and reports the crash with its trace
+
+#### Scenario: A bug no test can check
+- **WHEN** a bug shows only in the log or the requests
+- **THEN** the agent reports it with its evidence and saves no test that would pass
+
+### Requirement: Exploration does no harm
+`apollo-explore-app` SHALL have the agent do nothing that cannot be undone or that reaches other people, unless the user allowed it, and list what it left out as not tested.
+
+#### Scenario: An irreversible action
+- **WHEN** a screen offers a payment, a message to someone or a deletion of data the agent did not create
+- **THEN** the agent does not perform it and lists it as not tested, unless the user allowed it
+
+### Requirement: Saved restart is one step
+`save_as_test` SHALL write stopping an app and launching the same app right after as one step, so no step of the test ends with the app closed.
+
+#### Scenario: Restart recorded
+- **WHEN** the picked steps hold `kill_app` directly followed by `launch_app` of the same app
+- **THEN** the test has the one step "Stop the app and launch it again"
+
+### Requirement: Saved checks are tried on the screen
+`save_as_test` SHALL return in `assertsHold` whether each `assert` holds on the session's latest observation, judged as a run judges it, with secret values masked. It SHALL write the test whatever the result.
+
+#### Scenario: A check that would pass with the bug
+- **WHEN** the screen shows `Loading` and the check is `not_visible: Loading spinner`
+- **THEN** `assertsHold` says it holds, so the agent sees that the test would not fail

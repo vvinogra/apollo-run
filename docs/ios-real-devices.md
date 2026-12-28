@@ -17,7 +17,7 @@ fails if one is committed (`npm run check:signing`).
 | `iproxy` | libusbmuxd 2.0.2 or newer | port forward (`-s` bind address) |
 | `idevicesyslog` | libimobiledevice 1.3.0 or newer | device log capture |
 | Apple developer account | free or paid | signs the runner |
-| `protoc`, `protoc-gen-swift`, `protoc-gen-grpc-swift-2` | as in `scripts/build-drivers-ios.sh` | Swift gRPC code is generated at build time |
+| `protoc`, `protoc-gen-swift`, `protoc-gen-grpc-swift-2` | the generators at the versions `scripts/build-drivers-ios.sh` checks | Swift gRPC code is generated at build time |
 
 ```bash
 brew install libimobiledevice    # installs iproxy and idevicesyslog
@@ -106,12 +106,28 @@ What works differently from the simulator:
 | `set_location` | done by the runner (`XCUIDevice.location`) |
 | putting settings back on release | appearance and rotation are restored, and apps launched in a changed language are stopped |
 | video recording | not supported |
+| `device: { biometric: ... }` | not supported |
+| `device: { network: ... }` | not supported |
+| `device: { push: ... }` | not supported |
+| `device: { image: ... }` | not supported, to the camera and to the gallery |
 | device log | `idevicesyslog` |
 
-A location set with `set_location` stays for the rest of the session on that device (later tests on the same
-lease see it) and ends when the runner stops.
+A location set with `set_location` ends when the runner stops, which is when the device is released: after
+each test, or at `release_device` in an MCP session.
 
-Unsupported actions fail the step with "not supported on real iOS devices".
+An unsupported action fails the step with an error that says so: "not supported on real iOS devices" for
+permissions, "... not supported on ios physical devices" for biometrics, network, push and images. Some
+steps do not get that far: outside `teardown`, a `device: { network: ... }` step or a camera image step
+(`to: camera`) that can only run on iOS is rejected when the test loads. Video is not a failure:
+`--record-video` only adds a warning. The other `device:` action, `otp`, works: the host makes or reads
+the code.
+
+## Which app is read
+
+The runner sees only the apps it is told about, and asks them in turn which one is in front: the env's app ids, the
+apps the run launched or installed, what `devicectl` lists and a short list of system apps (Safari, Settings, Photos,
+Camera, Messages, Mail, Maps, the App Store, Files, Calendar, Contacts, Phone, Notes). Anything else in front reads as
+the home screen: name it in the env's app ids, or start it with `launch_app`.
 
 ## Device states
 
@@ -175,8 +191,9 @@ version and Xcode version in the PR.
    temp dir, no `iproxy` or
    `xcodebuild` process is left (`pgrep -fl 'iproxy|xcodebuild'`), and `xcrun devicectl device info processes
    --device <udid>` shows no runner.
-6. Press Ctrl+C once during a run: it finishes the current step, writes reports and exits with code 2. Start again
-   and press Ctrl+C twice: it exits at once with code 130. In both cases step 5 still holds.
+6. Press Ctrl+C once during a run: the step in progress is cut short, the reports are written and the run exits
+   with code 4. Start again and press Ctrl+C twice: it exits at once with code 130. In both cases step 5 still
+   holds.
 7. Lock the device and start a run: it fails at once with the "unlock the device" hint.
 8. Start a run with Wi-Fi only (cable unplugged): the device is reported as needs_action, without waiting.
 9. A test with `clearState` on an app installed from a file reinstalls it; `set_location` to a far-away place shows

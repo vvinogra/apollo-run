@@ -1,7 +1,7 @@
 # @apollo-run/replay
 
 The replay cache: a passing test's resolved actions are stored per step, and later runs replay them
-on the device with no model call. Requirements: `openspec/specs/replay-cache/spec.md`. The runner
+on the device with no model call (a step that asks to check something is still looked at once). Requirements: `openspec/specs/replay-cache/spec.md`. The runner
 wires it in (`src/recorder.ts` and `src/replayer.ts` in `@apollo-run/runner`); this package holds the
 keys, the file format, the store and the re-find logic.
 
@@ -32,6 +32,11 @@ the live agent's action policy. The first action that fails either check ends th
 step runs live from the current screen. If that live run passes, only that step's entry is
 rewritten under the same key (a heal), after the test's result is reported, so a slow write never
 changes the result or the time budget. A cancelled run writes no heal.
+
+A step whose text also asks to check or wait for something is stored with `checks: now` when all of
+it can be seen at the end of the step: a hit then replays the actions and asks the model to look,
+acting on nothing but waits, and that answer is the step's verdict. When part of the check could
+only be seen between two of its actions, the step is not stored (`mid-step-check`).
 
 The cache is off for multi-device tests and for tests that use `remember` or `${memory.x}`.
 `apollo-run run --cache off` neither reads nor writes it; `--cache update` runs every step live and

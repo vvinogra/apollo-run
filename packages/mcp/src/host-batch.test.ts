@@ -68,6 +68,26 @@ test('act actions: refused as a whole when one breaks the policy or holds a secr
   await refused(w, 'act_on_device', { session }, /either action or actions/);
 });
 
+test('act actions: an action the device cannot do is named by acquire_device and refused before anything runs', async (t) => {
+  const w = await world(t, {}, { driver: (app) => { Object.assign(app, { unsupportedActions: ['set_network', 'biometric'] }); } });
+  const { out: acquired } = await call<{ session: string; unsupportedActions: string[] }>(w, 'acquire_device', {});
+  assert.deepEqual(acquired.unsupportedActions, ['set_network', 'biometric']);
+  const session = acquired.session;
+  // Without the device-settings opt-in too: the refusal is the device's, not one an opt-in would lift.
+  await refused(w, 'act_on_device', { session, action: { type: 'set_network', mode: 'offline' } }, /this device cannot do set_network.*nothing was performed/s);
+  await refused(w, 'act_on_device', { session, actions: [{ type: 'back' }, { type: 'biometric', result: 'match' }] }, /this device cannot do biometric.*nothing was performed/s);
+  assert.deepEqual(w.drivers[0]!.performed, [], 'nothing was performed');
+});
+
+test('act actions: a fingerprint refused on an adb-connected emulator says which serial it needs', async (t) => {
+  const w = await world(t, {}, {
+    devices: [{ id: '127.0.0.1:5555', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' }],
+    driver: (app) => { Object.assign(app, { unsupportedActions: ['biometric'] }); },
+  });
+  const session = await acquire(w);
+  await refused(w, 'act_on_device', { session, action: { type: 'biometric', result: 'match' } }, /cannot do biometric.*needs the emulator's own emulator-NNNN serial.*nothing was performed/s);
+});
+
 /** The centre of the first element whose line in get_ui_tree holds `needle`. */
 async function centreOf(w: Awaited<ReturnType<typeof world>>, session: string, needle: string): Promise<{ x: number; y: number }> {
   const { out } = await call<{ tree: string }>(w, 'get_ui_tree', { session });

@@ -1,9 +1,9 @@
-import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type ActionPolicy, type EarlierSteps, type FlashEvent, type Profile, type ResolvedAction, type StepResult, type StructuredLlm } from '@apollo-run/agent';
+import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type ActionPolicy, type ActionScreens, type EarlierSteps, type FlashEvent, type Profile, type ResolvedAction, type StepResult, type StructuredLlm } from '@apollo-run/agent';
 import type { Driver, Observation, Platform } from '@apollo-run/devices';
 import { UNKNOWN_APP_VERSION, stepKeys, type CacheScope, type CachedStep, type StepEntryInput } from '@apollo-run/replay';
 import { usdOver, usdReached, type CostMeter, type Role } from '@apollo-run/providers';
 import { addTiming, type PhaseTimings } from './timings.js';
-import { containsSecretPlaceholder, type Assertion, type CompiledTest, type DeviceStepAction, type ResolvedStep, type SecretVault, type SourceRef, testForPlatforms } from '@apollo-run/spec';
+import { containsSecretPlaceholder, type Assertion, type CompiledTest, type DeviceStepAction, type ResolvedStep, type SecretVault, type SourceRef, noStepLeft, testForPlatforms } from '@apollo-run/spec';
 import { evaluateAssertion, readText } from '@apollo-run/assertions';
 import { checkAssertionDuration, createAssertionRunner, createTextReader, type AssertionDiff, type AssertionRunner, type TextReader } from './assertion-runner.js';
 import { MemoryError, redactDeep, TestMemory } from './memory.js';
@@ -23,7 +23,9 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * maxActionsPerTest)`. A step that uses up its own per-step cap is a step failure, as before. When
  * the test's total is what ran out (a step would start with none left, or Flash stopped a step at
  * `max-actions` while the test's remainder was no larger than the per-step cap) the test ends as
- * `error` with reason `budget` and scope `actions`: it was stopped by its budget, not judged.
+ * `error` with reason `budget` and scope `actions`: it was stopped by its budget, not judged. The
+ * check-only step is the exception: it only looks (FlashStepInput.observeOnly), so it runs with
+ * nothing left too. Its waits count against nothing, whatever is left, and a sixth fails the step.
  *
  * Abort and the step in flight: when the budget signal fires, runTest stops waiting for the step at
  * once but keeps its promise and waits up to `graceMs` (default 2 s) for it to settle, so the
@@ -47,8 +49,8 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * Teardown runs after the main sequence whatever the outcome (pass, fail, setup error, timeout or
  * cost abort), except after a run cancel: then it is skipped (`error`, `skipped: true`, reason
  * `cancelled`), since the run is shutting down. It always runs under its own budget, never the
- * test's: charged to the meter under `<testId>#teardown` with its own dollar cap,
- * `teardownMaxCostUsd` (default: the test's `maxCostUsd`), its own timer, `teardownTimeoutMs`
+ * test's: charged to the meter under `<testId>#teardown` with its own dollar cap, the test's
+ * `teardown_max_cost_usd`, else `teardownMaxCostUsd` (default: the test's `maxCostUsd`), its own timer, `teardownTimeoutMs`
  * (default 30 s), and the run's cancel signal (`budget.runSignal`). Whichever fires first stops
  * teardown and is its `reason` (`timeout`, `budget`, `cancelled`), so a run cancel mid-teardown
  * stops it too. A test stopped at its cost limit can still clean up, teardown cannot spend without
@@ -69,8 +71,9 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * step of `steps` has run. When the last step is an action they go to it: in flash appended to its
  * goal ("Then verify (observe only, take no action): …"), in pro also as the verifier's
  * `expected`. Else (it ends with `device:`, `assert:` or `remember:`, or is empty) a check-only
- * step (goal "Verify (observe only): …") runs after the steps to judge them. `assert` entries run
- * after all of that.
+ * step (goal "Verify (observe only): …") runs after the steps to judge them. After a plain-language
+ * last step it is also shown the screens around that step's last action (FlashStepInput.ended), so
+ * a toast that action produced still counts. `assert` entries run after all of that.
  *
  * Assertions: every `assert:` (in setup, steps, expected_state or teardown) runs where it appears
  * in the sequence, through `input.assertions` (default: `createAssertionRunner`, which polls
@@ -134,8 +137,9 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * Self-heal: a step whose cached entry was found but missed (at the first action or part-way) and
  * that then passed live (before the budget signal fired) is queued to replace that one entry,
  * under the same scope and chained key the lookup used, with the step's whole result (replayed
- * actions, then live ones). The step carrying the expected-state check is queued only once the
- * expected_state asserts after it have all passed. Queued heals are written after the test, in the
+ * actions, then live ones). When `expected_state` has text, the last action step is queued only once
+ * the expected-state check (its own or the check-only step) and the expected_state asserts have all
+ * passed. Queued heals are written after the test, in the
  * recorder's place: after `budget.dispose` and `sink.finish`, in the same write as a green run's
  * recorder (one `put`, bounded by `cache.writeTimeoutMs`), whatever the test's outcome, so a later
  * step failing keeps the heal and a slow write never touches the test's clock or result; a test
@@ -322,6 +326,8 @@ export interface StepRecord {
   device?: string;
   status: 'passed' | 'failed' | 'inconclusive' | 'error';
   message: string;
+  /** Why a step that passed may not have done what the test reads like (scrubbed). */
+  warning?: string;
   /** The agent's own result, for action steps that returned one (also after an abort, if it settled within the grace period). */
   result?: StepResult;
   /** Tokens and cost the step reported. */
@@ -592,6 +598,11 @@ export interface RunTestInput {
   budget: TestBudget;
   sink: ArtifactSink;
   profile?: Profile;
+  /**
+   * In flash, have the verifier judge `expected_state` text too, as pro does: the check-only step
+   * then needs a second model call to pass, so the model that did the steps does not judge alone.
+   */
+  verifyExpected?: boolean;
   /** The test's app ids, the app under test first. */
   appIds?: readonly string[];
   platform?: Platform;
@@ -613,7 +624,7 @@ export interface RunTestInput {
   graceMs?: number;
   /** Teardown's own time limit. Default 30000 ms. */
   teardownTimeoutMs?: number;
-  /** Teardown's own dollar cap (under `<testId>#teardown`). Default: the test's `maxCostUsd`. */
+  /** Teardown's own dollar cap (under `<testId>#teardown`), unless the test sets one. Default: the test's `maxCostUsd`. */
   teardownMaxCostUsd?: number;
   /** The replay cache. Omitted: nothing is recorded (`--cache off`). */
   cache?: TestCacheOptions;
@@ -781,6 +792,10 @@ interface Planned {
    * act. The model is never told what these are: they only decide FlashStepInput.needsApp.
    */
   unattended?: readonly ResolvedStep[];
+  /** Flash: the expected_state text the step's cache key holds, as pro's does; a later step checks it. */
+  keyExpected?: string;
+  /** The check-only step right after an action step: it is shown what that step's last action produced. */
+  sees?: true;
 }
 
 interface StepRun {
@@ -992,7 +1007,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   const attempted = new Set<number>();
   /** Self-heal entries queued while the test runs; written after it (see the top of this file). */
   const heals: StepEntryInput[] = [];
-  /** The heal of the step carrying the expected-state check, held until the expected_state asserts pass. */
+  /** The heal of the last action step, held until the expected state was checked (see `heldIndex`). */
   let heldHeal: StepEntryInput | undefined;
   const queueHeal = (entry: StepEntryInput): void => {
     heals.push(entry);
@@ -1063,7 +1078,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       ...(appBinaryHashFor(cache, cachePlatform) ? { appBinaryHash: appBinaryHashFor(cache, cachePlatform)! } : {}),
       screen,
     };
-    replayScope = { scope, keys: stepKeys(scope, plan.map((p) => cacheStepText(p.step, p.expected))) };
+    replayScope = { scope, keys: stepKeys(scope, plan.map((p) => cacheStepText(p.step, p.expected ?? p.keyExpected))) };
     return { ...replayScope, ...(first ? { first } : {}) };
   };
 
@@ -1077,7 +1092,8 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     stepSignal: AbortSignal,
     maxActions: number,
     record: StepRecord,
-    live: (maxActions: number, check?: boolean, performed?: readonly ResolvedAction[]) => Promise<StepResult>,
+    live: (maxActions: number, check?: string, performed?: readonly ResolvedAction[]) => Promise<StepResult>,
+    text: string,
   ): Promise<StepResult> => {
     const note = (status: 'hit' | 'miss', actions: number, reason?: string): void => {
       if (status === 'hit') cacheCount.hits++;
@@ -1118,15 +1134,19 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       noteForCache(index, event);
       emit({ type: 'agent', index, event, source: 'cache' });
     };
-    const checks = planned.expected !== undefined;
+    // What the recorded run judged and the actions alone do not show again: what the step itself
+    // asks to check, and (pro) the expected state.
+    const asked = [
+      ...(planned.expected !== undefined ? [memory.fill(planned.expected)] : []),
+      ...(entry.checks ? [`what this step asks to check holds once its actions are done. They are already done: ${text}`] : []),
+    ].join('\nAlso: ');
     emit({ type: 'replay', index, status: 'attempt' });
     attempted.add(index);
     const outcome = await replayStep({
       entry,
       driver,
       signal: stepSignal,
-      // The expected-state check needs a turn of its own after the replayed actions.
-      maxActions: checks ? maxActions - 1 : maxActions,
+      maxActions,
       ...(input.appIds ? { appIds: input.appIds } : {}),
       leaveApp: !test.stay_in_app,
       ...(resolve ? { resolve } : {}),
@@ -1134,6 +1154,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       ...(first ? { first } : {}),
       ...(input.stable ? { stable: input.stable } : {}),
       onEvent: input.vault ? scrubEvents(onEvent, scrub)! : onEvent,
+      onActionScreens,
     });
     const used = outcome.used;
     if (outcome.kind === 'aborted') {
@@ -1142,16 +1163,19 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     }
     if (outcome.kind === 'hit') {
       note('hit', outcome.actions.length);
-      if (!checks) {
+      const recorded = entry.checks ? { checks: entry.checks } : {};
+      if (!asked) {
         return { status: 'passed', reason: `replayed ${outcome.actions.length} cached action(s)`, actions: outcome.actions, actionsUsed: used, usage: zero() };
       }
-      const check = await live(maxActions - used, true);
-      // The check was told to observe only: if it acted, the step's path is not the cached one.
-      if (check.actions.length) detoured.add(index);
+      // It only looks: its waits are no part of the step's path, and what it was asked is no part of
+      // the step's own text, so only the entry's own flag is carried on.
+      // What a look writes down is no value the step was given: the step kept none when it was recorded,
+      // and a `keep` here would make every later step run live.
+      const { checks: _looked, keep: _kept, ...check } = await live(maxActions - used, `Verify (observe only): ${asked}`);
       const reason = check.status === 'passed'
         ? check.reason
         : `${check.reason} (the step's actions were replayed from the replay cache without the model, then this check ran live; if the app or the step changed, rerun with --cache update to record the step live again)`;
-      return { ...check, reason: scrub(reason), actions: [...outcome.actions, ...check.actions], actionsUsed: used + (check.actionsUsed ?? check.actions.length) };
+      return { ...check, ...recorded, reason: scrub(reason), actions: outcome.actions, actionsUsed: used };
     }
     note('miss', outcome.actions.length, outcome.reason);
     if (outcome.detoured) detoured.add(index);
@@ -1163,9 +1187,16 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       };
     }
     // Told what the replay did, the planner does not do it again (a second tap can dismiss a permission dialog).
-    const rest = await live(maxActions - used, false, outcome.actions);
+    const rest = await live(maxActions - used, undefined, outcome.actions);
     return { ...rest, actions: [...outcome.actions, ...rest.actions], actionsUsed: used + (rest.actionsUsed ?? rest.actions.length) };
   };
+
+  /**
+   * The screens around the latest action step's last device action, for a look made after it: a
+   * short-lived message it produced (a toast, a snackbar) may be gone by the time the look is made.
+   */
+  let ended: ActionScreens | undefined;
+  const onActionScreens = (screens: ActionScreens): void => { ended = screens; };
 
   const runStep = async (
     planned: Planned,
@@ -1195,6 +1226,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     const done = (): StepRun => {
       if (!settled && !record.message.includes('still running')) record.message += `; a driver call was still running ${graceMs} ms later`;
       record.message = scrub(record.message);
+      if (record.warning) record.warning = scrub(record.warning);
       // A remember step's selector can be the value it reads: its text is masked from step-end on.
       record.text = scrub(record.text);
       if (record.result && memory.size) record.result = redactDeep(record.result, (t) => memory.redact(t));
@@ -1226,7 +1258,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       return done();
     }
 
-    let promise: Promise<{ status: StepRecord['status']; message: string; result?: StepResult }>;
+    let promise: Promise<{ status: StepRecord['status']; message: string; result?: StepResult; warning?: string }>;
     if (step.kind === 'assert') {
       promise = Promise.resolve()
         .then(() => assertionRunner(withSecrets(filled.assert!), {
@@ -1280,8 +1312,8 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         });
     } else {
       // The check-only step only looks, so it runs also when the steps before it used every action.
-      const maxActions = planned.phase === 'check' ? Math.max(1, ctx.maxActions) : ctx.maxActions;
-      if (maxActions < 1) {
+      const maxActions = Math.max(0, ctx.maxActions);
+      if (maxActions < 1 && planned.phase !== 'check') {
         actionsExhausted = true;
         record.message = `the test's action budget of ${perTest} is used up before this step`;
         return done();
@@ -1290,21 +1322,30 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       /** The check after a replay saw none of the replayed turns: to it, this step is the latest earlier one. */
       const replayed = (): EarlierSteps['steps'][number] => (
         { number: index + 1, ...(record.device ? { device: record.device } : {}), text: step.kind === 'action' ? memory.fill(step.text) : goal });
-      const live = (maxActions: number, check?: boolean, performed?: readonly ResolvedAction[]): Promise<StepResult> => runFlashStep({
-        goal: check ? `Verify (observe only): ${filled.expected!}` : goal,
+      /** The step's own turn or, with `check`, the goal of a look at the screen after its replayed actions. */
+      const live = (maxActions: number, check?: string, performed?: readonly ResolvedAction[]): Promise<StepResult> => {
+        // Only the expected state is judged with the step among the earlier ones: a check of the step's
+        // own text would read as a new step to carry out again.
+        const behind = check !== undefined && filled.expected !== undefined ? [...earlier.steps, replayed()] : [...earlier.steps];
+        return runFlashStep({
+        goal: check ?? goal,
+        ...(check !== undefined || planned.phase === 'check' ? { observeOnly: true } : {}),
+        // The look after this step's replayed actions, and the check right after the last step, are
+        // shown what that step's last action produced; no other look follows its action step.
+        ...((check !== undefined || planned.sees) && ended ? { ended } : {}),
+        onActionScreens,
         ...(filled.expected !== undefined ? { expected: filled.expected } : {}),
-        ...(earlier.steps.length || earlier.kept.length || check
-          ? { earlier: { steps: check ? [...earlier.steps, replayed()] : [...earlier.steps], kept: [...earlier.kept] } }
-          : {}),
+        ...(behind.length || earlier.kept.length ? { earlier: { steps: behind, kept: [...earlier.kept] } } : {}),
         driver: dev.driver,
         llm: llm!,
         signal: stepSignal,
-        maxActions,
+        // An observe-only step takes no action, so a test with none left still has its check.
+        maxActions: Math.max(1, maxActions),
         ...(performed?.length ? { performed } : {}),
-        ...(planned.unattended && !check ? { needsApp: (obs) => planned.unattended!.some((s) => !holdsOn(s, obs, dev.platform)) } : {}),
+        ...(planned.unattended && check === undefined ? { needsApp: (obs) => planned.unattended!.some((s) => !holdsOn(s, obs, dev.platform)) } : {}),
         testId: ctx.testId,
         step: String(index),
-        profile,
+        profile: planned.phase === 'check' && input.verifyExpected ? 'pro' : profile,
         ...(dev.appIds ? { appIds: dev.appIds } : {}),
         ...(dev.platform ? { platform: dev.platform } : {}),
         ...(input.stable ? { stable: input.stable } : {}),
@@ -1316,6 +1357,9 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           emitAgent(index, event);
         },
       });
+      };
+      // What an earlier step's action produced is no part of what this step is judged by.
+      if (planned.phase !== 'check') ended = undefined;
       // A replay cannot use what earlier steps kept, so a step that was given something runs live.
       const cacheable = cacheReads && planned.phase !== 'check' && planned.phase !== 'teardown';
       const replays = cacheable && !earlier.kept.length;
@@ -1325,8 +1369,13 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         record.replay = { status: 'miss', actions: 0, reason: 'earlier steps of this test kept values, which a replay cannot use' };
         emit({ type: 'replay', index, ...record.replay });
       }
-      promise = (replays ? replayThenLive(planned, index, stepSignal, maxActions, record, live) : live(maxActions))
-        .then((result) => ({ status: result.status, message: result.reason, result }));
+      // A check-only step after replayed steps: like a check made on a replayed step, say how to re-record.
+      const hint = (result: StepResult): string => (planned.phase === 'check' && result.status === 'failed' && cacheCount.hits > 0
+        ? scrub(`${result.reason} (earlier steps were replayed from the replay cache without the model, then this check ran live; if the app or a step changed, rerun with --cache update to record them live again)`)
+        : result.reason);
+      const stepText = step.kind === 'action' ? memory.fill(step.text) : goal;
+      promise = (replays ? replayThenLive(planned, index, stepSignal, maxActions, record, live, stepText) : live(maxActions))
+        .then((result) => ({ status: result.status, message: hint(result), result }));
     }
 
     // Later steps are told what this one was given (see keepForLater); a step that never started tells nothing.
@@ -1344,7 +1393,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       record.message = stepSignal.aborted ? 'aborted' : step.kind === 'assert' ? `assertion could not be evaluated: ${messageOf(s.error)}` : messageOf(s.error);
       return done();
     }
-    const { status, message, result } = s.value;
+    const { status, message, result, warning } = s.value;
     if (result) {
       keep = result.keep;
       record.result = result;
@@ -1352,6 +1401,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       record.actionsUsed = result.actionsUsed ?? result.actions.length;
     }
     record.status = s.beforeAbort ? status : afterAbort(status);
+    if (warning !== undefined && record.status === 'passed') record.warning = warning;
     record.message = record.status === 'error' && status !== 'error' && stepSignal.aborted ? `aborted (the step had reached ${status}: ${message})` : message;
     if (result?.cause === 'max-actions' && ctx.testCapBinding && record.status === 'failed') {
       // The test's total, not the step's own cap, cut this step short: a budget stop, not a verdict.
@@ -1364,26 +1414,27 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
 
   // ---- Plan the sequence ----
   const expected = expectedText(test);
-  // The action step the expected state is judged with: only a last one, so that nothing runs after the check.
-  const judged = test.steps.at(-1)?.kind === 'action' ? test.steps.length - 1 : -1;
+  // The action step the expected state is judged with: only a last one, so that nothing runs after the
+  // check, and only in pro, whose verifier judges it and cannot act. In flash the planner that acted
+  // would be the one to judge, free to bring the expected state about itself, so the check is always a
+  // step of its own that only looks. The key of that last step holds the text either way.
+  const last = test.steps.at(-1)?.kind === 'action' ? test.steps.length - 1 : -1;
+  const judged = profile === 'pro' ? last : -1;
   const withExpected = (step: ResolvedStep): Planned => {
-    const text = step.kind === 'action' ? step.text : '';
-    return {
-      step,
-      phase: 'steps',
-      ...(profile === 'flash' ? { goal: `${text}\nThen verify (observe only, take no action): ${expected}` } : {}),
-      expected: expected!,
-    };
+    return { step, phase: 'steps', expected: expected! };
   };
   const plan: Planned[] = [
     ...test.setup.map((step): Planned => ({ step, phase: 'setup' })),
-    ...test.steps.map((step, i): Planned => (i === judged && expected !== undefined ? withExpected(step) : { step, phase: 'steps' })),
+    ...test.steps.map((step, i): Planned => {
+      if (i !== last || expected === undefined) return { step, phase: 'steps' };
+      return i === judged ? withExpected(step) : { step, phase: 'steps', keyExpected: expected };
+    }),
   ];
   if (expected !== undefined && judged < 0) {
     const first = test.expected_state.find((s) => s.kind === 'action')!;
     // On the device of the last action, as when that step judged it.
     const on = test.steps.findLast((s) => s.kind === 'action')?.device;
-    plan.push({ step: { kind: 'action', text: expected, source: first.source, ...(on !== undefined ? { device: on } : {}) }, phase: 'check', goal: `Verify (observe only): ${expected}`, expected });
+    plan.push({ step: { kind: 'action', text: expected, source: first.source, ...(on !== undefined ? { device: on } : {}) }, phase: 'check', goal: `Verify (observe only): ${expected}`, expected, ...(last >= 0 ? { sees: true as const } : {}) });
   }
   plan.push(...test.expected_state.filter((s) => s.kind === 'assert').map((step): Planned => ({ step, phase: 'expected' })));
   const roleOf = (s: ResolvedStep): string | undefined => s.device ?? test.devices?.[0]?.role;
@@ -1394,15 +1445,23 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     const reads = (nextAgent < 0 ? after : after.slice(0, nextAgent)).map((n) => n.step).filter((s) => s.kind !== 'device');
     if (reads.length) p.unattended = reads;
   }
+  // With expected-state text, the last action step's heal waits until everything after it has passed:
+  // a wrong action there is what the check (on a later, check-only step) is there to catch.
+  const lastAction = test.steps.findLastIndex((s) => s.kind === 'action');
+  const heldIndex = expected !== undefined && lastAction >= 0 ? test.setup.length + lastAction : -1;
 
   // ---- Main sequence ----
   let outcome: Outcome = { status: 'passed', message: 'all steps passed' };
   // A multi-device test needs a driver for every role: never run a role's steps on another device.
-  const unsupported = missingRoles.length > 0;
+  // Devices that leave every step out are no pass either.
+  const emptied = missingRoles.length ? undefined : noStepLeft(input.test, test);
+  const unsupported = missingRoles.length > 0 || emptied !== undefined;
   if (unsupported) {
     outcome = {
       status: 'error', reason: 'infra',
-      message: `test ${test.id} declares devices: (${test.devices!.map((d) => d.role).join(', ')}) but has no device for ${missingRoles.join(', ')}`,
+      message: emptied !== undefined
+        ? `test ${test.id}: ${emptied}`
+        : `test ${test.id} declares devices: (${test.devices!.map((d) => d.role).join(', ')}) but has no device for ${missingRoles.join(', ')}`,
     };
   }
   // ---- Network capture: on the test's device (every role's), before the first step ----
@@ -1452,6 +1511,10 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   try {
     if (!blocked) try {
       llm = typeof input.llm === 'function' ? input.llm(budget.meter, llmHooks) : input.llm;
+      // A real iPhone sees only the apps it is told about: the ones under test may be in no list it reads.
+      for (const d of multi ? roleDevices.values() : [single]) {
+        if (d.appIds?.length) await d.driver.expectApps?.(d.appIds, signal);
+      }
       for (const [index, planned] of plan.entries()) {
         if (signal.aborted) {
           outcome = aborted();
@@ -1479,9 +1542,10 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         const noted: RecordedStep = {
           index,
           // The compiled step text, never the profile's goal: flash and pro share keys.
-          text: cacheStepText(planned.step, planned.expected),
+          text: cacheStepText(planned.step, planned.expected ?? planned.keyExpected),
           cacheable: planned.step.kind === 'action' && planned.phase !== 'check',
           ...(record.result ? { actions: record.result.actions } : {}),
+          ...(record.result?.checks ? { checks: record.result.checks } : {}),
           ...(screen ? { screen } : {}),
           ...(detoured.has(index) ? { detoured: true } : {}),
         };
@@ -1495,12 +1559,11 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           if (record.replay?.status === 'miss' && attempted.has(index) && replayScope) {
             // Self-heal: queue this step's entry under the key the lookup used; it is written after the test.
             const entry = healEntry({ step: noted, key: replayScope.keys[index]!, profile, redact: scrub });
-            // The step carrying the expected-state check waits for the expected_state asserts after it.
-            if (entry && planned.expected !== undefined && plan.at(-1)!.phase === 'expected') heldHeal = entry;
+            if (entry && index === heldIndex && index < plan.length - 1) heldHeal = entry;
             else if (entry) queueHeal(entry);
           }
           if (heldHeal && index === plan.length - 1) {
-            // The last expected_state assert passed (the sequence stops at the first step that does not).
+            // The last planned step passed (the sequence stops at the first that does not): so did the check.
             queueHeal(heldHeal);
             heldHeal = undefined;
           }
@@ -1551,7 +1614,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         // Teardown always runs under its own budget: its own id, dollar cap and timer, plus the run's
         // cancel signal. Whichever fires first is teardown's stop reason.
         const tdTestId = `${budget.testId}#teardown`;
-        const capUsd = input.teardownMaxCostUsd ?? budget.limits.maxCostUsd;
+        const capUsd = budget.limits.teardownMaxCostUsd ?? input.teardownMaxCostUsd ?? budget.limits.maxCostUsd;
         const timerCtrl = new AbortController();
         const costCtrl = new AbortController();
         const tdSignal = AbortSignal.any([...(runSignal ? [runSignal] : []), timerCtrl.signal, costCtrl.signal]);

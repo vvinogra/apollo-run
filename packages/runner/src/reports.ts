@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { LastFailedTest } from './last-failed.js';
 import { constants as fsConstants } from 'node:fs';
 import { mkdir, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -95,8 +96,25 @@ export interface ReportNotFinished {
 /** summary.json's `type` for a test that had no result yet when the file was written (ReportNotFinished). */
 export const NOT_FINISHED_TYPE = 'not-finished';
 
+/** The suite a run took with `--suite`, as its file describes itself. */
+export interface ReportSuite {
+  name: string;
+  description?: string;
+}
+
+/** A flow the run's tests call: the `flow:` value, and what its file calls itself. */
+export interface ReportFlow {
+  flow: string;
+  name?: string;
+  description?: string;
+}
+
 export interface ReportRun {
   suiteName: string;
+  /** The run's `--suite`, if it had one; `suiteName` stays the run's name. */
+  suite?: ReportSuite;
+  /** The flows the run's tests call, once each. */
+  flows?: readonly ReportFlow[];
   tests: readonly ReportTest[];
   /** When the run started: a Date, epoch ms or an ISO string. */
   startedAt: Date | number | string;
@@ -104,6 +122,8 @@ export interface ReportRun {
   notStarted?: readonly ReportNotStarted[];
   /** Tests skipped for the run's platform; listed after the tests that did not start. */
   skipped?: readonly ReportSkipped[];
+  /** `--last-failed`: what the previous run left failed and this run did not rerun (summary.json's `notRerun`). */
+  notRerun?: readonly LastFailedTest[];
   /**
    * `running`: the run is still going, and this is what is known so far (summary.json's `state`;
    * `exitCode` is then left out). Default `done`.
@@ -326,6 +346,7 @@ export function junitXml(run: ReportRun): string {
     '<?xml version="1.0" encoding="UTF-8"?>',
     `<testsuites${attrs({ name: run.suiteName, ...counts })}>`,
     `  <testsuite${attrs({ name: run.suiteName, ...counts, ...(timestamp ? { timestamp } : {}) })}>`,
+    ...suiteProperties(run),
     ...run.tests.map((t) => testcase(t, run.filePathPrefix, problems.get(t.testId))),
     ...notStarted.map((t) => skippedcase(t, notStartedText(t), run.filePathPrefix, problems.get(t.testId))),
     ...notFinished.map((t) => skippedcase(t, notFinishedText(t), run.filePathPrefix, problems.get(t.testId))),
@@ -335,6 +356,20 @@ export function junitXml(run: ReportRun): string {
     '</testsuites>',
     '',
   ].join('\n');
+}
+
+/** The testsuite's properties: what the suite and the flows call themselves. */
+function suiteProperties(run: ReportRun): string[] {
+  const named: [string, string | undefined][] = [
+    ['suite.name', run.suite?.name],
+    ['suite.description', run.suite?.description?.trim()],
+    ...(run.flows ?? []).flatMap((f): [string, string | undefined][] => [
+      [`flow.${f.flow}.name`, f.name],
+      [`flow.${f.flow}.description`, f.description?.trim()],
+    ]),
+  ];
+  const lines = named.flatMap(([name, value]) => (value ? [`      <property${attrs({ name, value })}/>`] : []));
+  return lines.length ? ['    <properties>', ...lines, '    </properties>'] : [];
 }
 
 // ---- Markdown summary ----
@@ -356,6 +391,7 @@ function mdCell(s: string): string {
 
 const MAX_MESSAGE = 200;
 const MAX_TEST_CELL = 160;
+const MAX_FLOW_LINES = 50;
 const shorten = (s: string): string => truncate(s, MAX_MESSAGE);
 
 /** A duration cell; a missing or broken number is `—`, never `no limit`. */
@@ -385,6 +421,18 @@ function rowRank(status: string): number {
   return status === 'failed' || status === 'error' ? 0 : status === 'skipped' ? 1 : status === 'flaky' ? 2 : 3;
 }
 const PLATFORM_SKIP_RANK = 4;
+
+/** `name: description` of a suite or a flow as one Markdown line, escaped and cut. */
+const titled = (...parts: (string | undefined)[]): string =>
+  parts.flatMap((part) => (part?.trim() ? [mdCell(truncate(part.trim(), MAX_MESSAGE))] : [])).join(': ');
+
+/** The flows that say what they are, one line each. */
+function flowLines(flows: readonly ReportFlow[]): string[] {
+  const described = flows.filter((f) => f.name || f.description);
+  const lines = described.slice(0, MAX_FLOW_LINES).map((f) => `- ${titled(f.flow, f.name, f.description)}`);
+  const hidden = described.length - lines.length;
+  return hidden ? [...lines, `- ${hidden} more not shown`] : lines;
+}
 
 /**
  * Markdown for `$GITHUB_STEP_SUMMARY`: a heading, a totals line, a table of tests (status, reason,
@@ -422,6 +470,7 @@ export function runSummaryMarkdown(run: ReportRun & { budget?: RunBudgetReport }
   const lines = [
     `## ${mdCell(truncate(run.suiteName, MAX_MESSAGE))}`,
     '',
+    ...(run.suite ? [`Suite ${titled(run.suite.name, run.suite.description)}`, ''] : []),
     `**${run.tests.length + notStarted.length + notFinished.length + skipped.length} tests**: ${totals} in ${durationCell(run.durationMs)}, ${formatUsd(cost)}`,
     '',
     '| Test | Status | Reason | Duration | Cost |',
@@ -436,6 +485,8 @@ export function runSummaryMarkdown(run: ReportRun & { budget?: RunBudgetReport }
       ? `${hidden.length} ${only} tests not shown.`
       : `${hidden.length} tests not shown: ${[...byStatus].map(([s, k]) => `${k} ${s}`).join(', ')}.`);
   }
+  const flows = flowLines(run.flows ?? []);
+  if (flows.length) lines.push('', '### Flows', '', ...flows);
   if (run.budget) lines.push('', '### Budget', '', fenced(formatBudgetSummary(run.budget)));
   const timings = mergeTimings(run.tests.map((t) => t.timings));
   if (timings) lines.push('', '### Time per action phase', '', fenced(formatTimings(timings).join('\n')));
@@ -557,6 +608,8 @@ export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): R
     outcome: run.exitCode !== undefined && !running ? outcomeFor(run.exitCode) : null,
     exitCode: running ? null : run.exitCode ?? null,
     suiteName: run.suiteName,
+    ...(run.suite ? { suite: { name: run.suite.name, description: run.suite.description ?? null } } : {}),
+    ...(run.flows?.length ? { flows: run.flows.map((f) => ({ flow: f.flow, name: f.name ?? null, description: f.description ?? null })) } : {}),
     startedAt: started ? `${started}Z` : null,
     durationMs: finite(run.durationMs),
     totals: {
@@ -573,6 +626,12 @@ export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): R
     cache: cacheTotals(run.tests),
     timings: mergeTimings(run.tests.map((t) => t.timings)) ?? null,
     tests,
+    ...(run.notRerun?.length ? {
+      notRerun: run.notRerun.map((t) => ({
+        id: t.id, file: t.file, params: t.params ? { ...t.params } : null, status: t.status, type: t.type,
+        ...(t.noDevice ? { noDevice: true } : {}),
+      })),
+    } : {}),
     problems: (run.problems ?? []).map((p) => ({ kind: p.kind, testId: p.testId ?? null, message: p.message, warning: p.warning ?? false })),
     ...(run.budget ? {
       budget: {

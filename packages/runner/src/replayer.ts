@@ -2,14 +2,17 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import {
   actionCost,
   actionsCost,
+  changesOnlyPixels,
   flashPolicy,
   policyViolation,
+  screenFingerprint,
   screenSize,
   screenshotHash,
   selectorOf,
   untilAborted,
   type ActionIntent,
   type ActionPolicy,
+  type ActionScreens,
   type FlashEvent,
   type ResolvedAction,
   type StepAction,
@@ -79,6 +82,8 @@ export interface ReplayStepInput {
   /** The step's first observation, when the caller already took it (it is emitted, not taken again). */
   first?: Observation;
   onEvent: (event: FlashEvent) => void;
+  /** Called after each replayed action with the screens around it (FlashStepInput.onActionScreens). */
+  onActionScreens?: (screens: ActionScreens) => void;
   /** Passed to every `driver.waitForStable` (the step's own settings, as the live loop gets them). */
   stable?: { pollMs?: number; capMs?: number };
 }
@@ -263,9 +268,12 @@ export async function replayStep(input: ReplayStepInput): Promise<ReplayStepOutc
         // Part of the action may have reached the device: the step's path is in doubt.
         throw new Miss(`${what}: the driver failed (${err instanceof Error ? err.message : String(err)})`, true);
       }
-      const before = screenshotHash(obs);
+      const actedOn = obs;
+      const before = screenshotHash(actedOn);
       obs = await stable();
       input.onEvent({ type: 'observe', observation: obs, hash: screenshotHash(obs) });
+      const changed = screenFingerprint(actedOn) !== screenFingerprint(obs) || (changesOnlyPixels(action) && before !== screenshotHash(obs));
+      input.onActionScreens?.({ before: actedOn, after: obs, changed });
       const selector = node ? selectorOf(node, input.scrub) : undefined;
       actions.push({ action, ...(selector ? { selector } : {}), before, after: screenshotHash(obs) });
     }

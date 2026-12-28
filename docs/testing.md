@@ -16,7 +16,7 @@ act on. The tests are the same YAML files a coding agent saves with `save_as_tes
 | | |
 | --- | --- |
 | **No selectors to maintain** | Steps say what a user does ("Tap Sign in"), and the agent finds the element. |
-| **Cheap reruns** | Steps that passed before replay from a cache with no model call. When the screen has changed, that step runs live and updates its cache entry. The cache is tied to the app build, so it only works when the env file names that build (`app_file`). ([replay cache](how-it-works.md#7-replay-cache-and-self-heal)) |
+| **Cheap reruns** | Steps that passed before replay from a cache with no model call (a step that asks to check something is still looked at once). When the screen has changed, that step runs live and updates its cache entry. The cache is tied to the app build, so it only works when the env file names that build (`app_file`). ([replay cache](how-it-works.md#7-replay-cache-and-self-heal)) |
 | **Passes you can trust** | `assert:` checks (visible, text equals and others) run without a model, and a failed one fails the test whatever the model says. The `pro` profile checks each action before it runs and has a separate verifier judge the result. ([agent loop](how-it-works.md#5-the-agent-loop)) |
 | **CI output** | JUnit XML, `summary.json`, `summary.md` and meaningful exit codes. Retries mark flaky tests, and `--shards` spreads tests across devices into one report. Each test can cap its time, cost and number of actions, and a run is capped at 20 USD by default. ([budgets](how-it-works.md#6-budgets)) |
 | **Any model** | Anthropic, OpenAI, Google, Vertex AI, Bedrock, Ollama or any OpenAI-compatible endpoint, with a separate model per role if you want (planner, grounder, verifier). ([models](how-it-works.md#4-models)) |
@@ -56,7 +56,7 @@ apollo then installs it before the first test, and the replay cache starts worki
 apollo-run devices  # lists the devices you can test on
 apollo-run doctor   # checks tools, devices, the driver, the model and keys, and says how to fix each problem
 apollo-run run      # with an emulator, simulator or phone connected
-apollo-run report   # opens the results in the report viewer
+apollo-run report   # serves the results; open the printed URL
 ```
 
 Results go to `./artifacts`: `junit.xml`, `summary.md`, `summary.json`, and events and screenshots

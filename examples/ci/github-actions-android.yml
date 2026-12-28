@@ -4,10 +4,11 @@
 # It is not run in the apollo-run repository itself. See examples/ci/README.md for exit codes,
 # artifacts, flaky tests and sharding.
 #
-# The apollo packages are not published to npm (the `@apollo-run` scope there is not owned by this project
-# : never install `@apollo-run/*` from the registry). So the job checks out apollo-run at a
-# pinned commit into ./apollo, builds it, and runs `node apollo/packages/cli/dist/bin.js` from your
-# repository's root.
+# The job checks out apollo-run into ./apollo (`ref: main` as written; pin it to a commit SHA you
+# have reviewed), builds it, and runs `node apollo/packages/cli/dist/bin.js` from your repository's
+# root. The published package works as well: `npm install -g apollo-run@<exact version>` (it ships
+# the Android driver APKs, so the Java and driver build steps are not needed). Never install
+# `@apollo-run/*` from the registry: that scope is not owned by this project.
 #
 # Assumes your repository:
 #   - has an apollo workspace (apollo.config.yaml or .apollo/) whose `models:` section names a
@@ -42,7 +43,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The apollo CLI, pinned to a commit of apollo-run (adjust: a full commit SHA you have reviewed;
+      # The apollo CLI (adjust `ref:` below to a full commit SHA you have reviewed;
       # --max-run-cost-usd and --no-install below need a commit that includes them).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,6 +98,8 @@ jobs:
           #                       and the tests not yet started (exit 4)
           #   --retries 1         reruns a failed test once; a pass on the rerun is reported as flaky
           #   --strict            (add it) to fail the job on flaky tests too
+          #   --fail-on-no-device (add it) to fail the job when a test was skipped because no device of
+          #                       its platform is connected (an iOS test on this Android job)
           #   --shards N          runs N tests at once, one device each. This job starts one
           #                       emulator, so keep the default of 1; use N with N emulators or devices attached.
           #   --no-install        the job installs the APK itself (adb install, the line before), so

@@ -84,6 +84,19 @@ function runCostCard(doc: Doc, costUsd: number | null, budget: RunBudget | null)
   return metaCard(doc, budget && budget.limitUsd !== null ? 'Cost / budget' : 'Cost', formatRunCost(costUsd, budget), budget?.exceeded ? 'over-budget' : '');
 }
 
+const MAX_FLOW_LINES = 50;
+
+/** What the run's suite and flows call themselves, one line each. */
+function aboutLines(s: RunSummary): string[] {
+  const line = (label: string, ...parts: string[]): string => `${label}: ${parts.filter(Boolean).join(' · ')}`;
+  const flows = s.flows ?? [];
+  return [
+    ...(s.suite ? [line('Suite', s.suite.name, s.suite.description)] : []),
+    ...flows.slice(0, MAX_FLOW_LINES).map((f) => line(`Flow ${f.flow}`, f.name, f.description)),
+    ...(flows.length > MAX_FLOW_LINES ? [`${flows.length - MAX_FLOW_LINES} more flows not shown`] : []),
+  ];
+}
+
 /** A test's spend over every attempt, and the other attempts' share when it was retried. */
 function testCostText(t: SummaryTest): string {
   const total = formatUsd(t.costUsd);
@@ -173,8 +186,10 @@ export function renderRun(doc: Doc, runId: string, s: RunSummary): HTMLElement {
       h(doc, 'td', { class: 'verdict-cell' }, verdictLabel(testVerdict(test))),
       h(doc, 'td', { class: 'cost-cell' }, testCostText(test)),
       h(doc, 'td', { class: 'message-cell' }, truncate(test.message, MAX_CELL_MESSAGE))));
+  const about = aboutLines(s);
   return h(doc, 'main', { class: 'page report-page' },
     header(doc, { href: runsRoute(), label: 'Back to runs' }, 'Run', s.suiteName || 'Run', `Started ${formatStarted(s.startedAt)} · ${formatDuration(s.durationMs)}`, runOutcome(t)),
+    about.length ? h(doc, 'section', { class: 'analysis-card' }, ...about.map((line) => h(doc, 'p', { class: 'analysis-copy' }, line))) : null,
     h(doc, 'section', { class: 'detail-meta' },
       metaCard(doc, 'Tests', String(t.tests)),
       metaCard(doc, 'Passed', String(t.passed)),
@@ -401,6 +416,9 @@ function attemptSummary(doc: Doc, v: TestViewInput, r: TimelineResult): HTMLElem
     r.cache ? fact(doc, 'Cache', formatCache(r.cache), 'attempt-fact') : null);
 }
 
+/** Said under an empty capture: it holds only the finished requests the app sent through the proxy. */
+const NOT_IN_CAPTURE = 'A request never answered is not recorded, and an app that ignores the system proxy (Dart/Flutter HttpClient does) is not seen, so this does not mean it sent none.';
+
 /** The shown attempt's network capture: counts, the slowest requests, requests per host and the HAR link. */
 function networkPanel(doc: Doc, runId: string, dir: string, n: NetworkInfo): HTMLElement {
   let harUrl: string | undefined;
@@ -428,7 +446,7 @@ function networkPanel(doc: Doc, runId: string, dir: string, n: NetworkInfo): HTM
     n.devicesNotCaptured.length ? h(doc, 'p', { class: 'network-problem' }, `Not captured: the device${n.devicesNotCaptured.length > 1 ? 's' : ''} of role${n.devicesNotCaptured.length > 1 ? 's' : ''} ${n.devicesNotCaptured.join(', ')}.`) : null,
     n.httpsNotCaptured.length ? h(doc, 'p', { class: 'network-note' }, 'HTTPS was not captured: the app does not trust the capture\'s certificate, so its TLS connections passed through undecrypted.') : null,
     n.total === 0 && n.problem === null
-      ? h(doc, 'p', { class: 'network-empty' }, n.httpsNotCaptured.length ? 'No plain HTTP requests went through the capture proxy.' : 'No requests went through the capture proxy.')
+      ? h(doc, 'p', { class: 'network-empty' }, `No finished ${n.httpsNotCaptured.length ? 'plain HTTP ' : ''}request was recorded. ${NOT_IN_CAPTURE}`)
       : null,
     n.slowest.length
       ? h(doc, 'table', { class: 'network-table' },

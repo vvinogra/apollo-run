@@ -188,6 +188,8 @@ const CONFIG_CASES: ConfigCase[] = [
   { name: 'an unknown allow: name', userConfig: 'allow: [no-such-opt-in]\n', kind: 'config', code: 'user_config_invalid', problem: /no-such-opt-in/ },
   // Beside models: the models loader never looks at the other keys, so a typo there would set no limit.
   { name: 'a misspelled section beside models:', userConfig: 'models:\n  default: anthropic/claude-sonnet-5-5\nlimit:\n  max_run_cost_usd: 1\n', kind: 'config', code: 'user_config_invalid', problem: /unknown section limit: apollo reads models, allow, limits/ },
+  // --models skips the loader that would refuse an unknown key of a user config without models:.
+  { name: 'a misspelled limits: section in a run given --models', files: { 'models.yaml': 'default: anthropic/claude-sonnet-5-5\n' }, userConfig: 'limts:\n  max_run_cost_usd: 1\n', opts: { models: 'models.yaml' }, kind: 'config', code: 'user_config_invalid', problem: /unknown section limts: apollo reads models, allow, limits/ },
   { name: '--capture-network on iOS', opts: { captureNetwork: true, platform: 'ios', paths: ['ios-only.yaml'] }, kind: 'config', code: 'network_capture_unavailable', problem: /--capture-network works on Android devices only/ },
   { name: '--capture-network without mitmdump', opts: { captureNetwork: true }, kind: 'config', code: 'network_capture_unavailable', problem: /network capture needs mitmdump/ },
   { name: 'shards that are not a positive integer', opts: { shards: 0 }, kind: 'config', code: 'settings_invalid', problem: /shards must be a positive integer/ },
@@ -278,9 +280,36 @@ test('--capture-network warns once, at the start of the run, that HTTPS is not r
   const result = await w.run({ captureNetwork: true }, extra);
   assert.equal(result.exitCode, 0, w.stderr.text);
   assert.equal(w.stderr.text.match(/^warning: --capture-network does not record HTTPS on Android/gm)?.length, 1, w.stderr.text);
+  // The fake app sends nothing, as an app that ignores the system proxy.
+  assert.match(w.stderr.text, /^warning: --capture-network recorded no finished request for a: .*not answered when its test ended.*ignores the system proxy/m);
   w.stderr.text = '';
   await w.run({}, extra);
-  assert.doesNotMatch(w.stderr.text, /HTTPS/);
+  assert.doesNotMatch(w.stderr.text, /HTTPS|proxy/);
+
+  // Cancelled before the app did anything: its empty capture says nothing about the app.
+  const cancel = new AbortController();
+  const cut = new FakeApp(counterApp());
+  const observe = cut.observe.bind(cut);
+  Object.assign(cut, { attachProxy: async () => {}, detachProxy: async () => {}, observe: (signal?: AbortSignal) => { cancel.abort(new Error('cancelled by signal')); return observe(signal); } });
+  w.stderr.text = '';
+  const cancelled = await w.run({ captureNetwork: true }, { ...extra, signal: cancel.signal, pool: () => ({ list: async () => [], acquire: async () => cut, release: async () => {} }) });
+  assert.equal(cancelled.cancelled, true, w.stderr.text);
+  assert.equal(cancelled.results[0]?.network?.total, 0, 'the capture ran and recorded nothing');
+  assert.doesNotMatch(w.stderr.text, /recorded no finished request/);
+});
+
+test('--capture-network without --platform warns before the run when a test can get an iOS device', async (t) => {
+  const android: DeviceInfo = { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '15', state: 'ready' };
+  const simulator: DeviceInfo = { id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone', osVersion: '18', state: 'ready' };
+  const warned = async (listed: DeviceInfo[], opts: Partial<RunFromOptions>): Promise<string> => {
+    const w = await world(t, {}, listed);
+    await w.dry({ captureNetwork: true, paths: [], ...opts }, { networkCapture: { ...w.deps.networkCapture, command: process.execPath, commandArgs: [FAKE_MITMDUMP], env: process.env } });
+    return w.stderr.text;
+  };
+  assert.match(await warned([android, simulator], {}), /^warning: --capture-network records Android devices only.* 2 selected tests need or may get an iOS device \(a, ios-only\); --platform android leaves iOS out$/m);
+  assert.doesNotMatch(await warned([android, simulator], { platform: 'android' }), /iOS device/);
+  // No iOS device: the test for iOS alone is skipped and the other lands on Android.
+  assert.doesNotMatch(await warned([android], {}), /iOS device \(/);
 });
 
 test('a run that replaces an earlier run\'s reports still does: only a configuration error leaves them', async (t) => {
@@ -639,6 +668,24 @@ test('a device step is given the app id of the leased device\'s platform, not th
   }
 });
 
+test('a push without android_action is warned about before the run, also in a dry run, not for iOS', async (t) => {
+  const w = await world(t, { '.apollo/env/dev.yaml': BOTH_IDS, '.apollo/tests/push.yaml': PUSH_TEST() });
+  const warning = /^warning: \.apollo\/tests\/push\.yaml: line 3: push without android_action: on Android the step passes, but the app never receives the push/m;
+  await w.dry({ paths: ['push.yaml'] });
+  assert.match(w.stderr.text, warning);
+  w.stderr.text = '';
+  await w.dry({ paths: ['push.yaml'], platform: 'ios' });
+  assert.doesNotMatch(w.stderr.text, /android_action/);
+  const app = new FakeApp(counterApp());
+  const android: DeviceInfo = { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '15', state: 'ready' };
+  Object.assign(app, { device: android });
+  const result = await w.run({ paths: ['push.yaml'] }, { pool: () => ({ list: async () => [android], acquire: async () => app, release: async () => {} }) });
+  assert.equal(result.exitCode, 0, w.stderr.text);
+  assert.match(w.stderr.text, warning);
+  assert.deepEqual(result.summary.problems.map((p) => [p.kind, p.testId, p.warning]), [['spec', 'push', true]]);
+  assert.match(result.summary.problems[0]!.message, /com\.example\.android never received the push/);
+});
+
 test('a device step on a platform the env file has no app id for does not use the other platform\'s', async (t) => {
   const w = await world(t, { '.apollo/env/dev.yaml': 'app:\n  android: com.example.android\n', '.apollo/tests/push.yaml': PUSH_TEST() });
   const { app, pool } = iosPool();
@@ -741,4 +788,58 @@ test('limits: in a --models file and sections apollo does not read are warned ab
   const quiet = await world(t, { 'models.yaml': 'default: anthropic/claude-sonnet-5-5\n' });
   assert.equal((await quiet.run({ models: 'models.yaml' })).exitCode, 0, quiet.stderr.text);
   assert.doesNotMatch(quiet.stderr.text, /limits:|unknown section/);
+});
+
+test('a --suite run names the suite and its tests\' flows in summary.json; suiteName stays the workspace', async (t) => {
+  const w = await world(t, {
+    '.apollo/suites/nightly.yaml': 'name: Nightly checks\ndescription: Runs at night\ntests: [flowed.yaml]\n',
+    '.apollo/tests/flowed.yaml': 'name: flowed\nsteps:\n  - flow: outer\n',
+    '.apollo/flows/outer.yaml': 'name: Outer flow\ndescription: Calls the inner one\nsteps:\n  - flow: inner\n',
+    '.apollo/flows/inner.yaml': 'steps:\n  - Tap Next\n',
+    '.apollo/flows/unused.yaml': 'name: Unused\nsteps:\n  - Tap Next\n',
+  });
+  const result = await w.run({ suite: 'nightly', paths: [] });
+  assert.equal(result.exitCode, 0, w.stderr.text);
+  const summary = JSON.parse(await readFile(result.reports!.json, 'utf8')) as RunSummaryJson;
+  assert.equal(summary.suiteName, 'proj');
+  assert.deepEqual(summary.suite, { name: 'Nightly checks', description: 'Runs at night' });
+  assert.deepEqual(summary.flows, [
+    { flow: 'inner', name: null, description: null },
+    { flow: 'outer', name: 'Outer flow', description: 'Calls the inner one' },
+  ]);
+  assert.match(await readFile(result.reports!.summary, 'utf8'), /^## proj\n\nSuite Nightly checks: Runs at night\n/);
+  assert.match(await readFile(result.reports!.junit, 'utf8'), /<property name="flow\.outer\.name" value="Outer flow"\/>/);
+});
+
+test('a secret written into a suite or a flow description is masked in every report', async (t) => {
+  const w = await world(t, {
+    '.apollo/env/dev.yaml': 'secrets:\n  password: ${APP_PASSWORD}\n',
+    '.apollo/suites/login.yaml': 'name: Login\ndescription: Uses hunter2-secret\ntests: [flowed.yaml]\n',
+    '.apollo/tests/flowed.yaml': 'name: flowed\nsteps:\n  - flow: sign-in\n  - Type ${secrets.password} into the field\n',
+    '.apollo/flows/sign-in.yaml': 'name: Sign in as hunter2-secret\ndescription: The password is hunter2-secret\nsteps:\n  - Tap Next\n',
+  });
+  const result = await w.run({ suite: 'login', paths: [] }, { env: { APP_PASSWORD: 'hunter2-secret' } });
+  assert.ok(result.summary?.suite && result.summary.flows?.length, w.stderr.text);
+  for (const file of Object.values(result.reports!)) assert.doesNotMatch(await readFile(file, 'utf8'), /hunter2-secret/, file);
+});
+
+test('load warnings are printed by a run and a dry run and listed in its reports, without changing the exit code', async (t) => {
+  const files = { '.apollo/flows/scan.yaml': 'name: Scan\nsteps:\n  - Tap Scan\n  - { assert: { visible: "Face ID" }, platform: ios }\n', '.apollo/tests/warned.yaml': 'name: warned\nplatforms: [android]\nsteps:\n  - { flow: scan }\n' };
+  const warning = /warned\.yaml: line 4: flow "scan" checks nothing on android/;
+  const printed = new RegExp(`^warning: .*${warning.source}`, 'm');
+  const android: DeviceInfo = { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '15', state: 'ready' };
+  const dry = await world(t, files, [android]);
+  assert.equal((await dry.dry({ paths: ['warned.yaml'] })).exitCode, 0, dry.stderr.text);
+  assert.match(dry.stderr.text, printed);
+
+  const w = await world(t, files, [android]);
+  const result = await w.run({ paths: ['warned.yaml'] });
+  assert.equal(result.exitCode, 0, w.stderr.text);
+  assert.match(w.stderr.text, printed);
+  const listed = result.problems.filter((p) => p.warning && p.testId === 'warned');
+  assert.equal(listed.length, 1, JSON.stringify(result.problems));
+  assert.match(listed[0]!.message, warning);
+  // Not `test_invalid`, the general code of its kind: the test loaded and ran.
+  const coded = runResultJson(result, { cwd: w.root, strict: false }).problems.filter((p) => p.testId === 'warned');
+  assert.deepEqual(coded.map((p) => [p.code, p.warning]), [['load_warning', true]]);
 });

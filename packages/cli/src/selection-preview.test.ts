@@ -107,6 +107,16 @@ test('list --suite and --exclude-tag list what run would run with the same flags
   assert.deepEqual((await w.list(['--suite', 'quick'])).ids, ['login', 'cart']);
 });
 
+test('list warns about a push the app never receives, on stderr and in the JSON, and still exits 0', async (t) => {
+  const w = await world(t, { ...WORKSPACE, '.apollo/tests/push.yaml': 'name: Push\nsteps:\n  - device: { push: { title: Hi, body: There } }\n' });
+  const listed = await w.list();
+  assert.equal(listed.code, 0, w.stderr.text);
+  assert.match(w.stderr.text, /^warning: \.apollo\/tests\/push\.yaml: line 3: push without android_action/m);
+  assert.deepEqual((listed as unknown as { warnings: { file: string }[] }).warnings.map((x) => x.file), ['.apollo/tests/push.yaml']);
+  await w.list(['--platform', 'ios']);
+  assert.doesNotMatch(w.stderr.text, /android_action/);
+});
+
 test('list takes a params row as run does, alone and narrowing a suite', async (t) => {
   const w = await world(t, {
     ...WORKSPACE,
@@ -277,4 +287,85 @@ test('run --allow with a host-mode name warns that it changes nothing in a run',
   assert.match(w.stderr.text, /^warning: --allow other-apps, ios-network-capture changes nothing in a run: only the MCP server's host mode reads it$/m);
   assert.equal(await w.cli(['run', '--dry-run', '--allow', 'biometrics,leave-app']), 0, w.stderr.text);
   assert.doesNotMatch(w.stderr.text, /changes nothing/);
+});
+
+// ---- folders that are shared between kinds of files ----
+
+const SMOKE = TEST('Log in', 'tags: [smoke]\nplatforms: [android]\n');
+const FLOW = 'name: Sign in\nsteps:\n  - Tap Sign in\n';
+const SUITE = 'name: Quick\ntests: [login.yaml]\n';
+const COMPOSE = 'services:\n  api:\n    image: acme/api\n';
+
+/** A workspace with `paths:` as written, so folders can hold more than one kind of file. */
+const shared = (paths: string, files: Record<string, string>): Record<string, string> => ({ 'apollo.config.yaml': `paths: ${paths}\n`, ...files });
+
+test('list reports nothing about the other files of a shared folder, as run does not', async (t) => {
+  const layouts: [string, Record<string, string>][] = [
+    ['flows in the tests folder', shared('{ tests: e2e, flows: e2e }', { '.apollo/env/dev.yaml': ENV, 'e2e/login.yaml': SMOKE })],
+    ['suites in the tests folder', shared('{ tests: e2e, suites: e2e }', { '.apollo/env/dev.yaml': ENV, 'e2e/login.yaml': SMOKE })],
+    ['flows and suites in one folder', shared('{ flows: shared, suites: shared }', { '.apollo/env/dev.yaml': ENV, '.apollo/tests/login.yaml': SMOKE, 'shared/sign-in.yaml': FLOW, 'shared/quick.yaml': SUITE })],
+    ['flows at the workspace root', shared("{ flows: '.' }", { '.apollo/env/dev.yaml': ENV, '.apollo/tests/login.yaml': SMOKE, 'docker-compose.yml': COMPOSE })],
+    ['suites at the workspace root', shared("{ suites: '.' }", { '.apollo/env/dev.yaml': ENV, '.apollo/tests/login.yaml': SMOKE, 'docker-compose.yml': COMPOSE, 'quick.yaml': SUITE })],
+    ['env files at the workspace root', shared("{ env: '.' }", { 'dev.yaml': ENV, '.apollo/tests/login.yaml': SMOKE, 'docker-compose.yml': COMPOSE })],
+    ['env and suites in one folder', shared('{ env: shared, suites: shared }', { 'shared/dev.yaml': ENV, '.apollo/tests/login.yaml': SMOKE, 'shared/quick.yaml': SUITE })],
+  ];
+  for (const [layout, files] of layouts) {
+    const w = await world(t, files);
+    const listed = await w.list(layout.startsWith('env') ? ['--env', 'dev'] : []);
+    assert.deepEqual([listed.code, listed.problems], [0, []], layout);
+    assert.deepEqual(listed.ids, await w.planned(layout.startsWith('env') ? ['--env', 'dev'] : []), layout);
+  }
+});
+
+test('list still reports a broken suite file in a shared folder, once', async (t) => {
+  const w = await world(t, shared('{ flows: shared, suites: shared }', {
+    '.apollo/env/dev.yaml': ENV,
+    '.apollo/tests/login.yaml': SMOKE,
+    'shared/sign-in.yaml': FLOW,
+    'shared/ghost.yaml': 'name: Ghost\ntests: [nothing/here.yaml]\n',
+    'shared/typo.yaml': 'name: Typo\ntests: [login.yaml\n',
+  }));
+  const listed = await w.list();
+  assert.deepEqual([listed.code, listed.problems.map((p) => p.file).sort()], [2, ['shared/ghost.yaml', 'shared/typo.yaml']]);
+});
+
+test('list names only suites among the files of a shared folder', async (t) => {
+  const layouts: [string, Record<string, string>][] = [
+    ['tests, flows and suites in one folder', shared('{ tests: e2e, flows: e2e, suites: e2e }', { '.apollo/env/dev.yaml': ENV, 'e2e/login.yaml': SMOKE, 'e2e/sign-in.yaml': FLOW, 'e2e/quick.yaml': SUITE })],
+    ['flows and suites in one folder', shared('{ flows: shared, suites: shared }', { '.apollo/env/dev.yaml': ENV, '.apollo/tests/login.yaml': SMOKE, 'shared/sign-in.yaml': FLOW, 'shared/quick.yaml': SUITE })],
+    ['suites at the workspace root', shared("{ suites: '.' }", { '.apollo/env/dev.yaml': ENV, '.apollo/tests/login.yaml': SMOKE, 'docker-compose.yml': COMPOSE, 'quick.yaml': SUITE })],
+  ];
+  for (const [layout, files] of layouts) {
+    const w = await world(t, files);
+    assert.deepEqual((await w.list()).suites, ['quick'], layout);
+    assert.deepEqual((await w.list(['--tag', 'smoke'])).suites, ['quick'], `${layout}, with a selection`);
+  }
+});
+
+test('list checks the files below the top of a folder that flows share with suites or env files', async (t) => {
+  for (const paths of ['{ flows: shared, suites: shared }', '{ flows: shared, env: shared }']) {
+    const w = await world(t, shared(paths, {
+      '.apollo/env/dev.yaml': ENV,
+      'shared/dev.yaml': ENV,
+      '.apollo/tests/login.yaml': SMOKE,
+      // A suite and an env file in subfolders: `--suite <path>` and `--env <path>` read them there.
+      'shared/nightly/full.yaml': 'name: Full\ntests: [login.yaml]\n',
+      'shared/ci/prod.yaml': ENV,
+      'shared/auth/broken.yaml': 'steps: 7\n',
+    }));
+    const listed = await w.list(['--env', 'dev']);
+    assert.deepEqual([listed.code, listed.problems.map((p) => p.file)], [2, ['shared/auth/broken.yaml']], paths);
+  }
+});
+
+test('list prints the load warnings on stderr and lists them in --json', async (t) => {
+  const w = await world(t, {
+    ...WORKSPACE,
+    '.apollo/tests/warned.yaml': "name: Warned\nsteps:\n  - Tap\n  - { assert: { not_visible: 'role:password' } }\n",
+  });
+  assert.equal(await w.cli(['list']), 0, w.stderr.text);
+  assert.match(w.stderr.text, /^warning: .*warned\.yaml: line 4: assert not_visible: no control is known to have the role "password"/m);
+  const doc = await w.list() as unknown as { code: number; warnings: { file: string; message: string }[] };
+  assert.equal(doc.code, 0);
+  assert.deepEqual(doc.warnings.map((x) => x.file), ['.apollo/tests/warned.yaml']);
 });

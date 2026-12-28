@@ -19,7 +19,10 @@ async function mcpConfigCheck(ctx: ToolContext): Promise<DoctorCheck> {
   const file = ctx.runs.userConfigPath ?? '~/.config/apollo/config.yaml';
   const workspace = await ctx.workspace().catch(() => undefined);
   try {
-    const { limits, names, source, ignored } = await ctx.runs.limits(workspace);
+    const run = await ctx.runs.limits(workspace);
+    const { limits, names, source } = run;
+    // The config's own warnings are the `workspace` check's to report.
+    const ignored = run.ignored.filter((w) => !workspace?.configWarnings.includes(w));
     const summary =
       `limits from ${source}: $${limits.maxRunCostUsd} per run, ${limits.maxConcurrentRuns} concurrent run(s)` +
       `${limits.maxServerCostUsd !== undefined ? `, $${limits.maxServerCostUsd} per server` : ''}; ` +

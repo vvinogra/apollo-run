@@ -268,7 +268,7 @@ test('every adb shell command goes through the allowlist; a bad package is refus
   assert.equal(host.calls.length, 0, 'no adb process was started');
   const a = makeAndroid({ host });
   await a.driver.start();
-  assert.ok(host.adbCommands().includes('shell appops set app.apollo.android android:mock_location allow'));
+  assert.ok(!host.adbCommands().some((c) => c.includes('appops')), 'starting leaves the mock location app-op alone');
   await assert.rejects(a.driver.perform({ type: 'deep_link', url: 'file:///data/data/x' }), { name: 'CommandNotAllowed' });
   await assert.rejects(a.driver.perform({ type: 'deep_link', url: 'javascript:alert(1)' }), { name: 'CommandNotAllowed' });
   await a.driver.dispose();

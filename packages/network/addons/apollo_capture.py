@@ -15,10 +15,15 @@
   127.0.0.1, as the emulator itself would; the request and what is recorded keep the address the
   app used.
 
+- `apollo_reverse_ports` ("<device port>:<computer port>,..."; unset: off): the device's
+  `adb reverse` forwards to another port. A connection for the device's loopback (localhost,
+  127.x, ::1, 0.0.0.0) at one is made to that port of this computer, as adb would, and recorded as asked.
+
 It imports nothing but the standard library at load time, so it can be tested without mitmproxy.
 """
 
 import asyncio
+import ipaddress
 import json
 import os
 import socket
@@ -30,12 +35,13 @@ POLL_SECONDS = 0.05
 
 class Capture:
     def __init__(self):
-        # Connections being made to 127.0.0.1 for the alias: id -> the address the app asked for.
+        # Connections being made somewhere else than asked: id -> the address the app asked for.
         self.aliased = {}
 
     def load(self, loader):
         loader.add_option("apollo_passthrough", str, "", "Do not decrypt TLS; append each connection's server to this file.")
         loader.add_option("apollo_host_alias", str, "", "The device's address for this computer: connect to 127.0.0.1 instead.")
+        loader.add_option("apollo_reverse_ports", str, "", "The device's adb reverse forwards to other ports, <device>:<computer>,...")
 
     def running(self):
         from mitmproxy import ctx
@@ -55,19 +61,37 @@ class Capture:
             return []
         return [info[4][0] for info in infos]
 
+    async def on_this_computer(self, host, port, options):
+        """Where on this computer the device's connection to `host`:`port` belongs; None to leave it."""
+        alias = options.apollo_host_alias
+        forwards = dict(pair.split(":") for pair in options.apollo_reverse_ports.split(",") if pair)
+        forwarded = forwards.get(str(port))
+        if not alias and forwarded is None:
+            return None
+        # A name such as 10.0.2.2.nip.io or 127.0.0.1.nip.io means the same to the device.
+        first = (await self.addresses(host, port))[:1]
+        if alias and (host == alias or first == [alias]):
+            return ("127.0.0.1", port)
+        # "localhost", not an address: a server that listens on ::1 only is found too.
+        if forwarded is not None and first:
+            ip = ipaddress.ip_address(first[0])
+            # 0.0.0.0 and :: reach the device's loopback too.
+            if ip.is_loopback or ip.is_unspecified:
+                return ("localhost", int(forwarded))
+        return None
+
     async def server_connect(self, data):
         from mitmproxy import ctx
 
-        alias = ctx.options.apollo_host_alias
         address = data.server.address
         # Not the proxy's own port: it would connect to itself.
-        if not alias or not address or address[1] == ctx.options.listen_port:
+        if not address or address[1] == ctx.options.listen_port:
             return
-        # A name such as 10.0.2.2.nip.io means this computer to the emulator too.
-        if address[0] != alias and (await self.addresses(address[0], address[1]))[:1] != [alias]:
+        target = await self.on_this_computer(address[0], address[1], ctx.options)
+        if target is None or target[1] == ctx.options.listen_port:
             return
         self.aliased[data.server.id] = address
-        data.server.address = ("127.0.0.1", address[1])
+        data.server.address = target
 
     def server_connected(self, data):
         # The connection gets back the address the app asked for: mitmproxy looks for an open one by

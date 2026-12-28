@@ -65,6 +65,8 @@ const NOT_TOOLS: ReadonlySet<string> = new Set([
   // A test's YAML key (`save_as: <name>` remembers a value), and the driver's install error.
   'save_as',
   'install_failed',
+  // A driver capability (openspec/specs/device-drivers).
+  'observe_when_stable',
 ]);
 
 /** A lower snake case identifier of two or more words that is not part of a longer name, a path, a flag or a property access. */

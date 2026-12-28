@@ -188,6 +188,7 @@ export class HostNetworkCapture {
     if (ios) this.#port = ios.port;
     const attach = driver.attachProxy?.bind(driver);
     const detach = driver.detachProxy?.bind(driver);
+    const reversedPorts = driver.reversedPorts?.bind(driver);
     this.#proxyDriver = {
       device: driver.device,
       ...(attach
@@ -199,6 +200,7 @@ export class HostNetworkCapture {
           }
         : {}),
       ...(detach ? { detachProxy: detach } : {}),
+      ...(reversedPorts ? { reversedPorts } : {}),
     };
   }
 
@@ -326,6 +328,16 @@ export class HostNetworkCapture {
     const named = servers.slice(0, MAX_NOTED_SERVERS).map(([server, n]) => `${server} (${n} connection${n === 1 ? '' : 's'})`);
     if (servers.length > MAX_NOTED_SERVERS) named.push(`${servers.length - MAX_NOTED_SERVERS} more`);
     return [`HTTPS is not captured: the app does not trust the capture's certificate, so these connections passed through untouched and their requests are not listed: ${named.join(', ')}`];
+  }
+
+  /**
+   * A warning while the session has recorded no request at all: a request is recorded once it is
+   * answered or fails, and a capture through a proxy does not see an app that ignores the system
+   * proxy. Not for an iOS simulator, captured by process.
+   */
+  silentNotes(): string[] {
+    if (!this.#segment || this.#ios?.setup.mode === 'simulator' || this.logged > 0) return [];
+    return ['no finished request has been recorded in this session: if the app sent some, none may have finished yet, or it may ignore the system proxy (Dart/Flutter HttpClient does), so an empty list does not mean no requests'];
   }
 
   /** Stop mitmdump (the device proxy reset), keeping what it captured. */

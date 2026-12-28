@@ -204,9 +204,10 @@ under the tests directory without the extension (`auth/login`).
 | `- device: { ... }` | One deterministic device action, no model call (below) |
 | `- flow: login` + `with: { ... }` | Inlines `flows/login.yaml` with its params |
 
-`expected_state` takes text (judged against the final screen by the verifier model) or
-`assert:` entries. Keep `expected_state` for the final screen; check intermediate states with
-`assert:` steps (or a "Verify ..." text step) inside `steps`.
+`expected_state` takes text (judged against the final screen by a model: the planner in the default
+`flash` profile, an independent verifier in `pro` or with `--verify-expected`) or `assert:` entries.
+Keep `expected_state` for the final screen; check intermediate states with `assert:` steps inside
+`steps` (a "Verify ..." text step works too, and costs one model call on a replayed run).
 
 ### What the agent can and cannot do
 
@@ -217,18 +218,23 @@ test (the env file's `app` ids). Write steps with these verbs: "Tap", "Type ... 
 
 A step may leave the app: tap "Allow" on a permission dialog, change something in the Settings app, go
 to the home screen and come back. Say how to answer a permission dialog when it matters ("Tap
-\"Take photo\" and allow the camera", or "and leave the permission dialog open"). Start another app from the home screen: only the app under test can
-be launched directly.
+\"Take photo\" and allow the camera"). When the check after it is about the dialog itself, say "and
+leave the permission dialog open". Start another app from the home screen: only the app under test
+can be launched directly.
+
+On iOS the only keys are Return, Delete and Home, and the keyboard can be hidden only when it has a
+dismiss key, which an iPhone keyboard usually lacks. For iOS, write a step around the app's own Done button or a tap outside the field, not "Hide the
+keyboard".
 
 The runner refuses, by policy, deep links, setting permissions without the dialog, clearing the app's
 data, and changing device settings directly (rotation, location, dark mode, locale, network,
-biometrics). Do not write steps that need them. Reach the
-state you need through the app's own UI, or use a `device:` step:
+biometrics). Do not write steps that need them without the user's opt-in (below). Reach the state
+through the app's own UI, or use a `device:` step, which needs no opt-in:
 
 ```yaml
 - device: { network: offline }               # Android: wifi and data off; also online, or {speed, delay} presets on emulators
 - device: { biometric: match }               # simulators and emulators: match, no_match, enroll (iOS)
-- device: { push: { title: Sale, body: 20% off today } }
+- device: { push: { title: Sale, body: 20% off today } }     # Android: add android_action, or the app never gets it
 - device: { image: { file: fixtures/qr.png, to: camera } }   # relative to this file; Android emulator camera, or to: gallery
 - device: { otp: { totp: login_seed, save_as: code } }       # a TOTP code from the secret login_seed, typed later as ${secrets.code}
 - device: { otp: { email: { inbox: qa, subject: "Your code" }, save_as: code } }
@@ -238,6 +244,13 @@ Each `device:` step takes exactly one action. A code saved with `save_as` is a s
 (`${secrets.code}`) usable only after the step that saves it; its name must not be one of the env
 file's secrets. Images are PNG or JPEG files inside the project.
 
+When neither the app's UI nor a `device:` step can reach the state (a deep link, granting or
+resetting a permission, clearing the app's data), a step can do it with an opt-in: `clear-state`, `device-settings`,
+`biometrics`, `deep-links` or `set-permissions`. The user grants it, with
+`apollo-run run --allow <name>` or `allow:` in their user-level config, not the test or the
+workspace. Tell them which opt-in the test needs and why, note it in a comment in the test, and leave
+granting it to them.
+
 ### Assertions and selectors
 
 | Assertion | Passes when |
@@ -245,8 +258,8 @@ file's secrets. Images are PNG or JPEG files inside the project.
 | `visible: <selector>` | at least one on-screen element matches |
 | `not_visible: <selector>` | none matches (confirmed on two readings) |
 | `text_equals: { target: <selector>, value: "text" }` | exactly one element matches and its text or label equals `value` |
-| `checked: <selector>` | exactly one element matches and it is checked (a switch or checkbox) |
-| `unchecked: <selector>` | exactly one element matches and it is off (a switch or checkbox) |
+| `checked: <selector>` | exactly one element matches and it is checked (a switch, checkbox or radio button) |
+| `unchecked: <selector>` | exactly one element matches and it is off (a switch, checkbox or radio button) |
 | `enabled: <selector>` / `disabled: <selector>` | exactly one element matches and it is enabled / disabled |
 | `app_in_foreground: com.example.app` | that app is in the foreground; `{ android: ..., ios: ... }` when the ids differ |
 
@@ -259,11 +272,14 @@ file's secrets. Images are PNG or JPEG files inside the project.
 | `role:button "Sign in"` | a button whose text matches `Sign in` |
 
 `checkbox`, `radio`, `text`, `image`, `slider`, `progress`, `text_field` and `toggle` find the same
-kind of control on both platforms. Other role names follow each platform, and a name no element has
-makes `not_visible` pass, so check it on the screen first.
+kind of control on both platforms (use `text`, not `text_view`, for a label; an iOS multi-line input
+is a `text_view`). A password field is `secure_text_field` on both. Other role
+names follow each platform, and a name no element has makes `not_visible` pass, so check it on the
+screen first (validating warns about the roles it knows to be missing).
 
 To run a step on one platform only, add `platform: android` or `platform: ios` to its object form,
-as in `{ do: "Allow notifications", platform: ios }`.
+as in `{ do: "Allow notifications", platform: ios }`. Give a flow shared between platforms a check
+for each one, or validating warns that the flow checks nothing there.
 
 Prefer `id:` selectors when the app has ids (read them from the code); they survive copy changes.
 `text_equals` and the state checks fail on a selector that matches several elements: narrow it
@@ -280,6 +296,9 @@ with `id:` or `role:`.
 
 An unknown reference is an error at its line. In a flow-style list or map (`[...]`, `{...}`) quote
 values that contain `${...}`: `with: { email: "${secrets.email}" }`. Block lists need no quotes.
+To type such text as written, put a backslash before it (`\${env.HOME}`; `\\${env.HOME}` inside
+double quotes); secrets and memory values cannot be written that way. Inside a word a backslash
+before a real reference is just a backslash: `DOMAIN\${variables.user}` types the value.
 
 ### Flows
 

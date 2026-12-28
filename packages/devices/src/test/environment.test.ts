@@ -92,7 +92,7 @@ test('android biometric fails loudly: nothing enrolled, no sensor, physical devi
   const physical = makeAndroid({ host: hostWithDumpsys(ENROLLED), device: { ...androidDevice, id: 'R58M123', kind: 'physical' } });
   await physical.driver.start();
   try {
-    await assert.rejects(physical.driver.perform({ type: 'biometric', result: 'match' }), /needs an Android emulator; R58M123 is a physical device/);
+    await assert.rejects(physical.driver.perform({ type: 'biometric', result: 'match' }), /emulator-NNNN serial.*R58M123 is not one/);
   } finally {
     await physical.driver.dispose();
   }
@@ -299,10 +299,19 @@ test('network: physical, wireless-adb and iOS limits fail before any command', a
   const wifi = makeAndroid({ device: { ...androidDevice, id: '192.168.1.20:5555', kind: 'physical' } });
   await wifi.driver.start();
   try {
-    await assert.rejects(wifi.driver.perform({ type: 'set_network', mode: 'offline' }), /wireless adb/);
+    await assert.rejects(wifi.driver.perform({ type: 'set_network', mode: 'offline' }), /reached over the network \(adb connect or wireless debugging\)(?!.*emulator-NNNN)/s);
     assert.ok(!wifi.host.adbCommands().some((c) => c.includes('svc')));
   } finally {
     await wifi.driver.dispose();
+  }
+  // An emulator has another way in: its own serial.
+  const emu = makeAndroid({ device: { ...androidDevice, id: '127.0.0.1:5555', kind: 'emulator' } });
+  await emu.driver.start();
+  try {
+    await assert.rejects(emu.driver.perform({ type: 'set_network', mode: 'offline' }), /reached over the network.*emulator-NNNN serial/s);
+    assert.ok(!emu.host.adbCommands().some((c) => c.includes('svc')));
+  } finally {
+    await emu.driver.dispose();
   }
   const ios = makeIos();
   await ios.driver.start();
@@ -463,9 +472,15 @@ test('android camera: the emulator virtual scene shows the image; physical devic
     assert.ok(host.adbCommands().some((c) => /^emu virtualscene-image wall \/\S+\/apollo-images-[^/]+\/apollo-[0-9a-f]{16}\.png$/.test(c)), 'the private copy, not the caller\'s file');
     await assert.rejects(driver.perform({ type: 'inject_image', path: img.text, to: 'camera' }), /not a PNG or JPEG/);
     await assert.rejects(driver.perform({ type: 'inject_image', path: 'qr.png', to: 'camera' }), /must be absolute/);
+    assert.ok(!host.adbCommands().includes('emu virtualscene-image wall'), 'the image stays during the session');
   } finally {
     await driver.dispose();
   }
+  assert.equal(host.adbCommands().filter((c) => c === 'emu virtualscene-image wall').length, 1, 'release puts the default image back');
+  const unused = makeAndroid();
+  await unused.driver.start();
+  await unused.driver.dispose();
+  assert.ok(!unused.host.adbCommands().some((c) => c.includes('virtualscene')), 'a session that shows no image leaves the camera alone');
   const phone = makeAndroid({ device: { ...androidDevice, id: 'R58M123', kind: 'physical' } });
   await phone.driver.start();
   try {
@@ -521,6 +536,41 @@ test('android gallery: a private copy is pushed under a content-hash name, scann
     await driver.dispose();
     rmSync(img.dir, { recursive: true, force: true });
   }
+});
+
+test('android gallery: the images a session pushed are deleted on release, also one that was never indexed', async () => {
+  const img = imageDir();
+  for (const indexed of [true, false]) {
+    const host = galleryHost(indexed ? { indexAfter: 0 } : { scan: { code: 1, stdout: '' } });
+    const { driver } = makeAndroid({ host, clock: new FakeClock() });
+    await driver.start();
+    const push = async (): Promise<void> => driver.perform({ type: 'inject_image', path: img.jpg, to: 'gallery' }).then(() => undefined);
+    if (indexed) { await push(); await push(); } else await assert.rejects(push(), DriverActionError);
+    assert.deepEqual(host.adbCommands().filter((c) => /content delete|shell rm/.test(c)), [], 'nothing is deleted during the session');
+    await driver.dispose();
+    const gone = host.adbCommands().filter((c) => /content delete|shell rm/.test(c));
+    assert.equal(gone.length, 2, gone.join('\n'));
+    // Quoted for the device's shell, so the quotes of the SQL string reach `content` as they are.
+    const pushed = /apollo-[0-9a-f]{16}\.jpg/.exec(gone[0]!)![0];
+    assert.equal(gone[0], `shell content delete --uri content://media/external/images/media --where '_display_name='\\''${pushed}'\\'''`);
+    assert.equal(gone[1], `shell rm -f /sdcard/Pictures/apollo/${pushed}`);
+  }
+  rmSync(img.dir, { recursive: true, force: true });
+});
+
+test('android gallery: a delete the media provider refuses is reported, on either stream, and the file is removed all the same', async () => {
+  const img = imageDir();
+  const refusal = 'Error while accessing provider:media\njava.lang.SecurityException: Permission Denial';
+  for (const [stdout, stderr] of [['', refusal], [refusal, '']] as const) {
+    const host = galleryHost({ indexAfter: 0 });
+    host.hooks.push((c) => (c.args.join(' ').includes('content delete') ? { code: 0, stdout, stderr } : undefined));
+    const { driver } = makeAndroid({ host, clock: new FakeClock() });
+    await driver.start();
+    await driver.perform({ type: 'inject_image', path: img.jpg, to: 'gallery' });
+    await assert.rejects(driver.dispose(), /media provider refused to delete apollo-.*Permission Denial/s);
+    assert.equal(host.adbCommands().filter((c) => c.startsWith('shell rm -f /sdcard/Pictures/apollo/')).length, 1);
+  }
+  rmSync(img.dir, { recursive: true, force: true });
 });
 
 test('android gallery: below API 29 the scan broadcast goes to the media provider', async () => {
@@ -598,6 +648,18 @@ test('android capture proxy: stale loopback proxy cleared, reverse + proxy set, 
     assert.equal(proxy(), ':0');
     assert.ok(host.adbCommands().includes('reverse --remove tcp:8080'));
     await driver.detachProxy();
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('android capture proxy: the reversed ports are those adb forwards to another port', async () => {
+  const { host } = proxyHost(':0');
+  host.hooks.unshift((c) => (c.args.join(' ').endsWith('reverse --list') ? { code: 0, stdout: 'UsbFfs tcp:7777 tcp:7777\nUsbFfs tcp:3000 tcp:8081\n', stderr: '' } : undefined));
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  try {
+    assert.deepEqual([...await driver.reversedPorts()], [[3000, 8081]]);
   } finally {
     await driver.dispose();
   }

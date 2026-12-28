@@ -80,6 +80,26 @@ test('the tests of the previous run that did not pass, in its order, with their 
   assert.deepEqual(await readdir(dir), ['summary.json'], 'reading writes nothing');
 });
 
+test('what a narrowed rerun did not rerun (notRerun) is read with its own tests, by the same rule', async (t) => {
+  const summary = runSummaryJson({
+    suiteName: 'apollo', startedAt: Date.UTC(2026, 11, 20, 9, 30), durationMs: 5000,
+    tests: [result({ testId: 'one', status: 'failed', message: 'no' })],
+    skipped: [{ testId: 'two', reason: 'test runs on ios only; the device is android' }],
+    notRerun: [
+      { id: 'two', file: 'two.yaml', status: 'failed', type: 'step' },
+      { id: 'three[1]', file: 'three.yaml', status: 'error', type: 'infra', params: { n: '1' } },
+      { id: 'shaky', file: 'shaky.yaml', status: 'flaky', type: null },
+    ],
+  });
+  const dir = await artifacts(t, JSON.stringify(summary));
+  const last = await readLastFailed(dir);
+  assert.deepEqual(last.tests.map((x) => x.id), ['one', 'two', 'three[1]']);
+  assert.deepEqual(last.rows, [{ id: 'three[1]', params: { n: '1' } }]);
+  assert.equal(last.total, 2, 'the run itself listed two tests');
+  assert.deepEqual((await readLastFailed(dir, { strict: true })).tests.map((x) => x.id), ['one', 'two', 'three[1]', 'shaky']);
+  await assert.rejects(readLastFailed(await artifacts(t, JSON.stringify({ ...summary, notRerun: [{ id: 'x' }] }))), /notRerun\[0\] has no id or status/);
+});
+
 test('a killed run: its failed tests and the ones it never finished', async (t) => {
   const killed = runSummaryJson({
     suiteName: 'apollo', startedAt: Date.UTC(2026, 11, 20, 9, 30), durationMs: 5000, state: 'running',

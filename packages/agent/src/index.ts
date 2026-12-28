@@ -16,6 +16,11 @@ export interface StepResult {
    * action needed more than were left); the runner uses it to tell a step's own cap from the test's.
    */
   cause?: 'stuck' | 'verifier' | 'max-actions';
+  /**
+   * For a passed step: its goal asks to check something, not only to act, so its actions alone do
+   * not prove it again. `now`: the final screen shows it; `earlier`: only a screen between actions did.
+   */
+  checks?: 'now' | 'earlier';
   actions: ResolvedAction[];
   /**
    * Actions the step used, counted as for `maxActions` (actionCost: each tap of a repeat, waits,
@@ -95,6 +100,7 @@ export {
   PlannerDecision,
   PolicyViolationError,
   type ActionPolicy,
+  type ActionScreens,
   type PlanInput,
   type PlanResult,
   type StructuredLlm,
@@ -129,7 +135,7 @@ export { IME_PACKAGE, isKeyboardNode, keyboardTop } from './keyboard.js';
 export { scrubEvents, secretsForStep, MIN_REFUSED_LITERAL_LENGTH, type ScrubEventsOptions, type StepSecrets, type StepSecretsSource } from './secrets.js';
 export { verify, verifierActionLine, verifierMessage, verifierSystemPrompt, VerifierVerdict, VERIFIER_HISTORY_LINES, type VerifierAction, type VerifyInput, type VerifyResult } from './verifier.js';
 export { sameBounds, sameElement, contextSignature, roleOnly, validateTarget, BOUNDS_TOLERANCE, type Validation } from './validator.js';
-export { screenFingerprint, isOpaqueHierarchy, NoProgressGuard, DEFAULT_MAX_NO_CHANGE, DEFAULT_MAX_REPEATS, type ProgressOptions, type Stuck } from './progress.js';
+export { screenFingerprint, changesOnlyPixels, isOpaqueHierarchy, NoProgressGuard, DEFAULT_MAX_NO_CHANGE, DEFAULT_MAX_REPEATS, type ProgressOptions, type Stuck } from './progress.js';
 export {
   checkContextOptions,
   compactHistory,

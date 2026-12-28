@@ -16,8 +16,9 @@ apollo-run run --platform ios           # macOS: a booted iOS simulator
 ```
 
 Each test is capped at $0.30. Results land in `./artifacts`: `summary.md`, `junit.xml`, and
-screenshots for every step. `apollo-run report` opens them in the report viewer.
+screenshots for every step. `apollo-run report` serves them in the report viewer: open the URL
+it prints.
 
 Runs here always call the model: the replay cache is read only when the env file names your app
 build (`app_file:`), and the Settings app has none. With your own app, set `app_file:` and a rerun
-replays the steps that passed with no model call (see the main README).
+replays the steps that passed with no model call (see the main README; a step that asks to check something is still looked at once).

@@ -40,6 +40,8 @@ export interface UiNode {
   scrollable?: boolean;
   editable?: boolean;
   selected?: boolean;
+  /** An Android password field (`is_password`); iOS says it in the role, `secure_text_field`. */
+  password?: boolean;
   /**
    * The element reacts to a tap (Android `is_clickable` or `is_long_clickable`). Absent means not
    * reported: iOS snapshots carry no such flag, so iOS leaves it out.
@@ -267,6 +269,11 @@ export interface Driver {
   waitForStable(opts?: WaitForStableOptions): Promise<StableObservation>;
   perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void>;
   /**
+   * Name apps that may come to the front, for a driver that sees only the apps it is told about (a
+   * real iPhone, where a store install or a system app is in no list it can read). Optional.
+   */
+  expectApps?(appIds: readonly string[], signal?: AbortSignal): Promise<void>;
+  /**
    * Which of the actions the agent can choose `perform` always refuses on this device (an iOS
    * simulator cannot change the network, say), so that the agent is not offered them. Absent: none.
    */
@@ -284,6 +291,12 @@ export interface Driver {
   attachProxy?(opts: { port: number; caCertPath?: string }, signal?: AbortSignal): Promise<void>;
   /** Undo `attachProxy`; does nothing when no proxy is attached. */
   detachProxy?(): Promise<void>;
+  /**
+   * The device ports that lead to another port of this computer (Android `adb reverse`), device port
+   * to computer port. Network capture follows them: the app's `localhost` goes through its proxy.
+   * Optional: drivers without it omit it.
+   */
+  reversedPorts?(signal?: AbortSignal): Promise<ReadonlyMap<number, number>>;
   startRecording(path: string): Promise<void>;
   /** Stop the recording. Resolves once its file is final; a driver may say when its recorder was told to stop. */
   stopRecording(): Promise<RecordingStop | void>;

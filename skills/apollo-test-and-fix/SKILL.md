@@ -84,8 +84,8 @@ For a CLI run from the workspace root, `runId` is `"cli"`. Without the MCP serve
 | --- | --- | --- |
 | Verdict source `assertion`; the screen shows the app in the wrong state (missing item, wrong value, wrong screen) | App bug | **App code** |
 | `assertion`, but the screen shows the right state and the selector is off (renamed label, several matches, text in another element) | Selector too loose or wrong | **Test**: an `id:` or `role:` selector, the real label |
-| `verifier`: the expected state was judged false and the screen confirms it | App bug, or the requirement changed | **App code**, unless the acceptance criteria say the new behaviour is right (then the **test**) |
-| `verifier` on something vague ("the page looks right") | Unverifiable expectation | **Test**: a concrete expectation, or an `assert:` |
+| `verifier` (`pro`) or `step` on an expected-state check (`flash`): judged false, and the screen confirms it | App bug, or the requirement changed | **App code**, unless the acceptance criteria say the new behaviour is right (then the **test**) |
+| A false expected state on something vague ("the page looks right") | Unverifiable expectation | **Test**: a concrete expectation, or an `assert:` |
 | `step`: the agent could not find or ground an element that is plainly on screen | Step wording too strict or ambiguous | **Test**: name the visible label, drop needless position words |
 | `step`: the element really is missing, the app shows an error or crashed | App bug | **App code** |
 | `step` with a refused action (deep link, clearing data, device settings; anything outside the app when the test has `stay_in_app: true`) | The step asks for something the runner does not allow | **Test**: reach the state through the app's UI, or use a `device:` step |

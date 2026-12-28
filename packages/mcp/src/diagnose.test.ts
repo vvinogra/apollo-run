@@ -206,6 +206,18 @@ test('diagnose_setup: provider keys by name only; an invalid limits: section or 
   assert.match(u.byId['mcp-config']!.fix ?? '', /allow: names: clear-state, .*other-apps/);
 });
 
+test('diagnose_setup: a section of apollo.config.yaml that is not read is warned about once, under workspace', async (t) => {
+  const { byId } = await diagnose((await connect(t, { workspaceConfig: 'path:\n  tests: e2e\n' })).client);
+  assert.equal(byId.workspace!.status, 'warn');
+  assert.match(byId.workspace!.summary, /unknown section path: is ignored \(did you mean paths:\?\)/);
+  assert.equal(byId['mcp-config']!.status, 'ok', byId['mcp-config']!.summary);
+  assert.doesNotMatch(byId['mcp-config']!.summary, /unknown section/);
+  // allow: there is not the workspace check's to report: it stays with the opt-ins.
+  const allow = await diagnose((await connect(t, { workspaceConfig: 'allow: [other-apps]\n' })).client);
+  assert.equal(allow.byId['mcp-config']!.status, 'warn');
+  assert.match(allow.byId['mcp-config']!.summary, /apollo\.config\.yaml: allow:/);
+});
+
 test('diagnose_setup: a workspace config that does not load does not make a user config in the checkout trusted', async (t) => {
   const userConfig = 'models:\n  default: anthropic/claude-test\nallow: [other-apps, clear-state]\nlimits:\n  max_run_cost_usd: 50\n';
   const env = { ANTHROPIC_API_KEY: KEY };

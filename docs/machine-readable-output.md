@@ -94,7 +94,7 @@ One of three tests failed, after a retry:
 | `totals.failed` | integer | Tests with status `failed`. |
 | `totals.errors` | integer | Tests with status `error`. |
 | `totals.skipped` | integer | Tests that did not run: those the run did not start, and the `platformSkipped` ones. |
-| `totals.platformSkipped` | integer | Of the skipped tests, those skipped for their platform, the run's or one with no connected device. They never change the exit code and are not in `notPassed`. |
+| `totals.platformSkipped` | integer | Of the skipped tests, those skipped for their platform, the run's or one with no connected device. They are not in `notPassed`, and change the exit code only with `--fail-on-no-device`. |
 | `durationMs` | number or null | How long the run took, in milliseconds. Null when there was no run: `--last-failed` with nothing to rerun. |
 | `cost` | object | The run's model spend against its cost limit. |
 | `cost.usedUsd` | number | What the run spent on model calls, in USD, teardown and every attempt included. |
@@ -176,9 +176,9 @@ before its first test, with the same problems:
 
 | Exit code | When |
 | --- | --- |
-| 0 | A run could start. Some tests may have no usable device now: each test's `device` says so. |
+| 0 | A run could start. Some tests may have no usable device now: each test's `device` says so. With `--fail-on-no-device`, see 3. |
 | 2 | A usage or configuration error: the run's own problems (a path that names no test, an env that does not load, no model, ...). |
-| 3 | No selected test has a usable device (`no_usable_device`), the devices could not be listed (`device_listing_failed`), an app build cannot be installed (`app_file_invalid`), or the artifacts directory cannot be written (`reports_write_failed`). |
+| 3 | No selected test has a usable device (`no_usable_device`), the devices could not be listed (`device_listing_failed`), an app build cannot be installed (`app_file_invalid`), or the artifacts directory cannot be written (`reports_write_failed`). Also, with `--fail-on-no-device`, when a test would be skipped for lack of a connected device (`no_usable_device`; the other tests would still run). |
 | 4 | The dry run itself was cancelled. |
 
 Without `--json` the plan is a table for a person, on stdout, and its problems are errors on
@@ -282,7 +282,7 @@ With `--json` it is one document (`apollo-run run --dry-run --tag smoke auth --j
 | `schemaVersion` | 1 | The version of this format. A change that only adds fields or values keeps it; a change that breaks a reader increases it. |
 | `dryRun` | true | Always true: nothing was leased, installed, called or written. |
 | `message` | string | The plan in one sentence. For a person: its wording may change. |
-| `ready` | boolean | Whether a run of the same command could start its tests now: `exitCode` is 0. |
+| `ready` | boolean | `exitCode` is 0: a run of the same command could start its tests now and, with `--fail-on-no-device`, would skip none for lack of a device. |
 | `exitCode` | number | The exit code of the command: 0 when a run could start, else what that run would end with before its first test: 2 a usage or configuration error, 3 no selected test has a usable device or the devices could not be listed, 4 the dry run itself was cancelled. |
 | `workspace` | object or null | The workspace the run would use. Null when none was found. |
 | `workspace.root` | string | The workspace root, absolute. |
@@ -299,7 +299,7 @@ With `--json` it is one document (`apollo-run run --dry-run --tag smoke auth --j
 | `env.appFile.ios` | string or null | The iOS build. |
 | `platform` | one of `android`, `ios` or null | The run's platform: `--platform`, else the `--device`'s. Null: each test leases a device of its own platform. |
 | `tests` | array of plannedTest | The tests the run would start, in order, after the paths, `--suite`, the tag filters and `--last-failed`. Empty when there is a problem. |
-| `skipped` | array of object | The tests the run would list as skipped for their platform. They never change the exit code. |
+| `skipped` | array of object | The tests the run would list as skipped for their platform. They change the exit code only with `--fail-on-no-device`. |
 | `skipped[].id` | string | The test id. |
 | `skipped[].file` | string | The test file, relative to the workspace root. |
 | `skipped[].reason` | string | Why it is skipped: its platform is not the run's, or no usable device of its platform is connected. |
@@ -449,6 +449,8 @@ plan, with three more fields:
 | `reports_write_failed` | The reports (junit.xml, summary.md, summary.json) could not be written. | 3 | no |
 | `network_capture_incomplete` | A test's network capture is incomplete or missing; the test's own result stands. | 3 | yes |
 | `retry_incomplete` | A retry of a failed test ended in an error, not a verdict, so the failed result stands. Exit 4 when the retry was stopped with the run. | 3 | yes |
+| `push_not_delivered` | A warning: a push step without android_action passed on Android, but only the shell posted a notification; the app never received the push. | none (a warning) | no |
+| `load_warning` | A warning: a test file loaded, but a step of it does less than it reads like, such as a flow call that checks nothing on a platform. | none (a warning) | no |
 | `teardown_failed` | A warning: a test's teardown did not pass; the test's own result stands. | none (a warning) | no |
 | `cancelled_by_signal` | The run was cancelled (Ctrl-C or SIGTERM) before it finished. | 4 | yes |
 | `cost_limit_reached` | The run reached its cost limit before it finished. | 4 | no |
@@ -519,7 +521,8 @@ The tests and suites `run` would select, without running anything or reading a s
   "suiteDetails": [
     { "id": "smoke", "file": ".apollo/suites/smoke.yaml", "name": "Smoke", "description": null }
   ],
-  "problems": []
+  "problems": [],
+  "warnings": []
 }
 ```
 
@@ -528,8 +531,14 @@ names every suite file; `suiteDetails` has the `name` and `description` of each 
 `problems` (`file`, `message`; `file` is null for the env the tests were compiled with) has each
 test file the selection takes that does not compile, two files with one test id, and an env that
 could not be loaded; without paths, `--suite`, `--tag`, `--exclude-tag` or `--platform`, also every
-suite, flow and env file that does not load and every suite that names no test. With any problem
-the listing is still printed and the command exits 2.
+suite, flow and env file that does not load and every suite that names no test. In a folder that
+holds more than one kind of file (the workspace root, or one folder for two of tests, flows, env
+and suites), only a file with a `tests:` key is a suite and env files are not checked on their
+own. Flows are checked there only in the subfolders of a folder shared just with suites or env
+files, and only the files with a `steps:` key. With any problem the listing is still printed and the
+command exits 2. `warnings` (`file`, `message`) names steps of the listed tests that pass but do
+less than they read like, such as a `push` without `android_action`; they do not change the exit
+code, and are also written to stderr.
 
 ### `devices --json`
 

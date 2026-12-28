@@ -9,7 +9,9 @@ import {
   findWorkspace,
   loadSuite,
   planRun,
+  printable,
   resolveEnv,
+  stepWarnings,
   toPosix,
   type CompiledTest,
   type LoadedEnv,
@@ -29,7 +31,7 @@ import { formatBudgetSummary } from './budget-report.js';
 import { debugEventLine, debugLine, type DebugLog } from './debug.js';
 import { loaderError, type LoadStage } from './error-codes.js';
 import type { RunProblem } from './exit-codes.js';
-import type { LastFailed } from './last-failed.js';
+import type { LastFailed, LastFailedTest } from './last-failed.js';
 import { defaultUserConfigPath, loadModelsConfig, type ModelsConfigSource } from './models-config.js';
 import { progressReporter, type ProgressOutput } from './progress.js';
 import { runSuite, type DriverLease, type ReleaseOutcome, type RunSkippedTest, type RunSuiteResult, type SuiteTestOptions } from './run-suite.js';
@@ -115,6 +117,13 @@ export interface RunFromOptions {
   profile: Profile;
   /** Flaky tests count as failed. */
   strict: boolean;
+  /** `--verify-expected`: in flash, the verifier judges `expected_state` text too (RunTestInput). */
+  verifyExpected?: boolean;
+  /**
+   * `--fail-on-no-device`: a test skipped because no usable device of its platform is connected makes
+   * the run end 3. The other tests still run; a `--platform` skip never counts.
+   */
+  failOnNoDevice?: boolean;
   /** Overrides every test's own `retries`. */
   retries?: number;
   /** Tests run at once, each on its own leased device (1 to MAX_SHARDS). */
@@ -290,6 +299,11 @@ interface NoDeviceSkip extends SkippedTest {
 
 /** Most devices a no-device skip reason names; the others are counted (`and 2 more`). */
 const MAX_NAMED_DEVICES = 3;
+
+/** The first MAX_NAMED_DEVICES of `names`, the others counted. */
+const someOf = (names: readonly string[]): string =>
+  [...names.slice(0, MAX_NAMED_DEVICES), ...(names.length > MAX_NAMED_DEVICES ? [`and ${names.length - MAX_NAMED_DEVICES} more`] : [])].join(', ');
+
 /** Longest discovery reason (`stateReason`) a skip reason quotes. */
 const MAX_STATE_REASON = 100;
 
@@ -452,6 +466,8 @@ interface KeptPlan {
   edited: string[];
   /** The tests that must run: they did not pass for another reason than a missing device. */
   required: ReadonlySet<CompiledTest>;
+  /** Tests of the previous run that this run does not rerun (left out by the selection or the platform). */
+  notRerun: LastFailedTest[];
 }
 
 /**
@@ -466,6 +482,8 @@ function keepLastFailed(plan: RunPlan, workspace: Workspace, last: LastFailed): 
   const listed = last.rows ?? last.tests.flatMap((t) => (t.params ? [{ id: t.id, params: t.params }] : []));
   const want = new Set<CompiledTest>();
   const required = new Set<CompiledTest>();
+  const notRerun: LastFailedTest[] = [];
+  const running = new Set(plan.selected);
   const gone: string[] = [];
   const edited: string[] = [];
   let covered = 0;
@@ -494,12 +512,17 @@ function keepLastFailed(plan: RunPlan, workspace: Workspace, last: LastFailed): 
       }
       if (found.every((c) => plan.excluded.includes(c))) outside++;
       else covered++;
+      // Left out by the tags, or skipped for --platform: it still has not passed.
+      if (!found.some((c) => running.has(c))) notRerun.push(t);
       continue;
     }
     const stem = path.join(workspace.testsDir, ...rowsOf(t.id).split('/'));
     const files = t.file !== null ? [path.resolve(workspace.root, t.file)] : [`${stem}.yaml`, `${stem}.yml`];
     if (files.some((f) => compiledFiles.has(f)) || !files.some((f) => existsSync(f))) gone.push(t.id);
-    else outside++;
+    else {
+      outside++;
+      notRerun.push(t);
+    }
   }
   return {
     plan: { ...plan, selected: plan.selected.filter((t) => want.has(t)), skipped: plan.skipped.filter((s) => want.has(s.test)) },
@@ -508,6 +531,7 @@ function keepLastFailed(plan: RunPlan, workspace: Workspace, last: LastFailed): 
     outside,
     edited,
     required,
+    notRerun,
   };
 }
 
@@ -541,8 +565,12 @@ export interface ResolvedRun {
   allow: AllowName[];
   /** The tests the run starts: the plan's selection, or none when there is a problem. */
   tests: readonly CompiledTest[];
+  /** `--last-failed`: what the previous run left failed and this run does not rerun. */
+  notRerun: readonly LastFailedTest[];
   /** The run's problems so far; with any of kind `spec` or `config`, nothing runs. */
   problems: RunProblem[];
+  /** `--fail-on-no-device`'s problem, also in `problems`. */
+  noDeviceFailure?: RunProblem;
   /** The devices the pool listed, when it was asked and could. */
   listed?: ListedDevices;
   /** Why the pool could not list its devices, when it was asked and could not. */
@@ -713,11 +741,13 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
 
   // --last-failed: of the planned tests, only those that did not pass in the previous run.
   let required: ReadonlySet<CompiledTest> = new Set();
+  let notRerun: readonly LastFailedTest[] = [];
   if (plan && workspace && opts.lastFailed) {
     const last = opts.lastFailed;
     const kept = keepLastFailed(plan, workspace, last);
     plan = kept.plan;
     required = kept.required;
+    notRerun = kept.notRerun;
     for (const id of kept.edited.slice(0, MAX_GONE_NAMED)) {
       stderr.write(`warning: ${scrub(`--last-failed: no row of ${id} has the values it had in the previous run; running the rows that run did not have`)}\n`);
     }
@@ -781,6 +811,7 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
   if (models && !deps.llm) {
     try {
       resolveRoleModel('planner', models, env);
+      if (opts.verifyExpected) resolveRoleModel('verifier', models, env);
     } catch (err) {
       const message = messageOf(err);
       problems.push({ kind: 'config', code: /^No model for role /.test(message) ? 'model_not_configured' : 'models_config_invalid', message });
@@ -807,6 +838,10 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
   if (mode.dryRun && plan?.selected.length && !problems.length) await listDevices();
 
   for (const note of buildNotes) stderr.write(`warning: ${scrub(note)}\n`);
+  // Before anything runs, and in a dry run: steps that will pass but do less than they read like.
+  if (plan && workspace) {
+    for (const w of stepWarnings(plan.selected, workspace.root, platform)) stderr.write(`warning: ${scrub(printable(`${w.file}: ${w.message}`))}\n`);
+  }
   if (plan && workspace) deps.onPlan?.(plan, workspace);
   for (const s of plan?.skipped ?? []) info(scrub(`skipped ${s.test.id}: ${s.reason}\n`));
 
@@ -848,13 +883,23 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
   let tests = problems.length || !plan || !models ? [] : plan.selected;
   // Nothing left to run: a problem that says why (no-device 3, spec 2).
   if (plan && models && !problems.length && tests.length === 0) problems.push(nothingToRun(plan, opts, platform, noDevice));
+  // A run without a platform can put a test on an iOS device, where nothing is captured and a test
+  // with no Android device ends as an error: said before the run, not only by each error.
+  const iosWithoutCapture = async (): Promise<string | undefined> => {
+    if (platform) return undefined;
+    const found = await listDevices();
+    const iosUsable = found !== undefined && usableDevices(found.devices, { quarantinedDevices: () => found.quarantined }).some((d) => d.platform === 'ios');
+    const ids = tests.filter((test) => deviceNeeds(test).some((n) => n.platform === 'ios' || (n.platform === undefined && iosUsable))).map((test) => test.id);
+    if (!ids.length) return undefined;
+    return `--capture-network records Android devices only, and a test with no Android device ends as an error: ${ids.length} selected test${ids.length === 1 ? ' needs or may get' : 's need or may get'} an iOS device (${someOf(ids)}); --platform android leaves iOS out`;
+  };
   // Opened before any lease: a missing mitmdump fails the run before a device is touched, and the
   // run's CA exists before shards start at once.
   let capture: RunNetworkCapture | undefined;
   if (opts.captureNetwork && tests.length) {
     let ready = false;
     if (platform === 'ios') {
-      problems.push({ kind: 'config', code: 'network_capture_unavailable', message: '--capture-network works on Android devices only (an iOS simulator shares the host\'s network)' });
+      problems.push({ kind: 'config', code: 'network_capture_unavailable', message: '--capture-network works on Android devices only: it cannot record what an iOS device sends' });
     } else {
       try {
         if (mode.dryRun) {
@@ -882,6 +927,20 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
     }
     // A cancel keeps the selection: runSuite reports its tests as not started.
     if (!ready && !(deps.signal?.aborted && !problems.length)) tests = [];
+    const warning = ready ? await iosWithoutCapture() : undefined;
+    if (warning) stderr.write(`warning: ${scrub(warning)}\n`);
+  }
+
+  // The tests that have a device still run: the problem only makes the run end 3.
+  let noDeviceFailure: RunProblem | undefined;
+  if (opts.failOnNoDevice && noDevice.length && tests.length) {
+    const platforms = [...new Set(noDevice.flatMap((s) => s.missing))];
+    noDeviceFailure = {
+      kind: 'no-device',
+      code: 'no_usable_device',
+      message: `${noDevice.length} of the selected tests ${noDevice.length === 1 ? 'was' : 'were'} skipped, with no usable device connected (${platforms.join(', ')}): --fail-on-no-device fails the run for that`,
+    };
+    problems.push(noDeviceFailure);
   }
 
   const listed = listing ? await listing : undefined;
@@ -908,7 +967,9 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
     },
     allow,
     tests,
+    notRerun,
     problems,
+    ...(noDeviceFailure ? { noDeviceFailure } : {}),
     ...(listed ? { listed } : {}),
     ...(listError !== undefined ? { listError } : {}),
     ...(capture ? { capture } : {}),
@@ -922,7 +983,7 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
 export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsDeps): Promise<RunFromOptionsResult> {
   const { stdout, stderr, env, cwd } = deps;
   const resolved = await resolveRun(opts, deps);
-  const { artifactsDir, workspace, plan, platform, models, allow, tests, problems, capture, scrub, debug, info } = resolved;
+  const { artifactsDir, workspace, plan, platform, models, allow, tests, notRerun, problems, capture, scrub, debug, info } = resolved;
   const vault = plan?.env.vault;
 
   const app = plan?.env.app ?? {};
@@ -1139,10 +1200,12 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
 
   const result = await runSuite({
     suiteName: workspace ? path.basename(workspace.root) : 'apollo',
+    ...(plan?.suite ? { suite: { name: plan.suite.name, ...(plan.suite.description !== undefined ? { description: plan.suite.description } : {}) } } : {}),
     tests,
     // Tests skipped for the platform (the run's, or one no device is connected for): in the reports
     // as skipped, with their reason; never in the exit code.
     ...(plan?.skipped.length ? { skipped: plan.skipped } : {}),
+    ...(notRerun.length ? { notRerun } : {}),
     acquireDriver: async (test, signal): Promise<DriverLease> => {
       const p = deps.pool();
       if (test.devices) return leaseRoles(p, test, signal);
@@ -1184,10 +1247,19 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     strict: opts.strict,
     ...(opts.retries !== undefined ? { retries: opts.retries } : {}),
     ...(opts.shards !== undefined ? { shards: opts.shards } : {}),
-    problems,
+    // The load warnings join only here, past everything a problem would stop: in the reports, never
+    // in the exit code.
+    problems: [
+      ...problems,
+      ...tests.flatMap((t) => (t.warnings ?? []).map(({ source, message }): RunProblem => ({
+        kind: 'spec', code: 'load_warning', testId: t.id, warning: true,
+        message: `${workspace ? toPosix(path.relative(workspace.root, source.file)) : source.file}: ${source.line === undefined ? '' : `line ${source.line}: `}${message}`,
+      }))),
+    ],
     ...(workspace ? { filePathPrefix: toPosix(path.relative(workspace.root, workspace.testsDir)) } : {}),
     testOptions: {
       profile: opts.profile,
+      ...(opts.verifyExpected ? { verifyExpected: true } : {}),
       ...(vault ? { vault } : {}),
       ...(plan?.env.inboxes && Object.keys(plan.env.inboxes).length ? { inboxes: plan.env.inboxes } : {}),
       ...(cache ? { cache } : {}),
@@ -1207,6 +1279,11 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   }));
 
   stdout.write(`${formatBudgetSummary(result.budget)}\n`);
+  // Not after a cancel: a test cut off before its app did anything has an empty capture too.
+  if (capture && !result.cancelled) {
+    const silent = [...new Set(result.results.filter((r) => r.network?.total === 0 && r.network.problem === undefined).map((r) => r.testId))];
+    if (silent.length) stderr.write(`warning: ${scrub(`--capture-network recorded no finished request for ${someOf(silent)}: HTTPS is never recorded, nor is a request not answered when its test ended, and an app that ignores the system proxy (Dart/Flutter HttpClient does) is not seen at all, so an empty network.har does not mean the app sent nothing`)}\n`);
+  }
   // A failed teardown changes no verdict, so it is said here, whoever prints the run's end.
   for (const p of result.problems) if (p.kind === 'teardown') stderr.write(`warning: ${scrub(p.message)}\n`);
   if (deps.ending !== 'caller') {

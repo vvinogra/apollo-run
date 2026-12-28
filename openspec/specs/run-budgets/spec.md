@@ -105,3 +105,35 @@ Against `max_actions` and the per-step limit, typing that directly follows a sin
 #### Scenario: Repeated tap
 - **WHEN** the planner taps a button three times in one action
 - **THEN** the step has used three actions
+
+### Requirement: A failed teardown step does not stop teardown
+A teardown step that does not pass SHALL NOT stop the steps after it. Only teardown's own stop (a run cancel, its time or cost limit) or a step still running on the device SHALL.
+
+#### Scenario: A failing first step
+- **WHEN** the first of two teardown steps fails after a test passed
+- **THEN** the second step still runs and the test stays passed
+
+### Requirement: A failed teardown is reported
+A teardown that did not pass, other than one only a cancel stopped or one that never ran, SHALL be a warning of the run that names the test and the failed steps, in the problems, `summary.json`, `junit.xml` and on stderr. The verdict and the exit code SHALL NOT change.
+
+#### Scenario: In the reports
+- **WHEN** a teardown step fails after a test passed
+- **THEN** the exit code is 0, and `summary.json` and `junit.xml` hold a warning naming that step
+
+### Requirement: A test may set its per-step action cap and teardown time
+`max_actions_per_step` in a test SHALL replace the default cap of each of its steps, and `teardown_timeout_s` the default time of its teardown. Neither SHALL lift a cap of the run: a step still stops at what the test's action total has left, and the run's cap on a test's time also caps the teardown time a test asks for.
+
+#### Scenario: Long step
+- **WHEN** a test with two agent steps sets `max_actions_per_step: 40`
+- **THEN** each step may take up to 40 actions, within the test's total
+
+#### Scenario: Capped teardown
+- **WHEN** a test sets `teardown_timeout_s: 600` and the run caps test time at 60 seconds
+- **THEN** its teardown may take 60 seconds
+
+### Requirement: A misspelled section of the user-level config is refused
+The user-level config SHALL be refused when it has a top-level key apollo does not read beside `models:`, or a near miss of `limits` or `allow` without it, so that a typo never leaves a run on the default limits.
+
+#### Scenario: limit instead of limits
+- **WHEN** the user-level config has `models:` and `limit:`
+- **THEN** the run does not start and names `limit` and the sections apollo reads

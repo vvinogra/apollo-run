@@ -15,6 +15,12 @@ const android = join(root, 'drivers/android/app/src/androidTest/java/app/apollo/
 const ios = join(root, 'drivers/ios/apollo-ios-test');
 const read = (...p: string[]): string => readFileSync(join(...p), 'utf8');
 
+test("Android: the driver accepts the host's keepalive pings, or a quiet call loses its connection", () => {
+  const every = Number(/'grpc\.keepalive_time_ms': ([\d_]+)/.exec(read(root, 'packages/devices/src/grpc/client.ts'))?.[1]?.replaceAll('_', ''));
+  const allowed = Number(/\.permitKeepAliveTime\((\d+), TimeUnit\.SECONDS\)/.exec(read(android, 'grpc/GrpcDriverServer.kt'))?.[1]);
+  assert.ok(allowed * 1000 <= every, `the host pings every ${every} ms, the driver allows one every ${allowed} s`);
+});
+
 test('Android: no java.time (API 26+) in a driver with minSdk 23', () => {
   const minSdk = /minSdk\s*=\s*(\d+)/.exec(read(root, 'drivers/android/app/build.gradle.kts'))?.[1];
   assert.equal(minSdk, '23');
@@ -24,7 +30,7 @@ test('Android: no java.time (API 26+) in a driver with minSdk 23', () => {
 test('Android: clearing a field without a count uses ACTION_SET_TEXT, not 100 key events', () => {
   const impl = read(android, 'grpc/DriverServiceImpl.kt');
   assert.doesNotMatch(impl, /request\.eraseCount else 100/);
-  assert.match(impl, /ApolloActions\.clearFocusedField\(\)\s*\n\s*typeIntoEmptyField\(request\.value\)/);
+  assert.match(impl, /ApolloActions\.clearFocusedField\(\)\s*\n\s*typeChecked\(request\.value, cleared = true\)/);
   assert.match(impl, /\} else \{\s*\n\s*DeviceActions\.enterText\(text, false, 0\)/);
 });
 
@@ -44,19 +50,20 @@ test('Android: long text goes in whole, and a cut-off text is put right or repor
   assert.match(device, /const val INPUT_TEXT_MAX_CHARS = 40/);
   assert.match(device, /val pasteLong = text\.length > INPUT_TEXT_MAX_CHARS && Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.N/);
   const impl = read(android, 'grpc/DriverServiceImpl.kt');
-  // An empty field gets a long text with ACTION_SET_TEXT, and the field focused before typing is checked.
-  assert.match(impl, /val field = ApolloActions\.focusedField\(\)[\s\S]{0,300}if \(field != null && text\.length > DeviceActions\.INPUT_TEXT_MAX_CHARS\)/);
-  // The same way in both times, so a second try does not paste what was set the first time.
-  assert.match(impl, /enter\(value\)\s*\n\s*ApolloActions\.repairTypedText\(field, value, enter\)/);
+  // A text that replaces all the field holds is set in one go; a second try goes in the same way.
+  assert.match(impl, /val field = ApolloActions\.focusedField\(\)/);
+  assert.match(impl, /ApolloActions\.typeChecked\(field, value, cleared\) \{ text, replacesAll ->\s*if \(replacesAll && text\.length > DeviceActions\.INPUT_TEXT_MAX_CHARS\)/);
+  // With no field focused the keys are typed, then what took focus is checked.
+  assert.match(impl, /DeviceActions\.enterText\(value, false, 0\)\s*ApolloActions\.checkWhatTookFocus\(value\)/);
   assert.doesNotMatch(impl, /debugLog\([^)]*request\.value\}/, 'the typed text is not logged');
   const actions = read(android, 'action/ApolloActions.kt');
-  assert.match(actions, /if \(node != field \|\| node\.isPassword\) return null/, 'focus moved: not checked');
+  assert.match(actions, /focusedTextField\(\)\?\.takeIf \{ it == field \} \?: return null/, 'focus moved: not checked');
   // What the field holds is judged in TypedText.kt, which the driver's JVM unit tests cover.
-  assert.match(actions, /checkTypedText\(typed, expected, ::debugLog\)/);
+  assert.match(actions, /typeIntoClearedField\(typed, value, ::debugLog\)[\s\S]{0,60}\} else \{\s*typeIntoField\(typed, value, ::debugLog\)/);
   const judge = read(root, 'drivers/android/app/src/main/java/app/apollo/android/action/TypedText.kt');
   assert.match(judge, /prefix && maxLength in 0 until expected\.length && actual\.length >= maxLength/, 'reported only for a declared length limit');
   // Counts only: the typed text may be a secret.
-  for (const source of [actions, judge]) assert.doesNotMatch(source, /(IllegalStateException|debugLog|log)\([^)]*\$\{?(expected|actual|again)(?!\.length)/);
+  for (const source of [actions, judge]) assert.doesNotMatch(source, /(IllegalStateException|debugLog|log|check(NotNull)?)\b[^\n]*\$\{?(value|expected|actual|held|full|first|second|part|whole)\b(?!\.length)/);
 });
 
 test('Android: session token interceptor, device id echoed, keyboard check sees windows, unset permission', () => {
@@ -206,6 +213,28 @@ test('iOS: input_text clear removes the old text before typing, and erase_text w
   assert.match(server, /guard let snapshot = try\? field\.snapshot\(\) else \{ return nil \}/);
 });
 
+test('iOS: input_text is typed through the check, and what the keyboard covers is marked', () => {
+  assert.match(read(ios, 'GrpcDriverServer.swift'), /return typeCheckedSync\(request\.value\)/);
+  assert.match(read(ios, 'Managers/XCViewHierarchyManager.swift'), /markCoveredByKeyboard\(&flattenedHierarchy, screenSize: screenSize\)/);
+});
+
+test('iOS: a text with a line break is never typed again, and re-fetched subtrees keep their parent', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  const erase = server.indexOf('let erased = before.isEmpty');
+  const lineBreak = server.indexOf('if text.contains(where: \\.isNewline) {');
+  assert.ok(lineBreak > 0 && lineBreak < erase, 'the line break rule comes before anything is deleted');
+  const taken = server.indexOf('if result.startTaken {');
+  assert.ok(taken > 0 && taken < erase, 'so does the rule for a field that may have taken the start');
+  assert.match(server, /value\.replacingOccurrences\(of: "\\r\\n", with: "\\n"\)/, 'CR LF is one return');
+  assert.match(read(ios, 'Managers/XCViewHierarchyManager.swift'), /xcChildren\?\[index\]\.parentUUID = hierarchy\.uuid/);
+});
+
+test("iOS: the runner accepts the host's keepalive pings, or a quiet call loses its connection", () => {
+  const every = Number(/'grpc\.keepalive_time_ms': ([\d_]+)/.exec(read(root, 'packages/devices/src/grpc/client.ts'))?.[1]?.replaceAll('_', ''));
+  const allowed = Number(/minPingIntervalWithoutCalls = \.seconds\((\d+)\)/.exec(read(ios, 'GrpcDriverServer.swift'))?.[1]);
+  assert.ok(allowed * 1000 <= every, `the host pings every ${every} ms, the runner allows one every ${allowed} s`);
+});
+
 test('iOS: back taps a navigation back button, never whichever button is first', () => {
   const server = read(ios, 'GrpcDriverServer.swift');
   assert.doesNotMatch(server, /navigationBars\.buttons\.element\(boundBy: 0\)/);
@@ -240,5 +269,8 @@ test('the protocol declares no clipboard call: no driver implements one', () => 
     [read(root, 'proto/apollo/driver.proto'), /CopyText|PasteText/],
     [read(android, 'grpc/DriverServiceImpl.kt'), /CopyTextRequest|PasteTextRequest/],
     [read(ios, 'GrpcDriverServer.swift'), /APCopyTextRequest|APPasteTextRequest/],
+    // The drivers' JSON action models.
+    [read(android, 'data/ActionRequest.kt'), /CopyText|PasteText|COPY_TEXT|PASTE_TEXT/],
+    [read(ios, 'XCTest Models/ActionRequest.swift'), /CopyText|PasteText/i],
   ] as const) assert.doesNotMatch(file, pattern);
 });

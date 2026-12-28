@@ -253,12 +253,13 @@ the whole file (200). Every 200 and 206 says `Accept-Ranges: bytes`.
   the page: run list to timeline, a step's screenshot, verdict source, cost and cache, a failed
   test, remembered values and secrets in no page or response, the session token, a recording that
   seeks per step (byte ranges, the screenshot over it until seeked, the step played marked), and a
-  run in progress that gains a step without a reload. Playwright is not a dependency: it is loaded
-  from `NODE_PATH` or a global install, and without it, or when Chromium does not launch, the
-  tests are skipped with the reason. The video test needs `ffmpeg` with libx264 on PATH (it makes
-  the recording), else it is skipped. `APOLLO_E2E_SHOTS=<dir>` saves a screenshot of each page
-  checked there, for debugging; they are not committed.
+  run in progress that gains a step without a reload. Playwright is a devDependency; get its
+  browser once with `npx playwright install --only-shell chromium`. Without it the tests are
+  skipped with the reason, and the video test also needs `ffmpeg` with libx264 on PATH (it makes
+  the recording). CI installs both and sets `APOLLO_E2E_REQUIRE_BROWSER`, which makes a missing
+  piece a failure. `APOLLO_E2E_SHOTS=<dir>` saves a screenshot of each page checked there, for
+  debugging; they are not committed.
 
 ## Not yet
 
-Live updates of the run list itself, and `apollo-run report serve` in the CLI.
+Live updates of the run list itself.

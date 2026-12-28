@@ -82,7 +82,7 @@ A `remember` step SHALL wait for exactly one element matching its selector with 
 
 #### Scenario: Expected state uses a value remembered after the last action
 - **WHEN** `steps` ends with an action and then a `remember` of `code`, and `expected_state` text uses `${memory.code}`
-- **THEN** compiling the test fails, since that text is judged with the last action step
+- **THEN** the test compiles, and the text is judged after the `remember` step with the value it read
 
 #### Scenario: Retry starts empty
 - **WHEN** a test that remembered `code` fails and is retried
@@ -130,15 +130,19 @@ The runner SHALL NOT read or write the replay cache for a multi-device test, or 
 - **THEN** no step of it is replayed or recorded
 
 ### Requirement: Releasing every device
-The CLI SHALL reject `--device` for a multi-device test (the test errors with reason infra), since it selects one device. When a multi-device test ends, the suite runner SHALL release every device of the test, even if releasing one fails, and SHALL release all of them with reset when any device may still have a driver call running.
+With `--device`, each role of a multi-device test SHALL lease one of the named devices; when fewer devices are named than the test has roles, the test errors with reason infra before any device is leased. When a multi-device test ends, the suite runner SHALL release every device of the test, even if releasing one fails, and SHALL release all of them with reset when any device may still have a driver call running.
 
 #### Scenario: Device still busy after an abort
 - **WHEN** a step on bob is still running after the grace period of a timeout
 - **THEN** both alice's and bob's devices are released with `reset: true`
 
 #### Scenario: --device with a multi-device test
-- **WHEN** `apollo-run run --device emulator-5554` selects a test that declares `devices:`
-- **THEN** that test errors with reason infra and a message saying `--device` selects one device
+- **WHEN** `apollo-run run --device emulator-5554 --device emulator-5556` selects a test that declares two `devices:` roles
+- **THEN** each role leases one of the two named devices
+
+#### Scenario: Too few --device for the roles
+- **WHEN** `apollo-run run --device emulator-5554` selects a test that declares two `devices:` roles
+- **THEN** that test errors with reason infra and a message saying to name one `--device` per role, or none
 
 ### Requirement: Remembered values are masked in reports
 The runner SHALL replace every value a `remember` step stored in any attempt of the test (3 or more characters, a replaced one too) with its `${memory.<name>}` placeholder in everything it reports: messages, run problems, assertion diffs, step results, the network summary, agent events and, once the attempts end, every attempt's saved events and HAR, with or without a vault. `remember` messages SHALL NOT quote screen text. The model SHALL still get the values in its goals.
@@ -190,3 +194,10 @@ The runner SHALL replace every value a `remember` step stored in any attempt of 
 #### Scenario: Short value
 - **WHEN** the remembered value has fewer than 3 characters
 - **THEN** it is not masked, since masking it would garble ordinary text; matching is exact (case and spacing included)
+
+### Requirement: Secrets in a remember selector
+A `${secrets.x}` in a `remember` selector SHALL be resolved for the read only, as in an assertion's selector. Messages and records SHALL keep the placeholder.
+
+#### Scenario: A secret in the selector
+- **WHEN** a step is `remember: { as: name, text_of: "${secrets.who}" }` and the screen shows that secret's value
+- **THEN** the value is remembered, and the step's message shows `${secrets.who}`

@@ -88,6 +88,8 @@ export const ERROR_CODES_HELP: readonly (readonly [code: string, exitCode: numbe
   ['reports_write_failed', 3, false, 'The reports (junit.xml, summary.md, summary.json) could not be written.'],
   ['network_capture_incomplete', 3, true, 'A test\'s network capture is incomplete or missing; the test\'s own result stands.'],
   ['retry_incomplete', 3, true, 'A retry of a failed test ended in an error, not a verdict, so the failed result stands. Exit 4 when the retry was stopped with the run.'],
+  ['push_not_delivered', null, false, 'A warning: a push step without android_action passed on Android, but only the shell posted a notification; the app never received the push.'],
+  ['load_warning', null, false, 'A warning: a test file loaded, but a step of it does less than it reads like, such as a flow call that checks nothing on a platform.'],
   ['teardown_failed', null, false, 'A warning: a test\'s teardown did not pass; the test\'s own result stands.'],
   ['cancelled_by_signal', 4, true, 'The run was cancelled (Ctrl-C or SIGTERM) before it finished.'],
   ['cost_limit_reached', 4, false, 'The run reached its cost limit before it finished.'],
@@ -172,7 +174,7 @@ export const HELP_TOPICS = {
     text: `Replay cache (apollo-run run --cache replay|update|off)
 
 By default the steps of passing tests are recorded in .apollo/cache, and later runs replay them
-with no model call. The cache is read only when the env file names the app build under test
+with no model call (a step that asks to check something is still looked at once). The cache is read only when the env file names the app build under test
 (app_file.android / app_file.ios), whose sha256 pins every entry to that build; otherwise it is
 only written.
 
@@ -280,7 +282,8 @@ waiting for the run, once the device pool has released its devices (at most 2 se
     summary: "apollo-run run's exit codes",
     text: `${EXIT_CODES_HELP}
 A test that passes on a retry is flaky and counts as passed; --strict counts it as failed. A
-skipped test never changes the exit code. A run whose every test was skipped for lack of a
+skipped test does not change the exit code, unless --fail-on-no-device is given and it was skipped
+for lack of a connected device (exit 3). A run whose every test was skipped for lack of a
 connected device exits 3, and a run where --platform or --device leaves no test to run exits 2.
 
 Why a command failed outside a test has a code of its own, each with its exit code: apollo-run
@@ -401,7 +404,8 @@ Which tests:
                            A test that ran and did not pass is not skipped for a missing device: it is
                            an error. Params rows are found by their values. Paths, --suite, --tag and
                            --exclude-tag narrow it. The rerun writes new reports,
-                           so the next --last-failed reruns what still does not pass
+                           so the next --last-failed reruns what still does not pass,
+                           what a narrowed rerun left out included
   --env <name>             Env name or file (default: dev, or the only env)
 
 Which devices:
@@ -429,17 +433,24 @@ Limits and retries:
   --retries <n>            Retry a failed test up to n times, at most 10 (overrides each test's
                            retries; 0 disables)
   --strict                 Flaky tests count as failed
+  --verify-expected        With --profile flash, have the verifier model judge expected_state text
+                           too, as pro does (one more model call for each test that has it)
+  --fail-on-no-device      Exit 3 when a test was skipped for lack of a connected device (the other
+                           tests still run; a --platform skip never counts)
   --timeout-s <s>          Cap on each test's time limit
   --max-actions <n>        Cap on each test's actions (tapping a field and typing into it is one)
   --max-cost-usd <usd>     Cap on each test's cost
   --max-run-cost-usd <usd> Cost limit for the whole run (default 20); reaching it stops the run (exit 4)
+  A limit in the user config's limits: section (max_cost_usd, timeout_s, max_actions,
+  max_run_cost_usd) applies to every run: a flag only lowers it
 
 Output:
   --artifacts <dir>        Reports and per-test artifacts (default ./artifacts)
   --record-video           Record each device's screen per test attempt, for the report viewer
   --capture-network        Record each test's plain HTTP traffic (Android) into a redacted
                            network.har in its artifacts. HTTPS passes through undecrypted and is not
-                           recorded. Needs mitmdump 10.1 or newer (pipx install mitmproxy)
+                           recorded, and an app that ignores the system proxy (Flutter) is not seen.
+                           Needs mitmdump 10.1 or newer (pipx install mitmproxy)
   --json                   Print one JSON document on stdout when the run ends, and nothing else
                            there: the outcome, the exit code, the totals, the tests that did not pass,
                            the problems with their codes, the report paths and what to do next.
@@ -548,7 +559,10 @@ Runs nothing, takes no device or model, and reads no secret.
 
 A test file that does not compile is listed with its error, and so are two files with one test id.
 With no paths, --suite, --tag, --exclude-tag or --platform, every suite, flow and env file is
-checked too.
+checked too. In a folder that holds more than one kind of file (the workspace root, or one folder
+for two of tests, flows, env and suites), only a file with a tests: key is a suite and env files
+are not checked on their own. Flows are checked there only in the subfolders of a folder shared
+just with suites or env files, and only the files with a steps: key.
 
   --suite <name|file>     Only what a run of this suite runs: a name in the suites dir, or a suite
                           file path relative to the current directory; paths and tags narrow it
@@ -566,7 +580,7 @@ checked too.
   -h, --help              Show this help
 
 Examples:
-  apollo-run list                                     Every test and suite, all files checked
+  apollo-run list                                     Every test and suite, with file checks
   apollo-run list auth --tag smoke                    The smoke tests under auth/
   apollo-run list --suite smoke --exclude-tag slow    What that run would run
   apollo-run list --platform ios --json               What can run on iOS, as JSON

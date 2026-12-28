@@ -237,6 +237,15 @@ test('a failed verdict from the call that crossed the cost limit stays failed, a
   assert.equal(res.usage.inputTokens, 1_000_100);
 });
 
+test('the driver is told the run\'s app ids before the first action', async () => {
+  const s = setup([tap(), done()]);
+  const told: { ids: readonly string[]; actionsBefore: number }[] = [];
+  const driver = Object.assign(s.driver, { expectApps: async (ids: readonly string[]) => { told.push({ ids, actionsBefore: s.driver.performed.length }); } });
+  const res = await runTest({ test: s.t, driver, llm: s.factory, budget: s.budget, sink: s.sink, appIds: ['com.example.app'] });
+  assert.equal(res.status, 'passed', res.message);
+  assert.deepEqual(told, [{ ids: ['com.example.app'], actionsBefore: 0 }]);
+});
+
 test('budgetScope run: another test spending the run limit stops this one', async () => {
   const run = new RunBudget({ config: { maxCostUsdPerRun: 1 } });
   const t = compiled(['one']);
@@ -489,15 +498,27 @@ test('a step that settles within the grace period after an abort is recorded wit
   assert.equal(res.actionsUsed, 2);
 });
 
-test('P3: flash judges expected_state text: it is appended to the last action step goal', async () => {
+test('P3: in flash the expected_state text is checked by a step of its own, never by the one that acted', async () => {
   const t = compiled(['one', 'two'], { expected_state: [action('The cart shows 2 items')] });
-  const s = setup([done(), done()], { test: t });
+  const s = setup([done(), done(), done()], { test: t });
   const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
   assert.equal(res.status, 'passed', res.message);
   const prompts = s.calls.map(promptText);
-  assert.ok(!prompts[0]!.includes('cart shows 2'));
-  assert.ok(prompts[1]!.includes('Then verify (observe only, take no action): The cart shows 2 items'));
-  assert.deepEqual(res.steps.map((r) => r.text), ['one', 'two'], 'the record keeps the step text');
+  assert.ok(!prompts[0]!.includes('cart shows 2') && !prompts[1]!.includes('cart shows 2'));
+  assert.ok(prompts[2]!.includes('Verify (observe only): The cart shows 2 items'));
+  assert.deepEqual(res.steps.map((r) => r.text), ['one', 'two', 'Verify (observe only): The cart shows 2 items']);
+});
+
+test('verifyExpected: in flash the verifier judges the expected_state check, and only that', async () => {
+  const t = compiled(['one'], { expected_state: [action('The cart shows 2 items')] });
+  const fail = reply({ verdict: 'fail', reason: 'the cart shows 1 item', evidence: 'Cart (1)' });
+  for (const verifyExpected of [false, true]) {
+    const s = setup([done(), done(), ...(verifyExpected ? [fail] : [])], { test: t });
+    const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected });
+    assert.equal(s.calls.length, verifyExpected ? 3 : 2);
+    assert.equal(res.status, verifyExpected ? 'failed' : 'passed', res.message);
+    if (verifyExpected) assert.match(res.message, /verifier: the cart shows 1 item/);
+  }
 });
 
 test('P4: expected text with no action step gets a check-only step, in both profiles', async () => {
@@ -645,6 +666,14 @@ test('teardownMaxCostUsd sets teardown\'s own cap', async () => {
   const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink, teardownMaxCostUsd: 10 });
   assert.equal(res.teardown?.status, 'passed', res.teardown?.message);
   assert.equal(s.run.meter.calls('t#teardown').length, 2);
+  assert.ok(Math.abs(res.teardown!.costUsd - 6) < 1e-9);
+});
+
+test('a test\'s teardown_max_cost_usd sets teardown\'s own cap, above the runner\'s default', async () => {
+  const t = compiled(['one'], { max_cost_usd: 0.5, teardown_max_cost_usd: 10, teardown: [action('Log out')] });
+  const s = setup([tap(1_000_000), tap(3_000_000), done(3_000_000)], { test: t });
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink, teardownMaxCostUsd: 1 });
+  assert.equal(res.teardown?.status, 'passed', res.teardown?.message);
   assert.ok(Math.abs(res.teardown!.costUsd - 6) < 1e-9);
 });
 
@@ -965,4 +994,87 @@ test('the check-only step runs when the steps before it used up the action budge
   const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
   assert.equal(res.status, 'passed', res.message);
   assert.deepEqual(res.steps.map((r) => [r.kind, r.status]), [['action', 'passed'], ['device', 'passed'], ['action', 'passed']]);
+});
+
+test('the check may only look: an action it wants fails the test, with or without actions left', async () => {
+  const offline: ResolvedStep = { kind: 'device', action: { type: 'network', mode: 'offline' }, source };
+  for (const steps of [[action('Tap Refresh'), offline], [action('Tap Refresh')]]) {
+    for (const maxActionsPerTest of [1, 10]) {
+      const t = compiled(['Tap Refresh'], { steps, expected_state: [action('The offline banner is shown')] });
+      const s = setup([tap(), done(), tap(), done()], { test: t, config: { caps: { maxActionsPerTest } } });
+      const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
+      const at = `${steps.length} steps, max ${maxActionsPerTest}`;
+      assert.equal(res.status, 'failed', `${at}: ${res.message}`);
+      assert.match(res.message, /may only look, and the model tried to act \(tap\)/, at);
+      assert.equal(res.actionsUsed, 1, at);
+    }
+  }
+});
+
+test('the check may wait five times, however many actions the test has left', async () => {
+  const offline: ResolvedStep = { kind: 'device', action: { type: 'network', mode: 'offline' }, source };
+  const t = compiled(['Tap Refresh'], { steps: [action('Tap Refresh'), offline], expected_state: [action('The offline banner is shown')] });
+  const wait = reply({ plan: '[→ step]', think: 'loading', decision: { status: 'act', action: { type: 'wait', seconds: 0.001 } } });
+  const run = async (maxActionsPerTest: number, waits: number) => {
+    const s = setup([tap(), done(), ...Array.from({ length: waits }, () => wait), done()], { test: t, config: { caps: { maxActionsPerTest } } });
+    return runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
+  };
+  // 0, 1, 2 and 5 actions left for the check: raising the limit never takes a wait away.
+  for (const max of [1, 2, 3, 6]) {
+    const res = await run(max, 5);
+    assert.deepEqual([res.status, res.actionsUsed], ['passed', 1], `max_actions ${max}: ${res.message}`);
+    const more = await run(max, 6);
+    assert.equal(more.status, 'failed', `max_actions ${max}: ${more.message}`);
+    assert.match(more.message, /still waiting after 5 waits/);
+  }
+});
+
+/** A "Saved" toast that is on the screen for the first look after a tap, then gone. */
+class ToastDriver extends FakeDriver {
+  private looks = 0;
+  override async observe(): Promise<Observation> {
+    const obs = await super.observe();
+    if (!this.performed.length || this.looks++ > 0) return obs;
+    const toast: UiNode = { index: 2, role: 'android.widget.TextView', text: 'Saved', bounds: { x: 100, y: 2200, width: 400, height: 80 }, enabled: true, children: [] };
+    return { ...obs, screenshot: shot(100), hierarchy: [button, toast] };
+  }
+}
+
+/** The text of a model call's user message, images left out. */
+const userText = (call: { options: { prompt: unknown } }): string =>
+  (call.options.prompt as { role: string; content: string | { type: string; text?: string }[] }[])
+    .filter((m) => m.role === 'user')
+    .flatMap((m) => (typeof m.content === 'string' ? [m.content] : m.content.map((p) => p.text ?? '')))
+    .join('\n');
+
+test('the check after the last step is shown a message that step produced and that is gone since', async () => {
+  const t = compiled(['Tap Next'], { expected_state: [action('A "Saved" toast')] });
+  const pass = reply({ verdict: 'pass', reason: 'the toast was shown', evidence: 'Saved' });
+  for (const verifyExpected of [false, true]) {
+    const s = setup([tap(), done(), done(), ...(verifyExpected ? [pass] : [])], { test: t });
+    const res = await runTest({ test: t, driver: new ToastDriver(), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected });
+    assert.equal(res.status, 'passed', res.message);
+    const look = userText(s.calls[2]!);
+    const [earlier, now] = look.split('Current screen:') as [string, string];
+    assert.match(earlier, /Screen that action ended on:\n[\s\S]*"Saved"/);
+    assert.doesNotMatch(earlier.split('Screen that action ended on:')[0]!, /TextView "Saved"/, 'it was not there before the tap');
+    assert.doesNotMatch(now, /TextView "Saved"/, 'it is gone from the screen now');
+    assert.match(look, /at most 5 times, up to 30 s each/);
+    if (verifyExpected) assert.match(userText(s.calls[3]!), /Screen when the agent finished:\n[\s\S]*"Saved"[\s\S]*Screen now:/);
+  }
+});
+
+test('the check is shown no earlier screen unless the step right before it acted', async () => {
+  const assertStep: ResolvedStep = { kind: 'assert', assert: { visible: 'Next' }, source };
+  const expected = { expected_state: [action('A "Saved" toast')] };
+  const cases: [string, CompiledTest, FakeStep[]][] = [
+    ['an assert comes last', compiled([], { steps: [action('Tap Next'), assertStep], ...expected }), [tap(), done(), done()]],
+    ['the last step took no action', compiled(['Tap Next', 'Look'], expected), [tap(), done(), done(), done()]],
+  ];
+  for (const [name, t, script] of cases) {
+    const s = setup(script, { test: t });
+    const res = await runTest({ test: t, driver: new ToastDriver(), llm: s.factory, budget: s.budget, sink: s.sink, assertions: async () => ({ passed: true, message: 'ok' }) });
+    assert.equal(res.status, 'passed', `${name}: ${res.message}`);
+    assert.doesNotMatch(userText(s.calls.at(-1)!), /that action ended on/, name);
+  }
 });

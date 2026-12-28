@@ -68,10 +68,16 @@ teardown:
 | `- remember: {as: code, text_of: "Invite code"}` | Reads the text of the one matching element into `${memory.code}` for later steps. |
 | `- flow: login` with `with: {...}` | Inlines a sub-flow with parameters. Flows can call flows; cycles are an error. |
 
-`expected_state` text entries are judged after every step of `steps` has run, by the planner, or by
-the independent verifier in the `pro` profile: together with the last step when that is a
-plain-language one, else in a step of their own that only looks. Its `assert:` entries are checked
-deterministically after that.
+A step in its object form also takes `platform: android` or `platform: ios`, to run on that platform
+only ([platform-limited steps](../packages/spec/README.md#platform-limited-steps)).
+
+`expected_state` text entries are judged after every step of `steps` has run. In `flash` the planner
+judges them, in a step of their own that only looks: it may wait for the screen (at most five
+times), and any other action it asks for fails the test. When the last step is a plain-language one,
+that look is also shown the screens around the step's last action, so a toast or snackbar that action
+produced still counts after it is gone. With `--verify-expected` the verifier judges them too. In
+`pro` the independent verifier judges them together with the last step when that is a plain-language
+one, else in such a look-only step. Its `assert:` entries are checked deterministically after that.
 
 References: `${variables.x}` and `${params.x}` are filled in when the file loads. `${secrets.x}` is
 never filled in at load time: prompts, logs and reports only ever hold the placeholder, and the
@@ -85,19 +91,23 @@ A `device:` step changes the device around the app, without the model:
 
 ```yaml
 steps:
-  - device: { biometric: match }                  # enroll | match | no_match
+  - device: { biometric: match }                  # enroll | match | no_match (enroll: see below)
   - device: { network: offline }                  # online | offline | {mode, speed, delay} (Android)
   - device: { push: { title: "Sale", body: "50% off today" } }
-  - device: { image: { file: fixtures/receipt.png, to: gallery } }   # camera | gallery; path relative to tests/
+  - device: { image: { file: fixtures/receipt.png, to: gallery } }   # camera | gallery; path relative to this file
   - device: { otp: { totp: login_seed, save_as: code } }             # or {email: {inbox: ...}, save_as}
   - Enter ${secrets.code} in the verification code field
 ```
 
 A one-time code (`otp`) comes from a TOTP seed held as a secret, or from a Mailpit or Mailosaur
 inbox declared under `inboxes:` in the env file. It is stored as a runtime secret for that test
-attempt only, so it is masked everywhere like any other secret. Which device can do what (for
-example, network shaping on Android only, camera images on the Android emulator) is in
-`openspec/specs/environment-actions/spec.md`.
+attempt only, so it is masked everywhere like any other secret.
+
+`biometric: enroll` enrolls on an iOS simulator only. On an Android emulator it enrolls nothing: it
+passes when a fingerprint is already enrolled (`match` touches finger 1), and otherwise fails saying
+how to enroll one in the AVD.
+Which device can do what (for example, network shaping on Android only, camera images on the Android
+emulator, only `otp` on a real iPhone) is in `openspec/specs/environment-actions/spec.md`.
 
 ### Multi-device tests
 
@@ -138,15 +148,19 @@ small gRPC server that runs on the device and speaks `proto/apollo/driver.proto`
 | --- | --- | --- | --- |
 | Android emulator or device | Kotlin instrumentation server (`drivers/android`) | `adb install`, `am instrument`, `adb forward` | Video with scrcpy, logs with logcat. |
 | iOS simulator | Swift XCUITest runner (`drivers/ios`) | `simctl launch` | Video with `simctl io recordVideo`. |
-| iPhone or iPad on USB, iOS 18+ | the same XCUITest runner, signed with your Apple team | `xcodebuild`, `iproxy`, `devicectl` | No video or permissions. Setup: [ios-real-devices.md](ios-real-devices.md). |
+| iPhone or iPad on USB, iOS 18+ | the same XCUITest runner, signed with your Apple team | `xcodebuild`, `iproxy`, `devicectl` | No video, permissions, biometrics, network, push or image steps. Setup: [ios-real-devices.md](ios-real-devices.md). |
 
 How a device is chosen:
 
 - `--platform android|ios` uses only devices of that platform. Tests for the other platform are
   skipped, with the reason in every report.
-- `--device <serial or udid>` uses that device.
+- `--device <serial or udid>` uses that device. An emulator attached with `adb connect` (an `ip:port`
+  serial) works like any other, but the `biometric` step, camera images, `network: offline` (it would
+  cut the connection) and the network `speed` and `delay` presets need the emulator's own
+  `emulator-NNNN` serial.
 - With neither, a test that runs on one platform only leases a device of that platform. If none is
-  connected it is skipped, with a reason that says what to connect or boot.
+  connected it is skipped, with a reason that says what to connect or boot. The run can still exit 0;
+  with `--fail-on-no-device` it exits 3, so CI does not read it as a full pass.
 - `--shards N` runs up to N tests at once, each on its own device, with one merged report.
 
 Leases use lock files, so two `apollo-run` processes on one machine never drive the same device. A
@@ -154,12 +168,15 @@ test that stopped part-way (a timeout, a cancel, an error) resets its device whe
 back; a device whose reset fails is not used again in that run.
 
 What a test changes is also put back when it gives the device back, whether it passed or not: the
-appearance, language, rotation and app permissions, and on the iOS simulator a location set with
-`set_location` and a Face ID / Touch ID enrollment made with `biometric: enroll`. A setting the test did
-not change is not read or written, and one that cannot be restored is a warning. Three limits: the iOS
-simulator cannot report a permission, so a changed one goes back to "never asked" (also one a script had
-granted before: grant it in the test's `launch_app`); the Android mock location is not restored; and a
-process that is killed outright restores nothing.
+appearance, language, rotation and app permissions, a location set with `set_location`, images it
+added to the Android gallery, an image it showed to the Android emulator's camera (the default image
+comes back, not an earlier custom one), and on the iOS simulator a Face ID / Touch ID enrollment made
+with `biometric: enroll`. A setting the test did not change is not read or written, and one that cannot be
+restored is a warning. What is not put back: the iOS simulator cannot report a permission, so a changed
+one goes back to "never asked", also one a script had granted before the run (a later test that needs it
+can grant it in a plain-language step, with `--allow set-permissions`); a simulator's location is cleared,
+not set to an earlier one; images added to the iOS gallery stay, as do the app's own data and the
+capture's root certificate on a simulator; and a process that is killed outright restores nothing.
 
 Permission names (the `set_permissions` action) mean the same on both platforms where the platform has
 the permission. A name it lacks fails the action and lists the names it takes. Real iPhones cannot set
@@ -209,7 +226,8 @@ action phase, so you can compare both settings on your own tests.
 give a short run of actions in one turn, such as typing into every field of a form and then tapping
 Save. Only taps, typing, keys, hiding the keyboard and back may follow the first action, each naming
 its element by index. A later action runs only while its element is still where the planner saw it
-and above the keyboard, and only after the action before it went through and changed the screen;
+and above the keyboard, and only after the action before it went through and, unless it was a tap,
+changed the screen;
 otherwise the rest is dropped and the planner looks again. Every action still counts against the
 budget.
 
@@ -248,7 +266,9 @@ long test the oldest step lines and the longest kept values are cut (6,000 chara
 
 Two profiles, chosen with `--profile`:
 
-- **flash** (the default): the loop above. The planner's own verdict ends the step.
+- **flash** (the default): the loop above. The planner's own verdict ends the step. With
+  `--verify-expected` the verifier model also judges `expected_state` text, as in pro: one more
+  model call for each test that has it.
 - **pro**: before each action, a validator checks the target against a fresh observation and
   re-grounds it if it moved or vanished. When the planner says done, an independent verifier
   model, which did not choose the actions, judges the final screen against the goal. It is told the
@@ -274,8 +294,8 @@ cut off at 25. Each tap counts as an action
 (a repeated tap once per tap), and typing right after a single tap counts with it: tapping a field
 and typing into it is one action.
 
-Teardown runs under its own budget: the test's `max_cost_usd` again, and 30 seconds, or the test's
-`teardown_timeout_s`. Every step of it runs, also after one that failed. A failed teardown does not
+Teardown runs under its own budget: the test's `max_cost_usd` again, or its `teardown_max_cost_usd`,
+and 30 seconds, or its `teardown_timeout_s`. Every step of it runs, also after one that failed. A failed teardown does not
 change the test's verdict or the exit code; it is a warning on stderr and in the reports. Spend
 against each limit is in the reports.
 
@@ -283,12 +303,18 @@ against each limit is in the reports.
 
 When a test passes, the runner stores each step's resolved actions in `.apollo/cache/`, under a key
 that chains the step texts with the test, platform, screen size and the sha256 of the app build
-(`app_file`). The next run replays those actions with no model call:
+(`app_file`). The next run replays those actions with no model call (a written check is still
+looked at, below):
 
 - Every cached target must be found again on the live screen (visible, with the same ids, text,
   label and hint), and every action must pass the same action policy as a live one.
 - When a target is gone or renamed, that step runs live from the current screen. If it passes, only
   that step's entry is rewritten. This is the self-heal.
+- A step that also asks to check something (`Verify ...`, `Tap Next and check ...`) is looked at
+  again after its replayed actions, with one model call that may only look. When part of the check
+  could only be seen between two of its actions, the step is not cached and runs live every time.
+  `expected_state` text is judged by a model on every run too. An `assert:` step is checked with no
+  model call.
 - Editing a step invalidates that step and the steps after it, a `device:` step included.
 - A step that kept a value for later steps, and every step after it in the test, runs live every
   time and is not stored: a replay calls no model, so it would keep nothing and could not use what
@@ -358,13 +384,26 @@ and apollo installs neither. So the capture leaves TLS alone: HTTPS connections 
 server unchanged and the app behaves as it does without capture. The run warns about this once, and
 each test's `network.httpsNotCaptured` and the report's Network panel name the servers whose
 connections were not recorded, with how many. That is expected and does not change a test's status
-or the exit code. An app that does not use the system proxy is not captured at all. To record an
-app's API calls, run it against a build or backend that speaks plain HTTP.
+or the exit code. To record an app's API calls, run it against a build or backend that speaks plain
+HTTP.
+
+**An app that ignores the system proxy is not captured at all**, not even its plain HTTP: Dart's and
+Flutter's `HttpClient` do by default. A request is recorded once it is answered or fails, so one
+still waiting when the test ends is not in the capture either. So an empty list does not mean the
+app sent nothing. A test that recorded no request is named in a warning at the end of the run, and
+the report's Network panel and `get_network_requests` say the same.
+
+A run that may put a test on an iOS device (no `--platform`) warns before it starts: iOS traffic is
+not captured, and a test with no Android device ends as an error. When the device already uses the
+proxy's port, the capture takes another one (three tries).
 
 **A dev server on your computer.** An emulator app reaches it at `10.0.2.2` (or a name that resolves
 to it) during capture as without it, and the requests are recorded under the address the app used. The app's `localhost` goes through the proxy
-too, to the same port on your computer: `adb reverse tcp:3000 tcp:3000` works, but a reverse to a
-different port, or a server running on the device itself, does not while capture is on.
+too. The capture reads `adb reverse --list` when it starts (for each test attempt of a run, and at
+`acquire_device`), so after `adb reverse tcp:3000 tcp:8081` the app's `localhost:3000` reaches port
+8081 on your computer and is recorded as the app asked. Set the forward up before that. A port with
+no forward leads to the same port on your computer, so a server running on the device itself cannot
+be reached while capture is on.
 
 Details: [packages/report-web/README.md](../packages/report-web/README.md),
 [packages/network/README.md](../packages/network/README.md),
@@ -474,7 +513,8 @@ the failed and errored ones, the ones a killed or stopped run never finished or 
 skipped for lack of a connected device, and with `--strict` the flaky ones. A test that had not
 passed is not skipped for a missing device in the rerun: it is an error. Rows of `params` are found
 by their values, so reordering them does not rerun the wrong one. Paths, `--suite`, `--tag` and `--exclude-tag` narrow it further. The
-rerun writes its own reports, so the next `--last-failed` reruns what still does not pass; when
+rerun writes its own reports, so the next `--last-failed` reruns what still does not pass, the
+failures a narrowed rerun left out included (`notRerun` in `summary.json`); when
 nothing is left it says so and exits 0 without touching the reports. With no usable `summary.json`
 (none, or one another version wrote) it is an error (exit 2, code `no_previous_run`). A test that
 has been deleted since is a warning.
@@ -507,7 +547,7 @@ may change without notice.
 | `APOLLO_SPEED` | `fast` or `default`, over the models config's `speed` |
 | `APOLLO_BATCH_ACTIONS` | Experimental: most actions per planner turn (1 to 4), over the models config's `batch_actions` |
 | `APOLLO_LLM_TIMEOUT_MS` | The default timeout of one model request |
-| `APOLLO_READINESS_TIMEOUT_MS` | How long the driver on the device has to get ready, in milliseconds (60000; on a real iPhone or iPad 120000). An iOS simulator's time to launch it is not counted |
+| `APOLLO_READINESS_TIMEOUT_MS` | How long the driver on the device has to get ready, in milliseconds (60000; on a real iPhone or iPad 120000). An iOS simulator's time to launch it is not counted. MCP `acquire_device` waits longer by what this adds to 60000 |
 | `APOLLO_TRUSTED_CREDENTIAL_ENVS` | Env var names the workspace config may name as credentials (comma-separated) |
 | `APOLLO_ANDROID_DRIVER_APK`, `APOLLO_ANDROID_TEST_APK`, `APOLLO_ANDROID_DRIVER_SHA256`, `APOLLO_ANDROID_TEST_SHA256` | Your own Android driver build and its checksums |
 | `APOLLO_IOS_RUNNER_APP`, `APOLLO_IOS_RUNNER_SHA256` | Your own iOS simulator runner build and its checksum |
@@ -562,7 +602,7 @@ apollo model, provider key or budget:
 | `list_devices` | Devices and simulators, their state, and whether a run or a session uses them. |
 | `acquire_device` | Lease a device for the app named in an env file; returns a session id. |
 | `observe_device` | The screen as the agent's element list plus a screenshot; `changes: true` returns only what was added, moved or removed since the last observation. |
-| `act_on_device` | One action from the planner's schema, on an element `[index]` or a point. It is judged on a fresh observation under the same policy as a run, then returns a new observation. |
+| `act_on_device` | One action from the planner's schema (`action`), or up to 10 run in order (`actions`), on an element `[index]` or a point. Each is judged under the same policy as a run, and the call returns a new observation. |
 | `release_device` | End the session and give the device back. |
 | `wait_for_condition` | Wait up to 60 s for a log line, a request, or an element to appear or go, instead of observing again and again. |
 | `get_app_logs` | The device log since the last action (or the session), only the app's lines, with crashes pulled out and secrets masked. Crashes are mapped back to source when the build's symbols are known (Android `mapping.txt`, iOS dSYM: the env's `symbols:` or `install_app`'s `symbols`). |

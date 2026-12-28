@@ -13,7 +13,7 @@ import { DriverNotReadyError, frontApp, type Driver, type DriverAction, type Obs
 import type { Profile, ResolvedAction, Selector, StepResult, StepAction } from './index.js';
 import { targetsOf, type ActionIntent, type TargetRef } from './intents.js';
 import { formatObservation, screenSize, type ObservationLimits, type Scrub } from './observation.js';
-import { checkMaxBatch, decisionActions, keepsNotes, keepsNothing, plan, PolicyViolationError, type ActionPolicy, type EarlierSteps, type PlannerDecision, type PlanResult, type StructuredLlm } from './planner.js';
+import { checkMaxBatch, decisionActions, keepsNotes, keepsNothing, plan, MAX_OBSERVE_WAITS, PolicyViolationError, type ActionPolicy, type ActionScreens, type EarlierSteps, type PlannerDecision, type PlanResult, type StructuredLlm } from './planner.js';
 import { ground, toGrounding, type Grounding } from './grounder.js';
 import { GroundingError, type ScreenSize } from './grounding-converter.js';
 import { keyboardTop } from './keyboard.js';
@@ -305,6 +305,21 @@ export interface FlashStepInput {
    * verifier's action list, so the planner goes on from there instead of doing them again.
    */
   performed?: readonly ResolvedAction[];
+  /**
+   * The step only looks: the planner may `wait` for the screen (at most MAX_OBSERVE_WAITS times,
+   * counted against nothing) and judge. Any other action it sends is not performed and fails the
+   * step, so a check can never bring about what it was to check.
+   */
+  observeOnly?: boolean;
+  /**
+   * With observeOnly: the screens around the last device action of the step that ran before, so a
+   * short-lived message that action produced (a toast, a snackbar) can still be judged once it is
+   * gone. The planner, and in pro the verifier, are shown them when the action changed the screen
+   * and the screen now differs from the one it produced.
+   */
+  ended?: ActionScreens;
+  /** Called after each turn of device actions, with the screens around it; not by an observe-only step. */
+  onActionScreens?: (screens: ActionScreens) => void;
   /**
    * The app ids of the test (the app under test first). They are the only apps `launch_app`,
    * `kill_app` and `set_permissions` may name, and, when not empty (and unless `allow.leaveApp`),
@@ -880,8 +895,10 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
    * it read off a screenshot. The typed text and urls of its actions go through the vault's scrub
    * only, so replay can resolve them again; see keptAction for text another scrub would change.
    */
+  /** What the planner's `done` said the goal asks to check (StepResult.checks). */
+  let checks: StepResult['checks'];
   const result = (status: StepResult['status'], reason: string, cause?: StepResult['cause']): StepResult =>
-    ({ status, reason: scrub(reason), ...(cause ? { cause } : {}), actions: actions.map((a) => keptAction(a, vaultScrub, callerScrub, secrets)), actionsUsed: used, ...(kept.length ? { keep: scrub(kept.join('\n')) } : {}), usage });
+    ({ status, reason: scrub(reason), ...(cause ? { cause } : {}), ...(checks && status === 'passed' ? { checks } : {}), actions: actions.map((a) => keptAction(a, vaultScrub, callerScrub, secrets)), actionsUsed: used, ...(kept.length ? { keep: scrub(kept.join('\n')) } : {}), usage });
   const userScrub = input.scrub ?? identity;
   /** The values `resolve` put into what the driver received (see SecretRedactor). */
   const secrets = new SecretRedactor({ onTooShort: (info) => input.onEvent?.({ type: 'secret-too-short', ...info }) });
@@ -945,6 +962,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
    */
   let queue: { intents: ActionIntent[]; planned: Observation; listed: ReadonlyMap<number, UiNode> } | undefined;
   let used = 0;
+  /** The waits an observe-only step took. */
+  let observeWaits = 0;
   /** The step's last device action, for actionCost: typing right after a tap counts with the tap. */
   let lastAction: StepAction | undefined;
   /** Set once the no-progress guard tripped: the planner's next turn may only give a verdict. */
@@ -960,7 +979,10 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
    * Pro: the step's last device action, with the screen it was computed on and the screen it left
    * (both stable or fresh observations), and whether it changed the screen. Unset until one runs.
    */
-  let lastAct: { before: Observation; after: Observation; changed: boolean } | undefined;
+  let lastAct: ActionScreens | undefined;
+  /** `input.ended`, when this step only checks and its action's screen says more than `now` does. */
+  const endedShown = (now: Observation): ActionScreens | undefined =>
+    input.observeOnly && input.ended?.changed && differs(input.ended.after, now) ? input.ended : undefined;
   try {
     signal.throwIfAborted();
     let current: Observation = await stable();
@@ -1015,6 +1037,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         // Fit the prompt to the context budget before it is built for the call; an over-budget prompt is never sent.
         const fit = fitPlannerPrompt({
           goal, observation: current, policy, scrub,
+          ...(input.observeOnly ? { observeOnly: true } : {}),
+          ...(endedShown(current) ? { ended: endedShown(current)! } : {}),
           ...unsupported,
           ...(previous ? { previousObservation: previous } : {}),
           ...(lastPlan ? { lastPlan } : {}),
@@ -1033,6 +1057,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
             llm, goal, observation: current, signal, policy,
             ...unsupported,
             ...fit.value,
+            ...(input.observeOnly ? { observeOnly: true } : {}),
             ...(maxBatch > 1 ? { maxBatch } : {}),
             ...(input.platform ? { platform: input.platform } : {}),
             scrub,
@@ -1061,6 +1086,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         const d = planned.decision.decision;
         if (d.status === 'done') {
           if (outside) return result('failed', `cannot pass while ${outside} (planner said: ${d.reason})`);
+          if (d.checks !== 'none') checks = d.checks;
           if (!pro) return result('passed', d.reason);
           // Pro: the planner's done is a claim. The final screen is observed again after stabilisation
           // and judged by a verifier call that did not choose any action and never sees the planner's
@@ -1074,10 +1100,12 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
           input.onEvent?.({ type: 'observe', observation: final, hash: screenshotHash(final) });
           const away = outsideApp(final, 'when verifying');
           if (away) return result('failed', `cannot pass while ${away} (planner said: ${d.reason})`);
+          // An observe-only step's own turns are waits: the action to look back on is the step before's.
+          const act = endedShown(final) ?? lastAct;
           const verifierInput = {
             goal, history: verified, observation: final, scrub,
-            ...(lastAct ? { before: lastAct.before } : {}),
-            ...(lastAct?.changed && differs(lastAct.after, final) ? { finished: lastAct.after } : {}),
+            ...(act ? { before: act.before } : {}),
+            ...(act?.changed && differs(act.after, final) ? { finished: act.after } : {}),
             ...(input.expected !== undefined ? { expected: input.expected } : {}),
             ...(input.earlier ? { earlier: input.earlier } : {}),
             ...(input.platform ? { platform: input.platform } : {}),
@@ -1123,7 +1151,10 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       }
       // Typing right after a tap counts with the tap (actionCost), so it may follow a tap that used the last action.
       const free = intent.type === 'input_text' && !intent.target && actionCost({ type: 'input_text', text: intent.text }, lastAction) === 0;
-      if (used >= maxActions && !free) return result('failed', `max actions (${maxActions}) reached without completing the goal`, 'max-actions');
+      if (input.observeOnly) {
+        if (intent.type !== 'wait') return result('failed', `the check may only look, and the model tried to act (${intent.type}): the screen does not show what is expected as it is`);
+        if (++observeWaits > MAX_OBSERVE_WAITS) return result('failed', `the check was still waiting after ${MAX_OBSERVE_WAITS} waits`);
+      } else if (used >= maxActions && !free) return result('failed', `max actions (${maxActions}) reached without completing the goal`, 'max-actions');
       signal.throwIfAborted();
 
       if (outside && !relaunches(intent)) {
@@ -1211,7 +1242,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         continue; // plan again, on the latest screen
       }
       const needed = actionsCost(steps, lastAction);
-      if (used + needed > maxActions) {
+      if (used + needed > maxActions && !input.observeOnly) {
         return result('failed', `max actions (${maxActions}) reached: ${intent.type} needs ${needed} action(s) and ${maxActions - used} are left`, 'max-actions');
       }
       const node = nodeOf(groundings[0]);
@@ -1224,7 +1255,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       const performStarted = Date.now();
       for (const action of steps) {
         input.onEvent?.({ type: 'act', action });
-        used += actionCost(action, lastAction);
+        if (!input.observeOnly) used += actionCost(action, lastAction);
         lastAction = action;
         /** Set once the action is handed to the driver: from then on part of it may have run. */
         let sent = false;
@@ -1267,6 +1298,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       // After a purely visual action (dark mode) the hierarchy may not move while the pixels do.
       const changed = fingerprintBefore !== fingerprint || (attempted.some((a) => changesOnlyPixels(a.action)) && before !== after);
       lastAct = { before: actOn, after: current, changed };
+      // An observe-only step's turns are waits: what a later check would look back on is another step's.
+      if (!input.observeOnly) input.onActionScreens?.(lastAct);
       stuck = guard?.record(attempted, changed);
       if (stuck) input.onEvent?.({ type: 'stuck', ...stuck });
       // A hostile screen, a wrong tap or kill_app can leave the app under test: from there only

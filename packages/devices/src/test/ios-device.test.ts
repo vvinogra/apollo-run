@@ -74,7 +74,7 @@ function fakeDevicectl(state: DevState): Devicectl {
   return new Devicectl({ run, tempRoot: testTempDir('apollo-devctl-') });
 }
 
-function makeDevice(opts: { artifacts?: ReturnType<typeof deviceArtifacts> & { runnerBundleId?: string }; state?: Partial<DevState>; rpc?: FakeRpc; readinessTimeoutMs?: number; ports?: number[]; clock?: FakeClock } = {}) {
+function makeDevice(opts: { artifacts?: ReturnType<typeof deviceArtifacts> & { runnerBundleId?: string }; state?: Partial<DevState>; rpc?: FakeRpc; readinessTimeoutMs?: number; fromEnv?: boolean; ports?: number[]; clock?: FakeClock } = {}) {
   const host = new FakeHost();
   const rpc = opts.rpc ?? new FakeRpc(IOS_HIERARCHY);
   rpc.deviceId ??= UDID;
@@ -86,7 +86,8 @@ function makeDevice(opts: { artifacts?: ReturnType<typeof deviceArtifacts> & { r
   const driver = new IosDeviceDriver({
     device: phone, rpc, devicectl: fakeDevicectl(state), spawn: host.spawn, ports: testPorts(),
     artifacts: { xctestrun: art.xctestrun, runnerApp: art.runnerApp, ...(art.runnerBundleId ? { runnerBundleId: art.runnerBundleId } : {}) }, signals: sig.signals, tempRoot,
-    readinessTimeoutMs: opts.readinessTimeoutMs ?? 2_000, readinessPollMs: 10,
+    // `fromEnv`: the budget the driver takes on its own, from the environment or its default.
+    ...(opts.fromEnv ? {} : { readinessTimeoutMs: opts.readinessTimeoutMs ?? 2_000 }), readinessPollMs: 10,
     ...(opts.clock ? { clock: opts.clock } : {}),
     helperInstall: { allowUnverified: true },
     pickDevicePort: () => devicePorts.shift() ?? 29_999,
@@ -601,4 +602,20 @@ test('reset on a real device ends the processes of the apps the session launched
   ];
   await driver.dispose({ reset: true });
   assert.deepEqual(state.processes.map((p) => p.processIdentifier), [42], 'only the launched app was ended');
+});
+
+test('a real device takes APOLLO_READINESS_TIMEOUT_MS as its budget, and names it when the runner is not ready', async () => {
+  const before = process.env['APOLLO_READINESS_TIMEOUT_MS'];
+  process.env['APOLLO_READINESS_TIMEOUT_MS'] = '900';
+  try {
+    const clock = new FakeClock();
+    const { driver, rpc } = makeDevice({ fromEnv: true, clock });
+    rpc.on('getHierarchy', () => ({ success: false, message: 'no window yet', hierarchy: '', screenWidth: 390, screenHeight: 844 }));
+    const began = clock.now();
+    await assert.rejects(driver.start(), { message: /\(set APOLLO_READINESS_TIMEOUT_MS above 900 to wait longer\): no window yet/ });
+    assert.ok(clock.now() - began <= 1_000, `gave up after ${clock.now() - began} ms`);
+  } finally {
+    if (before === undefined) delete process.env['APOLLO_READINESS_TIMEOUT_MS'];
+    else process.env['APOLLO_READINESS_TIMEOUT_MS'] = before;
+  }
 });

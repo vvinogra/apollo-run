@@ -71,7 +71,10 @@ test('smoke: iOS simulator', { skip: !ios && 'set APOLLO_SMOKE_IOS=<udid>' }, as
   const started = Date.now();
   const driver = await new IosSimulatorDriver({ device: { id: ios!, platform: 'ios', kind: 'simulator', name: ios!, osVersion: '' }, helperInstall: {} }).start();
   // CI gives the runner a long readiness budget; print the real start time so a slowdown shows.
-  t.diagnostic(`iOS driver started in ${Math.round((Date.now() - started) / 1000)}s`);
+  const { ms, launchMs, attempts } = driver.readiness!;
+  t.diagnostic(`iOS driver started in ${Math.round((Date.now() - started) / 1000)}s; `
+    + `its runner answered ${(ms / 1000).toFixed(1)} s after it was launched (${((launchMs ?? 0) / 1000).toFixed(1)} s of that simctl launching it), `
+    + `on attempt ${attempts} (installing it is not counted)`);
   try {
     const shot = await smoke(driver, t);
     // The driver scales what it sends (ScreenshotScaling.swift): the whole screen, at most 1568 px on the long edge.

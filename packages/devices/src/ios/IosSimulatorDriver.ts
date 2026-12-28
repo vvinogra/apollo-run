@@ -5,7 +5,8 @@
 // appearance, locale and permission actions through simctl. Since review: the
 // runner binds 127.0.0.1 and checks a per-session token, the host verifies the
 // driver's udid after readiness and moves to another port on a mismatch, one
-// shared readiness deadline, app ids re-sent after every (re)start and launch,
+// readiness budget shared by both attempts, which does not count the launches,
+// app ids re-sent after every (re)start and launch,
 // and the runner is installed only with a pinned SHA-256.
 //
 // Licensed under the Apache License, Version 2.0.
@@ -41,6 +42,12 @@ export interface IosDriverArtifacts {
 /** Share of the readiness budget the first attempt may use; the restart gets the rest. */
 // Half: a cold restart costs about as much as the first start (dex verification, first read).
 const FIRST_ATTEMPT_SHARE = 1 / 2;
+/**
+ * Longest wait for `simctl launch` to bring the runner up, which the readiness budget does not count.
+ * A simulator that has just booted on a slow host takes long over it (9 to 230 s on shared CI Macs),
+ * and the runner then answers within seconds, so stopping and relaunching it there only loses time.
+ */
+export const IOS_LAUNCH_TIMEOUT_MS = 300_000;
 /** Ports tried when the one we picked turns out to serve another session's runner. */
 const PORT_ATTEMPTS = 3;
 
@@ -52,6 +59,8 @@ export interface IosSimulatorDriverOptions extends Omit<BaseDriverOptions, 'rpc'
   artifacts?: IosDriverArtifacts;
   readinessTimeoutMs?: number;
   readinessPollMs?: number;
+  /** Default: IOS_LAUNCH_TIMEOUT_MS, or the readiness budget if that is longer. */
+  launchTimeoutMs?: number;
   /** Consent and checksum rules for installing the runner. Default: from the environment. */
   helperInstall?: HelperInstallOptions;
 }
@@ -78,6 +87,9 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   private readonly helperInstall: Required<HelperInstallOptions>;
   private runner: ChildHandle | null = null;
   private runnerLog = new LineRing(20);
+  /** When the current runner was launched, and when it was first seen running. */
+  private launch: { startedAt: number; upAt: number | null } = { startedAt: 0, upAt: null };
+  private readonly launchTimeoutMs: number;
   private port = 0;
   private readonly recording = new RecordingSlot();
   private logs: CaptureProcess | null = null;
@@ -92,6 +104,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     this.artifacts = opts.artifacts ?? resolveIosArtifacts();
     this.readinessTimeoutMs = opts.readinessTimeoutMs ?? readinessTimeoutFromEnv();
     this.readinessPollMs = opts.readinessPollMs ?? 500;
+    this.launchTimeoutMs = opts.launchTimeoutMs ?? Math.max(IOS_LAUNCH_TIMEOUT_MS, this.readinessTimeoutMs);
     const env = helperInstallFromEnv();
     this.helperInstall = { allowUnverified: opts.helperInstall?.allowUnverified ?? env.allowUnverified };
   }
@@ -137,26 +150,33 @@ export class IosSimulatorDriver extends GrpcDriverBase {
 
   /**
    * Launch the runner and wait for a real hierarchy read, with one restart on
-   * failure. Both attempts share one readiness deadline, so this fails within
-   * `readinessTimeoutMs` with a named cause. Then the runner's identity is
+   * failure. Both attempts share one readiness budget, which counts the time a
+   * launched runner has had to answer, not the launches (`launchTimeoutMs` bounds
+   * those), so this fails with a named cause. Then the runner's identity is
    * checked and it is told the installed app ids.
    */
   private async startAndAwaitReady(signal: AbortSignal): Promise<void> {
-    const deadline = this.clock.now() + this.readinessTimeoutMs;
+    const started = this.clock.now();
+    let attempts = 1;
     await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID).catch(() => undefined);
     this.spawnRunner();
     try {
       await this.awaitReady(signal, Math.ceil(this.readinessTimeoutMs * FIRST_ATTEMPT_SHARE));
     } catch (e) {
       if (!(e instanceof DriverNotReadyError) || e.reason === 'aborted' || e.reason === 'identity_mismatch' || signal.aborted) throw e;
-      if (deadline - this.clock.now() <= 0) throw e;
+      // A launch that never finished would only be waited for all over again.
+      const { upAt } = this.launch;
+      if (upAt === null && e.reason !== 'process_exited') throw e;
+      const remaining = this.readinessTimeoutMs - (upAt === null ? 0 : this.clock.now() - upAt);
+      if (remaining <= 0) throw e;
       await this.stopRunner();
       signal.throwIfAborted();
-      const remaining = deadline - this.clock.now();
-      if (remaining <= 0) throw e;
+      attempts = 2;
       this.spawnRunner();
       await this.awaitReady(signal, remaining);
     }
+    const { startedAt, upAt } = this.launch;
+    this.readiness = { ms: this.clock.now() - started, attempts, ...(upAt === null ? {} : { launchMs: upAt - startedAt }) };
     await this.verifyDriverIdentity(signal);
     await this.syncAppIds(signal);
   }
@@ -205,9 +225,11 @@ export class IosSimulatorDriver extends GrpcDriverBase {
 
   private async awaitReady(signal: AbortSignal, timeoutMs: number): Promise<void> {
     const child = this.runner;
+    const launch = this.launch;
     try {
       await awaitDriverReady(this.rpc, {
-        platform: 'ios', timeoutMs, pollMs: this.readinessPollMs, signal,
+        platform: 'ios', timeoutMs, budgetMs: this.readinessTimeoutMs, pollMs: this.readinessPollMs, signal,
+        launch, launchTimeoutMs: this.launchTimeoutMs,
         now: () => this.clock.now(), sleep: (ms, s) => this.clock.sleep(ms, s),
         processExited: () => (child && child.hasExited()
           ? `XCTest runner exited (code ${String(child.exitCode())}): ${this.runnerLog.recent(5).join(' | ') || 'no output'}`
@@ -233,7 +255,14 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     const child = this.spawn('xcrun', ['simctl', 'launch', '--console', '--terminate-running-process', this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID], {
       env: { ...process.env, SIMCTL_CHILD_port: String(this.port), SIMCTL_CHILD_apolloToken: this.sessionToken },
     });
+    // `simctl launch --console` prints nothing of its own until the runner exits, so the runner's
+    // first output is the sign that it is running.
+    const launch: { startedAt: number; upAt: number | null } = { startedAt: this.clock.now(), upAt: null };
+    const up = (): void => { launch.upAt ??= this.clock.now(); };
+    child.stdout?.once('data', up);
+    child.stderr?.once('data', up);
     attachRing(child, this.runnerLog);
+    this.launch = launch;
     this.runner = child;
   }
 

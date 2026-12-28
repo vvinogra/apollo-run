@@ -183,3 +183,12 @@ test('listing names a flow push step once, without making it a problem', async (
   assert.deepEqual(listing.warnings.map((w) => w.file), ['.apollo/flows/notify.yaml']);
   assert.match(listing.warnings[0]!.message, /^line 2: push without android_action/);
 });
+
+test('the warning about such a push says it fails when Android refuses it', async () => {
+  const message = async (push: string): Promise<string> => testWarnings(await compile(steps(`{ device: { push: ${push} } }`)))[0]!.message;
+  assert.match(await message('{ title: Hi, body: There, data: { id: 7 } }'), /^push without android_action: on Android this step fails \(data needs android_action: .*\); set android_action, or limit the step with platform: ios$/);
+  for (const push of ["{ title: '-5 degrees', body: There }", "{ title: Hi, body: '- one' }"]) {
+    assert.match(await message(push), /on Android this step fails \(without android_action, a title or body cannot start with "-"\)/, push);
+  }
+  assert.match(await message('{ title: Hi, body: There, data: {} }'), /on Android the step passes, but the app never receives the push/);
+});

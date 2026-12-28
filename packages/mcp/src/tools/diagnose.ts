@@ -26,7 +26,7 @@ async function mcpConfigCheck(ctx: ToolContext): Promise<DoctorCheck> {
     const summary =
       `limits from ${source}: $${limits.maxRunCostUsd} per run, ${limits.maxConcurrentRuns} concurrent run(s)` +
       `${limits.maxServerCostUsd !== undefined ? `, $${limits.maxServerCostUsd} per server` : ''}; ` +
-      `runs and host-agent actions: ${names.length ? `also allowed (allow:): ${names.join(', ')}` : 'the default policy, inside the app (no allow: grants)'}`;
+      `runs and host-agent actions: ${names.length ? `also allowed (allow:): ${names.join(', ')}` : 'the default policy (no allow: grants)'}`;
     if (ignored.length) {
       return {
         ...base,

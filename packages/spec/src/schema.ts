@@ -188,6 +188,8 @@ export const TestCase = z.strictObject({
   max_cost_usd: z.number().positive().optional(),
   /** Device actions for the whole test (a running total across its steps); the runner clamps it by its cap. */
   max_actions: z.number().int().positive().optional(),
+  /** Keep the agent in the app under test: outside it, only relaunching the app is allowed and no step passes. Default false. */
+  stay_in_app: z.boolean().optional(),
   retries: z.number().int().min(0).max(MAX_RETRIES, { error: `retries must be at most ${MAX_RETRIES}` }).default(0),
   /** How long `assert:` and `remember` steps wait. */
   assert_timeout_s: z.number().positive().max(600).optional(),

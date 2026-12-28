@@ -236,6 +236,15 @@ test('iOS: app ids are resent after every restart and after launch_app, and a fa
   await i.driver.dispose();
 });
 
+test('iOS simulator: SpringBoard is asked last whether it is in front, so an app id that sorts after it is found', async () => {
+  const i = makeIos();
+  i.host.appIds = ['com.acme.shop', 'com.apple.springboard', 'com.example.shop'];
+  await i.driver.start();
+  const sent = i.rpc.calls.filter((c) => c.method === 'updateAppIds').at(-1)!;
+  assert.deepEqual(sent.req, { appIds: ['com.acme.shop', 'com.example.shop', 'com.apple.springboard'] });
+  await i.driver.dispose();
+});
+
 test('iOS set_location validates coordinates before calling simctl', async () => {
   const i = makeIos();
   await i.driver.start();

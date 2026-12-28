@@ -63,7 +63,7 @@ import {
   type StepAction,
   type TargetGrounding,
 } from '@apollo-run/agent';
-import { DEFAULT_READINESS_TIMEOUT_MS, IOS_LAUNCH_TIMEOUT_MS, readinessTimeoutFromEnv, usableDevices, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type Platform, type Point, type UiNode } from '@apollo-run/devices';
+import { DEFAULT_READINESS_TIMEOUT_MS, IOS_LAUNCH_TIMEOUT_MS, SPRINGBOARD, iosSystemAlerts, readinessTimeoutFromEnv, usableDevices, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type Platform, type Point, type UiNode } from '@apollo-run/devices';
 import type { Env } from '@apollo-run/providers';
 import { ALLOW_NAMES, withBuildAppIds } from '@apollo-run/runner';
 import { createRedactor, REDACTED, secretForms } from '@apollo-run/security';
@@ -231,16 +231,6 @@ export const HOST_SYSTEM_PACKAGES: readonly string[] = [
 ];
 /** What `act_on_device` performs while one of HOST_SYSTEM_PACKAGES is in front (without the user's leave-app opt-in). */
 export const SYSTEM_DIALOG_ACTIONS: readonly string[] = ['tap', 'back'];
-/** The owner of iOS system alerts: what `systemDialog` says while one is shown. */
-export const SPRINGBOARD = 'com.apple.springboard';
-/**
- * iOS: roles of the SpringBoard alerts, sheets and popovers the driver adds to the hierarchy after
- * the app's tree, each as a root of its own (XCViewHierarchyManager getSystemAlertHierarchy and
- * getSystemOverlayHierarchy): XCUIElementTypeAlert (7), and Sheet (5) and Popover (18) as the
- * parser names unmapped types. The driver still reports the session's app as the foreground. An
- * app's own alert is inside the app's tree, never a root.
- */
-export const IOS_SYSTEM_ALERT_ROLE = /^(alert|sheet|popover|element_5|element_18)$/;
 /**
  * Android keyboards' packages (input methods), whose window may lie over the app's: a touch on one
  * is not a touch on another app (foreignTouchRefusal). Shared with the agent's swipe geometry.
@@ -2052,15 +2042,6 @@ function foregroundRefusal(session: HostSession, action: { type: string; appId?:
     return `${left}; ${action.type} was not performed (staying outside the app needs the user's opt-in, allow: leave-app in the user-level config)`;
   }
   return systemDialogRefusal(session, action.type, obs);
-}
-
-/**
- * iOS: the SpringBoard alerts, sheets and popovers `obs` shows: nodes of IOS_SYSTEM_ALERT_ROLE that
- * are roots (no node lists them as a child) and have an area.
- */
-export function iosSystemAlerts(obs: Observation): UiNode[] {
-  const parented = new Set(obs.hierarchy.flatMap((n) => n.children));
-  return obs.hierarchy.filter((n) => !parented.has(n.index) && IOS_SYSTEM_ALERT_ROLE.test(n.role) && n.bounds.width > 0 && n.bounds.height > 0);
 }
 
 /**

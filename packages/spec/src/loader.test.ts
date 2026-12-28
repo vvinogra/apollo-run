@@ -54,6 +54,16 @@ test('max_actions must be a positive integer', async () => {
   }
 });
 
+test('stay_in_app is a boolean; the compiled test has it only when true', async () => {
+  const err = await loadError(yaml('name: Bad stay', 'steps:', '  - Tap "OK"', 'stay_in_app: sometimes'));
+  assert.ok(err.issues.some((i) => i.field === 'stay_in_app' && i.line === 4), err.message);
+  for (const [value, expected] of [['true', true], ['false', undefined]] as const) {
+    const root = await makeTree({ 't.yaml': yaml('name: Stay', 'steps:', '  - Tap "OK"', `stay_in_app: ${value}`) });
+    const [tc] = await compileTestFile(path.join(root, 't.yaml'));
+    assert.equal(tc!.stay_in_app, expected);
+  }
+});
+
 test('unknown top-level field names the key and its line', async () => {
   const err = await loadError(yaml('name: Typo', 'retry: 2', 'steps:', '  - Tap'));
   assert.equal(err.issues.length, 1);

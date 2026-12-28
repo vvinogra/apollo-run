@@ -32,6 +32,8 @@ export interface DeviceStepOutcome {
   status: 'passed' | 'failed' | 'error';
   /** Never holds a secret or a code. */
   message: string;
+  /** Why a step that passed may not have done what the test reads like. */
+  warning?: string;
 }
 
 /** Fill `${secrets.x}` in text bound for the device, with the test's scope; without a vault, placeholders are an error. */
@@ -78,11 +80,11 @@ export async function runDeviceStep(action: DeviceStepAction, ctx: DeviceStepCon
         });
         // Without android_action an Android push is a notification the shell posts, which never reaches the app.
         const byShell = !action.androidAction && (ctx.platform ?? ctx.driver.device?.platform) === 'android';
+        if (!byShell) return { status: 'passed', message: `push notification sent to ${appId}` };
         return {
           status: 'passed',
-          message: byShell
-            ? `push notification posted by the shell, not delivered to ${appId} (set android_action to send it to the app)`
-            : `push notification sent to ${appId}`,
+          message: `push notification posted by the shell, not delivered to ${appId} (set android_action to send it to the app)`,
+          warning: `a push step passed, but ${appId} never received the push: the shell only posted a notification (set android_action to send it to the app)`,
         };
       }
       case 'image':

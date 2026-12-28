@@ -2,9 +2,10 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { test } from 'node:test';
-import { compileTestFile, type CompiledTest, type ResolvedStep } from './compile.js';
+import { compileTestFile, testWarnings, type CompiledTest, type ResolvedStep } from './compile.js';
 import { loadEnvFile } from './env.js';
 import { SpecError } from './errors.js';
+import { listWorkspaceTests } from './list.js';
 import { testForPlatforms } from './step-platforms.js';
 import { makeTree, yaml } from './test-helpers.js';
 import { workspaceAt } from './workspace.js';
@@ -102,10 +103,10 @@ test('a value stored on one platform only cannot be used on the other', async ()
   await compile(['name: T', 'devices: { a: { platform: android }, b: {} }', 'steps:', '  - { remember: { as: code, text_of: "id:code" }, on: a }', '  - { do: "Type ${memory.code}", on: b }']);
 });
 
-test('a test sets its assertion wait, teardown time and per-step action cap', async () => {
-  const t = await compile(['name: T', 'assert_timeout_s: 30', 'teardown_timeout_s: 90', 'max_actions_per_step: 40', 'steps: [Tap]']);
-  assert.deepEqual([t.assert_timeout_s, t.teardown_timeout_s, t.max_actions_per_step], [30, 90, 40]);
-  for (const bad of ['assert_timeout_s: 0', 'assert_timeout_s: 601', 'teardown_timeout_s: -1', 'max_actions_per_step: 1.5']) {
+test('a test sets its assertion wait, teardown limits and per-step action cap', async () => {
+  const t = await compile(['name: T', 'assert_timeout_s: 30', 'teardown_timeout_s: 90', 'teardown_max_cost_usd: 0.2', 'max_actions_per_step: 40', 'steps: [Tap]']);
+  assert.deepEqual([t.assert_timeout_s, t.teardown_timeout_s, t.teardown_max_cost_usd, t.max_actions_per_step], [30, 90, 0.2, 40]);
+  for (const bad of ['assert_timeout_s: 0', 'assert_timeout_s: 601', 'teardown_timeout_s: -1', 'teardown_max_cost_usd: 0', 'max_actions_per_step: 1.5']) {
     assert.match(await rejected(['name: T', bad, 'steps: [Tap]']), new RegExp(bad.split(':')[0]!), bad);
   }
 });
@@ -158,4 +159,27 @@ test('a code saved on one platform only cannot be used on the other', async () =
   await load(save, save.replace('android', 'ios'), '"Type ${secrets.code}"');
   // Teardown saves and uses its own codes.
   await load('Tap', save.replace(', platform: android', '') + '\nteardown:\n  - { device: { otp: { totp: seed, save_as: bye } } }\n  - "Type ${secrets.bye}"');
+});
+
+test('a push without android_action is warned about where it can reach an Android device', async () => {
+  const push = '{ device: { push: { title: Hi, body: There } } }';
+  const lines = async (list: string[], platform?: 'android' | 'ios'): Promise<(number | undefined)[]> =>
+    testWarnings(await compile(steps(...list)), platform).map((w) => w.source.line);
+  assert.deepEqual(await lines([push]), [3]);
+  assert.deepEqual(await lines([push], 'android'), [3]);
+  assert.deepEqual(await lines([push], 'ios'), []);
+  assert.deepEqual(await lines(['{ device: { push: { title: Hi, body: There } }, platform: ios }', 'Done']), []);
+  assert.deepEqual(await lines(['{ device: { push: { title: Hi, body: There, android_action: com.example.OPEN } } }']), []);
+});
+
+test('listing names a flow push step once, without making it a problem', async () => {
+  const root = await makeTree({
+    '.apollo/flows/notify.yaml': yaml('steps:', '  - device: { push: { title: Hi, body: There } }'),
+    '.apollo/tests/a.yaml': yaml('name: A', 'steps:', '  - flow: notify'),
+    '.apollo/tests/b.yaml': yaml('name: B', 'steps:', '  - flow: notify'),
+  });
+  const listing = await listWorkspaceTests(workspaceAt(root));
+  assert.deepEqual(listing.problems, []);
+  assert.deepEqual(listing.warnings.map((w) => w.file), ['.apollo/flows/notify.yaml']);
+  assert.match(listing.warnings[0]!.message, /^line 2: push without android_action/);
 });

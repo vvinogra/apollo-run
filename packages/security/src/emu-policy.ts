@@ -7,6 +7,7 @@
  * - `finger touch <1-10>`, `finger remove`: fingerprint sensor;
  * - `network speed <preset>`, `network delay <preset>`, `network status`: link shaping;
  * - `virtualscene-image wall|table <absolute png/jpeg path>`: an image on the virtual scene camera.
+ *   `virtualscene-image wall`, with no path: the default image again.
  *
  * Operands are validated strictly: a console word can never contain whitespace, so it cannot add
  * another command or argument.
@@ -50,6 +51,7 @@ function matches(a: readonly string[]): boolean {
       if (sub === 'delay') return (EMULATOR_DELAY_PRESETS as readonly string[]).includes(arg!);
       return false;
     case 'virtualscene-image':
+      if (sub === 'wall' && a.length === 2) return true;
       if (a.length !== 3 || (sub !== 'wall' && sub !== 'table')) return false;
       try { assertVirtualSceneImagePath(arg!); return true; } catch { return false; }
     default:

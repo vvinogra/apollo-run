@@ -22,5 +22,7 @@ object DriverState {
         "observe_when_stable",
         // apollo-run: a tap request's `repeat` and `delay` are honoured (one request is a double tap).
         "tap_repeat",
+        // apollo-run: SetLocation with `reset` takes the mock location away again.
+        "reset_location",
     )
 }

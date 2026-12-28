@@ -1243,13 +1243,15 @@ private struct TypingField {
 /// lost or swapped. What a field does the same way twice is its own rule and stays, except that a
 /// text it cut short, or a password it did not take whole, fails. Messages carry counts, never text.
 @MainActor
-private func typeCheckedSync(_ text: String) -> (Bool, String) {
+private func typeCheckedSync(_ value: String) -> (Bool, String) {
+    // XCUITest types CR LF as two returns: a composer would send an empty message after each line.
+    let text = value.replacingOccurrences(of: "\r\n", with: "\n")
     let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds)
         ?? XCViewHierarchyManager.springboardApplication
     // A tab moves on, a delete takes away and a newline submits: the field cannot tell what arrived.
     // A field the driver cannot read is typed into unchecked.
     guard !text.isEmpty, !text.contains(where: { "\t\u{8}\u{7F}".contains($0) }),
-          let field = TypingField(in: app), field.isMultiline || !text.contains("\n")
+          let field = TypingField(in: app), field.isMultiline || !text.contains(where: \.isNewline)
     else { return (performEnterTextSync(text: text), "") }
     guard performEnterTextSync(text: text) else { return (false, "") }
 
@@ -1258,17 +1260,21 @@ private func typeCheckedSync(_ text: String) -> (Bool, String) {
     else { return (true, "") }
     let result = field.compare(before: before, typed: text, after: first)
     guard result.outcome == .missing || result.outcome == .reordered else { return (true, "") }
-    // A newline sends or submits in many fields: typing it again could repeat that. Only a text the
-    // field cut short fails; anything else is left as it is.
-    if text.contains("\n") {
-        return result.cutOff
-            ? (false, "the field kept only the first \(result.arrived) of the \(text.count) characters typed")
-            : (true, "")
-    }
-
     let short = "only \(result.arrived) of \(text.count) characters arrived"
     let swapped = "the \(text.count) characters typed arrived in the wrong order"
     let problem = result.outcome == .missing ? short : swapped
+    let kept = "the field kept only the first \(result.arrived) of the \(text.count) characters typed"
+    // A line break sends or submits in many fields: typing the text again could repeat that. So it
+    // fails as it is, unless only line breaks are not there.
+    if text.contains(where: \.isNewline) {
+        if result.cutOff { return (false, kept) }
+        if TypedText.allButLineBreaksArrived(before: before, typed: text, after: first) { return (true, "") }
+        return (false, "\(problem), and a text with a line break is not typed again: part of it may have been sent")
+    }
+    // A tag field may have taken the earlier words and lost a key in the last one.
+    if result.startTaken {
+        return (false, result.cutOff ? kept : "\(problem), and typing the text again could repeat what the field took")
+    }
     // Its old text cannot be read back, so it could not be put right.
     if field.isSecure && !before.isEmpty { return (false, "\(problem), and a password field that held text is not typed again") }
     let erased = before.isEmpty ? clearFocusedField() : performDeleteSync(count: result.arrived)

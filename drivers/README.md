@@ -190,10 +190,12 @@ iOS:
   a length limit, which fails, as does a password field that took only some of the characters (one that
   took none reads like a field the app cleared, and passes). A field
   without a focus the runner can read (a web view, a game), one that moves the keyboard on, and a text
-  with a tab, a delete or (outside a text view) a newline are typed unchecked. Typing again must not send
-  anything twice: a field holding only what followed a newline, a space or a comma is left alone (the app
-  took the start, as a send-on-return composer or a tag field does; keys lost up to there look the same),
-  and a text with a newline is never typed again, failing only when the field cut it short.
+  with a tab, a delete or (outside a text view) a line break are typed unchecked. Typing again must not
+  send anything twice: a field holding only what followed a line break, a space or a comma is left alone
+  (the app took the start, as a send-on-return composer or a tag field does; keys lost up to there look
+  the same), one holding part of what follows the last space or comma fails without typing again, and so
+  does a text with a line break unless only line breaks did not arrive (Return as "done"). CR LF is typed
+  as one Return.
 - The server accepts the host's keepalive pings (one every 10 s); the default allows one in 5 minutes,
   which cut off any call that stayed quiet for half a minute.
 - `Back` taps a navigation bar's back button only: `BackButton` (iOS 26), else a

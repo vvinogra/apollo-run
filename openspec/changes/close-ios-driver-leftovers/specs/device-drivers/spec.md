@@ -27,15 +27,27 @@ On iOS, after `input_text` into a focused text field the driver SHALL compare wh
 - **THEN** the driver waits for it and types all of the text
 
 ### Requirement: Typing again repeats nothing
-On iOS the driver SHALL NOT type again what the app already acted on: a text with a newline is never typed again, and a field that holds only what followed a newline, a space or a comma SHALL be left alone.
+On iOS the driver SHALL NOT type again what the app may already have acted on. A field that holds only what followed a line break, a space or a comma SHALL be left alone; one that holds part of that, and a text with a line break whose other characters did not all arrive, SHALL fail without typing again. CR LF SHALL be typed as one line break.
 
 #### Scenario: A composer sends on return
-- **WHEN** the field sends the first line at the newline and holds the second
+- **WHEN** the field sends the first line at the line break and holds the second
 - **THEN** that line is sent once and the action succeeds
 
 #### Scenario: A tag field takes the first tag
 - **WHEN** a comma or a space turns what was typed so far into a tag
 - **THEN** each tag is added once
+
+#### Scenario: A tag field loses a key in the last tag
+- **WHEN** the tags before it were taken and one character of the last does not arrive
+- **THEN** no tag is added twice and the action fails
+
+#### Scenario: A key is lost in a text with a line break
+- **WHEN** the agent types two lines and one letter does not arrive
+- **THEN** the text is not typed again and the action fails with the counts
+
+#### Scenario: Return ends editing
+- **WHEN** the field takes the trailing line break as "done" and holds the rest
+- **THEN** the action succeeds
 
 ### Requirement: iOS fails a text it could not get in
 `input_text` on iOS SHALL fail when a length limit cut the text short, and when a password field, read only as a count of characters, took only some of them. A field that reads empty or as before SHALL be left alone. The message SHALL carry counts and never the text.

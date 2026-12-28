@@ -210,10 +210,14 @@ test('iOS: input_text is typed through the check, and what the keyboard covers i
   assert.match(read(ios, 'Managers/XCViewHierarchyManager.swift'), /markCoveredByKeyboard\(&flattenedHierarchy, screenSize: screenSize\)/);
 });
 
-test('iOS: a text with a newline is never typed again, and re-fetched subtrees keep their parent', () => {
+test('iOS: a text with a line break is never typed again, and re-fetched subtrees keep their parent', () => {
   const server = read(ios, 'GrpcDriverServer.swift');
-  const newline = server.indexOf('if text.contains("\\n") {');
-  assert.ok(newline > 0 && newline < server.indexOf('let erased = before.isEmpty'), 'the newline rule comes before anything is deleted');
+  const erase = server.indexOf('let erased = before.isEmpty');
+  const lineBreak = server.indexOf('if text.contains(where: \\.isNewline) {');
+  assert.ok(lineBreak > 0 && lineBreak < erase, 'the line break rule comes before anything is deleted');
+  const taken = server.indexOf('if result.startTaken {');
+  assert.ok(taken > 0 && taken < erase, 'so does the rule for a field that may have taken the start');
+  assert.match(server, /value\.replacingOccurrences\(of: "\\r\\n", with: "\\n"\)/, 'CR LF is one return');
   assert.match(read(ios, 'Managers/XCViewHierarchyManager.swift'), /xcChildren\?\[index\]\.parentUUID = hierarchy\.uuid/);
 });
 

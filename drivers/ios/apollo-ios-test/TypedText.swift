@@ -24,15 +24,20 @@ struct TypedComparison: Equatable {
     var rest = ""
     /// Only the start of the text arrived, and more than spaces is left out: a length limit, most likely.
     var cutOff = false
+    /// The field holds only part of what follows the last space or comma, as a tag field that took
+    /// the earlier tags and lost a key in the last one would: typing again would add those twice.
+    var startTaken = false
 }
 
 extension TypedText {
     /// Compares what the field reads now (`after`) with what it read before typing. Case is not
     /// compared: the keyboard may capitalise, and a field may upper-case what it is given.
     static func compare(before: String, typed: String, after: String) -> TypedComparison {
-        let old = before.map { $0.lowercased() }
-        let text = typed.map { $0.lowercased() }
-        let now = after.map { $0.lowercased() }
+        // A line break is one, however it is written: a field may keep CR LF as LF.
+        func folded(_ value: String) -> [String] { value.map { $0.isNewline ? "\n" : $0.lowercased() } }
+        let old = folded(before)
+        let text = folded(typed)
+        let now = folded(after)
         if text.isEmpty { return TypedComparison(outcome: .whole) }
         // Nothing arrived, or the field took it and emptied itself again: nothing to tell them apart.
         if now.isEmpty || now == old { return TypedComparison(outcome: .changed) }
@@ -54,7 +59,11 @@ extension TypedText {
         // An app may take the start of the text as it is typed (a message sent on return, a tag made
         // at a comma or a space) and hold only the rest. That is its doing: typing the text again
         // would send or add the first part twice. Keys lost up to a separator look the same.
-        if isAfterSeparator(now, of: text) { return TypedComparison(outcome: .changed) }
+        // A start of the text that happens to end it too ("New York, New York" cut at 8) is taken
+        // for a length limit, unless it is one word, as a tag field would keep.
+        let isStart: Bool = now.count < text.count && Array(text.prefix(now.count)) == now
+        let keptStart: Bool = isStart && now.contains(" ")
+        if !keptStart && isAfterSeparator(now, of: text) { return TypedComparison(outcome: .changed) }
 
         // Otherwise the reading that keeps the most of the old text: a selection is the rarer case.
         let most = min(old.count, now.count, prefix + suffix)
@@ -73,7 +82,8 @@ extension TypedText {
                         outcome: .missing,
                         arrived: count,
                         rest: kept(after, start, end),
-                        cutOff: isStart && !text[count...].allSatisfy { $0.allSatisfy(\.isWhitespace) }
+                        cutOff: isStart && !text[count...].allSatisfy { $0.allSatisfy(\.isWhitespace) },
+                        startTaken: isInLastPiece(now, of: text)
                     )
                 }
             }
@@ -90,6 +100,13 @@ extension TypedText {
         return TypedComparison(outcome: .missing, arrived: after)
     }
 
+    /// Whether all but line breaks arrived, as in a field that takes Return as "done" or drops blank
+    /// lines. A text with a line break is not typed again, so nothing else tells this from lost keys.
+    static func allButLineBreaksArrived(before: String, typed: String, after: String) -> Bool {
+        func joined(_ value: String) -> String { value.filter { !$0.isNewline } }
+        return compare(before: joined(before), typed: joined(typed), after: joined(after)).outcome == .whole
+    }
+
     /// Whether `value` is the end of `typed` from just after a newline, a space or a comma. Trailing
     /// spaces do not count.
     private static func isAfterSeparator(_ value: [String], of typed: [String]) -> Bool {
@@ -100,8 +117,23 @@ extension TypedText {
         }
         let value = trimmed(value), typed = trimmed(typed)
         guard !value.isEmpty, value.count < typed.count, Array(typed.suffix(value.count)) == value else { return false }
-        let before = typed[typed.count - value.count - 1]
-        return before == "," || before.allSatisfy(\.isWhitespace)
+        return isSeparator(typed[typed.count - value.count - 1])
+    }
+
+    /// Whether `value` reads as what is left of the last piece of `typed`, the one after its last
+    /// space or comma. Separators at the end of `typed` and spaces around `value` do not count.
+    private static func isInLastPiece(_ value: [String], of typed: [String]) -> Bool {
+        var typed = typed
+        while typed.last.map(isSeparator) == true { typed.removeLast() }
+        guard let last = typed.lastIndex(where: isSeparator) else { return false }
+        var value = value[...]
+        while value.first?.allSatisfy(\.isWhitespace) == true { value = value.dropFirst() }
+        while value.last?.allSatisfy(\.isWhitespace) == true { value = value.dropLast() }
+        return !value.isEmpty && isSubsequence(value, of: Array(typed[(last + 1)...]))
+    }
+
+    private static func isSeparator(_ character: String) -> Bool {
+        character == "," || character.allSatisfy(\.isWhitespace)
     }
 
     private static func kept(_ value: String, _ start: Int, _ end: Int) -> String {

@@ -704,7 +704,7 @@ def connect(c):
 assert asyncio.run(addon.addresses("127.0.0.1", 80))[:1] == ["127.0.0.1"]
 # Names are looked up on the computer; a stand-in, so the test needs no DNS.
 async def addresses(host, port):
-    return {"api.10.0.2.2.nip.io": ["10.0.2.2"], "example.com": ["93.184.215.14"], "gone.test": [], "localhost": ["::1", "127.0.0.1"]}.get(host, [host])
+    return {"api.10.0.2.2.nip.io": ["10.0.2.2"], "example.com": ["93.184.215.14"], "gone.test": [], "localhost": ["fe80::1%lo0", "::1", "127.0.0.1"], "lvh.me": ["::1", "127.0.0.1"], "mac.local": ["::1", "fe80::2%en0", "127.0.0.1", "192.168.1.5"]}.get(host, [host])
 addon.addresses = addresses
 
 unset = connection(("10.0.2.2", 3000))
@@ -729,13 +729,14 @@ assert addon.aliased == {}
 # adb reverse to another port: only the device's own loopback, only the forwarded port.
 options.apollo_reverse_ports = "3000:8081,9000:8080"
 for over in (addon.server_connected, addon.server_connect_error):
-    for host in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+    for host in ("localhost", "127.0.0.1", "::1", "0.0.0.0", "lvh.me"):
         c = connection((host, 3000))
         connect(c)
         assert c.server.address == ("localhost", 8081), (host, c.server.address)
         over(c)
         assert c.server.address == (host, 3000), "the address the app used again"
-for address in (("localhost", 3001), ("example.com", 3000), ("10.0.0.7", 3000), ("gone.test", 3000), ("localhost", 8080)):
+# mac.local resolves to loopback first, but also to the network: it is not the device's loopback.
+for address in (("localhost", 3001), ("example.com", 3000), ("10.0.0.7", 3000), ("gone.test", 3000), ("mac.local", 3000), ("localhost", 8080)):
     c = connection(address)
     connect(c)
     addon.server_connected(c)

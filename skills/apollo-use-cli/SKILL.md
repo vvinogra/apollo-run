@@ -112,13 +112,15 @@ apollo-run report                                 # open the last run's reports 
 | `--retries <n>` | Retry a failed test up to n times (0-10; overrides the test's `retries`) |
 | `--shards <n>` | Up to n tests at once, each on its own device (1-32) |
 | `--strict` | Flaky tests count as failed |
+| `--fail-on-no-device` | A test skipped because no device of its platform is connected makes the run exit 3 |
+| `--verify-expected` | With `flash`, the verifier model judges `expected_state` text too |
 | `--max-cost-usd <usd>` / `--timeout-s <s>` / `--max-actions <n>` | Caps on each test's budget |
 | `--max-run-cost-usd <usd>` | Cost limit for the whole run (default 20); reaching it stops the run (exit 4) |
 | `--artifacts <dir>` | Reports and per-test artifacts (default `./artifacts`) |
 | `--models <file>` | Models config (trusted unless it is inside the workspace or its git checkout) |
 | `--cache replay\|update\|off` | Replay cache mode: `off` skips it, `update` runs every step live and rewrites it |
 | `--no-install` | Do not install the env's `app_file` (the app is already installed) |
-| `--last-failed` | Only the tests that did not pass in the previous run (read from `summary.json` in the artifacts dir); paths, `--suite` and tags narrow it |
+| `--last-failed` | Only the tests that did not pass in the previous run (read from `summary.json` in the artifacts dir); paths, `--suite` and tags narrow it, and what they leave out is run by a later one |
 | `--dry-run` | Resolve and print the plan; lease, install, call and write nothing |
 | `--json` | stdout is one JSON document when the command ends; everything else goes to stderr |
 | `-q`, `--quiet` | No progress or informational lines on stderr |

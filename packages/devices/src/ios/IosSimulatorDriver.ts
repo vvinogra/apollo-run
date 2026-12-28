@@ -30,6 +30,7 @@ import { apnsPayload, assertPushContent } from '../core/push.js';
 import { ImageStage } from '../core/image.js';
 import { Simctl, SIMCTL_PRIVACY } from './simctl.js';
 import { AppMetadataError, validateIosApp } from './app-metadata.js';
+import { blockedByDialog, clearLeftoverDialog, DIALOG_DETECT_MS } from './leftover-dialog.js';
 import { foregroundLookupOrder } from './springboard.js';
 
 export const IOS_DRIVER_RUNNER_BUNDLE_ID = 'app.apollo.iosUITests.xctrunner';
@@ -43,6 +44,13 @@ export interface IosDriverArtifacts {
 /** Share of the readiness budget the first attempt may use; the restart gets the rest. */
 // Half: a cold restart costs about as much as the first start (dex verification, first read).
 const FIRST_ATTEMPT_SHARE = 1 / 2;
+/** It gets longer than that to learn that a system dialog blocks the runner, if this share allows it. */
+const FIRST_ATTEMPT_MAX_SHARE = 2 / 3;
+
+function firstAttemptMs(budget: number): number {
+  const half = budget * FIRST_ATTEMPT_SHARE;
+  return Math.ceil(DIALOG_DETECT_MS <= budget * FIRST_ATTEMPT_MAX_SHARE ? Math.max(half, DIALOG_DETECT_MS) : half);
+}
 /**
  * Longest wait for `simctl launch` to bring the runner up, which the readiness budget does not count.
  * A simulator that has just booted on a slow host takes long over it (9 to 230 s on shared CI Macs),
@@ -153,28 +161,39 @@ export class IosSimulatorDriver extends GrpcDriverBase {
    * Launch the runner and wait for a real hierarchy read, with one restart on
    * failure. Both attempts share one readiness budget, which counts the time a
    * launched runner has had to answer, not the launches (`launchTimeoutMs` bounds
-   * those), so this fails with a named cause. Then the runner's identity is
-   * checked and it is told the installed app ids.
+   * those), so this fails with a named cause. A system dialog that kept the
+   * runner from starting is closed before the restart. Then the runner's
+   * identity is checked and it is told the installed app ids.
    */
   private async startAndAwaitReady(signal: AbortSignal): Promise<void> {
     const started = this.clock.now();
     let attempts = 1;
     await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID).catch(() => undefined);
     this.spawnRunner();
+    const budget = this.readinessTimeoutMs;
     try {
-      await this.awaitReady(signal, Math.ceil(this.readinessTimeoutMs * FIRST_ATTEMPT_SHARE));
+      await this.awaitReady(signal, firstAttemptMs(budget));
     } catch (e) {
       if (!(e instanceof DriverNotReadyError) || e.reason === 'aborted' || e.reason === 'identity_mismatch' || signal.aborted) throw e;
       // A launch that never finished would only be waited for all over again.
       const { upAt } = this.launch;
       if (upAt === null && e.reason !== 'process_exited') throw e;
-      const remaining = this.readinessTimeoutMs - (upAt === null ? 0 : this.clock.now() - upAt);
+      const remaining = budget - (upAt === null ? 0 : this.clock.now() - upAt);
       if (remaining <= 0) throw e;
+      const blocked = blockedByDialog(this.runnerLog.recent(20));
       await this.stopRunner();
+      signal.throwIfAborted();
+      // If it cannot be closed, the restart is still worth a try: XCTest gets past some dialogs then.
+      const restorePermissions = blocked
+        ? await clearLeftoverDialog(this.simctl, this.udid, { signal }).catch(() => undefined) : undefined;
       signal.throwIfAborted();
       attempts = 2;
       this.spawnRunner();
-      await this.awaitReady(signal, remaining);
+      try {
+        await this.awaitReady(signal, remaining);
+      } finally {
+        await restorePermissions?.();
+      }
     }
     const { startedAt, upAt } = this.launch;
     this.readiness = { ms: this.clock.now() - started, attempts, ...(upAt === null ? {} : { launchMs: upAt - startedAt }) };
@@ -233,7 +252,8 @@ export class IosSimulatorDriver extends GrpcDriverBase {
         launch, launchTimeoutMs: this.launchTimeoutMs,
         now: () => this.clock.now(), sleep: (ms, s) => this.clock.sleep(ms, s),
         processExited: () => (child && child.hasExited()
-          ? `XCTest runner exited (code ${String(child.exitCode())}): ${this.runnerLog.recent(5).join(' | ') || 'no output'}`
+          ? `XCTest runner exited (code ${String(child.exitCode())}): ${this.runnerLog.recent(5).join(' | ') || 'no output'}${
+            blockedByDialog(this.runnerLog.recent(20)) ? '. Hint: a system dialog is open on the simulator: answer it, then start again' : ''}`
           : null),
       });
     } catch (e) {

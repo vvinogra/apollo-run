@@ -86,6 +86,18 @@ test('smoke: iOS simulator', { skip: !ios && 'set APOLLO_SMOKE_IOS=<udid>' }, as
     const expected = [0, 1].flatMap((dw) => [0, 1].map((dh) => iosScreenshotSize(native.width - dw, native.height - dh)));
     assert.ok(expected.some((e) => e.width === shot.width && e.height === shot.height),
       `the driver sent ${shot.width}x${shot.height}; for a ${native.width}x${native.height} screen the rule gives ${expected.map((e) => `${e.width}x${e.height}`).join(' or ')}`);
+    // back: the button of a pushed screen's navigation bar, and nothing on a screen without one.
+    await driver.perform({ type: 'launch_app', appId: 'com.apple.Preferences' });
+    await driver.waitForStable({ capMs: 10_000 });
+    await assert.rejects(driver.perform({ type: 'back' }), /Back not available/, 'the first screen of Settings has no back button');
+    const row = (await driver.observe()).hierarchy.find((n) => (n.label ?? n.text) === 'General');
+    assert.ok(row, 'Settings lists General');
+    await driver.perform({ type: 'tap', target: { x: Math.round(row.bounds.x + row.bounds.width / 2), y: Math.round(row.bounds.y + row.bounds.height / 2) } });
+    await driver.waitForStable({ capMs: 10_000 });
+    await driver.perform({ type: 'back' });
+    await driver.waitForStable({ capMs: 10_000 });
+    await assert.rejects(driver.perform({ type: 'back' }), /Back not available/, 'back returned to the first screen');
+    await driver.perform({ type: 'home' });
     // A recording stopped with SIGINT ends cleanly, so a test's video is kept: stopRecording throws when it does not.
     const video = join(testTempDir('apollo-smoke-video-'), 'video.mp4');
     const { width, height } = (await driver.observe()).screen!;

@@ -140,6 +140,8 @@ const HINTS: { re: RegExp; hint: string; permanent: boolean }[] = [
     hint: 'signing failed: rebuild the runner with APOLLO_IOS_TEAM_ID set (see docs/ios-real-devices.md)', permanent: true },
   { re: /Unable to find a destination|\bdevice is busy\b|still preparing|Preparing .* for development/i,
     hint: 'Xcode cannot use the device yet: wait until Xcode has finished preparing it', permanent: false },
+  { re: /Failed to background test runner/i,
+    hint: 'a system dialog may be open on the device: answer it, then start again', permanent: false },
 ];
 
 /** A hint for the first known failure in xcodebuild's output, if any. */

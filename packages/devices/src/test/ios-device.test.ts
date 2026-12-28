@@ -375,6 +375,7 @@ test('xcodebuild hints for known failures', () => {
   assert.match(xcodebuildHint(['Could not mount the Developer Disk Image'])!, /Developer Disk Image/);
   assert.match(xcodebuildHint(['error: Signing for "apollo-ios-test" requires a development team.'])!, /APOLLO_IOS_TEAM_ID/);
   assert.match(xcodebuildHint(['Developer Mode disabled'])!, /Developer Mode/);
+  assert.match(xcodebuildHint(['Failed to initialize for UI testing: "Failed to background test runner within 30.0s."'])!, /system dialog/);
   assert.equal(xcodebuildHint(['** TEST EXECUTE FAILED **']), undefined);
   // Ordinary words do not trigger hints.
   for (const line of ['Adding test bundle to the device', 'Device unlocked', 'Feature not available in this build', 'Preparing to test']) {

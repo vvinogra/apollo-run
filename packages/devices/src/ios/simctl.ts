@@ -3,6 +3,7 @@
 // stdin), and failures surface as errors.
 //
 // Licensed under the Apache License, Version 2.0.
+import { join } from 'node:path';
 import type { RunOptions, RunResult } from '@apollo-run/security';
 import { defaultRunner, type Runner } from '../core/process.js';
 import { parseLaunchctlPid, parseVmmapFootprintKb } from './app-data.js';
@@ -78,6 +79,26 @@ export class Simctl {
   async footprintKb(pid: number, signal?: AbortSignal): Promise<number | null> {
     const r = await this.runFn('vmmap', ['--summary', String(pid)], { signal, timeoutMs: 20_000 });
     return r.code === 0 ? parseVmmapFootprintKb(r.stdout) : null;
+  }
+
+  /**
+   * The answers apps got to their permission dialogs: `<TCC service>|<app id>` -> auth value (0:
+   * denied); a permission no one answered yet is not in it. Null when it cannot be read. simctl has
+   * no command for this, so it comes from the simulator's TCC database, a file on this Mac.
+   */
+  async permissionAnswers(udid: string, signal?: AbortSignal): Promise<Map<string, string> | null> {
+    const env = await this.run(['getenv', udid, 'SIMULATOR_SHARED_RESOURCES_DIRECTORY'], { signal, timeoutMs: 15_000 });
+    const data = env.stdout.trim();
+    if (env.code !== 0 || !data.startsWith('/')) return null;
+    const r = await this.runFn('sqlite3', ['-readonly', '-separator', '|', join(data, 'Library/TCC/TCC.db'),
+      'select service, client, auth_value from access where client_type = 0'], { signal, timeoutMs: 10_000 });
+    if (r.code !== 0) return null;
+    const answers = new Map<string, string>();
+    for (const line of r.stdout.split('\n')) {
+      const [service, app, value] = line.trim().split('|');
+      if (service && app && value) answers.set(`${service}|${app}`, value);
+    }
+    return answers;
   }
 
   async appDataContainer(udid: string, bundleId: string): Promise<string> {

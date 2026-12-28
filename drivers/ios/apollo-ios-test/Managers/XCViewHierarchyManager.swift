@@ -350,14 +350,19 @@ class XCViewHierarchyManager {
     static private func markCoveredByKeyboard(_ elements: inout [XCViewHierarchy], screenSize: CGSize) {
         let keyboard = Int(XCUIElement.ElementType.keyboard.rawValue)
         guard elements.contains(where: { $0.elementType == keyboard }) else { return }
-        let covered = KeyboardCover.covered(elements.map { element in
-            let bounds = element.bounds
-            let frame = CGRect(x: bounds?.left ?? 0, y: bounds?.top ?? 0,
-                               width: (bounds?.right ?? 0) - (bounds?.left ?? 0),
-                               height: (bounds?.bottom ?? 0) - (bounds?.top ?? 0))
-            return CoverElement(id: element.uuid ?? "", parent: element.parent_uuid, frame: frame,
-                                isKeyboard: element.elementType == keyboard)
-        }, screen: screenSize)
+        // Typed step by step: Xcode 16 cannot type-check this written as one expression.
+        var cover: [CoverElement] = []
+        for element in elements {
+            let left: Double = element.bounds?.left ?? 0
+            let top: Double = element.bounds?.top ?? 0
+            let right: Double = element.bounds?.right ?? 0
+            let bottom: Double = element.bounds?.bottom ?? 0
+            let frame = CGRect(x: left, y: top, width: right - left, height: bottom - top)
+            let id: String = element.uuid ?? ""
+            let isKeyboard: Bool = element.elementType == keyboard
+            cover.append(CoverElement(id: id, parent: element.parent_uuid, frame: frame, isKeyboard: isKeyboard))
+        }
+        let covered: Set<String> = KeyboardCover.covered(cover, screen: screenSize)
         for index in elements.indices where covered.contains(elements[index].uuid ?? "") {
             elements[index].is_visible_to_user = false
         }

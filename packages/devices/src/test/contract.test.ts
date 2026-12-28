@@ -122,6 +122,16 @@ test('a repeated tap reaches a driver without tap_repeat once for each tap, on b
   }
 });
 
+test('Android launch_app stops a running app first, so its process is new', async () => {
+  const { driver, rpc, host } = makeAndroid();
+  await driver.start();
+  const order: string[] = [];
+  rpc.on('launchApp', () => { order.push(...host.adbCommands().filter((c) => c.includes('com.example.app')), 'launchApp'); return { success: true }; });
+  await driver.perform({ type: 'launch_app', appId: 'com.example.app' });
+  assert.deepEqual(order, ['shell am force-stop com.example.app', 'launchApp']);
+  await driver.dispose();
+});
+
 test('launch_app reports failure honestly when the app never reaches the foreground', async () => {
   const { driver, rpc, host } = makeAndroid();
   await driver.start();

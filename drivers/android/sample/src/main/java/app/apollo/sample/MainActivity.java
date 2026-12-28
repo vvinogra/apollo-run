@@ -118,6 +118,9 @@ public class MainActivity extends Activity {
             } });
         }
 
+        // Launched with digits, the email field takes digits only, whether typed or pasted.
+        if (getIntent().hasExtra("digits")) email.setInputType(InputType.TYPE_CLASS_NUMBER);
+
         // Launched with lose_a_space or lose_a_b, the email field loses the first such character typed into it.
         final String dropped = getIntent().hasExtra("lose_a_space") ? " " : getIntent().hasExtra("lose_a_b") ? "b" : null;
         if (dropped != null) {

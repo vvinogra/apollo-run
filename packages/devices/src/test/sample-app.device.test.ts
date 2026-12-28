@@ -414,10 +414,9 @@ test('sample app on Android: input_text judges line breaks, separators and filte
   const driver = await sampleDriver();
   try {
     await t.test('a field that drops characters of a text with a line break', async () => {
-      await tapField(driver, 'email', 'no_spaces');
-      await driver.perform({ type: 'input_text', text: '4111 1111\n' });
-      const obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email' && n.text?.trim() === '41111111'));
-      assert.equal(byId(obs, 'email').text?.trim(), '41111111');
+      await tapField(driver, 'email', 'digits');
+      await driver.perform({ type: 'input_text', text: '1,000\n' });
+      await assertText(driver, 'email', '1000');
     });
     await t.test('a lost space at the start', async () => {
       await tapField(driver, 'email', 'lose_a_space');

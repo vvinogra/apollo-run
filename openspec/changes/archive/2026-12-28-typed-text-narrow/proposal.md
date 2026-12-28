@@ -13,7 +13,7 @@ An independent check of the last Android typing fixes found four rarer cases (ap
 - A normal field that loses every key up to a comma, and more after it, fails instead of being repaired.
 - A prefix field still fails a `clear` with a text that has a line break.
 - Before API 26, a default that cannot be selected can stay next to a text the field re-cases or re-punctuates.
-- With no field focused: an empty field, half of the text or less, and no field focused afterwards pass unchecked; a lost space or comma passes; before API 26 only key order is checked.
+- With no field focused: an empty field, half of the text or less, and no field focused afterwards pass unchecked; a lost space, comma, bracket, dash or plus sign passes; before API 26 only key order is checked.
 
 ## Impact
 - `drivers/android` (TypedText), its tests and device tests.

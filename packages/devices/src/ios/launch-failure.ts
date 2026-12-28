@@ -1,0 +1,34 @@
+// apollo-run: what a `launch_app` that did not come back means on iOS.
+import { isDriverGone } from '../core/base-driver.js';
+import { DriverActionError } from '../types.js';
+
+const DEADLINE_EXCEEDED = 4;
+
+export interface LaunchRecovery {
+  /** Bundle ids installed on the device; empty when that cannot be said for this app. */
+  installedApps(): Promise<readonly string[]>;
+  /** End the app's processes from the host: the runner is waiting on them. */
+  endApp(): Promise<void>;
+  /** Replace a runner that is stuck in the launch. */
+  restartRunner(): Promise<void>;
+}
+
+/** The error a failed `launch_app` ends with: `e`, or one that says what happened. */
+export async function launchFailure(e: unknown, appId: string, recovery: LaunchRecovery, signal: AbortSignal | undefined): Promise<unknown> {
+  if (signal?.aborted) return e;
+  // The runner ends rather than wait for ever for an app XCTest cannot open, and takes the reason with it.
+  if (e instanceof DriverActionError) {
+    if (!isDriverGone(e.cause)) return e;
+    const ids = await recovery.installedApps().catch((): readonly string[] => []);
+    return ids.length > 0 && !ids.includes(appId) ? new DriverActionError('launchApp', `${appId} is not installed on this device`, { cause: e }) : e;
+  }
+  // An app that hangs as it starts keeps XCTest inside the launch: the runner answers nothing until replaced.
+  if ((e as { code?: unknown } | null)?.code !== DEADLINE_EXCEEDED) return e;
+  // The app first: a new runner could not read a screen held by an app that answers nothing.
+  await recovery.endApp().catch(() => undefined);
+  const outcome = await recovery.restartRunner().then(
+    () => 'it was stopped and the driver restarted',
+    (failed: unknown) => `the driver could not be restarted: ${failed instanceof Error ? failed.message : String(failed)}`,
+  );
+  return new DriverActionError('launchApp', `${appId} did not finish launching in time; ${outcome}`, { cause: e });
+}

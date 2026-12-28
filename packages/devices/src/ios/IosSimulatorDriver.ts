@@ -31,6 +31,7 @@ import { ImageStage } from '../core/image.js';
 import { Simctl, SIMCTL_PRIVACY } from './simctl.js';
 import { AppMetadataError, validateIosApp } from './app-metadata.js';
 import { foregroundLookupOrder } from './springboard.js';
+import { launchFailure } from './launch-failure.js';
 
 export const IOS_DRIVER_RUNNER_BUNDLE_ID = 'app.apollo.iosUITests.xctrunner';
 
@@ -218,7 +219,16 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   }
 
   override async perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void> {
-    const result = await super.perform(action, signal);
+    const result = await super.perform(action, signal).catch(async (e: unknown) => {
+      if (action.type !== 'launch_app') throw e;
+      const { appId } = action;
+      const leased = this.withLease(signal);
+      throw await launchFailure(e, appId, {
+        installedApps: () => this.simctl.listAppIds(this.udid),
+        endApp: () => this.simctl.terminate(this.udid, appId),
+        restartRunner: () => this.restartOnce(leased),
+      }, leased);
+    });
     // A launch can install or reveal apps the runner has not been told about.
     if (action.type === 'launch_app') await this.syncAppIds(signal);
     return result;

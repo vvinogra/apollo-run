@@ -12,16 +12,27 @@ enum ApolloActions {
     /// Set once GetHierarchy has returned a non-empty hierarchy.
     nonisolated static let hierarchyReady = AtomicFlag(false)
 
+    /// Kept across a restart of the runner (SessionState.swift); given its session when the test starts.
+    static var session = SessionState(token: nil, stored: nil, save: { _ in })
     /// Locale requested through SetLocale; passed to apps launched afterwards.
-    static var pendingLocale: String?
+    static var pendingLocale: String? {
+        get { session["locale"] as? String }
+        set { session["locale"] = newValue }
+    }
     /// What XCTest last could not do. Many of its calls do not throw: they record a failure, which no
     /// longer ends the test (ApolloDriverTest.record), and return as if done.
     nonisolated(unsafe) static var lastIssue: String?
     /// Set while XCTest launches or switches to an app (`failure(opening:)`).
     nonisolated(unsafe) static var opening = false
     /// What the appearance and orientation were before this runner first changed them.
-    static var appearanceBefore: XCUIDevice.Appearance?
-    static var orientationBefore: UIDeviceOrientation?
+    static var appearanceBefore: XCUIDevice.Appearance? {
+        get { (session["appearance"] as? Int).flatMap { (raw: Int) -> XCUIDevice.Appearance? in XCUIDevice.Appearance(rawValue: raw) } }
+        set { session["appearance"] = newValue?.rawValue }
+    }
+    static var orientationBefore: UIDeviceOrientation? {
+        get { (session["orientation"] as? Int).flatMap { (raw: Int) -> UIDeviceOrientation? in UIDeviceOrientation(rawValue: raw) } }
+        set { session["orientation"] = newValue?.rawValue }
+    }
 
     /// Makes an XCTest call: why it failed, or nil.
     static func failure(of call: () -> Void) -> String? {

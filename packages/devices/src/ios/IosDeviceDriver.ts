@@ -29,6 +29,7 @@ import { GrpcDriverClient } from '../grpc/client.js';
 import { Devicectl, assertUdid } from './devicectl.js';
 import { AppMetadataError, validateIosApp } from './app-metadata.js';
 import { testTargets, writeSessionXctestrun, XctestrunError } from './xctestrun.js';
+import { launchFailure } from './launch-failure.js';
 import { parsePlist, type PlistValue } from '../core/plist.js';
 import { IOS_DRIVER_RUNNER_BUNDLE_ID } from './IosSimulatorDriver.js';
 
@@ -378,6 +379,10 @@ export class IosDeviceDriver extends GrpcDriverBase {
   protected async resetDevice(apps: readonly string[], signal: AbortSignal): Promise<void> {
     if (apps.length === 0) return;
     for (const app of apps) assertAppId(app);
+    await this.endProcessesOf(apps, signal);
+  }
+
+  private async endProcessesOf(apps: readonly string[], signal: AbortSignal | undefined): Promise<void> {
     const installed = await this.devicectl.listApps(this.udid, signal);
     const procs = await this.devicectl.listProcesses(this.udid, signal);
     for (const app of apps) {
@@ -475,7 +480,17 @@ export class IosDeviceDriver extends GrpcDriverBase {
   }
 
   override async perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void> {
-    const result = await super.perform(action, signal);
+    const result = await super.perform(action, signal).catch(async (e: unknown) => {
+      if (action.type !== 'launch_app') throw e;
+      const { appId } = action;
+      const leased = this.withLease(signal);
+      throw await launchFailure(e, appId, {
+        // devicectl leaves Apple's own apps out of the list, so nothing is said about them.
+        installedApps: async () => (appId.startsWith('com.apple.') ? [] : (await this.devicectl.listApps(this.udid, leased)).map((a) => a.bundleId)),
+        endApp: () => this.endProcessesOf([appId], leased),
+        restartRunner: () => this.restartOnce(leased),
+      }, leased);
+    });
     if (action.type === 'launch_app') {
       this.remember([action.appId]);
       await this.syncAppIds(this.withLease(signal));

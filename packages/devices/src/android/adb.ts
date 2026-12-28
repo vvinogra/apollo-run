@@ -196,11 +196,19 @@ export class Adb {
     }
   }
 
+  /** The TCP forwards of `adb reverse --list` on this device: a `device` port to this computer's `host` port. */
+  async reverses(serial: string, signal?: AbortSignal): Promise<{ device: number; host: number }[]> {
+    const out = await this.checked(serial, ['reverse', '--list'], { signal, timeoutMs: 15_000 });
+    return out.split('\n').flatMap((l) => {
+      const m = /(?:^|\s)tcp:(\d+)\s+tcp:(\d+)$/.exec(l.trimEnd());
+      return m ? [{ device: Number(m[1]), host: Number(m[2]) }] : [];
+    });
+  }
+
   /** Whether `adb reverse --list` on this device holds `tcp:<port> tcp:<port>`. */
   async hasReverse(serial: string, port: number, signal?: AbortSignal): Promise<boolean> {
     assertPort(port);
-    const out = await this.checked(serial, ['reverse', '--list'], { signal, timeoutMs: 15_000 });
-    return out.split('\n').some((l) => l.trim().endsWith(`tcp:${port} tcp:${port}`));
+    return (await this.reverses(serial, signal)).some((r) => r.device === port && r.host === port);
   }
 
   async listForwards(serial?: string): Promise<{ serial: string; local: string; remote: string }[]> {

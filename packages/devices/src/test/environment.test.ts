@@ -653,6 +653,18 @@ test('android capture proxy: stale loopback proxy cleared, reverse + proxy set, 
   }
 });
 
+test('android capture proxy: the reversed ports are those adb forwards to another port', async () => {
+  const { host } = proxyHost(':0');
+  host.hooks.unshift((c) => (c.args.join(' ').endsWith('reverse --list') ? { code: 0, stdout: 'UsbFfs tcp:7777 tcp:7777\nUsbFfs tcp:3000 tcp:8081\n', stderr: '' } : undefined));
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  try {
+    assert.deepEqual([...await driver.reversedPorts()], [[3000, 8081]]);
+  } finally {
+    await driver.dispose();
+  }
+});
+
 test('android capture proxy: dispose resets it; detaching while offline keeps the device unproxied when it comes back', async () => {
   const { host, proxy } = proxyHost(':0');
   const { driver } = makeAndroid({ host });

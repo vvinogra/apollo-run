@@ -14,8 +14,6 @@ The iOS driver SHALL mark an element of the app as not visible to the user when 
 ### Requirement: Typed text is checked on iOS
 On iOS, after `input_text` into a focused text field the driver SHALL compare what the field holds with what it held before, and type lost or swapped characters once more in place of what arrived. What the field does the same way twice SHALL stay. A field the driver cannot read, or one that moves the keyboard on, SHALL be left unchecked.
 
-Typing again SHALL NOT repeat what the app already did with the text: a text with a newline is never typed again, and a field that holds only what followed a newline, a space or a comma SHALL be left alone.
-
 #### Scenario: A key is lost in a field with text
 - **WHEN** the agent types ` world` after `hello` and one character does not arrive
 - **THEN** the field holds `hello world`
@@ -24,6 +22,13 @@ Typing again SHALL NOT repeat what the app already did with the text: a text wit
 - **WHEN** the field adds or changes characters as they are typed
 - **THEN** the driver leaves the field as the app made it
 
+#### Scenario: Focus arrives late
+- **WHEN** the field takes the keyboard shortly after the action starts
+- **THEN** the driver waits for it and types all of the text
+
+### Requirement: Typing again repeats nothing
+On iOS the driver SHALL NOT type again what the app already acted on: a text with a newline is never typed again, and a field that holds only what followed a newline, a space or a comma SHALL be left alone.
+
 #### Scenario: A composer sends on return
 - **WHEN** the field sends the first line at the newline and holds the second
 - **THEN** that line is sent once and the action succeeds
@@ -31,10 +36,6 @@ Typing again SHALL NOT repeat what the app already did with the text: a text wit
 #### Scenario: A tag field takes the first tag
 - **WHEN** a comma or a space turns what was typed so far into a tag
 - **THEN** each tag is added once
-
-#### Scenario: Focus arrives late
-- **WHEN** the field takes the keyboard shortly after the action starts
-- **THEN** the driver waits for it and types all of the text
 
 ### Requirement: iOS fails a text it could not get in
 `input_text` on iOS SHALL fail when a length limit cut the text short, and when a password field, read only as a count of characters, took only some of them. A field that reads empty or as before SHALL be left alone. The message SHALL carry counts and never the text.

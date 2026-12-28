@@ -90,8 +90,8 @@ extension TypedText {
         return TypedComparison(outcome: .missing, arrived: after)
     }
 
-    /// Whether `value` is the end of `typed` from just after a newline, a space or a comma. Spaces
-    /// at either end of the two do not count.
+    /// Whether `value` is the end of `typed` from just after a newline, a space or a comma. Trailing
+    /// spaces do not count.
     private static func isAfterSeparator(_ value: [String], of typed: [String]) -> Bool {
         func trimmed(_ characters: [String]) -> [String] {
             var result = characters

@@ -27,7 +27,7 @@ On iOS, after `input_text` into a focused text field the driver SHALL compare wh
 - **THEN** the driver waits for it and types all of the text
 
 ### Requirement: iOS fails a text it could not get in
-`input_text` on iOS SHALL fail when a length limit cut the text short, and when a password field, read only as a count of characters, did not take every one. The message SHALL carry counts and never the text.
+`input_text` on iOS SHALL fail when a length limit cut the text short, and when a password field, read only as a count of characters, took only some of them. A field that reads empty or as before SHALL be left alone. The message SHALL carry counts and never the text.
 
 #### Scenario: Field limits the length
 - **WHEN** the agent types 10 characters into an empty field that allows at most 6

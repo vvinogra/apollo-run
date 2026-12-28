@@ -5,7 +5,9 @@
 // then one `id,parent,x,y,width,height[,keyboard]` for each element in document order.
 // Prints the covered ids, space separated.
 
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 
 let args = Array(CommandLine.arguments.dropFirst())

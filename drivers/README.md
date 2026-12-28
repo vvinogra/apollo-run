@@ -187,7 +187,8 @@ iOS:
   view an app draws over another in the same window is still reported.
 - `EnterText` reads the focused text field back (`TypedText.swift`). Lost or swapped characters are
   deleted and typed once more; what the field does the same way twice stays, except a text cut short by
-  a length limit, which fails, as does a password field that did not take every character. A field
+  a length limit, which fails, as does a password field that took only some of the characters (one that
+  took none reads like a field the app cleared, and passes). A field
   without a focus the runner can read (a web view, a game), one that moves the keyboard on, and a text
   with a tab, a delete or (outside a text view) a newline are typed unchecked.
 - The server accepts the host's keepalive pings (one every 10 s); the default allows one in 5 minutes,

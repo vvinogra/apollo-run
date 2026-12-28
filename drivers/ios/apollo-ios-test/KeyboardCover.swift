@@ -1,6 +1,8 @@
 // Written for apollo-run (Apache-2.0).
 
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 
 /// An element of the app's snapshot, as far as the keyboard rule needs it.
@@ -39,10 +41,13 @@ enum KeyboardCover {
         let inside = area.insetBy(dx: -0.5, dy: -0.5)
 
         var covered: Set<String> = []
+        let onScreen = CGRect(origin: .zero, size: screen)
         for element in elements where element.id != root {
             // Document order: the branches before the keyboard's are drawn below it.
             if branch[element.id] == ofKeyboard { break }
-            if inside.contains(element.frame) { covered.insert(element.id) }
+            // Frames are not clipped to the screen: only what of one is on the screen could be seen.
+            let shown = element.frame.intersection(onScreen)
+            if !shown.isNull && inside.contains(shown) { covered.insert(element.id) }
         }
         return covered
     }

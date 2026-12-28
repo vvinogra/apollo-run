@@ -134,7 +134,7 @@ if [[ "${APOLLO_IOS_ANY_CODEGEN:-}" != 1 ]]; then
   GRPC_SWIFT_PROTOBUF_PIN="$(pinned grpc-swift-protobuf)"
   for pair in "protoc-gen-swift $SWIFT_PROTOBUF_PIN" "protoc-gen-grpc-swift-2 $GRPC_SWIFT_PROTOBUF_PIN"; do
     read -r tool want <<<"$pair"
-    have="$("$tool" --version 2>/dev/null | awk 'NR == 1 { print $NF }')" || have=""
+    have="$("$tool" --version </dev/null 2>/dev/null | awk 'NR == 1 { print $NF }')" || have=""
     [[ "${have%.*}" == "${want%.*}" ]] && continue
     printf '%s is %s, and the driver needs %s.x (Package.resolved pins %s): its generated code would not compile.\n' \
       "$tool" "${have:-of an unknown version}" "${want%.*}" "$want" >&2

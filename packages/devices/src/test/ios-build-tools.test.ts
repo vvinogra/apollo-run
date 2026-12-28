@@ -69,8 +69,8 @@ test('build script: a Swift code generator that does not match the pins stops th
   tool('protoc', 'exit 7');
   tool('xcodebuild', 'exit 1');
   tool('node', `exec '${process.execPath}' "$@"`);
-  const run = (env: Record<string, string> = {}): { code: number | null; err: string } => {
-    const r = spawnSync(join(dir, 'scripts', 'build-drivers-ios.sh'), [], { env: { PATH: `${bin}:/usr/bin:/bin`, ...env }, encoding: 'utf8' });
+  const run = (env: Record<string, string> = {}, input = ''): { code: number | null; err: string } => {
+    const r = spawnSync(join(dir, 'scripts', 'build-drivers-ios.sh'), [], { env: { PATH: `${bin}:/usr/bin:/bin`, ...env }, encoding: 'utf8', input });
     return { code: r.status, err: r.stderr };
   };
 
@@ -84,6 +84,9 @@ test('build script: a Swift code generator that does not match the pins stops th
   assert.equal(run({ APOLLO_IOS_ANY_CODEGEN: '1' }).code, 7, 'the override builds with what is installed');
   generators('1.33.3', '2.4.4');
   assert.match(run().err, /protoc-gen-grpc-swift-2 is 2\.4\.4, and the driver needs 2\.1\.x/);
+  // A plugin too old to know --version reads a request from stdin: it gets none, and nothing to wait for.
+  tool('protoc-gen-swift', 'cat');
+  assert.match(run({}, 'from-stdin 1.33.3\n').err, /protoc-gen-swift is of an unknown version/);
 });
 
 test('build script: App Store Connect API key options are all-or-nothing and validated', () => {

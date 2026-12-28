@@ -20,6 +20,8 @@ const content = [
   'submit,main,20,762,353,34',
   'submitText,submit,172,770,49,18',
   'bottomEdge,main,0,818,393,34',
+  // Runs past the screen's bottom edge: all of it that could be seen is under the keys.
+  'runsOff,main,20,830,353,44',
 ];
 const accessory = ['bar,app,0,0,393,852', 'done,bar,321,517,72,44'];
 const keys = ['keys,app,0,0,393,852', 'keyboard,keys,0,561,393,233,keyboard', 'shift,keyboard,0,676,50,46', 'globe,keys,8,784,69,68'];
@@ -36,9 +38,9 @@ test('the elements wholly under a docked keyboard are covered, and nothing else'
   };
 
   // Under the keys and the bar below them; not the straddling one, the accessory's or the keyboard's own.
-  assert.equal(covered([app, ...content, ...accessory, ...keys]), 'bottomEdge submit submitText');
+  assert.equal(covered([app, ...content, ...accessory, ...keys]), 'bottomEdge runsOff submit submitText');
   // A window of the app drawn above the keyboard (a toast) is visible.
-  assert.equal(covered([app, ...content, ...keys, 'toast,app,0,0,393,852', 'message,toast,20,760,353,40']), 'bottomEdge submit submitText');
+  assert.equal(covered([app, ...content, ...keys, 'toast,app,0,0,393,852', 'message,toast,20,760,353,40']), 'bottomEdge runsOff submit submitText');
   // No keyboard, nothing covered.
   assert.equal(covered([app, ...content]), '');
   // A floating iPad keyboard covers only itself.

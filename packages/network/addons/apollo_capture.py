@@ -17,7 +17,7 @@
 
 - `apollo_reverse_ports` ("<device port>:<computer port>,..."; unset: off): the device's
   `adb reverse` forwards to another port. A connection for the device's loopback (localhost,
-  127.x, ::1, 0.0.0.0) at one is made to that port of this computer, as adb would, and recorded as asked.
+  127.x, ::1, 0.0.0.0, or a name with no other addresses) at one is made to that port of this computer, as adb would, and recorded as asked.
 
 It imports nothing but the standard library at load time, so it can be tested without mitmproxy.
 """
@@ -61,6 +61,20 @@ class Capture:
             return []
         return [info[4][0] for info in infos]
 
+    def is_device_loopback(self, host, found):
+        """Whether `host`, which this computer resolves to `found`, is the device's own loopback."""
+        name = host.lower()
+        # Loopback to the device whatever this computer's hosts file adds to it.
+        if name == "localhost":
+            return True
+        # To the device, the computer's own name is the computer on the network, though here it may
+        # resolve to loopback (Debian's hosts file gives it 127.0.1.1 only).
+        if name.split(".")[0] == socket.gethostname().split(".")[0].lower():
+            return False
+        # Every address, not only the first. 0.0.0.0 and :: reach the loopback too.
+        ips = [ipaddress.ip_address(a) for a in found]
+        return bool(ips) and all(ip.is_loopback or ip.is_unspecified for ip in ips)
+
     async def on_this_computer(self, host, port, options):
         """Where on this computer the device's connection to `host`:`port` belongs; None to leave it."""
         alias = options.apollo_host_alias
@@ -69,15 +83,12 @@ class Capture:
         if not alias and forwarded is None:
             return None
         # A name such as 10.0.2.2.nip.io or 127.0.0.1.nip.io means the same to the device.
-        first = (await self.addresses(host, port))[:1]
-        if alias and (host == alias or first == [alias]):
+        found = await self.addresses(host, port)
+        if alias and (host == alias or found[:1] == [alias]):
             return ("127.0.0.1", port)
-        # "localhost", not an address: a server that listens on ::1 only is found too.
-        if forwarded is not None and first:
-            ip = ipaddress.ip_address(first[0])
-            # 0.0.0.0 and :: reach the device's loopback too.
-            if ip.is_loopback or ip.is_unspecified:
-                return ("localhost", int(forwarded))
+        if forwarded is not None and self.is_device_loopback(host, found):
+            # "localhost", not an address: a server that listens on ::1 only is found too.
+            return ("localhost", int(forwarded))
         return None
 
     async def server_connect(self, data):

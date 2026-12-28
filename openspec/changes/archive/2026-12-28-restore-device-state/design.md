@@ -23,7 +23,7 @@ Each test attempt leases a device and gets a driver of its own, which is dispose
 ## Risks / Trade-offs
 
 - A suite that relied on one test's setting in the next now has to set it in each test → called out in the changeset.
-- A permission pre-granted on a simulator by a script is reset after a test that changes it → documented; grant it in the test's `launch_app`.
+- A permission pre-granted on a simulator by a script is reset after a test that changes it → documented; a test that needs it grants it in a plain-language step (`--allow set-permissions`).
 - A killed process (SIGKILL) restores nothing → same as the existing network restore.
 - An app's own bar button placed flush with the bar's side would be taken for a back button on iOS 18 → UIKit insets the items it lays out.
 - The Android mock location is still not restored → out of scope (see the proposal).

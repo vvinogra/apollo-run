@@ -15,6 +15,12 @@ const android = join(root, 'drivers/android/app/src/androidTest/java/app/apollo/
 const ios = join(root, 'drivers/ios/apollo-ios-test');
 const read = (...p: string[]): string => readFileSync(join(...p), 'utf8');
 
+test("Android: the driver accepts the host's keepalive pings, or a quiet call loses its connection", () => {
+  const every = Number(/'grpc\.keepalive_time_ms': ([\d_]+)/.exec(read(root, 'packages/devices/src/grpc/client.ts'))?.[1]?.replaceAll('_', ''));
+  const allowed = Number(/\.permitKeepAliveTime\((\d+), TimeUnit\.SECONDS\)/.exec(read(android, 'grpc/GrpcDriverServer.kt'))?.[1]);
+  assert.ok(allowed * 1000 <= every, `the host pings every ${every} ms, the driver allows one every ${allowed} s`);
+});
+
 test('Android: no java.time (API 26+) in a driver with minSdk 23', () => {
   const minSdk = /minSdk\s*=\s*(\d+)/.exec(read(root, 'drivers/android/app/build.gradle.kts'))?.[1];
   assert.equal(minSdk, '23');
@@ -45,8 +51,10 @@ test('Android: long text goes in whole, and a cut-off text is put right or repor
   assert.match(device, /val pasteLong = text\.length > INPUT_TEXT_MAX_CHARS && Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.N/);
   const impl = read(android, 'grpc/DriverServiceImpl.kt');
   // A text that replaces all the field holds is set in one go; a second try goes in the same way.
-  assert.match(impl, /val field = ApolloActions\.focusedField\(\)[\s\S]{0,300}if \(replacesAll && text\.length > DeviceActions\.INPUT_TEXT_MAX_CHARS\)/);
-  assert.match(impl, /ApolloActions\.typeChecked\(field, value, cleared\)/);
+  assert.match(impl, /val field = ApolloActions\.focusedField\(\)/);
+  assert.match(impl, /ApolloActions\.typeChecked\(field, value, cleared\) \{ text, replacesAll ->\s*if \(replacesAll && text\.length > DeviceActions\.INPUT_TEXT_MAX_CHARS\)/);
+  // With no field focused the keys are typed, then what took focus is checked.
+  assert.match(impl, /DeviceActions\.enterText\(value, false, 0\)\s*ApolloActions\.checkWhatTookFocus\(value\)/);
   assert.doesNotMatch(impl, /debugLog\([^)]*request\.value\}/, 'the typed text is not logged');
   const actions = read(android, 'action/ApolloActions.kt');
   assert.match(actions, /focusedTextField\(\)\?\.takeIf \{ it == field \} \?: return null/, 'focus moved: not checked');

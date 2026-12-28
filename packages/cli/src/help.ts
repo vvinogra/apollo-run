@@ -89,6 +89,7 @@ export const ERROR_CODES_HELP: readonly (readonly [code: string, exitCode: numbe
   ['network_capture_incomplete', 3, true, 'A test\'s network capture is incomplete or missing; the test\'s own result stands.'],
   ['retry_incomplete', 3, true, 'A retry of a failed test ended in an error, not a verdict, so the failed result stands. Exit 4 when the retry was stopped with the run.'],
   ['push_not_delivered', null, false, 'A warning: a push step without android_action passed on Android, but only the shell posted a notification; the app never received the push.'],
+  ['load_warning', null, false, 'A warning: a test file loaded, but a step of it does less than it reads like, such as a flow call that checks nothing on a platform.'],
   ['teardown_failed', null, false, 'A warning: a test\'s teardown did not pass; the test\'s own result stands.'],
   ['cancelled_by_signal', 4, true, 'The run was cancelled (Ctrl-C or SIGTERM) before it finished.'],
   ['cost_limit_reached', 4, false, 'The run reached its cost limit before it finished.'],
@@ -431,6 +432,8 @@ Limits and retries:
   --max-actions <n>        Cap on each test's actions (tapping a field and typing into it is one)
   --max-cost-usd <usd>     Cap on each test's cost
   --max-run-cost-usd <usd> Cost limit for the whole run (default 20); reaching it stops the run (exit 4)
+  A limit in the user config's limits: section (max_cost_usd, timeout_s, max_actions,
+  max_run_cost_usd) applies to every run: a flag only lowers it
 
 Output:
   --artifacts <dir>        Reports and per-test artifacts (default ./artifacts)

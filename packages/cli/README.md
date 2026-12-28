@@ -86,7 +86,9 @@ model or reading a secret. Paths, `--suite`, `--tag`, `--exclude-tag`, `--platfo
 select and compile as they do for `run`, through the same code (`loadSelected` in
 `@apollo-run/spec`), so a listing shows what that run would take. A file that does not compile and
 two files with one test id are listed as problems, and the command exits 2; a test the selection
-leaves out is not checked. With none of paths, `--suite`, `--tag`, `--exclude-tag` and
+leaves out is not checked. What a listed test loads with but likely does not check (a flow call
+that does nothing on its platform, say) is a `warning:` line on stderr and, with `--json`, in
+`warnings`. With none of paths, `--suite`, `--tag`, `--exclude-tag` and
 `--platform`, every suite file (it must load and name tests), flow and env file is checked too.
 In a folder that holds more than one kind of file (the workspace root, or one folder for two of
 tests, flows, env and suites), only a file with a `tests:` key is listed as a suite, env files are
@@ -328,6 +330,14 @@ A video holds every frame of the attempt and cannot be scrubbed:
   after a `remember` step still masks. A process that exits before the attempt finishes, or a
   rewrite that fails (a warning), leaves the file as it was written, with the keys of its last
   rewrite (none before one); a value the app sent URL-encoded is not masked in the HAR.
+
+## `apollo-run report [dir]`
+
+Serves a run's artifacts directory (default `./artifacts`) in the local report viewer
+(`@apollo-run/report-web`): it listens on 127.0.0.1 only, prints the URL to open, which holds a
+random token, and keeps serving until Ctrl-C or SIGTERM, then exits 0. `--port <n>` picks the port
+(1 to 65535; a free one by default). A directory that is not there, a bad port, more than one
+directory or a viewer that cannot start exits 2.
 
 ## `apollo-run mcp serve | install | uninstall`
 

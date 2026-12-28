@@ -40,6 +40,8 @@ export interface UiNode {
   scrollable?: boolean;
   editable?: boolean;
   selected?: boolean;
+  /** An Android password field (`is_password`); iOS says it in the role, `secure_text_field`. */
+  password?: boolean;
   /**
    * The element reacts to a tap (Android `is_clickable` or `is_long_clickable`). Absent means not
    * reported: iOS snapshots carry no such flag, so iOS leaves it out.

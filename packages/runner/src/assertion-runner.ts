@@ -112,7 +112,7 @@ export function assertionDiff(assertion: Assertion, obs: Observation | undefined
   } else if ('text_equals' in assertion) {
     actual = single(hits, (n) => `text ${[norm(n.text), norm(n.label)].filter((v) => v !== undefined).map((v) => q(v!)).join(' / ') || '""'}`);
   } else if ('checked' in assertion || 'unchecked' in assertion) {
-    actual = single(hits, (n) => (n.checked === undefined ? 'not a checkbox or switch' : n.checked ? 'checked' : 'unchecked'));
+    actual = single(hits, (n) => (n.checked === undefined ? 'not a checkbox, switch or radio button' : n.checked ? 'checked' : 'unchecked'));
   } else {
     actual = single(hits, (n) => (isEnabled(obs.hierarchy, n) ? 'enabled' : 'disabled'));
   }

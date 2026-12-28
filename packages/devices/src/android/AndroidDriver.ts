@@ -460,7 +460,8 @@ export class AndroidDriver extends GrpcDriverBase {
         await this.write('setLocation', { latitude: 0, longitude: 0, reset: true }, s);
       } finally {
         // Written only when it changed: a phone that refuses `appops set` has nothing to put back.
-        if (await mode(this.baseAdb, s) !== before) await this.baseAdb.shellChecked(this.serial, ['appops', 'set', ANDROID_DRIVER_PACKAGE, 'android:mock_location', before], { signal: s });
+        // A read that fails does not say it is unchanged, so then it is written too.
+        if (await mode(this.baseAdb, s).catch(() => undefined) !== before) await this.baseAdb.shellChecked(this.serial, ['appops', 'set', ANDROID_DRIVER_PACKAGE, 'android:mock_location', before], { signal: s });
       }
     };
   }

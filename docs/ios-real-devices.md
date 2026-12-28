@@ -106,12 +106,21 @@ What works differently from the simulator:
 | `set_location` | done by the runner (`XCUIDevice.location`) |
 | putting settings back on release | appearance and rotation are restored, and apps launched in a changed language are stopped |
 | video recording | not supported |
+| `device: { biometric: ... }` | not supported |
+| `device: { network: ... }` | not supported |
+| `device: { push: ... }` | not supported |
+| `device: { image: ... }` | not supported, to the camera and to the gallery |
 | device log | `idevicesyslog` |
 
 A location set with `set_location` ends when the runner stops, which is when the device is released: after
 each test, or at `release_device` in an MCP session.
 
-Unsupported actions fail the step with "not supported on real iOS devices".
+An unsupported action fails the step with an error that says so: "not supported on real iOS devices" for
+permissions, "... not supported on ios physical devices" for biometrics, network, push and images. Some
+steps do not get that far: outside `teardown`, a `device: { network: ... }` step or a camera image step
+(`to: camera`) that can only run on iOS is rejected when the test loads. Video is not a failure:
+`--record-video` only adds a warning. The other `device:` action, `otp`, works: the host makes or reads
+the code.
 
 ## Device states
 
@@ -175,8 +184,9 @@ version and Xcode version in the PR.
    temp dir, no `iproxy` or
    `xcodebuild` process is left (`pgrep -fl 'iproxy|xcodebuild'`), and `xcrun devicectl device info processes
    --device <udid>` shows no runner.
-6. Press Ctrl+C once during a run: it finishes the current step, writes reports and exits with code 2. Start again
-   and press Ctrl+C twice: it exits at once with code 130. In both cases step 5 still holds.
+6. Press Ctrl+C once during a run: the step in progress is cut short, the reports are written and the run exits
+   with code 4. Start again and press Ctrl+C twice: it exits at once with code 130. In both cases step 5 still
+   holds.
 7. Lock the device and start a run: it fails at once with the "unlock the device" hint.
 8. Start a run with Wi-Fi only (cable unplugged): the device is reported as needs_action, without waiting.
 9. A test with `clearState` on an app installed from a file reinstalls it; `set_location` to a far-away place shows

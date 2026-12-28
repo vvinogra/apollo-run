@@ -28,7 +28,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "pretest": "tsc -b tsconfig.json",
-    "test": "node --test 'dist/**/*.test.js'",
+    "test": "node --test --test-timeout=300000 'dist/**/*.test.js'",
     "schema": "tsc -b tsconfig.json && node scripts/write-schemas.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },

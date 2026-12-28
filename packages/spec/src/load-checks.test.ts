@@ -114,6 +114,43 @@ test('a reference built around another suggests no part of a name', () => {
   assert.match(substitute('$secrets.otp_1${memory.a}', bindings).problems.join(), /did you mean \$\{secrets\.otp_1\}\?/);
 });
 
+test('a part of a name before a brace, or before a reference that lacks the outer one, is not suggested', () => {
+  const bindings = { secrets: new Set(['password', 'otp_1']), variables: { n: '1' }, memory: true };
+  const problemsOf = (written: string): string => substitute(written, bindings).problems.join(' | ');
+  for (const inner of ['${memry.a}', '${mem.a}', '${env.n}', '${n}', '{{n}}']) {
+    for (const written of [`\${secrets.otp_${inner}}`, `{secrets.otp_${inner}}`, `$secrets.otp_${inner}`]) {
+      assert.match(problemsOf(written), /a reference cannot be built around another/, written);
+      assert.doesNotMatch(problemsOf(written), /did you mean \$\{secrets\./, written);
+    }
+  }
+  // The near miss inside is reported too.
+  assert.match(problemsOf('${secrets.otp_${memry.a}}'), /did you mean \$\{memory\.a\}\?/);
+  for (const written of ['${secrets.otp_${memory.a}', '{secrets.otp_${memory.a}', '{secrets. ${memory.a}']) {
+    assert.match(problemsOf(written), /a reference cannot be built around another/, written);
+    assert.doesNotMatch(problemsOf(written), /did you mean/, written);
+  }
+  // A closed reference is judged by itself, whatever follows it.
+  for (const written of ['${secrets}${x}', '${memory}${']) assert.match(problemsOf(written), /is not a reference/, written);
+  // A whole name followed by another reference is still a suggestion.
+  assert.match(problemsOf('${secret.password${secrets.password}'), /did you mean \$\{secrets\.password\}\?/);
+});
+
+test('a reference that is the whole name of a braceless or $-less one is a near miss', () => {
+  const bindings = { secrets: new Set(['password']), variables: { user: 'ann' }, params: { f: 'a b' }, memory: true };
+  for (const written of [
+    '{secrets.${memory.a}}', '$secrets.${memory.a}', '{secrets.${memory.a}_otp}', '{variables.${memory.a}}', '$params.${memory.a}',
+    '{memory.${secrets.password}}', '{secret.${memory.a}}',
+  ]) {
+    const { problems } = substitute(`Type ${written}`, bindings);
+    assert.equal(problems.length, 1, `${written}: ${problems.join('; ')}`);
+    assert.match(problems[0]!, /a reference cannot be built around another/, written);
+  }
+  // Without a reference to build around, an empty name is left as written; next to one is not around it.
+  for (const text of ['Costs $env.', '$vars.${HOME}', '{env.${HOME}}', '{secrets.}', '{env.prod && ${memory.a}}', '${params${x}}', '{secrets.}${memory.a}']) {
+    assert.deepEqual(substitute(text, bindings).problems, [], text);
+  }
+});
+
 test('a reference built around another is reported once, as joined', () => {
   for (const written of ['${variables.x_${params.f}}', '${secrets.${params.f}}']) {
     const { problems } = substitute(written, { params: { f: '1' }, variables: { x_1: 'v' }, secrets: new Set(['1']) });

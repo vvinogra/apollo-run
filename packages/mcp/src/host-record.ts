@@ -7,7 +7,7 @@
  */
 import type { ActionIntent } from '@apollo-run/agent';
 import type { Point, UiNode } from '@apollo-run/devices';
-import { misspelledReferences, type Assertion } from '@apollo-run/spec';
+import { misspelledReferences, unescapeLiterals, type Assertion } from '@apollo-run/spec';
 import { REDACTED } from '@apollo-run/security';
 import { stringify } from 'yaml';
 
@@ -185,7 +185,8 @@ export function stepOf(rec: RecordedAct): { step: SavedStep | undefined; warning
   })();
   // A `${variables.x}`-style reference cannot be written literally in a test: compiling would replace it (or fail). The step is left out.
   const texts = typeof step === 'string' ? [step] : Object.values(step.device);
-  if (texts.some((t) => PLACEHOLDER.test(t) || misspelledReferences(t).length > 0)) {
+  // Loading would also drop a backslash that stands before such text, since there it is an escape.
+  if (texts.some((t) => PLACEHOLDER.test(t) || misspelledReferences(t).length > 0 || unescapeLiterals(t) !== t)) {
     warnings.push(`step ${rec.n} was left out: it holds a \${variables|secrets|params|memory.*} reference or text close to one, which a test would replace or refuse; add it by hand`);
     return { step: undefined, warnings };
   }

@@ -1470,6 +1470,25 @@ test('a multi-device lease: devices reach runTest, a timeout with a hung role re
   assert.equal(out.exitCode, 3);
 });
 
+test('roles whose devices leave every step out are not run, never passed', async (t) => {
+  const h = await harness([]);
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  h.input.tests = [{
+    ...compiled('ios-steps'),
+    devices: [{ role: 'alice' }],
+    steps: [{ kind: 'action', text: 'Tap Next', source, device: 'alice', platform: 'ios' }],
+  }];
+  h.input.acquireDriver = async (test): Promise<DriverLease> => {
+    const alice = new FakeApp(counterApp());
+    return { driver: alice, platform: 'android', devices: { alice: { driver: alice, platform: 'android' } }, release: ({ reset }) => { h.released.push({ testId: test.id, reset }); } };
+  };
+  const out = await runSuite(h.input);
+  assert.equal(out.results[0]!.status, 'error');
+  assert.match(out.results[0]!.message, /not run: no step is left to run on the devices it got/);
+  assert.equal(out.exitCode, 3);
+  assert.deepEqual(h.released, [{ testId: 'ios-steps', reset: false }]);
+});
+
 // ---- progress, and the reports while a run goes (openspec/specs/ci-reporting) ----
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';

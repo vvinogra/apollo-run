@@ -637,3 +637,17 @@ test('test view of a multi-device test: a role without a recording shows its own
   assert.equal(elements(alice, 'video')[0]!.attrs.get('src'), '/files/tests/pairing/video-alice.mp4');
   assert.equal(byClass(alice, 'media-note').length, 0, 'bob\'s note is not shown for alice');
 });
+
+test('run view: names the suite and the flows that say what they are, as text', () => {
+  const suite = { name: 'Nightly <checks>', description: 'Runs at night' };
+  const flows = [{ flow: 'auth/login', name: 'Sign in' }, { flow: 'quiet' }];
+  const s = parseSummary(runSummaryJson({ ...RUN, suite, flows }))!;
+  const view = renderRun(doc, '.', s);
+  assert.deepEqual(byClass(view, 'analysis-copy').map((n) => n.textContent), [
+    'Suite: Nightly <checks> · Runs at night',
+    'Flow auth/login: Sign in',
+  ]);
+  assertInert(view);
+  assert.equal('suite' in summary || 'flows' in summary, false);
+  assert.equal(byClass(renderRun(doc, '.', summary), 'analysis-card').length, 0);
+});

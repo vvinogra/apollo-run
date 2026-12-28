@@ -19,9 +19,11 @@ export const EXIT_CRASH = 1;
 export interface MainOptions extends StdioOptions {
   /** Where the server looks for the apollo workspace (upward). Default: the process's working directory. */
   cwd?: string;
+  /** `ServerBaseDeps.chooseWorkspace`. */
+  chooseWorkspace?: boolean;
 }
 
-export function main({ cwd = process.cwd(), ...options }: MainOptions = {}): void {
+export function main({ cwd = process.cwd(), chooseWorkspace = false, ...options }: MainOptions = {}): void {
   routeConsoleToStderr();
   const redact = envSecretRedactor(process.env);
   // When the host dies, writes to stdout and stderr fail (EPIPE) and each failure is an 'error'
@@ -61,6 +63,7 @@ export function main({ cwd = process.cwd(), ...options }: MainOptions = {}): voi
   runStdio(
     {
       cwd,
+      chooseWorkspace,
       home: homedir(),
       stdin: process.stdin,
       stdout: process.stdout,

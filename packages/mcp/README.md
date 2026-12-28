@@ -17,6 +17,12 @@ the entry for you). The server finds the apollo workspace upward from there, as 
 (a `${...}` the host did not expand is ignored with a warning). Inside this repository the
 workspace package's own bin, `apollo-mcp` (`dist/bin.js`), runs the same server.
 
+`--choose-workspace` is for a client that starts the server outside the project, as a plugin that
+carries the server does (Codex starts it in the plugin's folder). The server then has one more tool,
+`set_workspace { path }`, and searches for the workspace from the path the agent gives it, never from
+its own directory. Until then the tools that need the project are refused with a text that says to
+call it. The project cannot change while a run or a host session is active. It excludes `--workspace`.
+
 `--tools <groups>` exposes only some of the tools: a comma-separated list (the flag may be
 repeated) of `tests`, `device` and `debug`, or `all`, the default. `get_server_info` and
 `diagnose_setup` are always exposed. `debug` needs `device` (every debug tool takes a session that

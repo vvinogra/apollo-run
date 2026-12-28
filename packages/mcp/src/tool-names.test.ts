@@ -19,10 +19,12 @@ import { fileURLToPath } from 'node:url';
 import { HOST_ACTION_DESCRIPTIONS } from './host-action.js';
 import { toolGroupOf, validToolGroupSelections } from './tools/groups.js';
 import { BUILTIN_TOOLS } from './tools/index.js';
+import { setWorkspaceTool } from './tools/set-workspace.js';
 import { world } from './test-support/host-world.js';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-const TOOLS: readonly string[] = BUILTIN_TOOLS.map((tool) => tool.name);
+/** Every tool a server can have: the built-in ones, and the one `--choose-workspace` adds. */
+const TOOLS: readonly string[] = [...BUILTIN_TOOLS, setWorkspaceTool].map((tool) => tool.name);
 const TOOL_SET: ReadonlySet<string> = new Set(TOOLS);
 
 /**

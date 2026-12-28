@@ -117,8 +117,8 @@ lease see it) and ends when the runner stops.
 
 An unsupported action fails the step with an error that says so: "not supported on real iOS devices" for
 permissions, "... not supported on ios physical devices" for biometrics, network, push and images. Some
-steps do not get that far: outside `teardown`, a `network` step or an `image: { to: camera }` step that
-can only run on iOS is rejected when the test loads. Video is not a failure: `--record-video` only adds a
+steps do not get that far: outside `teardown`, a `device: { network: ... }` step or a camera image step
+(`to: camera`) that can only run on iOS is rejected when the test loads. Video is not a failure: `--record-video` only adds a
 warning. The other `device:` action, `otp`, works: the host makes or reads the code.
 
 ## Device states

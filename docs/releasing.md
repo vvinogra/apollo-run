@@ -79,10 +79,15 @@ For a second pair of eyes, add yourself as a required reviewer on the `npm` envi
 
 The directories pick up a merge to `main` by themselves once the plugin is listed. A merged version bump points the plugin at a version that npm gets a few minutes later, when the release workflow publishes it.
 
+**The ZIP for OpenAI's plugin directory.** That directory wants a plugin that holds its MCP server and every dependency. `scripts/pack-plugin.mjs` builds it from the npm package that `scripts/pack-npm.mjs` assembled: the same Codex manifest and skills, the server in `server/` with its npm dependencies bundled into it and their licenses in `server/THIRD_PARTY_LICENSES`, and a `.mcp.json` that runs it with the user's own `node`. It fails when the ZIP breaks one of the directory's limits. Codex starts such a server in the plugin's folder, so the entry passes `--choose-workspace` and the agent names the project with `set_workspace`.
+
+Each release attaches it to the GitHub release as `apollo-run-codex-plugin-<version>.zip`. Upload that file in OpenAI's plugin portal; every new version is a new upload.
+
 Listing it (once, by the repository owner):
 
 - **Claude**: at [claude.ai/directory/manage](https://claude.ai/directory/manage), Submit new, Plugin bundle, repository `vvinogra/apollo-run`, plugin path `plugins/apollo-run`, branch `main`. It needs a paid Claude plan and GitHub connected on claude.ai.
 - **Cursor**: at [cursor.com/marketplace/publish](https://cursor.com/marketplace/publish), with the repository URL. Cursor reviews every plugin and every update by hand.
+- **Codex**: OpenAI must first [approve the organization for local MCP servers](https://developers.openai.com/plugins/deploy/desktop-only). Then, in the plugin portal, Create plugin, Skills only, Upload ZIP, with the ZIP of the latest release.
 
 ## MCP registry
 

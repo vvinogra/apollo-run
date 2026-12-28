@@ -9,6 +9,7 @@ import { SecretVault, type Assertion, type CompiledTest, type ResolvedStep } fro
 import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppHooks, type FakeAppSpec, type FakeCall, type FakeStep } from '@apollo-run/agent/testing';
 import { RunBudget, type Clock } from './budget.js';
 import { runTest, type ArtifactSink, type RunTestInput, type TestEvent, type TestResult } from './run-test.js';
+import { driveClock } from './testing/drive-clock.js';
 
 /** Deterministic clock: timers fire only on `advance`. */
 class FakeClock implements Clock {
@@ -88,13 +89,7 @@ async function run(
   const events: TestEvent[] = [];
   const sink: ArtifactSink = { onEvent: (e) => events.push(e), finish: () => {} };
   const pending = runTest({ test: t, driver: app, llm, budget, sink, appIds: [SHOP_APP], platform: 'android', graceMs: 50, ...opts.input });
-  let settled = false;
-  void pending.then(() => { settled = true; }, () => { settled = true; });
-  for (let i = 0; i < 2_000 && !settled; i++) {
-    await new Promise((r) => setImmediate(r));
-    if (!settled) clock.advance(100);
-  }
-  return { res: await pending, app, clock, calls: model.calls, events };
+  return { res: await driveClock(clock, pending, 100), app, clock, calls: model.calls, events };
 }
 
 test('the planner says done but an expected_state assert fails: the test is failed with cause assertion and a diff', async () => {
@@ -196,13 +191,7 @@ test('a run cancel mid-assert ends the test as error/cancelled', async () => {
   const budget = new RunBudget({ clock, signal: cancel.signal }).startTest(t);
   const app = new FakeApp(counterApp(), { onStable: (_a, n) => { if (n === 3) cancel.abort(); } });
   const pending = runTest({ test: t, driver: app, llm: (meter) => fakeLlm({}, { meter }).llm, budget, sink: { finish: () => {} } });
-  let settled = false;
-  void pending.then(() => { settled = true; });
-  for (let i = 0; i < 200 && !settled; i++) {
-    await new Promise((r) => setImmediate(r));
-    clock.advance(100);
-  }
-  const res = await pending;
+  const res = await driveClock(clock, pending, 100);
   assert.equal(res.status, 'error');
   assert.equal(res.reason, 'cancelled');
   assert.equal(res.cause, undefined);

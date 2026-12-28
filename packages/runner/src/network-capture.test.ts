@@ -22,6 +22,7 @@ import {
   type TestEvent,
   type TestResult,
 } from './run-test.js';
+import { driveClock } from './testing/drive-clock.js';
 
 const PLANNER = 'anthropic/fake-planner';
 const GROUNDER = 'google/fake-grounder';
@@ -45,16 +46,6 @@ class FakeClock implements Clock {
       tm.fn();
     }
   }
-}
-
-async function driveClock<T>(clock: FakeClock, pending: Promise<T>, stepMs: number): Promise<T> {
-  let settled = false;
-  void pending.then(() => { settled = true; }, () => { settled = true; });
-  for (let i = 0; i < 2_000 && !settled; i++) {
-    await new Promise((r) => setImmediate(r));
-    if (!settled) clock.advance(stepMs);
-  }
-  return pending;
 }
 
 const shot = (n: number) => new Uint8Array([0x89, 0x50, 0x4e, 0x47, n]);

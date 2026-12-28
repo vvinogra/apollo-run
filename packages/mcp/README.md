@@ -139,8 +139,8 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
   command with nothing changed. `--dry-run` stops there and prints what would change: our entry
   before and after, with the values of keys you added shown as `(kept)`, never their content.
 - `--with-skills` copies `skills/apollo-generate-test`, `apollo-test-and-fix` and `apollo-use-cli`
-  (write, run and fix tests), and `apollo-reproduce-bug` and `apollo-fix-app` (host-mode bug
-  workflows: reproduce with observe_device, act_on_device, wait_for_condition, get_app_logs,
+  (write, run and fix tests), and `apollo-explore-app`, `apollo-reproduce-bug` and `apollo-fix-app` (host-mode bug
+  workflows: walk the app to find bugs, reproduce with observe_device, act_on_device, wait_for_condition, get_app_logs,
   get_network_requests, set_network_faults, get_app_state, get_app_performance and get_ui_tree, save it
   with save_as_test, record_screen and export_bug_report, then fix, install_app and re-check) to Claude Code's skills folder: `~/.claude/skills/`
   (`$CLAUDE_CONFIG_DIR/skills`, user) or `.claude/skills/` (project). An edited copy is backed up
@@ -635,7 +635,9 @@ it; `release_device { session }` gives it back.
   a relative `.yaml` or `.yml` path inside the tests directory (no `..`, `#`, absolute path, symlink
   out, dot directory, config, env, flows or suites, nor a file with an existing test's id in another extension or case),
   and an existing file is replaced only with `overwrite`, and only when it is a test (a test's shape). A masked value stays `***` and is named in
-  `warnings`, and so is a target that was a bare point. `dryRun` returns the YAML and the numbered
+  `warnings`, and so is a target that was a bare point. `kill_app` directly followed by `launch_app` of the same
+  app becomes one step, so no step ends with the app closed. `assertsHold` says, per
+  check, whether it holds on the latest observation (judged as a run does, secrets masked). `dryRun` returns the YAML and the numbered
   `recorded` steps without writing.
 - **Observe.** Waits for the screen to be stable, then returns the foreground app, the screen size
   and the agent's own element list (`formatObservation`, grounder mode: every visible element with

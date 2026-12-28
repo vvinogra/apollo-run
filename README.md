@@ -30,6 +30,11 @@ apollo-run mcp install --client claude-code --with-skills   # or codex, cursor, 
 /plugin install apollo-run --marketplace vvinogra/apollo-run   # in Claude Code
 ```
 
+```sh
+codex plugin marketplace add vvinogra/apollo-run               # for Codex
+codex plugin add apollo-run@apollo-run
+```
+
 [![Add to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=apollo&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImFwb2xsby1ydW4iLCJtY3AiLCJzZXJ2ZSIsIi0td29ya3NwYWNlIiwiJHt3b3Jrc3BhY2VGb2xkZXJ9Il19)
 
 The Cursor button adds only the MCP server; the skills come with the plugin from the Cursor Marketplace. Details are in [plugins/apollo-run](plugins/apollo-run/README.md).
@@ -82,6 +87,7 @@ When a call fails, the message starts with a code (`busy`, `invalid`, `not_allow
 
 `--with-skills` adds skills that walk the agent through a whole task:
 
+- `apollo-explore-app` walks the app's screens, finds bugs and saves each one as a failing test.
 - `apollo-reproduce-bug` turns a bug report into evidence and a failing test.
 - `apollo-fix-app` fixes the code, installs the build and proves the fix.
 - `apollo-generate-test` writes YAML tests from a feature description.

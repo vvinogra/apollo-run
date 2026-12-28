@@ -11,7 +11,8 @@ performs the actions you choose, one or a short list per call. It calls no model
 key. You read the screen, the app's log, its network requests and its view tree, so you can tell
 what the app did and why, then save what you did as a test that fails until the bug is fixed.
 
-Use this skill to go from a bug report to evidence and a failing test. To change the app and check
+Use this skill to go from a bug report to evidence and a failing test. To look for bugs nobody has
+reported yet, use **apollo-explore-app**. To change the app and check
 the fix, continue with **apollo-fix-app**. To write tests by hand, use **apollo-generate-test**; to
 run them, **apollo-use-cli**.
 

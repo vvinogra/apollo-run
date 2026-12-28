@@ -94,7 +94,7 @@ class TypedTextTest {
 
     @Test
     fun keysLostTwiceAreSet() {
-        val field = FakeField("q@example.com", "qa@exmple.com")
+        val field = FakeField("q@example.com", "qa@exmple.com", email)
         field.check(email)
         assertEquals(listOf("set ", "type $email", "set $email"), field.done)
     }
@@ -110,7 +110,7 @@ class TypedTextTest {
     @Test
     fun aFieldThatPutsSomethingBackIsSetNotTypedOnTop() {
         // A default such as "1" returns when the field is emptied: keys would be typed around it.
-        val field = FakeField("q@example.com", emptied = "1")
+        val field = FakeField("q@example.com", email, emptied = "1")
         field.check(email)
         assertEquals(listOf("set ", "set $email"), field.done)
     }
@@ -143,7 +143,7 @@ class TypedTextTest {
 
     @Test
     fun aWrongOrderIsSetAtOnce() {
-        val field = FakeField("qxa@eample.com")
+        val field = FakeField("qxa@eample.com", email)
         field.check(email)
         assertEquals(listOf("set $email"), field.done)
     }
@@ -188,7 +188,7 @@ class TypedTextTest {
 
     @Test
     fun aSecondTryThatLosesEverythingIsSet() {
-        val field = FakeField("q@example.com", "")
+        val field = FakeField("q@example.com", "", email)
         field.check(email)
         assertEquals(listOf("set ", "type $email", "set $email"), field.done)
     }
@@ -197,6 +197,42 @@ class TypedTextTest {
     fun aTextThatCannotBeSetFails() {
         val field = FakeField("qxa@eample.com", refuses = { it == email })
         assertThrows(IllegalStateException::class.java) { field.check(email) }
+    }
+
+    @Test
+    fun aSetThatIsIgnoredFails() {
+        // The field says yes and keeps what it had: after keys out of order, lost twice, or around a default.
+        for (field in listOf(
+            FakeField("qxa@eample.com", "qxa@eample.com"),
+            FakeField("q@example.com", "qa@exmple.com", "qa@exmple.com"),
+            FakeField("q@example.com", "1", emptied = "1"),
+        )) {
+            val error = assertThrows(IllegalStateException::class.java) { field.check(email) }
+            assertTrue(error.message, error.message!!.endsWith("characters arrived as typed, and the field did not take a change"))
+        }
+    }
+
+    @Test
+    fun aSetTextTheLimitCutsFails() {
+        val cut = "the field kept only the first 6 of the 7 characters typed (it allows 6)"
+        for (field in listOf(
+            // A different key lost on each try, a default that comes back, a clear that changes nothing.
+            FakeField("124567", "134567", "123456", maxLength = 6),
+            FakeField("12457", "123456", maxLength = 6, emptied = "x"),
+            FakeField("12457", "123456", maxLength = 6, emptied = "12457"),
+        )) {
+            assertEquals(cut, assertThrows(IllegalStateException::class.java) { field.check("1234567") }.message)
+        }
+    }
+
+    @Test
+    fun nothingIsReadBackOnceFocusMovesOnAfterTheSet() {
+        FakeField("qxa@eample.com", null).check(email)
+    }
+
+    @Test
+    fun whatTheAppMakesOfTheSetTextIsLeftAlone() {
+        FakeField("qxa@eample.com", "QA@EXAMPLE.COM").check(email)
     }
 
     @Test
@@ -218,7 +254,7 @@ class TypedTextTest {
 
     @Test
     fun theTextIsNeverLogged() {
-        val field = FakeField("s3cret-wrd", "s3cret-pssword")
+        val field = FakeField("s3cret-wrd", "s3cret-pssword", "s3cret-password")
         field.check("s3cret-password")
         assertTrue(field.logged.isNotEmpty())
         assertFalse(field.logged.any { "s3cr" in it })

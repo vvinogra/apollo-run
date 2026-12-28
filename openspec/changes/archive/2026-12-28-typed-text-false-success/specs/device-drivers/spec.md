@@ -27,6 +27,10 @@ On Android, an `input_text` action into an empty field SHALL leave in it what th
 - **WHEN** characters are missing and the field refuses to be emptied, or claims to be emptied and then set and changes nothing
 - **THEN** the action fails with how many characters arrived
 
+#### Scenario: The field ignores or cuts the set text
+- **WHEN** the driver sets the text and the field says it did, but still reads as before or keeps only the start up to its limit
+- **THEN** the action fails with counts only
+
 #### Scenario: The app formats the text
 - **WHEN** the field adds or changes characters as they are typed, as a phone number mask does
 - **THEN** the driver leaves the field as the app made it

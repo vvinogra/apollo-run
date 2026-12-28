@@ -87,6 +87,15 @@ fun checkTypedText(field: TypedField, expected: String, log: (String) -> Unit) {
     fun cutByLimit(held: String) = IllegalStateException(
         "the field kept only the first ${held.length} of the ${expected.length} characters typed (it allows ${field.maxLength})"
     )
+    // A field may say yes to a set and ignore it, or cut the text at its limit, so it is read back.
+    // [held] is what it read before: still reading that, it did not take the text.
+    fun setWhole(held: String, arrived: String, refusal: String) {
+        check(field.set(expected)) { "$arrived, and the field $refusal" }
+        val now = field.read(expected) ?: return
+        if (typedText(now, expected, field.maxLength) == TypedText.TOO_LONG) throw cutByLimit(now)
+        check(now == expected || now != held) { "$arrived, and the field did not take a change" }
+    }
+    var held = actual
     val trouble = when (typedText(actual, expected, field.maxLength)) {
         TypedText.WHOLE, TypedText.CHANGED -> return
         TypedText.TOO_LONG -> throw cutByLimit(actual)
@@ -106,12 +115,11 @@ fun checkTypedText(field: TypedField, expected: String, log: (String) -> Unit) {
             // Reading as before, the field may have ignored the clear, and may ignore a set as well.
             if (emptied == actual) {
                 log("typed text: the field reads the same once cleared; setting the text")
-                check(field.set(expected) && field.read(expected) != actual) {
-                    "${actual.length} of the ${expected.length} characters arrived, and the field did not take a change"
-                }
+                setWhole(actual, "${actual.length} of the ${expected.length} characters arrived", "did not take a change")
                 return
             }
             if (emptied.isNotEmpty()) {
+                held = emptied
                 "characters are missing and the field does not stay empty"
             } else {
                 field.type(expected)
@@ -125,12 +133,11 @@ fun checkTypedText(field: TypedField, expected: String, log: (String) -> Unit) {
                     TypedText.CHANGED -> if (again.isNotEmpty()) return
                     TypedText.REORDERED, TypedText.CUT_OFF, TypedText.GAPPED -> {}
                 }
+                held = again
                 "keys were lost again (${again.length} of ${expected.length})"
             }
         }
     }
     log("typed text: $trouble (${actual.length} of ${expected.length} characters); setting the text")
-    check(field.set(expected)) {
-        "${actual.length} of the ${expected.length} characters arrived as typed, and the field refused to have the text set"
-    }
+    setWhole(held, "${actual.length} of the ${expected.length} characters arrived as typed", "refused to have the text set")
 }

@@ -5,7 +5,8 @@
 // appearance, locale and permission actions through simctl. Since review: the
 // runner binds 127.0.0.1 and checks a per-session token, the host verifies the
 // driver's udid after readiness and moves to another port on a mismatch, one
-// shared readiness deadline, app ids re-sent after every (re)start and launch,
+// readiness budget shared by both attempts, which does not count the launches,
+// app ids re-sent after every (re)start and launch,
 // and the runner is installed only with a pinned SHA-256.
 //
 // Licensed under the Apache License, Version 2.0.
@@ -228,7 +229,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     try {
       await awaitDriverReady(this.rpc, {
         platform: 'ios', timeoutMs, pollMs: this.readinessPollMs, signal,
-        launched: () => launch.upAt !== null, launchTimeoutMs: this.launchTimeoutMs,
+        launch, launchTimeoutMs: this.launchTimeoutMs,
         now: () => this.clock.now(), sleep: (ms, s) => this.clock.sleep(ms, s),
         processExited: () => (child && child.hasExited()
           ? `XCTest runner exited (code ${String(child.exitCode())}): ${this.runnerLog.recent(5).join(' | ') || 'no output'}`

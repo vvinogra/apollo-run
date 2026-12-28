@@ -378,6 +378,8 @@ test('Environment: the public variables of docs/how-it-works.md, the provider ke
   // Nothing in the help that the docs do not call public.
   for (const [name] of ENVIRONMENT_HELP.matchAll(/APOLLO_[A-Z0-9_]+/g)) assert.ok(table.includes(name.replace(/_$/, '')), `${name} is documented`);
   assert.ok(documented.includes('APOLLO_DEBUG'), 'APOLLO_DEBUG is a public variable');
+  // The driver's start timeout names this one, so the help has to say what it is.
+  assert.match(ENVIRONMENT_HELP, /^ {2}APOLLO_READINESS_TIMEOUT_MS +How long the driver on the device has to get ready/m);
   for (const name of ['APOLLO_MODEL', 'APOLLO_MODEL_<ROLE>', 'APOLLO_LLM_TIMEOUT_MS', 'APOLLO_TRUSTED_CREDENTIAL_ENVS', 'APOLLO_ANDROID_DRIVER_APK', 'APOLLO_IOS_RUNNER_APP', 'APOLLO_IOS_DEVICE_XCTESTRUN', 'APOLLO_ALLOW_UNVERIFIED_HELPERS', 'APOLLO_DEBUG', 'ANTHROPIC_API_KEY', 'XDG_CONFIG_HOME']) {
     assert.ok(ENVIRONMENT_SUMMARY.includes(name), `${name} is in the short Environment section`);
   }

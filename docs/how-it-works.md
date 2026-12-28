@@ -369,6 +369,11 @@ connections were not recorded, with how many. That is expected and does not chan
 or the exit code. An app that does not use the system proxy is not captured at all. To record an
 app's API calls, run it against a build or backend that speaks plain HTTP.
 
+**A dev server on your computer.** An emulator app reaches it at `10.0.2.2` (or a name that resolves
+to it) during capture as without it, and the requests are recorded under the address the app used. The app's `localhost` goes through the proxy
+too, to the same port on your computer: `adb reverse tcp:3000 tcp:3000` works, but a reverse to a
+different port, or a server running on the device itself, does not while capture is on.
+
 Details: [packages/report-web/README.md](../packages/report-web/README.md),
 [packages/network/README.md](../packages/network/README.md),
 [packages/cli/README.md](../packages/cli/README.md).
@@ -510,6 +515,7 @@ may change without notice.
 | `APOLLO_SPEED` | `fast` or `default`, over the models config's `speed` |
 | `APOLLO_BATCH_ACTIONS` | Experimental: most actions per planner turn (1 to 4), over the models config's `batch_actions` |
 | `APOLLO_LLM_TIMEOUT_MS` | The default timeout of one model request |
+| `APOLLO_READINESS_TIMEOUT_MS` | How long the driver on the device has to get ready, in milliseconds (60000; on a real iPhone or iPad 120000). An iOS simulator's time to launch it is not counted |
 | `APOLLO_TRUSTED_CREDENTIAL_ENVS` | Env var names the workspace config may name as credentials (comma-separated) |
 | `APOLLO_ANDROID_DRIVER_APK`, `APOLLO_ANDROID_TEST_APK`, `APOLLO_ANDROID_DRIVER_SHA256`, `APOLLO_ANDROID_TEST_SHA256` | Your own Android driver build and its checksums |
 | `APOLLO_IOS_RUNNER_APP`, `APOLLO_IOS_RUNNER_SHA256` | Your own iOS simulator runner build and its checksum |

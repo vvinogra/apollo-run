@@ -1,6 +1,6 @@
-# Models config for the stub LLM (scripts/e2e/stub-llm.mjs): pass it with --models. It lives
-# outside the e2e workspace, so the CLI trusts it. Every role goes to the stub on loopback; the
-# stub needs no key, so none is configured. Start the stub on the port in base_url (41234).
+# Models config for the stub LLM (scripts/e2e/stub-llm.mjs): pass it with --models. Every role
+# goes to the stub on loopback; the stub needs no key, so none is configured. Start the stub on the
+# port in base_url (41234), or, as run-android.sh does, on a free one and pass a copy naming it.
 models:
   default: stub/planner
   timeout_ms: 30000

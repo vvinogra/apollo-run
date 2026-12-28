@@ -1,7 +1,7 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { run, runChecked } from './process.js';
@@ -63,57 +63,89 @@ const posix = { skip: process.platform === 'win32' };
 const withGrandchild = `
 const { spawn } = require('node:child_process');
 const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'inherit'] });
-if (process.argv[1]) require('node:fs').writeFileSync(process.argv[1], String(g.pid)); else console.log(g.pid);
+console.log(g.pid);
+if (process.argv[1]) require('node:fs').writeFileSync(process.argv[1], String(g.pid));
 setInterval(() => {}, 1000);`;
 
 function alive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch { return false; }
 }
 
-async function waitDead(pid: number, ms = 2000): Promise<boolean> {
+// A busy machine takes any time to start node or to reap a process, so these tests wait for what
+// they need to happen and bound only what would otherwise never end.
+const SETTLED_MS = 20_000;
+/** The real timer: some tests mock setTimeout to move `run`'s own timers by hand. */
+const realSetTimeout = setTimeout;
+const pause = (ms: number): Promise<void> => new Promise((r) => realSetTimeout(r, ms));
+
+async function waitDead(pid: number, ms = SETTLED_MS): Promise<boolean> {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (!alive(pid)) return true;
-    await new Promise((r) => setTimeout(r, 25));
+    await pause(25);
   }
   return !alive(pid);
 }
 
-test('timeout is bounded even when a grandchild holds stdout, and the grandchild dies', posix, async () => {
-  const started = Date.now();
-  const r = await run(node, ['-e', withGrandchild], { timeoutMs: 500 });
-  const took = Date.now() - started;
+/** What a child wrote to `file`, once it has. */
+async function written(file: string): Promise<string> {
+  for (;;) {
+    const text = existsSync(file) ? readFileSync(file, 'utf8').trim() : '';
+    if (text) return text;
+    await pause(20);
+  }
+}
+
+function scratch(t: TestContext): string {
+  const dir = mkdtempSync(path.join(tmpdir(), 'apollo-run-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('timeout is bounded even when a grandchild holds stdout, and the grandchild dies', { ...posix, timeout: 60_000 }, async (t) => {
+  const pidFile = path.join(scratch(t), 'pid');
+  // The timeout runs from the spawn, so it is moved by hand once the grandchild is up.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const running = run(node, ['-e', withGrandchild, pidFile], { timeoutMs: 500 });
+  const grandchild = Number(await written(pidFile));
+  t.mock.timers.tick(500);
+  // The whole tree takes the SIGTERM: it settles with no more of run's time, neither grace nor drain.
+  const r = await running;
+  t.mock.timers.reset();
   assert.equal(r.timedOut, true);
-  assert.ok(took < 4000, `took ${took} ms`);
-  const grandchild = Number(r.stdout.trim());
-  assert.ok(grandchild > 0, `no grandchild pid in ${JSON.stringify(r.stdout)}`);
+  assert.equal(Number(r.stdout.trim()), grandchild, 'what it printed before the timeout is kept');
   assert.ok(await waitDead(grandchild), 'grandchild still running');
 });
 
-test('a child that ignores SIGTERM is SIGKILLed after killGraceMs', posix, async () => {
-  const started = Date.now();
-  const r = await run(node, ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)'], { timeoutMs: 200, killGraceMs: 300 });
-  const took = Date.now() - started;
+test('a child that ignores SIGTERM is SIGKILLed after killGraceMs', { ...posix, timeout: 60_000 }, async (t) => {
+  const ready = path.join(scratch(t), 'ready');
+  const ignoresSigterm = `
+process.on('SIGTERM', () => {});
+require('node:fs').writeFileSync(process.argv[1], String(process.pid));
+setInterval(() => {}, 1000);`;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const running = run(node, ['-e', ignoresSigterm, ready], { timeoutMs: 200, killGraceMs: 300 });
+  const child = Number(await written(ready));
+  t.mock.timers.tick(200);
+  // Time for a SIGKILL to land, had one been sent with the SIGTERM instead of after the grace.
+  await pause(200);
+  assert.ok(alive(child), 'still running: it ignores SIGTERM and the grace is not over');
+  t.mock.timers.tick(300);
+  const r = await running;
   assert.equal(r.timedOut, true);
-  assert.ok(took < 3000, `took ${took} ms`);
+  assert.equal(r.signal, 'SIGKILL');
 });
 
-test('abort kills grandchildren and rejects promptly', posix, async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'apollo-run-'));
-  try {
-    const pidFile = path.join(dir, 'pid');
-    const ac = new AbortController();
-    const p = run(node, ['-e', withGrandchild, pidFile], { signal: ac.signal });
-    setTimeout(() => ac.abort(), 500);
-    const started = Date.now();
-    await assert.rejects(p, (e: Error) => e.name === 'AbortError');
-    assert.ok(Date.now() - started < 4000);
-    const grandchild = Number(readFileSync(pidFile, 'utf8').trim());
-    assert.ok(grandchild > 0);
-    assert.ok(await waitDead(grandchild), 'grandchild survived the abort');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test('abort kills grandchildren and rejects promptly', { ...posix, timeout: 60_000 }, async (t) => {
+  const pidFile = path.join(scratch(t), 'pid');
+  const ac = new AbortController();
+  const p = run(node, ['-e', withGrandchild, pidFile], { signal: ac.signal });
+  const grandchild = Number(await written(pidFile));
+  const started = Date.now();
+  ac.abort();
+  await assert.rejects(p, (e: Error) => e.name === 'AbortError');
+  assert.ok(Date.now() - started < SETTLED_MS);
+  assert.ok(await waitDead(grandchild), 'grandchild survived the abort');
 });
 
 test('an already-aborted signal rejects without spawning', async () => {
@@ -165,7 +197,7 @@ async function signalParent(sig: NodeJS.Signals, appHandler = ''): Promise<{ cod
     });
     const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((r) => parent.on('exit', (c, s) => r({ code: c, signal: s })));
     parent.kill(sig);
-    const res = await Promise.race([exited, new Promise<{ code: null; signal: null }>((r) => setTimeout(() => { parent.kill('SIGKILL'); r({ code: null, signal: null }); }, 3000))]);
+    const res = await Promise.race([exited, new Promise<{ code: null; signal: null }>((r) => setTimeout(() => { parent.kill('SIGKILL'); r({ code: null, signal: null }); }, SETTLED_MS).unref())]);
     return { ...res, child: parent.pid!, grandchild, out };
   } finally {
     rmSync(dir, { recursive: true, force: true });

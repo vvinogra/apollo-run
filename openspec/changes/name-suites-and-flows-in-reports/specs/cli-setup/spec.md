@@ -14,7 +14,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: A full listing checks the whole workspace
-`apollo-run list` with no paths, `--suite`, `--tag`, `--exclude-tag` or `--platform` SHALL also report every suite file that does not load or names no test, every flow file that does not load and every env file that does not load, and SHALL show each suite's name and description. In a folder that holds more than one kind of file (the workspace root, or one folder for two of tests, flows, env and suites) it SHALL NOT check flow or env files on their own, and SHALL check as suites only the files with a `tests:` key.
+`apollo-run list` with no paths, `--suite`, `--tag`, `--exclude-tag` or `--platform` SHALL also report every suite file that does not load or names no test, every flow file that does not load and every env file that does not load, and SHALL show each suite's name and description. In a folder that holds more than one kind of file (the workspace root, or one folder for two of tests, flows, env and suites) it SHALL NOT check env files on their own, SHALL check flow files on their own only when they have a `steps:` key and sit in a subfolder of a flows folder shared just with the suites or env folder, and SHALL check as suites only the files with a `tests:` key.
 
 #### Scenario: A broken suite, flow and env file
 - **WHEN** a suite file, a flow no test uses and an env file other than the one listed are broken, each in a folder of its own kind

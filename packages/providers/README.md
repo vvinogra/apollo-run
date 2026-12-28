@@ -38,13 +38,15 @@ delays are capped at 30 minutes (`MAX_TIMEOUT_MS`).
 ```yaml
 models:
   default: anthropic/claude-sonnet-5-5   # any role without its own model
+  speed: default                          # or fast (below)
+  batch_actions: 1                        # experimental: 1 to 4 (below)
   timeout_ms: 60000                       # per request, including transient retries
   roles:
     planner:   { model: anthropic/claude-opus-5-5, reasoning_effort: medium, timeout_ms: 120000 }
     grounder:  { model: google/gemini-2.5-flash, reasoning_effort: low, timeout_ms: 30000, max_output_tokens: 2048 }
     verifier:  { reasoning_effort: high }
   providers:
-    anthropic: { prompt_cache: true }
+    anthropic: { prompt_cache: true, json_tool: true }
     google-vertex: { project: my-gcp-project, location: global }
     openrouter:
       type: openai-compatible
@@ -60,6 +62,20 @@ models:
     openrouter/anthropic/claude-sonnet-5-5: { input: 2, output: 10, cached_input: 0.1 }
   retry: { max_attempts: 3, base_delay_ms: 500, max_delay_ms: 10000 }
 ```
+
+### Speed, batched actions and structured replies
+
+- `speed: default | fast`, or `APOLLO_SPEED` over it. With `fast`, a role that sets no
+  `reasoning_effort` gets `low`, and when the default model is an Anthropic one, a grounder that
+  names no model gets `anthropic/claude-haiku-5-5`. A role's own settings always win. `default`
+  changes nothing.
+- `batch_actions: 1` to `4`, or `APOLLO_BATCH_ACTIONS` over it (default 1). Experimental: the most
+  actions one planner turn may give. Which actions may follow the first, and when the rest are
+  dropped: [how-it-works.md](../../docs/how-it-works.md#4-models).
+- `providers.<name>.json_tool` (Anthropic only, default true). Without native structured output
+  (the default on Anthropic), a structured reply is asked for as the input of one tool, `reply`,
+  and a plain JSON reply is still accepted. `false` sends no tool: the schema goes in the system
+  prompt only.
 
 ### Trust: which credentials a config may reach
 
@@ -87,7 +103,7 @@ workspace file as trusted.
 
 Env overrides: `APOLLO_MODEL` (default model), `APOLLO_MODEL_PLANNER`,
 `APOLLO_MODEL_GROUNDER`, `APOLLO_MODEL_VERIFIER`, `APOLLO_MODEL_SUMMARIZER`,
-`APOLLO_LLM_TIMEOUT_MS`.
+`APOLLO_LLM_TIMEOUT_MS`, `APOLLO_SPEED`, `APOLLO_BATCH_ACTIONS`.
 
 `reasoning_effort` is one of `none | minimal | low | medium | high | xhigh | max` and
 is passed through the AI SDK's portable `reasoning` option; providers that do not

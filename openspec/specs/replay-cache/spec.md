@@ -95,7 +95,7 @@ Heals SHALL be written after the test's result is reported, in the same bounded 
 - **THEN** the heal is written
 
 ### Requirement: Invalidation
-Editing a step's text SHALL invalidate that step's cache entry and the entries after it.
+Editing a step SHALL invalidate that step's cache entry and the entries after it, whatever its kind: the text of a plain-language step, an `assert:`, a `remember` or a `device:` step. An image a `device:` step names SHALL count by the path the test writes, so that two checkouts of a test share entries.
 
 #### Scenario: Edited step 3
 - **WHEN** step 3 changes
@@ -104,6 +104,10 @@ Editing a step's text SHALL invalidate that step's cache entry and the entries a
 #### Scenario: New app build or screen
 - **WHEN** the app version, platform or screen size differs from the recorded run
 - **THEN** no cached entry matches and every step runs live
+
+#### Scenario: Edited device step
+- **WHEN** `device: { network: offline }` is changed to `online`
+- **THEN** the steps after it run live
 
 ### Requirement: Safe cache store
 The cache SHALL store one file per test and platform under `.apollo/cache/`, written atomically and never through a symlink at the file, `.apollo` or `.apollo/cache`. A missing, corrupt or unknown-version file SHALL read as a miss with a warning; a failed write SHALL warn, never an error. A step with a non-replayable action or a resolved secret value SHALL NOT be stored.
@@ -119,3 +123,29 @@ The cache SHALL store one file per test and platform under `.apollo/cache/`, wri
 #### Scenario: Secret typed
 - **WHEN** a step types a secret
 - **THEN** the cache holds only its `${secrets.x}` placeholder, or no entry for that step
+
+### Requirement: Steps that use step memory run live
+A step that kept a value for later steps, and a step that was given one, SHALL NOT be stored in the replay cache, and a passing run SHALL drop an entry it had. A step that was given one SHALL NOT be looked up, and SHALL be counted and reported as a miss. A replay makes no model call: it would keep nothing and could not use what was kept. What the check after a cache hit keeps SHALL NOT drop the entry that was replayed.
+
+#### Scenario: Second run of a test that remembers a value
+- **WHEN** a test passed once, its second step having kept a value
+- **THEN** the next run replays the first step and runs the second and every later one with the model
+
+#### Scenario: The value changes between runs
+- **WHEN** the screen shows another value on the next run
+- **THEN** later steps are told the new value, and nothing of the old one is typed or compared
+
+### Requirement: The last action step heals only after the expected state was checked
+When `expected_state` has text, the last action step of `steps` SHALL heal only if the expected-state check and the `expected_state` assertions pass, also when the check is a step of its own after it.
+
+#### Scenario: A wrong action caught by the check-only step
+- **WHEN** `steps` ends with an `assert:` or `device:` step, the last action step misses, runs live and does the wrong thing, and the check fails
+- **THEN** nothing is healed, the old entry stays and the next run runs that step live again
+
+#### Scenario: The check-only step acts
+- **WHEN** the check-only step performs an action other than a wait and passes
+- **THEN** the last action step is neither healed nor recorded
+
+#### Scenario: A failing check after replayed steps
+- **WHEN** steps were replayed from the cache and the check-only step fails
+- **THEN** its message says so and suggests `--cache update`

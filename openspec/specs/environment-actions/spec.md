@@ -30,7 +30,7 @@ The driver SHALL deliver a push notification with a title and body: on iOS simul
 
 #### Scenario: Simulator push
 - **WHEN** a test runs `device: { push: { title: Hi, body: Sale } }` on iOS
-- **THEN** `simctl push <udid> <bundle id> -` receives `{"aps":{"alert":{"title":"Hi","body":"Sale"}}}` on stdin
+- **THEN** `simctl push <udid> <bundle id> -` receives `{"aps":{"alert":{"title":"Hi","body":"Sale"},"sound":"default"}}` on stdin
 
 #### Scenario: Broadcast outside the app
 - **WHEN** an Android push names a broadcast action and the driver is locked to another app
@@ -55,6 +55,13 @@ The driver SHALL switch an Android device offline and back online, and apply emu
 - **WHEN** the planner picks `set_network` and the policy does not allow device settings
 - **THEN** the action is refused and nothing reaches the device
 
+### Requirement: Environment actions on a physical iPhone
+On a physical iPhone or iPad the driver SHALL fail `biometric`, `set_network`, `inject_image` and `send_push` with a `DriverActionError` saying the action is not supported on ios physical devices. `otp` SHALL work there, since it needs nothing from the device.
+
+#### Scenario: Biometric on a real iPhone
+- **WHEN** a test runs `device: { biometric: match }` on a physical iPhone
+- **THEN** the step fails with an error saying biometrics are not supported on ios physical devices
+
 ### Requirement: One-time codes
 The runner SHALL obtain a one-time code from a TOTP seed or an email inbox and store it as a runtime secret named by `save_as`, visible only to that test run. The code, the seed and inbox API keys SHALL never appear in prompts, logs, events or reports.
 
@@ -67,7 +74,7 @@ The runner SHALL obtain a one-time code from a TOTP seed or an email inbox and s
 - **THEN** the step fails with a timeout that names the inbox but not its key
 
 ### Requirement: Camera and gallery images
-The driver SHALL put a PNG or JPEG image in front of the Android emulator's virtual scene camera, and into the photo library on both platforms. Paths SHALL be validated before any command runs.
+The driver SHALL put a PNG or JPEG image in front of the Android emulator's virtual scene camera, and into the photo library on Android and iOS simulators. Paths SHALL be validated before any command runs.
 
 #### Scenario: QR code on the emulator camera
 - **WHEN** a test runs `device: { image: { file: qr.png, to: camera } }` on an Android emulator
@@ -105,5 +112,38 @@ A `device:` step SHALL run without a model call and SHALL accept exactly one act
 - **THEN** loading the test fails with an unknown-secret error naming that step
 
 #### Scenario: Device steps and the replay cache
-- **WHEN** a test with a `device:` step records or replays the cache
-- **THEN** the device step is not part of the cache key chain: adding, removing or changing it does not change the keys of the steps after it
+- **WHEN** a `device:` step of a recorded test is changed, added or removed
+- **THEN** the steps before it replay and the steps after it run live
+
+### Requirement: Simulated location and enrollment are undone
+On an iOS simulator, a driver that set a location SHALL clear it on release, and one that enrolled Face ID or Touch ID on a simulator without enrollment SHALL remove the enrollment on release.
+
+#### Scenario: Location in one test
+- **WHEN** a test sets the location and ends
+- **THEN** the simulator has no simulated location for the next test
+
+#### Scenario: Enrollment that was already there
+- **WHEN** a test runs `biometric: enroll` on a simulator that is already enrolled
+- **THEN** the simulator stays enrolled after release
+
+### Requirement: Portable permission names
+Permission names SHALL mean the same on both platforms where the platform has the permission. A name a platform cannot set SHALL fail naming the ones it can, and the docs SHALL list which names work where.
+
+#### Scenario: Name one platform lacks
+- **WHEN** a test grants `notifications` on an iOS simulator
+- **THEN** the step fails and lists the names the simulator takes
+
+#### Scenario: Shared name
+- **WHEN** a test grants `location_when_in_use` on Android
+- **THEN** the fine and coarse location permissions are granted, and background location is not
+
+### Requirement: A push step says how it was delivered
+The message of a passed push step SHALL say the notification was sent to the app only when it was delivered to the app. On Android without `android_action` it SHALL say the shell posted a notification that does not reach the app.
+
+#### Scenario: Android shell notification
+- **WHEN** an Android push step has no `android_action`
+- **THEN** the step's message says the notification was posted by the shell, not delivered to the app, and names `android_action`
+
+#### Scenario: Delivered push
+- **WHEN** a push goes to an iOS simulator, or to an Android receiver named by `android_action`
+- **THEN** the step's message says it was sent to the app id

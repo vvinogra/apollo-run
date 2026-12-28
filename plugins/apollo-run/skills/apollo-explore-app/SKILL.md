@@ -61,9 +61,11 @@ Call `list_tests` if you have it, so you know which bugs already have a test.
 ### 2. Open the app
 
 1. `acquire_device { platform | device, env, captureNetwork: true }`. Network capture shows failed
-   requests you would not see on the screen. If it is refused (`mitmdump` is missing, or iOS
-   without the user's `ios-network-capture` opt-in), acquire again without it and say in the
-   report that requests were not checked.
+   requests you would not see on the screen. On Android only plain HTTP requests are recorded: HTTPS
+   passes through untouched and `get_network_requests` warnings name the servers, so report their
+   requests as not checked. If capture is refused (`mitmdump` is missing, or iOS without the user's
+   `ios-network-capture` opt-in), acquire again without it and say in the report that requests were
+   not checked.
 2. `act_on_device { session, action: { type: "launch_app", appId } }`, then `observe_device`.
 3. `get_app_logs { session, since: "session" }` once, to learn what this app logs when nothing is
    wrong. Lines that appear at every launch are noise.

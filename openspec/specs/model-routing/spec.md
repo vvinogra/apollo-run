@@ -63,3 +63,25 @@ A reply with no text that the output token limit or a content filter did not cau
 #### Scenario: Empty reply once
 - **WHEN** the planner's reply is empty and the next try returns a valid decision
 - **THEN** the call returns that decision without a repair turn, and both replies are charged
+
+### Requirement: Speed preset
+The models config SHALL accept `speed: default | fast`, with `APOLLO_SPEED` over it. With `fast`, a role that sets no reasoning effort SHALL get `low`, and with an Anthropic default model a grounder that names no model SHALL get the small Anthropic model. A role's own settings SHALL win. With `default`, nothing SHALL change.
+
+#### Scenario: Fast with an Anthropic default
+- **WHEN** the config has `default: anthropic/claude-sonnet-5-5` and `speed: fast`, and no role settings
+- **THEN** the planner uses Sonnet at low effort and the grounder uses `anthropic/claude-haiku-5-5` at low effort
+
+#### Scenario: A role's own effort
+- **WHEN** `speed: fast` and the verifier sets `reasoning_effort: high`
+- **THEN** the verifier calls run at high effort
+
+### Requirement: Structured replies as a tool call
+For an Anthropic model without native structured output, a structured call SHALL offer one tool whose input schema is the reply schema and SHALL instruct the model to answer by calling it, unless the provider sets `json_tool: false`. The tool's input SHALL be validated like any structured reply, and a plain text reply SHALL still be accepted when it is valid.
+
+#### Scenario: The planner answers through the tool
+- **WHEN** the planner model is Anthropic with native structured output off and the model calls the `reply` tool
+- **THEN** the tool's input is the reply, validated with the planner schema, with no repair call
+
+#### Scenario: Turned off
+- **WHEN** the provider sets `json_tool: false`
+- **THEN** no tool is sent and the schema is in the system prompt as before

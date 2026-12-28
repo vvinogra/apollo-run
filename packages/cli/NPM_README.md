@@ -30,7 +30,7 @@ apollo-run run auth/login.yaml --env staging
 apollo-run run --suite smoke --platform ios
 ```
 
-`apollo-run` writes `junit.xml`, `summary.md`, `summary.json` and per-test screenshots and videos to `./artifacts`, and exits 0 (passed), 1 (a test failed), 2 (usage or config error), 3 (a test errored: no device, or a device, driver or install failure), 4 (stopped: the run cost limit, or Ctrl-C) or 130 (a second Ctrl-C). `apollo-run run --help` lists every flag with examples; `apollo-run --help` lists the commands and the help topics.
+`apollo-run` writes `junit.xml`, `summary.md`, `summary.json` and per-test screenshots (and, with `--record-video`, videos) to `./artifacts`, and exits 0 (passed), 1 (a test failed), 2 (usage or config error), 3 (a test errored: no device, or a device, driver or install failure), 4 (stopped: the run cost limit, or Ctrl-C) or 130 (a second Ctrl-C). `apollo-run run --help` lists every flag with examples; `apollo-run --help` lists the commands and the help topics.
 
 ```bash
 apollo-run run --suite smoke --dry-run         # what would run, on which devices; leases, calls and writes nothing

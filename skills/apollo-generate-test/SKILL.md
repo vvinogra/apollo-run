@@ -203,8 +203,8 @@ under the tests directory without the extension (`auth/login`).
 | `- device: { ... }` | One deterministic device action, no model call (below) |
 | `- flow: login` + `with: { ... }` | Inlines `flows/login.yaml` with its params |
 
-`expected_state` takes text (judged against the final screen by the verifier model) or
-`assert:` entries. Keep `expected_state` for the final screen; check intermediate states with
+`expected_state` takes text (judged against the final screen by a model: the planner in the
+default `flash` profile, an independent verifier in `pro`) or `assert:` entries. Keep `expected_state` for the final screen; check intermediate states with
 `assert:` steps (or a "Verify ..." text step) inside `steps`.
 
 ### What the agent can and cannot do
@@ -214,10 +214,16 @@ scroll, drag, pinch, go back, hide the keyboard, press keys, wait, and launch or
 test (the env file's `app` ids). Write steps with these verbs: "Tap", "Type ... into the ... field",
 "Scroll down to ...", "Go back", "Wait for the list to load".
 
+On iOS the only keys are Return, Delete and Home (Home needs the `leave-app` opt-in), and the
+keyboard can be hidden only when it has a dismiss key, which an iPhone keyboard usually lacks. For
+iOS, write a step around the app's own Done button or a tap outside the field, not "Hide the
+keyboard".
+
 The runner refuses, by policy, actions outside the app under test: going to the home screen, other
 apps, deep links, granting permissions, clearing the app's data, and device settings (rotation,
-location, dark mode, locale, network, biometrics). Do not write steps that need them. Reach the
-state you need through the app's own UI, or use a `device:` step:
+location, dark mode, locale, network, biometrics). Do not write steps that need them without the
+user's opt-in (below). Reach the state through the app's own UI, or use a `device:` step, which needs
+no opt-in:
 
 ```yaml
 - device: { network: offline }               # Android: wifi and data off; also online, or {speed, delay} presets on emulators
@@ -232,6 +238,13 @@ Each `device:` step takes exactly one action. A code saved with `save_as` is a s
 (`${secrets.code}`) usable only after the step that saves it; its name must not be one of the env
 file's secrets. Images are PNG or JPEG files inside the project.
 
+When neither the app's UI nor a `device:` step can reach the state (a deep link, granting or
+resetting a permission, clearing the app's data), a step can do it with an opt-in: `clear-state`, `device-settings`,
+`biometrics`, `deep-links`, `set-permissions` or `leave-app`. The user grants it, with
+`apollo-run run --allow <name>` or `allow:` in their user-level config, not the test or the
+workspace. Tell them which opt-in the test needs and why, note it in a comment in the test, and leave
+granting it to them.
+
 ### Assertions and selectors
 
 | Assertion | Passes when |
@@ -239,8 +252,8 @@ file's secrets. Images are PNG or JPEG files inside the project.
 | `visible: <selector>` | at least one on-screen element matches |
 | `not_visible: <selector>` | none matches (confirmed on two readings) |
 | `text_equals: { target: <selector>, value: "text" }` | exactly one element matches and its text or label equals `value` |
-| `checked: <selector>` | exactly one element matches and it is checked (a switch or checkbox) |
-| `unchecked: <selector>` | exactly one element matches and it is off (a switch or checkbox) |
+| `checked: <selector>` | exactly one element matches and it is checked (a switch, checkbox or radio button) |
+| `unchecked: <selector>` | exactly one element matches and it is off (a switch, checkbox or radio button) |
 | `enabled: <selector>` / `disabled: <selector>` | exactly one element matches and it is enabled / disabled |
 | `app_in_foreground: com.example.app` | that app is in the foreground; `{ android: ..., ios: ... }` when the ids differ |
 

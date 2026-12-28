@@ -7,9 +7,9 @@ license: Apache-2.0
 # Reproduce a bug with apollo host mode
 
 In host mode **you** drive the device: the apollo MCP server leases it, shows you the screen and
-performs one action at a time. It calls no model and needs no API key. You read the screen, the
-app's log, its network requests and its view tree, so you can tell what the app did and why, then
-save what you did as a test that fails until the bug is fixed.
+performs the actions you choose, one or a short list per call. It calls no model and needs no API
+key. You read the screen, the app's log, its network requests and its view tree, so you can tell
+what the app did and why, then save what you did as a test that fails until the bug is fixed.
 
 Use this skill to go from a bug report to evidence and a failing test. To look for bugs nobody has
 reported yet, use **apollo-explore-app**. To change the app and check

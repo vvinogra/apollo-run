@@ -331,6 +331,14 @@ A video holds every frame of the attempt and cannot be scrubbed:
   rewrite that fails (a warning), leaves the file as it was written, with the keys of its last
   rewrite (none before one); a value the app sent URL-encoded is not masked in the HAR.
 
+## `apollo-run report [dir]`
+
+Serves a run's artifacts directory (default `./artifacts`) in the local report viewer
+(`@apollo-run/report-web`): it listens on 127.0.0.1 only, prints the URL to open, which holds a
+random token, and keeps serving until Ctrl-C or SIGTERM, then exits 0. `--port <n>` picks the port
+(1 to 65535; a free one by default). A directory that is not there, a bad port, more than one
+directory or a viewer that cannot start exits 2.
+
 ## `apollo-run mcp serve | install | uninstall`
 
 `apollo-run mcp serve [--workspace <dir> | --choose-workspace] [--tools <groups>]` runs the MCP server (`@apollo-run/mcp`) on stdio: what a coding

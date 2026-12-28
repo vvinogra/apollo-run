@@ -262,4 +262,4 @@ the whole file (200). Every 200 and 206 says `Accept-Ranges: bytes`.
 
 ## Not yet
 
-Live updates of the run list itself, and `apollo-run report serve` in the CLI.
+Live updates of the run list itself.

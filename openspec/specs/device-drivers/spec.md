@@ -81,11 +81,23 @@ The host SHALL install the driver helpers only with explicit consent and only wh
 - **THEN** setup fails with `install_failed` before anything is installed
 
 ### Requirement: Stable screen wait
-`waitForStable` SHALL poll screenshots until two consecutive hashes match or the cap is reached, and SHALL report which happened.
+`waitForStable` SHALL wait until the screen stops changing or the cap is reached, and SHALL report which happened, how long it waited and how many frames it compared. With a driver that advertises `observe_when_stable` the wait SHALL run on the device in one call and its settled frame SHALL be the observation's screenshot; otherwise the host SHALL poll screenshots until two consecutive hashes match.
+
+#### Scenario: Settled on the device
+- **WHEN** the driver advertises `observe_when_stable` and the screen stops changing after an action
+- **THEN** one driver call waits until the UI sent no accessibility event for 200 ms and two consecutive frames match, and returns that frame with the hierarchy
 
 #### Scenario: Animation never stops
 - **WHEN** the screen keeps changing
 - **THEN** the wait returns at the cap with `stable: false`
+
+#### Scenario: Blinking caret in a focused field
+- **WHEN** the only change between frames is a text caret blinking, on a driver with `observe_when_stable`
+- **THEN** the wait returns `stable: true` without waiting for the cap
+
+#### Scenario: Driver without the RPC
+- **WHEN** the driver does not advertise `observe_when_stable`, or answers it with UNIMPLEMENTED
+- **THEN** the host polls screenshots as before and does not ask that driver again
 
 ### Requirement: Android app checks before install
 Before installing the app under test on Android, the host SHALL read the APK's manifest and native libraries and
@@ -247,6 +259,154 @@ The host SHALL install its own iOS runner on a simulator every time a session st
 - **WHEN** a session starts on a simulator that has a runner from an earlier build
 - **THEN** the host's runner is installed over it before it is launched, and the session's screenshots follow the current size rule
 
+### Requirement: Screenshot and elements of the same screen
+A settled observation from an Android driver with `observe_when_stable` SHALL hold a screenshot and an element tree of the same screen. When the screen changes while they are read, the driver SHALL read both again within the cap.
+
+#### Scenario: A tap opens a screen slowly
+- **WHEN** a tap opens a new screen that is drawn only after the wait has started
+- **THEN** the screenshot and the elements are both from the old screen or both from the new one
+
+#### Scenario: Small updates that never stop
+- **WHEN** a screen keeps sending accessibility events but its frames match
+- **THEN** the wait returns `stable: true` before the cap plus one read
+
+### Requirement: Repeated taps
+A tap with `repeat` above 1 SHALL reach the app as that many taps at one point. A driver with `tap_repeat` SHALL make them from one request. Unless the request names a delay, less than 150 ms SHALL pass from one lift to the next touch. For a driver without it, the host SHALL send one request per tap.
+
+#### Scenario: Double tap
+- **WHEN** a step taps with `repeat: 2` on an Android emulator or an iOS simulator
+- **THEN** the app receives two taps less than 150 ms apart and recognises a double tap
+
+#### Scenario: Driver without the capability
+- **WHEN** the running driver does not advertise `tap_repeat`
+- **THEN** the host sends one tap request for each tap
+
+### Requirement: Typing without shell processes
+The Android driver SHALL NOT start a shell `input` process to type, paste or delete. It SHALL send typed characters, pastes and counted deletes as injected key events, and SHALL set the field's text in one call (`ACTION_SET_TEXT`) to clear a whole field and to put a long text into an empty one.
+
+#### Scenario: Typing an email address
+- **WHEN** the agent types `qa@example.com` into a focused field
+- **THEN** the driver injects the key events itself and no `input text` command runs
+
+### Requirement: iOS observation cost
+The iOS driver SHALL settle on the device (`observe_when_stable`), SHALL look the foreground app up once per observation, and SHALL query SpringBoard for alerts, sheets and popovers in one query, fetching them only when one is shown.
+
+#### Scenario: No system overlay
+- **WHEN** an app screen is observed and SpringBoard shows no alert, sheet or popover
+- **THEN** the observation makes one SpringBoard query and no alert, sheet or popover lookups
+
+#### Scenario: Permission alert
+- **WHEN** SpringBoard shows a permission alert
+- **THEN** the alert is in the hierarchy as before
+
+### Requirement: Input clear of the Home key's deadline
+The Android driver SHALL NOT have a gesture, tap or key going on 500 ms after a Home key that it pressed, because Android may drop input at that moment. It SHALL wait only when the input would overlap that moment.
+
+#### Scenario: Swipe right after Home
+- **WHEN** a swipe is requested right after Home
+- **THEN** the driver starts it once the deadline has passed, and Android does not refuse it
+
+#### Scenario: Swipe after an observation
+- **WHEN** a swipe is requested more than 600 ms after Home
+- **THEN** it starts at once
+
+### Requirement: Session settings are restored
+A driver SHALL restore, when it is released, the appearance, language, rotation and app permissions its session changed, whether the test passed, failed or was interrupted. It SHALL NOT touch a setting the session did not change, or a device whose lease was lost. A setting that cannot be restored SHALL be reported as a release warning.
+
+#### Scenario: Dark mode in one test
+- **WHEN** a test switches the device to dark mode and passes
+- **THEN** the appearance it had before the test is set again before the next test uses the device
+
+#### Scenario: Language and rotation
+- **WHEN** a test changes the language and rotates the device, then fails
+- **THEN** the earlier languages and rotation are set again, and on iOS an app launched with the test's language is stopped
+
+#### Scenario: Permission on Android
+- **WHEN** a test grants a permission the app did not have
+- **THEN** release returns it to its earlier state, granted or not and asked or never asked
+
+#### Scenario: Permission on the iOS simulator
+- **WHEN** a test grants or denies a permission
+- **THEN** release resets it to not asked, since the simulator cannot report the earlier state
+
+#### Scenario: Nothing changed
+- **WHEN** a test changes no setting
+- **THEN** release reads and writes none
+
+### Requirement: iOS text clearing
+On iOS, `input_text` with `clear` and `erase_text` without a count SHALL remove all text of the focused field, whatever its length and cursor position, and SHALL fail when they cannot confirm the field is empty. `input_text` with `clear` SHALL NOT type when clearing failed. A given `count` SHALL delete exactly that many characters before the cursor.
+
+#### Scenario: Retype with clear
+- **WHEN** a field holds `wrong@example.com` and the test types `right@example.com` with `clear`
+- **THEN** the field holds `right@example.com`
+
+#### Scenario: Long text
+- **WHEN** `erase_text` without a count runs on a field with more than 100 characters
+- **THEN** the field is empty
+
+#### Scenario: No field has focus
+- **WHEN** `erase_text` without a count runs while no field has the keyboard
+- **THEN** the action fails and says so
+
+### Requirement: iOS back navigation
+On iOS, `back` SHALL tap only a navigation bar's back button, and SHALL fail without tapping anything when none is on screen.
+
+#### Scenario: Pushed screen
+- **WHEN** `back` runs on a screen pushed onto a navigation stack
+- **THEN** the previous screen is shown
+
+#### Scenario: Other button first in the bar
+- **WHEN** the navigation bar's first button is Cancel, Menu or a button on the right, and there is no back button
+- **THEN** nothing is tapped and the action fails
+
+### Requirement: Deferred effects are reported
+When a driver accepts an action that takes effect only later, the result given to the agent and to an MCP host SHALL say so.
+
+#### Scenario: iOS language change
+- **WHEN** `set_locale` runs on iOS while the app is running
+- **THEN** the step history and the `act_on_device` result say the app shows the language once it is launched again
+
+### Requirement: Launch after clearing state
+The Android driver SHALL NOT launch an app after `launch_app` with `clearState` while Android is still acting on the clear: taking the app's task down kills the app's processes, and a force-stop queued by the clear removes a screen started before it. Each wait for this SHALL be bounded: 10 s for screens to close, 5 s for the queued force-stop.
+
+#### Scenario: Cleared while the app was open
+- **WHEN** `launch_app` with `clearState` follows a step that left the app open
+- **THEN** the driver force-stops the app and waits until no task holds a screen of it before it clears the data, and the launched app stays in front
+
+#### Scenario: Cleared while another app's screen was on top
+- **WHEN** the app's task also holds a screen of another app, such as a permission dialog or a picker
+- **THEN** after clearing, the driver waits until the tasks that held the app hold no screen before it launches the app
+
+#### Scenario: Cleared while the app was closed
+- **WHEN** no task holds an activity of the app
+- **THEN** the driver clears without waiting for any screen to close
+
+#### Scenario: The clear's force-stop is still queued
+- **WHEN** `pm clear` returns before the force-stop it queued has run, as on a busy device right after an install
+- **THEN** the driver waits for that force-stop before it launches, and the launched screen stays
+
+#### Scenario: A log that does not show force-stops
+- **WHEN** the device log cannot be read, or lacks the line `pm clear` writes before it returns
+- **THEN** the driver launches without waiting for the queued force-stop
+
+### Requirement: Location mocking failures are reported
+On Android, `set_location` SHALL fail with `DriverActionError` when the device did not accept the mock location, naming the reason, and SHALL NOT report success.
+
+#### Scenario: Mock location not allowed
+- **WHEN** the driver app is not allowed to mock locations and a test sets a location
+- **THEN** the action fails and says the driver could not be allowed to mock locations
+
+#### Scenario: Mocking allowed
+- **WHEN** the driver app is allowed to mock locations
+- **THEN** the action succeeds after the first mock location was posted
+
+### Requirement: No unimplemented clipboard calls
+The driver protocol SHALL NOT declare a clipboard call, since no driver implements one.
+
+#### Scenario: Protocol
+- **WHEN** `proto/apollo/driver.proto` is read
+- **THEN** it declares neither `CopyText` nor `PasteText`
+
 ### Requirement: Launch arguments reach the app
 `launch_app` `args` SHALL reach the app: on Android as String intent extras, on iOS as `-key value` launch arguments, with the text unchanged. The Android driver SHALL fail the action for an argument it cannot put in the intent, naming its key and type and not its value, and SHALL NOT start the app without it.
 
@@ -261,3 +421,10 @@ The host SHALL install its own iOS runner on a simulator every time a session st
 #### Scenario: iOS arguments
 - **WHEN** `launch_app` carries `args` on iOS
 - **THEN** the app is started with `-key value` for each
+
+### Requirement: Launch starts a new process
+`launch_app` SHALL start the app in a new process on Android and iOS, stopping a running one first, so nothing the app held only in memory survives it. Data the app stored SHALL survive unless `clearState` is asked for.
+
+#### Scenario: A value kept only in memory
+- **WHEN** the app is running, holds a value it never stored, and `launch_app` runs
+- **THEN** the app starts without that value

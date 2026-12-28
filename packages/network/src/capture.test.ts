@@ -729,7 +729,7 @@ assert addon.aliased == {}
 # adb reverse to another port: only the device's own loopback, only the forwarded port.
 options.apollo_reverse_ports = "3000:8081,9000:8080"
 for over in (addon.server_connected, addon.server_connect_error):
-    for host in ("localhost", "127.0.0.1", "::1"):
+    for host in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
         c = connection((host, 3000))
         connect(c)
         assert c.server.address == ("localhost", 8081), (host, c.server.address)
@@ -745,7 +745,7 @@ c = connection(("10.0.2.2", 3000))
 connect(c)
 assert c.server.address == ("127.0.0.1", 3000), c.server.address
 addon.server_connected(c)
-# A forward to the proxy's own port is still a server on this computer's port 8080 only through the forward.
+# A forward to the proxy's own port is not followed: the proxy would connect to itself.
 c = connection(("localhost", 9000))
 connect(c)
 assert c.server.address == ("localhost", 9000), "never to the proxy itself"

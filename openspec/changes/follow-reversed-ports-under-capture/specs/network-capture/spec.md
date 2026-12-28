@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Reversed ports stay reachable
-While an Android device's traffic goes through the capture proxy, a request for the device's own loopback (`localhost`, a `127.x` address, `::1`, or a name that resolves to one) at a port that `adb reverse` forwards to another port of the computer SHALL reach that port, and `network.har` SHALL record the address and port the app used. The forwards are those the device has when the capture starts.
+While an Android device's traffic goes through the capture proxy, a request for the device's own loopback (`localhost`, a `127.x` address, `::1`, `0.0.0.0`, or a name that resolves to one) at a port that `adb reverse` forwards to another port of the computer SHALL reach that port, and `network.har` SHALL record the address and port the app used. The forwards are those the device has when the capture starts.
 
 #### Scenario: A forward to another port
 - **WHEN** the device has `adb reverse tcp:3000 tcp:8081` and the app requests `http://localhost:3000/me` during a test with capture on

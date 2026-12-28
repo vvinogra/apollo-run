@@ -11,7 +11,7 @@ listens on the computer's port 3000, so the request answers 502 although it work
 
 - When a capture starts, the device's `adb reverse --list` is read. For a forward to another port, mitmdump
   connects to the computer's port the forward names when the app asks for that device port on `localhost`,
-  a `127.x` address or `::1`. The request and `network.har` keep what the app asked for.
+  a `127.x` address, `::1` or `0.0.0.0`. The request and `network.har` keep what the app asked for.
 - A port with no forward is left as before.
 
 Out of scope: a server running on the device itself. Leaving `localhost` out of the device's proxy would reach

@@ -17,7 +17,7 @@
 
 - `apollo_reverse_ports` ("<device port>:<computer port>,..."; unset: off): the device's
   `adb reverse` forwards to another port. A connection for the device's loopback (localhost,
-  127.x, ::1) at one is made to that port of this computer, as adb would, and recorded as asked.
+  127.x, ::1, 0.0.0.0) at one is made to that port of this computer, as adb would, and recorded as asked.
 
 It imports nothing but the standard library at load time, so it can be tested without mitmproxy.
 """
@@ -73,8 +73,11 @@ class Capture:
         if alias and (host == alias or first == [alias]):
             return ("127.0.0.1", port)
         # "localhost", not an address: a server that listens on ::1 only is found too.
-        if forwarded is not None and first and ipaddress.ip_address(first[0]).is_loopback:
-            return ("localhost", int(forwarded))
+        if forwarded is not None and first:
+            ip = ipaddress.ip_address(first[0])
+            # 0.0.0.0 and :: reach the device's loopback too.
+            if ip.is_loopback or ip.is_unspecified:
+                return ("localhost", int(forwarded))
         return None
 
     async def server_connect(self, data):

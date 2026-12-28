@@ -10,6 +10,7 @@ import {
   loadSuite,
   planRun,
   resolveEnv,
+  stepWarnings,
   toPosix,
   type CompiledTest,
   type LoadedEnv,
@@ -807,6 +808,10 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
   if (mode.dryRun && plan?.selected.length && !problems.length) await listDevices();
 
   for (const note of buildNotes) stderr.write(`warning: ${scrub(note)}\n`);
+  // Before anything runs, and in a dry run: steps that will pass but do less than they read like.
+  if (plan && workspace) {
+    for (const w of stepWarnings(plan.selected, workspace.root, platform)) stderr.write(`warning: ${scrub(`${w.file}: ${w.message}`)}\n`);
+  }
   if (plan && workspace) deps.onPlan?.(plan, workspace);
   for (const s of plan?.skipped ?? []) info(scrub(`skipped ${s.test.id}: ${s.reason}\n`));
 

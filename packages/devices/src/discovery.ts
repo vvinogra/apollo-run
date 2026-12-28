@@ -84,9 +84,11 @@ export async function discoverAndroid(adb: Adb, signal?: AbortSignal, opts: { ti
       osVersion = await prop(d.serial, 'ro.build.version.release');
       const avd = await prop(d.serial, 'ro.boot.qemu.avd_name');
       if (avd) name = avd;
+      // An emulator attached with `adb connect` has an ip:port serial: its own properties say what it is.
+      let kind = kindOf(d.serial);
+      if (kind === 'physical' && ((await prop(d.serial, 'ro.boot.qemu')) === '1' || (await prop(d.serial, 'ro.kernel.qemu')) === '1')) kind = 'emulator';
       const booted = await prop(d.serial, 'sys.boot_completed');
-      if (booted !== '1') out.push({ id: d.serial, platform: 'android', kind: kindOf(d.serial), name, osVersion, state: 'booting' });
-      else out.push({ id: d.serial, platform: 'android', kind: kindOf(d.serial), name, osVersion, state });
+      out.push({ id: d.serial, platform: 'android', kind, name, osVersion, state: booted === '1' ? state : 'booting' });
       continue;
     }
     out.push({ id: d.serial, platform: 'android', kind: kindOf(d.serial), name, osVersion, state });

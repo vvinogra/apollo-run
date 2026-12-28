@@ -135,6 +135,9 @@ message PressKeyRequest {
 message SetLocationRequest {
   double latitude = 1;
   double longitude = 2;
+  // Android: take the mock location away again instead of setting one, so the device reports its
+  // own. Only sent to a driver that reports the "reset_location" capability.
+  bool reset = 3;
 }
 
 message CheckAppInForegroundRequest {

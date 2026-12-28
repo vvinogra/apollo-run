@@ -58,10 +58,12 @@ test('a push step says whether it reached the app', async () => {
   const push = (extra: { androidAction?: string } = {}) => compiled({ steps: [dev({ type: 'push', title: 't', body: 'b', ...extra })] });
   const shell = await run(push(), 'android');
   assert.match(shell.result.steps[0]!.message, /posted by the shell.*not delivered to com\.example\.app.*android_action/);
+  assert.match(shell.result.steps[0]!.warning ?? '', /com\.example\.app never received the push.*android_action/);
   const broadcast = await run(push({ androidAction: 'com.example.OPEN' }), 'android');
   assert.equal(broadcast.result.steps[0]!.message, 'push notification sent to com.example.app');
   const ios = await run(push(), 'ios');
   assert.equal(ios.result.steps[0]!.message, 'push notification sent to com.example.app');
+  assert.deepEqual([broadcast, ios].map((r) => r.result.steps[0]!.warning), [undefined, undefined]);
 });
 
 test('a test sets how long its assertions wait', async () => {
@@ -80,4 +82,8 @@ test('a test raises its per-step action cap and sets its teardown time, within t
   assert.equal(resolveTestBudget({ steps }).teardownTimeoutMs, undefined);
   assert.equal(resolveTestBudget({ steps, teardown_timeout_s: 90 }).teardownTimeoutMs, 90_000);
   assert.equal(resolveTestBudget({ steps, teardown_timeout_s: 90 }, { caps: { timeoutS: 60 } }).teardownTimeoutMs, 60_000);
+  assert.equal(resolveTestBudget({ steps }).teardownMaxCostUsd, undefined);
+  assert.equal(resolveTestBudget({ steps, teardown_max_cost_usd: 2 }).teardownMaxCostUsd, 2);
+  assert.equal(resolveTestBudget({ steps, teardown_max_cost_usd: 2 }, { caps: { maxCostUsd: 1 } }).teardownMaxCostUsd, 1);
+  assert.throws(() => resolveTestBudget({ steps, teardown_max_cost_usd: 0 }), /test\.teardown_max_cost_usd must be a positive dollar amount/);
 });

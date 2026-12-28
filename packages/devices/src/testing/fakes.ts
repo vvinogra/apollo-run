@@ -217,7 +217,7 @@ export class FakeRpc implements DriverRpc {
       case 'tap': case 'longPress': return { success: true, x: 0, y: 0 };
       case 'setOrientation': return { success: true, orientation: 'portrait' };
       case 'getDriverInfo':
-        return { success: true, protocolVersion: 'apollo.driver/1', platform: '', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: this.deviceId ?? '' };
+        return { success: true, protocolVersion: 'apollo.driver/1', platform: '', osVersion: '', hierarchyReady: true, capabilities: ['reset_location'], deviceId: this.deviceId ?? '' };
       default: return { success: true };
     }
   }

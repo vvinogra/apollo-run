@@ -192,3 +192,42 @@ test('the warning about such a push says it fails when Android refuses it', asyn
   }
   assert.match(await message('{ title: Hi, body: There, data: {} }'), /on Android the step passes, but the app never receives the push/);
 });
+
+test('with a run platform, a step that platform refuses is warned about and the test still loads', async () => {
+  const test = await compile([
+    'name: T',
+    'steps:',
+    '  - { device: { network: offline } }',
+    '  - { device: { image: { file: a.png, to: camera } } }',
+    '  - { device: { push: { title: Hi, body: There, android_action: com.example.OPEN } } }',
+    '  - { device: { network: offline }, platform: android }',
+    'teardown:',
+    '  - { device: { network: online } }',
+  ], { '.apollo/tests/a.png': 'png' });
+  assert.deepEqual(testWarnings(test), []);
+  assert.deepEqual(testWarnings(test, 'android'), []);
+  const ios = testWarnings(test, 'ios');
+  assert.deepEqual(ios.map((w) => w.source.line), [3, 4, 5, 8]);
+  assert.equal(ios[0]!.message, 'this step fails on iOS (device network: iOS devices cannot change the network (Android only)); limit it with platform: android');
+  assert.match(ios[1]!.message, /^this step fails on iOS \(device image: iOS has no camera/);
+  assert.match(ios[2]!.message, /^this step fails on iOS \(device push: android_action applies to Android only\)/);
+});
+
+test('a teardown step the only platform refuses is warned about for that run platform', async () => {
+  const test = await compile(['name: T', 'platforms: [ios]', 'steps:', '  - Open', 'teardown:', '  - { device: { network: offline } }']);
+  assert.deepEqual(testWarnings(test, 'ios').map((w) => w.source.line), [6]);
+  assert.deepEqual(testWarnings(test, 'android'), []);
+});
+
+test('a push with data is warned about once for an Android run', async () => {
+  const test = await compile(steps('{ device: { push: { title: Hi, body: There, data: { id: 7 } } } }'));
+  assert.equal(testWarnings(test, 'android').length, 1);
+});
+
+test('listing for a platform names the steps it refuses, without making them problems', async () => {
+  const root = await makeTree({ '.apollo/tests/a.yaml': yaml('name: A', 'steps:', '  - device: { network: offline }') });
+  const listing = await listWorkspaceTests(workspaceAt(root), { platform: 'ios' });
+  assert.deepEqual(listing.problems, []);
+  assert.match(listing.warnings[0]!.message, /^line 3: this step fails on iOS/);
+  assert.deepEqual((await listWorkspaceTests(workspaceAt(root))).warnings, []);
+});

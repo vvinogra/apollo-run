@@ -331,24 +331,36 @@ export interface StepWarning {
 }
 
 /**
- * Steps that load and pass but do less than they read like. They are shown when tests are listed
- * and before a run, and fail neither. `platform` is the one of the run, when it names one.
+ * Steps that load but do less than they read like, or that the run's platform refuses. They are
+ * shown when tests are listed and before a run, and fail neither. `platform` is the one of the run,
+ * when it names one.
  */
 export function testWarnings(test: CompiledTest, platform?: Platform): StepWarning[] {
   const warnings: StepWarning[] = [...(test.warnings ?? [])];
   for (const [, steps] of phasesOf(test)) {
     for (const step of steps) {
-      if (step.kind !== 'device' || step.action.type !== 'push' || step.action.androidAction !== undefined) continue;
+      if (step.kind !== 'device') continue;
       // A role that names its platform keeps it whatever the run's platform is.
       const role = test.devices?.find((d) => d.role === step.device)?.platform;
       const runsOn = stepPlatforms(test, step).filter((p) => role !== undefined || platform === undefined || p === platform);
-      if (!runsOn.includes('android')) continue;
-      // Data, or a leading "-", the Android driver refuses: the step fails there instead of passing.
-      const [refused] = platformProblems(step, 'android');
-      const happens = refused
-        ? `on Android this step fails (${refused.replace('device push: ', '')})`
-        : 'on Android the step passes, but the app never receives the push (the shell only posts a notification)';
-      warnings.push({ source: step.source, message: `push without android_action: ${happens}; set android_action, or limit the step with platform: ios` });
+      if (step.action.type === 'push' && step.action.androidAction === undefined && runsOn.includes('android')) {
+        // Data, or a leading "-", the Android driver refuses: the step fails there instead of passing.
+        const [refused] = platformProblems(step, 'android');
+        const happens = refused
+          ? `on Android this step fails (${refused.replace('device push: ', '')})`
+          : 'on Android the step passes, but the app never receives the push (the shell only posts a notification)';
+        warnings.push({ source: step.source, message: `push without android_action: ${happens}; set android_action, or limit the step with platform: ios` });
+        continue;
+      }
+      // With a run platform the step's device is known. A step that can also run elsewhere (or a
+      // teardown step) loaded although this platform refuses it.
+      const [on] = runsOn;
+      if (platform === undefined || on === undefined) continue;
+      const other = on === 'ios' ? 'android' : 'ios';
+      const hint = devicePlatforms(test, step).includes(other) ? `; limit it with platform: ${other}` : '';
+      for (const problem of platformProblems(step, on)) {
+        warnings.push({ source: step.source, message: `this step fails on ${on === 'ios' ? 'iOS' : 'Android'} (${problem})${hint}` });
+      }
     }
   }
   return warnings;

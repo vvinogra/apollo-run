@@ -159,7 +159,7 @@ How a device is chosen:
   skipped, with the reason in every report.
 - `--device <serial or udid>` uses that device. An emulator attached with `adb connect` (an `ip:port`
   serial) works like any other, but the `biometric` step, camera images, `network: offline` (it would
-  cut the connection) and the network `speed` and `delay` presets need the emulator's own
+  cut the connection; the agent is not offered `set_network` there) and the network `speed` and `delay` presets need the emulator's own
   `emulator-NNNN` serial.
 - With neither, a test that runs on one platform only leases a device of that platform. If none is
   connected it is skipped, with a reason that says what to connect or boot. The run can still exit 0;

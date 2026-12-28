@@ -279,6 +279,8 @@ test('apollo-run run --help is a page for run only: usage, flags, examples, envi
   for (const flag of ['--json', '--dry-run']) assert.ok(shown.some((l) => l.split(/\s{2,}/)[1]!.split(' ').includes(flag)), `an example uses ${flag}`);
   assert.doesNotMatch(RUN_USAGE, /the exit code stay/, 'the exit code is no longer a line of the output');
   assert.ok(RUN_USAGE.includes(ENVIRONMENT_HELP), 'the Environment section');
+  // The opt-in names end as a sentence, so the host-only names after them do not read as a repeat.
+  assert.match(RUN_USAGE, /ios-network-capture\.\n +In a run, leave-app, /);
   assert.match(RUN_USAGE, /^Exit codes:\n {2}0 .*\n {2}1 .*\n {2}2 .*\n {2}3 .*\n {2}4 .*\n {2}130 /m);
   assert.ok(RUN_USAGE.includes(`1 to ${MAX_SHARDS} `), 'the --shards limit');
   assert.ok(RUN_USAGE.includes(`at most ${MAX_RETRIES} `), 'the --retries limit');

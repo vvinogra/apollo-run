@@ -77,7 +77,7 @@ action is refused. Tell the user which one the bug needs rather than reaching th
 | Language, region | `set_locale { locale: "es-ES" }` | `device-settings` |
 | Dark mode | `set_appearance { mode: dark }` | `device-settings` |
 | A location | `set_location { lat, lon }` | `device-settings` |
-| Offline, flaky network | `set_network { mode: offline }`, later `{ mode: online }` | `device-settings` |
+| Offline, flaky network | `set_network { mode: offline }`, later `{ mode: online }`; not on iOS or over `adb connect` / wireless debugging (see `unsupportedActions`) | `device-settings` |
 | Fingerprint / Face ID | `biometric { result: match / no_match }` | `biometrics` |
 | Landscape | `rotate { orientation: landscape }` | `device-settings` |
 | A server error, a timeout, a bad response | `set_network_faults { session, rules: [{ match: "api.example.com/checkout", method: "POST", status: 500 }] }` (also `delayMs`, `drop: true`, `body`); `rules: []` clears them | `network-faults` |

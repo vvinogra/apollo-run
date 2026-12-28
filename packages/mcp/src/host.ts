@@ -63,7 +63,7 @@ import {
   type StepAction,
   type TargetGrounding,
 } from '@apollo-run/agent';
-import { DEFAULT_READINESS_TIMEOUT_MS, IOS_LAUNCH_TIMEOUT_MS, SPRINGBOARD, iosSystemAlerts, readinessTimeoutFromEnv, usableDevices, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type Platform, type Point, type UiNode } from '@apollo-run/devices';
+import { DEFAULT_READINESS_TIMEOUT_MS, IOS_LAUNCH_TIMEOUT_MS, SPRINGBOARD, iosSystemAlerts, readinessTimeoutFromEnv, usableDevices, isWirelessAdbSerial, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type Platform, type Point, type UiNode } from '@apollo-run/devices';
 import type { Env } from '@apollo-run/providers';
 import { ALLOW_NAMES, withBuildAppIds } from '@apollo-run/runner';
 import { createRedactor, REDACTED, secretForms } from '@apollo-run/security';
@@ -1024,10 +1024,13 @@ export class HostSessions {
         const { intent, targets } = toIntent(a);
         // Before the policy: no opt-in lifts what the device cannot do.
         if ((session.driver.unsupportedActions as readonly string[] | undefined)?.includes(intent.type)) {
-          // An Android emulator lacks fingerprints only through its serial: say which one has them.
-          const why = intent.type === 'biometric' && session.device.platform === 'android' && session.device.kind === 'emulator'
-            ? ' (fingerprint simulation needs the emulator\'s own emulator-NNNN serial)'
-            : '';
+          // What an Android device lacks only through its serial: say so.
+          const android = session.device.platform === 'android';
+          let why = '';
+          if (intent.type === 'biometric' && android && session.device.kind === 'emulator') why = ' (fingerprint simulation needs the emulator\'s own emulator-NNNN serial)';
+          if (intent.type === 'set_network' && android && isWirelessAdbSerial(session.device.id)) {
+            why = ' (it is reached over the network with adb connect or wireless debugging, so turning its network off would disconnect it)';
+          }
           throw new HostRefusal(
             `this device cannot do ${intent.type}${batch.length > 1 ? ` (action ${batch.indexOf(a) + 1})` : ''}: ` +
               `${session.device.platform} ${session.device.kind} ${session.device.id}${why}; nothing was performed (see unsupportedActions of acquire_device)`,

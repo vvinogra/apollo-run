@@ -96,6 +96,14 @@ Loading a test or an env variable SHALL fail when text holds a near miss of a `$
 - **WHEN** a step holds `Hello ${user.name}`
 - **THEN** the test loads and the text is unchanged
 
+#### Scenario: Next to a reference
+- **WHEN** a step types `${secret.password}${secrets.pin}`
+- **THEN** loading fails and suggests `${secrets.password}`
+
+#### Scenario: Alias without braces or dollar sign
+- **WHEN** a step holds `$vars.user` or `{secret.password}`
+- **THEN** loading fails and suggests the reference meant
+
 ### Requirement: Selectors checked at load
 Loading a test SHALL fail on an `assert:` or `remember` selector that is empty or malformed after its references are substituted, and on an empty `app_in_foreground` app id.
 

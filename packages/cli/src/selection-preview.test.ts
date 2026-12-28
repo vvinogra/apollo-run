@@ -107,6 +107,16 @@ test('list --suite and --exclude-tag list what run would run with the same flags
   assert.deepEqual((await w.list(['--suite', 'quick'])).ids, ['login', 'cart']);
 });
 
+test('list warns about a push the app never receives, on stderr and in the JSON, and still exits 0', async (t) => {
+  const w = await world(t, { ...WORKSPACE, '.apollo/tests/push.yaml': 'name: Push\nsteps:\n  - device: { push: { title: Hi, body: There } }\n' });
+  const listed = await w.list();
+  assert.equal(listed.code, 0, w.stderr.text);
+  assert.match(w.stderr.text, /^warning: \.apollo\/tests\/push\.yaml: line 3: push without android_action/m);
+  assert.deepEqual((listed as unknown as { warnings: { file: string }[] }).warnings.map((x) => x.file), ['.apollo/tests/push.yaml']);
+  await w.list(['--platform', 'ios']);
+  assert.doesNotMatch(w.stderr.text, /android_action/);
+});
+
 test('list takes a params row as run does, alone and narrowing a suite', async (t) => {
   const w = await world(t, {
     ...WORKSPACE,

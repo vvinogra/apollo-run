@@ -112,14 +112,15 @@ What works differently from the simulator:
 | `device: { image: ... }` | not supported, to the camera and to the gallery |
 | device log | `idevicesyslog` |
 
-A location set with `set_location` stays for the rest of the session on that device (later tests on the same
-lease see it) and ends when the runner stops.
+A location set with `set_location` ends when the runner stops, which is when the device is released: after
+each test, or at `release_device` in an MCP session.
 
 An unsupported action fails the step with an error that says so: "not supported on real iOS devices" for
 permissions, "... not supported on ios physical devices" for biometrics, network, push and images. Some
 steps do not get that far: outside `teardown`, a `device: { network: ... }` step or a camera image step
-(`to: camera`) that can only run on iOS is rejected when the test loads. Video is not a failure: `--record-video` only adds a
-warning. The other `device:` action, `otp`, works: the host makes or reads the code.
+(`to: camera`) that can only run on iOS is rejected when the test loads. Video is not a failure:
+`--record-video` only adds a warning. The other `device:` action, `otp`, works: the host makes or reads
+the code.
 
 ## Device states
 

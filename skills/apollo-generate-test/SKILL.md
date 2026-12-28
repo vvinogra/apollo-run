@@ -228,7 +228,7 @@ no opt-in:
 ```yaml
 - device: { network: offline }               # Android: wifi and data off; also online, or {speed, delay} presets on emulators
 - device: { biometric: match }               # simulators and emulators: match, no_match, enroll (iOS)
-- device: { push: { title: Sale, body: 20% off today } }
+- device: { push: { title: Sale, body: 20% off today } }     # Android: add android_action, or the app never gets it
 - device: { image: { file: fixtures/qr.png, to: camera } }   # relative to this file; Android emulator camera, or to: gallery
 - device: { otp: { totp: login_seed, save_as: code } }       # a TOTP code from the secret login_seed, typed later as ${secrets.code}
 - device: { otp: { email: { inbox: qa, subject: "Your code" }, save_as: code } }

@@ -67,8 +67,65 @@ test('a near miss of a reference fails the load and names the one meant', async 
   );
 });
 
+test('a near miss right before or after a reference, or with an alias in any shape, is found', () => {
+  const bindings = { secrets: new Set(['password', 'pin']), variables: { domain: 'd', user: 'ann' }, params: { f: '1', g: '2' } };
+  const cases: [written: string, meant: string][] = [
+    ['${variable.user}${variables.domain}', '${variables.user}'],
+    ['${secret.password}${secrets.pin}', '${secrets.password}'],
+    ['${param.f}${params.g}', '${params.f}'],
+    ['${secret.password${secrets.pin}', '${secrets.password}'],
+    ['${variables.domain}{secret.password}', '${secrets.password}'],
+    ['${variables.domain}{secrets.password}', '${secrets.password}'],
+    ['{secret.password}', '${secrets.password}'],
+    ['{variable.user}', '${variables.user}'],
+    ['{Secrts.password}', '${secrets.password}'],
+    ['$secret.password', '${secrets.password}'],
+    ['$vars.user', '${variables.user}'],
+  ];
+  for (const [written, meant] of cases) {
+    const { problems } = substitute(`Type ${written} now`, bindings);
+    assert.equal(problems.length, 1, `${written}: ${problems.join('; ')}`);
+    assert.match(problems[0]!, /is not a reference/, written);
+    assert.ok(problems[0]!.includes(`did you mean ${meant}?`), `${written}: ${problems[0]}`);
+  }
+});
+
+test('a reference built around one that is not joined into a reference is a near miss', () => {
+  const bindings = { secrets: new Set(['password']), variables: { user: 'ann' }, params: { f: 'a b' }, memory: true };
+  for (const written of ['${secrets.${memory.a}}', '${variables.${secrets.password}}', '${variables.${params.f}}', '${secret.${memory.a}}']) {
+    const { problems } = substitute(written, bindings);
+    assert.equal(problems.length, 1, `${written}: ${problems.join('; ')}`);
+    assert.match(problems[0]!, /is not a reference/, written);
+  }
+});
+
+test('a reference built around another suggests no part of a name', () => {
+  const bindings = { secrets: new Set(['otp_1']), variables: { user_1: 'ann' }, params: { p: 'a b' }, memory: true };
+  for (const written of [
+    '${secrets.otp_${memory.a}}', '${variables.user_${memory.n}}', '${secrets.otp_${secrets.otp_1}}', '${secrets.otp_${params.p}}',
+    '${secrets.otp_${memory.a}_x}', '{secrets.otp_${memory.a}}', '$secrets.otp_${memory.a}',
+  ]) {
+    const { problems } = substitute(`Type ${written}`, bindings);
+    assert.equal(problems.length, 1, `${written}: ${problems.join('; ')}`);
+    assert.match(problems[0]!, /a reference cannot be built around another/, written);
+    assert.doesNotMatch(problems[0]!, /did you mean/, written);
+  }
+  // Next to a reference is not around it.
+  assert.match(substitute('$secrets.otp_1${memory.a}', bindings).problems.join(), /did you mean \$\{secrets\.otp_1\}\?/);
+});
+
+test('a reference built around another is reported once, as joined', () => {
+  for (const written of ['${variables.x_${params.f}}', '${secrets.${params.f}}']) {
+    const { problems } = substitute(written, { params: { f: '1' }, variables: { x_1: 'v' }, secrets: new Set(['1']) });
+    assert.equal(problems.length, 1, `${written}: ${problems.join('; ')}`);
+    assert.match(problems[0]!, /formed by joining/, written);
+  }
+});
+
 test('text that only looks a little like a reference is left as written, and so is a description', async () => {
-  const texts = ['${user.name}', '${HOME}', '${memory_size}', '${env}', '$5.00', '$${variables.user}', '{ "params": 1 }', 'a ${x}{y} b'];
+  const texts = ['${user.name}', '${HOME}', '${memory_size}', '${env}', '$5.00', '$${variables.user}', '{ "params": 1 }', 'a ${x}{y} b',
+    // An alias counts only in a complete shape: an unclosed brace or a full stop is not one.
+    'run({env.prod && x)', 'set $vars. Then', '{user.name}', '$me.com', '${variables.user}{user.name}'];
   for (const text of texts) assert.deepEqual(substitute(text, { variables: { user: 'ann' } }).problems, [], text);
   const [tc] = await compile(['name: T', 'description: "Write ${secret.x} in docs"', 'steps: [Tap]']);
   assert.equal(tc!.description, 'Write ${secret.x} in docs');

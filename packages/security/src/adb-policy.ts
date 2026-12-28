@@ -32,6 +32,10 @@ const HTTP_PROXY_RE = /^(127\.0\.0\.1:([1-9]\d{0,3}|[1-5]\d{4}|6[0-4]\d{3}|65[0-
 /** Images pushed for the photo library live in one apollo-owned folder. */
 export const ANDROID_MEDIA_DIR = '/sdcard/Pictures/apollo';
 const MEDIA_FILE_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}\.(png|jpe?g)$/i;
+/** The name ImageStage gives every image apollo pushes: the only media files the policy lets it delete. */
+const PUSHED_MEDIA_RE = /^apollo-[0-9a-f]{16}\.(png|jpg)$/;
+/** The modes `appops set` takes. */
+const APPOPS_MODES: readonly string[] = ['allow', 'deny', 'ignore', 'default', 'foreground'];
 /** The media provider package: its own name before API 30, the mainline module after. */
 const MEDIA_PROVIDERS = ['com.android.providers.media', 'com.android.providers.media.module'];
 /** Notification text posted by `cmd notification post`: one line, bounded. */
@@ -290,8 +294,8 @@ function match(a: readonly string[]): Match | null {
       if (sub === 'density' && (n === 2 || (n === 3 && (a[2] === 'reset' || UINT_RE.test(a[2]!))))) return { pkgs: [] };
       return null;
     case 'appops':
-      // Mock locations for the driver's SetLocation (set, and read back); nothing else in appops.
-      if (sub === 'set' && n === 5 && isPackageName(a[2]!) && a[3] === 'android:mock_location' && a[4] === 'allow') return { pkgs: [a[2]!] };
+      // Mock locations for the driver's SetLocation (set, read back, and put back afterwards); nothing else in appops.
+      if (sub === 'set' && n === 5 && isPackageName(a[2]!) && a[3] === 'android:mock_location' && APPOPS_MODES.includes(a[4]!)) return { pkgs: [a[2]!] };
       if (sub === 'get' && n === 4 && isPackageName(a[2]!) && a[3] === 'android:mock_location') return { pkgs: [a[2]!] };
       return null;
     case 'getprop':
@@ -337,6 +341,15 @@ function match(a: readonly string[]): Match | null {
         const m = /^_display_name='([^']*)'$/.exec(a[7]!);
         if (m && MEDIA_FILE_RE.test(m[1]!)) return { pkgs: [] };
       }
+      // Take an image apollo pushed out of the library again: by its content-hash name only.
+      if (n === 6 && sub === 'delete' && a[2] === '--uri' && a[3] === 'content://media/external/images/media' && a[4] === '--where') {
+        const m = /^_display_name='([^']*)'$/.exec(a[5]!);
+        if (m && PUSHED_MEDIA_RE.test(m[1]!)) return { pkgs: [] };
+      }
+      return null;
+    case 'rm':
+      // The file of an image apollo pushed, also one the media provider never indexed; nothing else.
+      if (n === 3 && sub === '-f' && a[2]!.startsWith(`${ANDROID_MEDIA_DIR}/`) && PUSHED_MEDIA_RE.test(a[2]!.slice(ANDROID_MEDIA_DIR.length + 1))) return { pkgs: [] };
       return null;
     case 'svc':
       if ((sub === 'wifi' || sub === 'data') && n === 3 && oneOf('enable', 'disable')(a[2]!)) return { pkgs: [] };

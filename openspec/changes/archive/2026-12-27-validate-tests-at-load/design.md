@@ -20,8 +20,8 @@ workspace that runs today.
 - **Inbox rules stay in `otp`**: `spec` builds the inbox with a resolver that returns a dummy key, so
   load and run accept exactly the same settings.
 - **Near misses only.** A reference is flagged when its namespace is one of the four, a listed alias or
-  one typo away, in a `${...}`, `{...}` or `$x.y` shape. Rejecting every unknown `${...}` would break
-  tests that type such text on purpose.
+  one typo away, in a `${...}`, `{...}` or `$x.y` shape (an alias or typo in `{...}` needs its closing
+  brace). Rejecting every unknown `${...}` would break tests that type such text on purpose.
 - **Platform support is checked only when the platform is fixed** by the role or a single `platforms:`
   entry. `--platform` is left out: it chooses among platforms a test already allows.
 - **Config problems are warnings.** A run that works today keeps working; other tools may keep their

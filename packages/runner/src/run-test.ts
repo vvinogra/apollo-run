@@ -46,8 +46,8 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * Teardown runs after the main sequence whatever the outcome (pass, fail, setup error, timeout or
  * cost abort), except after a run cancel: then it is skipped (`error`, `skipped: true`, reason
  * `cancelled`), since the run is shutting down. It always runs under its own budget, never the
- * test's: charged to the meter under `<testId>#teardown` with its own dollar cap,
- * `teardownMaxCostUsd` (default: the test's `maxCostUsd`), its own timer, `teardownTimeoutMs`
+ * test's: charged to the meter under `<testId>#teardown` with its own dollar cap, the test's
+ * `teardown_max_cost_usd`, else `teardownMaxCostUsd` (default: the test's `maxCostUsd`), its own timer, `teardownTimeoutMs`
  * (default 30 s), and the run's cancel signal (`budget.runSignal`). Whichever fires first stops
  * teardown and is its `reason` (`timeout`, `budget`, `cancelled`), so a run cancel mid-teardown
  * stops it too. A test stopped at its cost limit can still clean up, teardown cannot spend without
@@ -321,6 +321,8 @@ export interface StepRecord {
   device?: string;
   status: 'passed' | 'failed' | 'inconclusive' | 'error';
   message: string;
+  /** Why a step that passed may not have done what the test reads like (scrubbed). */
+  warning?: string;
   /** The agent's own result, for action steps that returned one (also after an abort, if it settled within the grace period). */
   result?: StepResult;
   /** Tokens and cost the step reported. */
@@ -612,7 +614,7 @@ export interface RunTestInput {
   graceMs?: number;
   /** Teardown's own time limit. Default 30000 ms. */
   teardownTimeoutMs?: number;
-  /** Teardown's own dollar cap (under `<testId>#teardown`). Default: the test's `maxCostUsd`. */
+  /** Teardown's own dollar cap (under `<testId>#teardown`), unless the test sets one. Default: the test's `maxCostUsd`. */
   teardownMaxCostUsd?: number;
   /** The replay cache. Omitted: nothing is recorded (`--cache off`). */
   cache?: TestCacheOptions;
@@ -1177,6 +1179,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     const done = (): StepRun => {
       if (!settled && !record.message.includes('still running')) record.message += `; a driver call was still running ${graceMs} ms later`;
       record.message = scrub(record.message);
+      if (record.warning) record.warning = scrub(record.warning);
       // A remember step's selector can be the value it reads: its text is masked from step-end on.
       record.text = scrub(record.text);
       if (record.result && memory.size) record.result = redactDeep(record.result, (t) => memory.redact(t));
@@ -1208,7 +1211,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       return done();
     }
 
-    let promise: Promise<{ status: StepRecord['status']; message: string; result?: StepResult }>;
+    let promise: Promise<{ status: StepRecord['status']; message: string; result?: StepResult; warning?: string }>;
     if (step.kind === 'assert') {
       promise = Promise.resolve()
         .then(() => assertionRunner(withSecrets(filled.assert!), {
@@ -1324,7 +1327,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       record.message = stepSignal.aborted ? 'aborted' : step.kind === 'assert' ? `assertion could not be evaluated: ${messageOf(s.error)}` : messageOf(s.error);
       return done();
     }
-    const { status, message, result } = s.value;
+    const { status, message, result, warning } = s.value;
     if (result) {
       keep = result.keep;
       record.result = result;
@@ -1332,6 +1335,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       record.actionsUsed = result.actionsUsed ?? result.actions.length;
     }
     record.status = s.beforeAbort ? status : afterAbort(status);
+    if (warning !== undefined && record.status === 'passed') record.warning = warning;
     record.message = record.status === 'error' && status !== 'error' && stepSignal.aborted ? `aborted (the step had reached ${status}: ${message})` : message;
     if (result?.cause === 'max-actions' && ctx.testCapBinding && record.status === 'failed') {
       // The test's total, not the step's own cap, cut this step short: a budget stop, not a verdict.
@@ -1523,7 +1527,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         // Teardown always runs under its own budget: its own id, dollar cap and timer, plus the run's
         // cancel signal. Whichever fires first is teardown's stop reason.
         const tdTestId = `${budget.testId}#teardown`;
-        const capUsd = input.teardownMaxCostUsd ?? budget.limits.maxCostUsd;
+        const capUsd = budget.limits.teardownMaxCostUsd ?? input.teardownMaxCostUsd ?? budget.limits.maxCostUsd;
         const timerCtrl = new AbortController();
         const costCtrl = new AbortController();
         const tdSignal = AbortSignal.any([...(runSignal ? [runSignal] : []), timerCtrl.signal, costCtrl.signal]);

@@ -492,6 +492,8 @@ works with no models config at all.
 `acquire_device { platform?, device?, app?, env?, captureNetwork? }` leases a device and starts its driver;
 `observe_device { session, includeScreenshot?, changes? }` and `act_on_device { session, action | actions, includeScreenshot? }` drive
 it; `release_device { session }` gives it back.
+`acquire_device` also answers `unsupportedActions`: what the leased device cannot do (`set_network` on iOS,
+`biometric` on a physical device, ...), which `act_on_device` refuses before anything is performed.
 
 - **Sessions.** One at a time per server (a second `acquire_device` is refused, naming the session
   that holds a device). The device comes from the pool the runs use, so a run and the host session

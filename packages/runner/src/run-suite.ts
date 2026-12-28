@@ -946,6 +946,11 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         if (teardown && teardown.status !== 'passed' && !teardown.skipped && (teardown.reason !== 'cancelled' || teardown.stepFailed)) {
           slots[i]!.problems.push({ kind: 'teardown', code: 'teardown_failed', testId: test.id, message: scrub(`teardown of test ${test.id}${attempt} failed; its result stands: ${teardown.message}`), warning: true });
         }
+        // A step that passed but did less than it reads like: the verdict stands, and the run says so.
+        for (const step of [...result.steps, ...(teardown?.steps ?? [])]) {
+          if (step.warning === undefined) continue;
+          slots[i]!.problems.push({ kind: 'spec', code: 'push_not_delivered', testId: test.id, message: scrub(`test ${test.id}${attempt}: ${step.warning}`), warning: true });
+        }
         reset = needsDeviceReset(result);
         return { kind: 'ran', result, artifacts: [...(artifacts ?? [])], saved };
       } finally {

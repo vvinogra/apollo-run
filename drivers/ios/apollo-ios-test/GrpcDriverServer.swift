@@ -397,7 +397,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
                     message = why
                 }
             // apollo-run: typed, as text is, which waits for XCTest and says when it could not. A key event
-            // of its own (typeKey) never reached the app, and XCTest still called it done.
+            // of its own (typeKey) did not reach the app (seen on iOS 26.1), and XCTest still called it done.
             case "enter", "return":
                 success = performEnterTextSync(text: "\n")
                 if !success { message = "the Return key could not be typed" }

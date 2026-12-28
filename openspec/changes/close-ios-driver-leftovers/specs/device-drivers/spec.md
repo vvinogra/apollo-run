@@ -27,7 +27,7 @@ On iOS, after `input_text` into a focused text field the driver SHALL compare wh
 - **THEN** the driver waits for it and types all of the text
 
 ### Requirement: Typing again repeats nothing
-On iOS the driver SHALL NOT type again what the app may already have acted on. A field that holds only what followed a line break, a space or a comma SHALL be left alone; one that holds part of that, and a text with a line break whose other characters did not all arrive, SHALL fail without typing again. CR LF SHALL be typed as one line break.
+On iOS the driver SHALL NOT type again what the app may already have acted on. A field that holds only what followed a line break, a space or a comma SHALL be left alone; one that holds part of that, and a text with a line break whose other characters did not all arrive, SHALL fail without typing again. So SHALL one that holds a start of the text of two words or more that also ends it, unless it follows a line break there. CR LF SHALL be typed as one line break.
 
 #### Scenario: A composer sends on return
 - **WHEN** the field sends the first line at the line break and holds the second
@@ -35,6 +35,10 @@ On iOS the driver SHALL NOT type again what the app may already have acted on. A
 
 #### Scenario: A tag field takes the first tag
 - **WHEN** a comma or a space turns what was typed so far into a tag
+- **THEN** each tag is added once
+
+#### Scenario: A tag field keeps the space after the last comma
+- **WHEN** the text ends in a comma and a space and the field holds only the space
 - **THEN** each tag is added once
 
 #### Scenario: A tag field loses a key in the last tag

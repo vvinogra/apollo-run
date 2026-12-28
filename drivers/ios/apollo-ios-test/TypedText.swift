@@ -60,10 +60,16 @@ extension TypedText {
         // at a comma or a space) and hold only the rest. That is its doing: typing the text again
         // would send or add the first part twice. Keys lost up to a separator look the same.
         // A start of the text that happens to end it too ("New York, New York" cut at 8) is taken
-        // for a length limit, unless it is one word, as a tag field would keep.
+        // for a length limit, unless it is one word, as a tag field would keep, or follows a line
+        // break there, as the second line a composer holds would.
+        // A tag field may keep the space typed after its last comma, and hold only that.
+        func isBlank(_ character: String) -> Bool { character.allSatisfy(\.isWhitespace) }
+        if now.allSatisfy(isBlank), text.last(where: { !isBlank($0) }) == "," { return TypedComparison(outcome: .changed) }
         let isStart: Bool = now.count < text.count && Array(text.prefix(now.count)) == now
         let keptStart: Bool = isStart && now.contains(" ")
-        if !keptStart && isAfterSeparator(now, of: text) { return TypedComparison(outcome: .changed) }
+        var afterBreak = false
+        if now.count < text.count, Array(text.suffix(now.count)) == now { afterBreak = text[text.count - now.count - 1] == "\n" }
+        if (!keptStart || afterBreak) && isAfterSeparator(now, of: text) { return TypedComparison(outcome: .changed) }
 
         // Otherwise the reading that keeps the most of the old text: a selection is the rarer case.
         let most = min(old.count, now.count, prefix + suffix)
@@ -83,7 +89,7 @@ extension TypedText {
                         arrived: count,
                         rest: kept(after, start, end),
                         cutOff: isStart && !text[count...].allSatisfy { $0.allSatisfy(\.isWhitespace) },
-                        startTaken: isInLastPiece(now, of: text)
+                        startTaken: isInLastPiece(now, of: text) || isAfterSeparator(now, of: text)
                     )
                 }
             }
@@ -129,7 +135,8 @@ extension TypedText {
         var value = value[...]
         while value.first?.allSatisfy(\.isWhitespace) == true { value = value.dropFirst() }
         while value.last?.allSatisfy(\.isWhitespace) == true { value = value.dropLast() }
-        return !value.isEmpty && isSubsequence(value, of: Array(typed[(last + 1)...]))
+        // Nothing of it is part of it too: a lost last word, after the space a tag field kept.
+        return isSubsequence(value, of: Array(typed[(last + 1)...]))
     }
 
     private static func isSeparator(_ character: String) -> Bool {

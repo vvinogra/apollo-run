@@ -197,8 +197,11 @@ iOS:
   send anything twice: a field holding only what followed a line break, a space or a comma is left alone
   (the app took the start, as a send-on-return composer or a tag field does; keys lost up to there look
   the same), one holding part of what follows the last space or comma fails without typing again, and so
-  does a text with a line break unless only line breaks did not arrive (Return as "done"). CR LF is typed
-  as one Return.
+  does a text with a line break unless only line breaks did not arrive (Return as "done"). A start of the
+  text of two words or more that also ends it reads as a length limit and fails, unless it follows a line
+  break (so a length limit that cuts a text of several lines just there passes). CR LF is typed as one Return. From one typing a field's own filter looks like lost keys, so a
+  filtering field fails a text with a line break, and also a one-line text whose remainder reads as part
+  of its last word.
 - The server accepts the host's keepalive pings (one every 10 s); the default allows one in 5 minutes,
   which cut off any call that stayed quiet for half a minute.
 - `Back` taps a navigation bar's back button only: `BackButton` (iOS 26), else a

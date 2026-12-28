@@ -349,6 +349,18 @@ test('android: a phone that refuses appops set reports no release failure, as no
   }
 });
 
+test('android: an appops read that fails at release still puts the app-op back', async () => {
+  for (const [before, after] of [['deny', 'deny'], ['unset', 'default'], ['allow', 'allow']] as const) {
+    const { driver, host, mode, resets } = mockLocationDevice(before);
+    await driver.start();
+    await driver.perform({ type: 'set_location', lat: 50.45, lon: 30.52 });
+    // The read after the location was reset: the one that decides whether anything needs writing.
+    host.hooks.unshift((c) => (resets.length > 0 && c.args.join(' ').includes('appops get') ? { code: 1, stdout: '', stderr: 'error: closed' } : undefined));
+    await driver.dispose();
+    assert.equal(mode(), after, before);
+  }
+});
+
 test('android: a session that sets no location never touches the mock location app-op', async () => {
   const { driver, host } = makeAndroid();
   await driver.start();

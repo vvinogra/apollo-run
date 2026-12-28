@@ -16,8 +16,8 @@ import { fileURLToPath } from 'node:url';
 import { driverRoot } from '../core/driver-root.js';
 import {
   APOLLO_INSTRUMENTATION_CLASS, APOLLO_INSTRUMENTATION_RUNNER, AdbShellPolicy, InstallPolicy,
-  EMULATOR_DELAY_PRESETS, EMULATOR_SPEED_PRESETS, assertDeepLink, assertPackageName, assertVirtualSceneImagePath, isEmulatorSerial,
-  type RunResult,
+  EMULATOR_DELAY_PRESETS, EMULATOR_SPEED_PRESETS, androidMediaPath, assertDeepLink, assertPackageName, assertVirtualSceneImagePath,
+  isEmulatorSerial, type RunResult,
 } from '@apollo-run/security';
 import type { AppDataEntry, AppDataRead, AppPerf, BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState, RecordingStop } from '../types.js';
 import { androidAppPerf, androidListAppData, androidReadAppData } from './app-data.js';
@@ -26,7 +26,7 @@ import { AppMetadataError } from '../ios/app-metadata.js';
 import { assertPushContent } from '../core/push.js';
 import { ImageStage } from '../core/image.js';
 import { DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
-import { GrpcDriverBase, toProtoPermissions, type BaseDriverOptions, type Restore } from '../core/base-driver.js';
+import { GrpcDriverBase, RESET_LOCATION, toProtoPermissions, type BaseDriverOptions, type Restore } from '../core/base-driver.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { CaptureProcess, RecordingSlot, ScreenRecording } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
@@ -37,6 +37,10 @@ import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInsta
 import { Adb, ANDROID_DRIVER_PACKAGE, ANDROID_HELPER_PACKAGES, ANDROID_KEYCODES, ANDROID_PERMISSIONS, ANDROID_TEST_PACKAGE, type TaskActivity } from './adb.js';
 
 export { ANDROID_DRIVER_PACKAGE, ANDROID_TEST_PACKAGE };
+
+/** The emulator console reaches an emulator only by the serial it was started with. */
+const needsEmulator = (what: string, serial: string): string =>
+  `${what} an Android emulator reached by its own emulator-NNNN serial; ${serial} is not one`;
 
 /** Share of the readiness budget the first attempt may use; the restart gets the rest. */
 // Half: a cold restart costs about as much as the first start (dex verification, first read).
@@ -122,6 +126,8 @@ export class AndroidDriver extends GrpcDriverBase {
   private networkOp: Promise<void> = Promise.resolve();
   private images: ImageStage | null = null;
   private proxyPort: number | null = null;
+  /** A `set_location` went to the driver: its release takes the mock provider away. */
+  private locationMocked = false;
   private dropProxyCleanup: (() => void) | null = null;
 
   constructor(opts: AndroidDriverOptions) {
@@ -222,9 +228,6 @@ export class AndroidDriver extends GrpcDriverBase {
       if (signal.aborted) throw e;
       throw new DriverNotReadyError('install_failed', e instanceof Error ? e.message : String(e), { cause: e });
     }
-    // Mock locations for SetLocation; failure here only affects that action, which checks it again.
-    await this.allowMockLocation(signal);
-
     this.cleanup.add('port', () => this.ports.release(this.serial));
     // Registered before any forward exists, so an abort mid-command still removes it.
     this.cleanup.add('adb-forward', async () => {
@@ -409,9 +412,15 @@ export class AndroidDriver extends GrpcDriverBase {
     return this.adb.shell(this.serial, ['appops', 'set', ANDROID_DRIVER_PACKAGE, 'android:mock_location', 'allow'], { signal });
   }
 
-  private async mockLocationAllowed(signal?: AbortSignal): Promise<boolean> {
+  /** Why the driver may not mock locations, or undefined when it may. */
+  private async mockLocationRefusal(signal?: AbortSignal): Promise<string | undefined> {
     const r = await this.adb.shell(this.serial, ['appops', 'get', ANDROID_DRIVER_PACKAGE, 'android:mock_location'], { signal });
-    return /^\s*MOCK_LOCATION: allow\b/m.test(r.stdout);
+    // A uid-wide mode, when there is one, overrides the package's: also a stored `default`.
+    const uid = /^\s*Uid mode: MOCK_LOCATION: (\w+)/m.exec(r.stdout)?.[1];
+    if (uid !== undefined) {
+      return uid === 'allow' ? undefined : `a uid-wide app-op overrides it (Uid mode: ${uid}; clear it with \`adb shell appops reset ${ANDROID_DRIVER_PACKAGE}\`)`;
+    }
+    return /^\s*MOCK_LOCATION: allow\b/m.test(r.stdout) ? undefined : '`appops get` still does not report allow';
   }
 
   /**
@@ -419,11 +428,32 @@ export class AndroidDriver extends GrpcDriverBase {
    * without an error, so the app-op is read back before each location is set.
    */
   private async assertMockLocationAllowed(signal?: AbortSignal): Promise<void> {
-    if (await this.mockLocationAllowed(signal)) return;
+    if ((await this.mockLocationRefusal(signal)) === undefined) return;
     const set = await this.allowMockLocation(signal);
-    if (await this.mockLocationAllowed(signal)) return;
-    const why = (set.stderr || set.stdout).trim().slice(0, 500) || '`appops get` still does not report allow';
+    const refusal = await this.mockLocationRefusal(signal);
+    if (refusal === undefined) return;
+    const why = (set.stderr || set.stdout).trim().slice(0, 500) || refusal;
     throw new DriverActionError('set_location', `the driver could not be allowed to mock locations: ${why} (on some phones, also turn on "USB debugging (Security settings)" in Developer options)`);
+  }
+
+  /**
+   * The mock location from before the session: the driver takes its mock provider away, then the
+   * app-op goes back to what it was. In that order, as Android ignores the removal without it.
+   */
+  private async readMockLocation(signal?: AbortSignal): Promise<Restore> {
+    const out = await this.adb.shellChecked(this.serial, ['appops', 'get', ANDROID_DRIVER_PACKAGE, 'android:mock_location'], { signal });
+    // "No operations." before the app-op was ever set: its default.
+    const before = /^\s*MOCK_LOCATION: (allow|deny|ignore|default|foreground)\b/m.exec(out)?.[1] ?? 'default';
+    return async (s) => {
+      try {
+        if (!this.locationMocked) return;
+        if (!this.hasCapability(RESET_LOCATION)) throw new Error('left mocked: the installed on-device driver cannot reset a mocked location (rebuild it)');
+        await this.assertMockLocationAllowed(s);
+        await this.write('setLocation', { latitude: 0, longitude: 0, reset: true }, s);
+      } finally {
+        if (before !== 'allow') await this.baseAdb.shellChecked(this.serial, ['appops', 'set', ANDROID_DRIVER_PACKAGE, 'android:mock_location', before], { signal: s });
+      }
+    };
   }
 
   /**
@@ -469,7 +499,9 @@ export class AndroidDriver extends GrpcDriverBase {
         return true;
       case 'set_location':
         assertCoordinates(action.lat, action.lon);
+        await this.restoreAtDispose('mock location', () => this.readMockLocation(signal), signal);
         await this.assertMockLocationAllowed(signal);
+        this.locationMocked = true;
         return false; // the driver mocks the GPS provider
       case 'set_locale':
         assertLocale(action.locale);
@@ -531,7 +563,7 @@ export class AndroidDriver extends GrpcDriverBase {
    */
   private async biometric(result: BiometricResult, signal?: AbortSignal): Promise<void> {
     const s = this.serial;
-    if (!isEmulatorSerial(s)) throw new DriverActionError('biometric', `fingerprint simulation needs an Android emulator; ${s} is a physical device`);
+    if (!isEmulatorSerial(s)) throw new DriverActionError('biometric', needsEmulator('fingerprint simulation needs', s));
     const r = await this.adb.shell(s, ['dumpsys', 'fingerprint'], { signal, timeoutMs: 15_000 });
     const out = r.stdout + r.stderr;
     if (r.code !== 0 || /Can't find service|service not found/i.test(out)) {
@@ -563,7 +595,7 @@ export class AndroidDriver extends GrpcDriverBase {
     const s = this.serial;
     if (a.to !== 'camera' && a.to !== 'gallery') throw new DriverActionError('inject_image', `unknown target ${JSON.stringify(a.to)}: camera or gallery`);
     if (a.to === 'camera') {
-      if (!isEmulatorSerial(s)) throw new DriverActionError('inject_image', `camera injection needs an Android emulator; ${s} is a physical device (use to: gallery)`);
+      if (!isEmulatorSerial(s)) throw new DriverActionError('inject_image', `${needsEmulator('camera injection needs', s)} (use to: gallery)`);
       if (this.adb.remoteServer) throw new DriverActionError('inject_image', 'camera injection needs a local adb server: the emulator reads the image path on its own host');
     }
     const image = this.stageImage(a.path);
@@ -572,6 +604,8 @@ export class AndroidDriver extends GrpcDriverBase {
         await this.adb.emu(s, ['virtualscene-image', 'wall', assertVirtualSceneImagePath(image.path)], { signal });
         return;
       }
+      // Registered before the push, so a push that fails half way is cleaned up too.
+      await this.restoreAtDispose(`gallery image ${image.name}`, async () => (sig) => this.removeFromGallery(image.name, sig));
       const dest = await this.adb.pushMedia(s, image.path, image.name, signal);
       const sdk = Number.parseInt(await this.adb.getprop(s, 'ro.build.version.sdk'), 10);
       if (Number.isFinite(sdk) && sdk < 29) {
@@ -594,6 +628,15 @@ export class AndroidDriver extends GrpcDriverBase {
       if (signal?.aborted) throw e;
       throw new DriverActionError('inject_image', (e as Error).message, { cause: e });
     }
+  }
+
+  /** Take an image this session pushed out of the gallery again, so later tests do not see it. */
+  private async removeFromGallery(name: string, signal: AbortSignal): Promise<void> {
+    // The library entry first (it takes the file with it), then the file, for one never indexed.
+    const gone = await this.baseAdb.shellChecked(this.serial, ['content', 'delete', '--uri', 'content://media/external/images/media', '--where', `_display_name='${name}'`], { signal });
+    // `content` reports a refusal of the provider in its output, with exit code 0.
+    if (/Exception|Error/.test(gone)) throw new Error(`the media provider refused to delete ${name}: ${gone.trim().slice(0, 300)}`);
+    await this.baseAdb.shellChecked(this.serial, ['rm', '-f', androidMediaPath(name)], { signal });
   }
 
   /** A private, checked copy of the image (see ImageStage); the directory goes with the driver. */
@@ -622,7 +665,7 @@ export class AndroidDriver extends GrpcDriverBase {
     if (a.speed !== undefined && !(EMULATOR_SPEED_PRESETS as readonly string[]).includes(a.speed)) throw new DriverActionError('set_network', `unknown speed preset ${JSON.stringify(a.speed)}`);
     if (a.delay !== undefined && !(EMULATOR_DELAY_PRESETS as readonly string[]).includes(a.delay)) throw new DriverActionError('set_network', `unknown delay preset ${JSON.stringify(a.delay)}`);
     if ((a.speed !== undefined || a.delay !== undefined) && !isEmulatorSerial(s)) {
-      throw new DriverActionError('set_network', `speed and delay presets need an Android emulator; ${s} is a physical device`);
+      throw new DriverActionError('set_network', needsEmulator('speed and delay presets need', s));
     }
     if (a.mode === 'offline' && isWirelessAdbSerial(s)) {
       throw new DriverActionError('set_network', `${s} is connected over wireless adb: turning the network off would disconnect it`);

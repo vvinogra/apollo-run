@@ -144,7 +144,9 @@ How a device is chosen:
 
 - `--platform android|ios` uses only devices of that platform. Tests for the other platform are
   skipped, with the reason in every report.
-- `--device <serial or udid>` uses that device.
+- `--device <serial or udid>` uses that device. An emulator attached with `adb connect` (an `ip:port`
+  serial) works like any other, but the `biometric` step, camera images and the network `speed` and
+  `delay` presets need the emulator's own `emulator-NNNN` serial.
 - With neither, a test that runs on one platform only leases a device of that platform. If none is
   connected it is skipped, with a reason that says what to connect or boot.
 - `--shards N` runs up to N tests at once, each on its own device, with one merged report.
@@ -154,12 +156,14 @@ test that stopped part-way (a timeout, a cancel, an error) resets its device whe
 back; a device whose reset fails is not used again in that run.
 
 What a test changes is also put back when it gives the device back, whether it passed or not: the
-appearance, language, rotation and app permissions, and on the iOS simulator a location set with
-`set_location` and a Face ID / Touch ID enrollment made with `biometric: enroll`. A setting the test did
-not change is not read or written, and one that cannot be restored is a warning. Three limits: the iOS
-simulator cannot report a permission, so a changed one goes back to "never asked" (also one a script had
-granted before: grant it in the test's `launch_app`); the Android mock location is not restored; and a
-process that is killed outright restores nothing.
+appearance, language, rotation and app permissions, a location set with `set_location`, images it
+added to the Android gallery, and on the iOS simulator a Face ID / Touch ID enrollment made with
+`biometric: enroll`. A setting the test did not change is not read or written, and one that cannot be
+restored is a warning. What is not put back: the iOS simulator cannot report a permission, so a changed
+one goes back to "never asked" (also one a script had granted before: grant it in the test's
+`launch_app`); a simulator's location is cleared, not set to an earlier one; images added to the iOS
+gallery stay, as do the app's own data and the capture's root certificate on a simulator; and a process
+that is killed outright restores nothing.
 
 Permission names (the `set_permissions` action) mean the same on both platforms where the platform has
 the permission. A name it lacks fails the action and lists the names it takes. Real iPhones cannot set
@@ -273,8 +277,8 @@ cut off at 25. Each tap counts as an action
 (a repeated tap once per tap), and typing right after a single tap counts with it: tapping a field
 and typing into it is one action.
 
-Teardown runs under its own budget: the test's `max_cost_usd` again, and 30 seconds, or the test's
-`teardown_timeout_s`. Every step of it runs, also after one that failed. A failed teardown does not
+Teardown runs under its own budget: the test's `max_cost_usd` again, or its `teardown_max_cost_usd`,
+and 30 seconds, or its `teardown_timeout_s`. Every step of it runs, also after one that failed. A failed teardown does not
 change the test's verdict or the exit code; it is a warning on stderr and in the reports. Spend
 against each limit is in the reports.
 

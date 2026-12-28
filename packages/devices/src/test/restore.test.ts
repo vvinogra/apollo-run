@@ -1,8 +1,8 @@
 // What a session changes on a device is put back when its driver is disposed (restore-device-state).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FakeHost, type RunCall } from '../testing/fakes.js';
-import { iosDevice, makeAndroid, makeIos } from './helpers.js';
+import { FakeHost, type FakeRpc, type RunCall } from '../testing/fakes.js';
+import { androidDevice, iosDevice, makeAndroid, makeIos } from './helpers.js';
 
 const UDID = iosDevice.id;
 const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
@@ -275,4 +275,83 @@ test('set_locale: iOS says that a running app keeps its language; Android change
   await android.driver.start();
   assert.equal(await android.driver.perform({ type: 'set_locale', locale: 'de-DE' }), undefined);
   await android.driver.dispose();
+});
+
+/** An Android driver on a device whose mock location app-op follows what `appops set` last wrote. */
+function mockLocationDevice(before: string, capabilities = ['reset_location'], uidMode?: string) {
+  let mode = before;
+  const host = androidHost({});
+  host.hooks.push((c) => {
+    const line = c.args.join(' ');
+    const uidLine = uidMode === undefined ? '' : `Uid mode: MOCK_LOCATION: ${uidMode}\n`;
+    if (line.includes('appops get app.apollo.android android:mock_location')) return ok(uidLine + (mode === 'unset' ? 'No operations.\n' : `MOCK_LOCATION: ${mode}; time=+1s ago\n`));
+    const set = /appops set app\.apollo\.android android:mock_location (\w+)$/.exec(line);
+    if (!set) return undefined;
+    mode = set[1]!;
+    return ok();
+  });
+  const android = makeAndroid({ host });
+  const rpc: FakeRpc = android.rpc;
+  rpc.on('getDriverInfo', () => ({ success: true, protocolVersion: 'apollo.driver/1', platform: '', osVersion: '', hierarchyReady: true, capabilities, deviceId: androidDevice.id }));
+  const resets: string[] = [];
+  rpc.on('setLocation', (req) => {
+    if ((req as { reset?: boolean }).reset) resets.push(mode);
+    return { success: true };
+  });
+  return { ...android, mode: () => mode, resets };
+}
+
+test('android: a mocked location is reset on release, then the mock location app-op is put back', async () => {
+  for (const [before, after] of [['deny', 'deny'], ['unset', 'default'], ['allow', 'allow']] as const) {
+    const { driver, rpc, mode, resets } = mockLocationDevice(before);
+    await driver.start();
+    await driver.perform({ type: 'set_location', lat: 50.45, lon: 30.52 });
+    await driver.perform({ type: 'set_location', lat: 1, lon: 2 });
+    assert.deepEqual(resets, [], 'nothing is restored during the session');
+    await driver.dispose();
+    assert.deepEqual(rpc.calls.filter((c) => c.method === 'setLocation').map((c) => c.req), [
+      { latitude: 50.45, longitude: 30.52 }, { latitude: 1, longitude: 2 }, { latitude: 0, longitude: 0, reset: true },
+    ], before);
+    // The provider can only be removed while the app-op allows it, so the app-op goes back last.
+    assert.deepEqual(resets, ['allow'], before);
+    assert.equal(mode(), after, before);
+  }
+});
+
+test('android: a uid-wide app-op mode that overrides the package\'s allow fails set_location', async () => {
+  // A stored `default` overrides too: the emulator then ignores the mock without an error.
+  for (const uid of ['ignore', 'default', 'foreground']) {
+    const { driver, rpc, mode } = mockLocationDevice('deny', ['reset_location'], uid);
+    await driver.start();
+    await assert.rejects(driver.perform({ type: 'set_location', lat: 50.45, lon: 30.52 }), new RegExp(`could not be allowed to mock locations.*Uid mode: ${uid}.*appops reset app\\.apollo\\.android`, 's'));
+    // Nothing was mocked: the release has only the app-op to put back, and reports no failure.
+    await driver.dispose();
+    assert.ok(!rpc.methods().includes('setLocation'), uid);
+    assert.equal(mode(), 'deny', uid);
+  }
+});
+
+test('android: a uid-wide mode of allow lets set_location through', async () => {
+  const { driver, rpc } = mockLocationDevice('deny', ['reset_location'], 'allow');
+  await driver.start();
+  await driver.perform({ type: 'set_location', lat: 50.45, lon: 30.52 });
+  await driver.dispose();
+  assert.equal(rpc.methods().filter((m) => m === 'setLocation').length, 2);
+});
+
+test('android: a session that sets no location never touches the mock location app-op', async () => {
+  const { driver, host } = makeAndroid();
+  await driver.start();
+  await driver.dispose();
+  assert.deepEqual(changes(host.adbCommands(), /appops/), []);
+});
+
+test('android: a driver that cannot reset a mocked location is never sent the reset, and says so', async () => {
+  const { driver, rpc, resets, mode } = mockLocationDevice('deny', []);
+  await driver.start();
+  await driver.perform({ type: 'set_location', lat: 50.45, lon: 30.52 });
+  await assert.rejects(driver.dispose(), /mock location.*cannot reset/s);
+  assert.equal(rpc.methods().filter((m) => m === 'setLocation').length, 1);
+  assert.deepEqual(resets, []);
+  assert.equal(mode(), 'deny', 'the app-op is put back all the same');
 });

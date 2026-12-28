@@ -639,6 +639,24 @@ test('a device step is given the app id of the leased device\'s platform, not th
   }
 });
 
+test('a push without android_action is warned about before the run, also in a dry run, not for iOS', async (t) => {
+  const w = await world(t, { '.apollo/env/dev.yaml': BOTH_IDS, '.apollo/tests/push.yaml': PUSH_TEST() });
+  const warning = /^warning: \.apollo\/tests\/push\.yaml: line 3: push without android_action: on Android the step passes, but the app never receives the push/m;
+  await w.dry({ paths: ['push.yaml'] });
+  assert.match(w.stderr.text, warning);
+  w.stderr.text = '';
+  await w.dry({ paths: ['push.yaml'], platform: 'ios' });
+  assert.doesNotMatch(w.stderr.text, /android_action/);
+  const app = new FakeApp(counterApp());
+  const android: DeviceInfo = { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '15', state: 'ready' };
+  Object.assign(app, { device: android });
+  const result = await w.run({ paths: ['push.yaml'] }, { pool: () => ({ list: async () => [android], acquire: async () => app, release: async () => {} }) });
+  assert.equal(result.exitCode, 0, w.stderr.text);
+  assert.match(w.stderr.text, warning);
+  assert.deepEqual(result.summary.problems.map((p) => [p.kind, p.testId, p.warning]), [['spec', 'push', true]]);
+  assert.match(result.summary.problems[0]!.message, /com\.example\.android never received the push/);
+});
+
 test('a device step on a platform the env file has no app id for does not use the other platform\'s', async (t) => {
   const w = await world(t, { '.apollo/env/dev.yaml': 'app:\n  android: com.example.android\n', '.apollo/tests/push.yaml': PUSH_TEST() });
   const { app, pool } = iosPool();

@@ -1,3 +1,4 @@
+import { stepWarnings } from './compile.js';
 import path from 'node:path';
 import { listEnvNames, loadEnvFile, resolveEnv, type LoadedEnv } from './env.js';
 import { formatIssue } from './errors.js';
@@ -69,6 +70,8 @@ export interface TestListing {
    * without a selection, also suite, flow and env files that do not load.
    */
   problems: { file: string | null; message: string }[];
+  /** Steps of the listed tests that pass but do less than they read like; they are not problems. */
+  warnings: { file: string; message: string }[];
 }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -133,6 +136,7 @@ export async function listWorkspaceTests(ws: Workspace, query: ListTestsQuery = 
     suites,
     suiteDetails,
     problems,
+    warnings: stepWarnings(selected, ws.root, query.platform),
   };
 }
 

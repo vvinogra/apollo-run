@@ -92,7 +92,7 @@ test('android biometric fails loudly: nothing enrolled, no sensor, physical devi
   const physical = makeAndroid({ host: hostWithDumpsys(ENROLLED), device: { ...androidDevice, id: 'R58M123', kind: 'physical' } });
   await physical.driver.start();
   try {
-    await assert.rejects(physical.driver.perform({ type: 'biometric', result: 'match' }), /needs an Android emulator; R58M123 is a physical device/);
+    await assert.rejects(physical.driver.perform({ type: 'biometric', result: 'match' }), /emulator-NNNN serial.*R58M123 is not one/);
   } finally {
     await physical.driver.dispose();
   }
@@ -521,6 +521,26 @@ test('android gallery: a private copy is pushed under a content-hash name, scann
     await driver.dispose();
     rmSync(img.dir, { recursive: true, force: true });
   }
+});
+
+test('android gallery: the images a session pushed are deleted on release, also one that was never indexed', async () => {
+  const img = imageDir();
+  for (const indexed of [true, false]) {
+    const host = galleryHost(indexed ? { indexAfter: 0 } : { scan: { code: 1, stdout: '' } });
+    const { driver } = makeAndroid({ host, clock: new FakeClock() });
+    await driver.start();
+    const push = async (): Promise<void> => driver.perform({ type: 'inject_image', path: img.jpg, to: 'gallery' }).then(() => undefined);
+    if (indexed) { await push(); await push(); } else await assert.rejects(push(), DriverActionError);
+    assert.deepEqual(host.adbCommands().filter((c) => /content delete|shell rm/.test(c)), [], 'nothing is deleted during the session');
+    await driver.dispose();
+    const gone = host.adbCommands().filter((c) => /content delete|shell rm/.test(c));
+    assert.equal(gone.length, 2, gone.join('\n'));
+    // Quoted for the device's shell, so the quotes of the SQL string reach `content` as they are.
+    const pushed = /apollo-[0-9a-f]{16}\.jpg/.exec(gone[0]!)![0];
+    assert.equal(gone[0], `shell content delete --uri content://media/external/images/media --where '_display_name='\\''${pushed}'\\'''`);
+    assert.equal(gone[1], `shell rm -f /sdcard/Pictures/apollo/${pushed}`);
+  }
+  rmSync(img.dir, { recursive: true, force: true });
 });
 
 test('android gallery: below API 29 the scan broadcast goes to the media provider', async () => {

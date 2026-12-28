@@ -985,7 +985,7 @@ export class HostSessions {
    * session's mask (they may quote the screen; the package names they quote are kept: scrubMessage),
    * and an element a refusal quotes is masked before it is cut, as in the element list.
    *
-   * A batch (up to MAX_ACT_BATCH actions) runs in one call: the placeholder and policy checks run on
+   * A batch (up to MAX_ACT_BATCH actions) runs in one call: the placeholder, device and policy checks run on
    * every action first (one refused there refuses the call); each later action is judged on the
    * stable observation after the one before it, with its indices looked up in the observation the
    * agent named them from; a point of a later action runs only when the element it named in that
@@ -1009,6 +1009,13 @@ export class HostSessions {
         const placeholder = placeholderRefusal(a, batch.length > 1 ? `actions[${batch.indexOf(a)}]` : 'action', ctx.toolNames?.includes('run_tests') ?? true);
         if (placeholder !== undefined) throw new HostRefusal(placeholder, 'not_allowed');
         const { intent, targets } = toIntent(a);
+        // Before the policy: no opt-in lifts what the device cannot do.
+        if ((session.driver.unsupportedActions as readonly string[] | undefined)?.includes(intent.type)) {
+          throw new HostRefusal(
+            `this device cannot do ${intent.type}${batch.length > 1 ? ` (action ${batch.indexOf(a) + 1})` : ''}: ` +
+              `${session.device.platform} ${session.device.kind} ${session.device.id}; nothing was performed (see unsupportedActions of acquire_device)`,
+          );
+        }
         const violation = policyViolation(intent, session.policy);
         if (violation !== undefined) {
           const optIn = optInFor(intent, session.policy, violation);

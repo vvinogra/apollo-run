@@ -140,7 +140,7 @@ const Problem = z
     message: z.string().describe('The problem in a sentence, secrets masked.'),
     warning: z
       .boolean()
-      .describe('true: the run recovered (a device set aside after its reset failed) or the test\'s result stands (a failed teardown), and the exit code did not change for it. false: it is counted in the exit code.'),
+      .describe('true: the run recovered (a device set aside after its reset failed) or the test\'s result stands (a failed teardown, a push that only the shell posted), and the exit code did not change for it. false: it is counted in the exit code.'),
   })
   .meta({ id: 'problem', description: 'A problem of the run that is not one test\'s result.' });
 

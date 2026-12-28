@@ -240,5 +240,8 @@ test('the protocol declares no clipboard call: no driver implements one', () => 
     [read(root, 'proto/apollo/driver.proto'), /CopyText|PasteText/],
     [read(android, 'grpc/DriverServiceImpl.kt'), /CopyTextRequest|PasteTextRequest/],
     [read(ios, 'GrpcDriverServer.swift'), /APCopyTextRequest|APPasteTextRequest/],
+    // The drivers' JSON action models.
+    [read(android, 'data/ActionRequest.kt'), /CopyText|PasteText|COPY_TEXT|PASTE_TEXT/],
+    [read(ios, 'XCTest Models/ActionRequest.swift'), /CopyText|PasteText/i],
   ] as const) assert.doesNotMatch(file, pattern);
 });

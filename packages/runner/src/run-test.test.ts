@@ -658,6 +658,14 @@ test('teardownMaxCostUsd sets teardown\'s own cap', async () => {
   assert.ok(Math.abs(res.teardown!.costUsd - 6) < 1e-9);
 });
 
+test('a test\'s teardown_max_cost_usd sets teardown\'s own cap, above the runner\'s default', async () => {
+  const t = compiled(['one'], { max_cost_usd: 0.5, teardown_max_cost_usd: 10, teardown: [action('Log out')] });
+  const s = setup([tap(1_000_000), tap(3_000_000), done(3_000_000)], { test: t });
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink, teardownMaxCostUsd: 1 });
+  assert.equal(res.teardown?.status, 'passed', res.teardown?.message);
+  assert.ok(Math.abs(res.teardown!.costUsd - 6) < 1e-9);
+});
+
 test('teardown is skipped when a step is still running on the device after a timeout', async () => {
   const t = compiled(['one'], { timeout_s: 0.05, teardown: [action('Log out')] });
   const s = setup([tap(), tap()], { test: t });

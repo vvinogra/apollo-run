@@ -61,7 +61,7 @@ export interface RpcMap {
   updateAppIds: [{ appIds: string[] }, Ack];
   getDeviceScale: [Record<string, never>, ScaleResponse];
   getScreenDimension: [Record<string, never>, DimensionResponse];
-  setLocation: [{ latitude: number; longitude: number }, Ack];
+  setLocation: [{ latitude: number; longitude: number; reset?: boolean }, Ack];
   setAppearance: [{ appearance: Appearance }, Ack];
   setLocale: [{ locale: string }, Ack];
   setPermissions: [{ packageName: string; permissions: Record<string, string> }, Ack];

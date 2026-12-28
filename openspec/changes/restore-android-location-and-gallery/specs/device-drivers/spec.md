@@ -1,0 +1,28 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: A mocked location and added images are removed
+When an Android session is released, the driver SHALL remove the mock location provider it added, put the mock location app-op back to what it was before the session set a location, and delete the gallery images the session pushed. A session that sets no location SHALL NOT change the app-op. A cleanup that fails SHALL be reported as a release warning.
+
+#### Scenario: Location in one test
+- **WHEN** a test sets a location and the session is released
+- **THEN** the next test on the device does not see the mocked location
+
+#### Scenario: Gallery image in one test
+- **WHEN** a test adds an image to the gallery and the session is released
+- **THEN** the image is neither in the media library nor on storage
+
+### Requirement: Emulators attached over the network are recognised
+Device discovery SHALL list an Android device whose properties say it is an emulator as an emulator, whatever its serial is. An action that needs the emulator console SHALL be refused on a serial other than `emulator-NNNN` with an error that says which serial it needs.
+
+#### Scenario: adb connect
+- **WHEN** an emulator is attached with `adb connect 127.0.0.1:5555`
+- **THEN** it is listed as an emulator, and a fingerprint step on it says it needs the emulator's own serial
+
+### Requirement: A uid-wide app-op override fails a location
+On Android, `set_location` SHALL take a uid-wide mock location mode, when there is one, over the package's: unless that mode is `allow` (a stored `default` included), the action SHALL fail, name the mode and say how to clear it.
+
+#### Scenario: Uid mode ignore
+- **WHEN** `appops get` reports `Uid mode: MOCK_LOCATION: ignore` and `MOCK_LOCATION: allow`
+- **THEN** `set_location` fails and no location is sent to the device

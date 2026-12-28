@@ -75,6 +75,22 @@ test('discovery: adb devices and simctl list', async () => {
   assert.deepEqual(await discoverIos(missing), []);
 });
 
+test('an emulator attached with adb connect is labelled an emulator, not a physical device', async () => {
+  const host = new FakeHost();
+  const props: Record<string, Record<string, string>> = {
+    '127.0.0.1:5555': { 'ro.boot.qemu': '1' },
+    '10.0.0.7:5555': { 'ro.kernel.qemu': '1' },
+    '10.0.0.8:5555': {},
+  };
+  host.hooks.push((c) => {
+    if (c.args.join(' ') === 'devices -l') return { code: 0, stderr: '', stdout: `List of devices attached\n${Object.keys(props).map((s) => `${s} device transport_id:1`).join('\n')}\n` };
+    const at = c.args.indexOf('getprop');
+    return at < 0 ? undefined : { code: 0, stderr: '', stdout: `${props[c.args[1]!]?.[c.args[at + 1]!] ?? (c.args[at + 1] === 'sys.boot_completed' ? '1' : '')}\n` };
+  });
+  const devices = await discoverAndroid(new Adb({ adbPath: 'adb', run: host.run, env: {} }));
+  assert.deepEqual(devices.map((d) => [d.id, d.kind]), [['127.0.0.1:5555', 'emulator'], ['10.0.0.7:5555', 'emulator'], ['10.0.0.8:5555', 'physical']]);
+});
+
 test('emulator console commands pass the console allowlist and report KO answers', async () => {
   const host = new FakeHost();
   const adb = new Adb({ adbPath: 'adb', run: host.run, env: {} });

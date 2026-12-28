@@ -22,7 +22,11 @@ export function blockedByDialog(lines: readonly string[]): boolean {
   return lines.some((l) => BLOCKED.test(l));
 }
 
-/** `launchctl stop` returns before SpringBoard is gone; a launch that reaches the dying one fails with this. */
+/**
+ * `launchctl stop` returns before SpringBoard is gone; a launch that reaches the dying one fails with
+ * this. It still happened in 2 of 65 launches made once launchctl listed the new process (iOS 18.6),
+ * so the caller launches again.
+ */
 const OLD_SPRINGBOARD = /system shell \(SpringBoard[^)]*\) probably crashed/i;
 
 export function refusedByOldSpringBoard(lines: readonly string[]): boolean {
@@ -64,7 +68,7 @@ export async function clearLeftoverDialog(
   // An unanswered location request is not stored, but locationd goes on waiting for its answer
   // and shows no dialog for the next request until it is restarted.
   await simctl.run(['spawn', udid, 'launchctl', 'stop', 'com.apple.locationd'], { signal, timeoutMs: 15_000 }).catch(() => undefined);
-  // Not knowing the old pid, there is nothing to compare with: the caller launches once more if refused.
+  // Without the old pid there is nothing to compare with, so there is no wait.
   for (const until = clock.now() + SPRINGBOARD_WAIT_MS; oldPid !== null && !signal?.aborted && clock.now() < until;) {
     const now = await pid();
     if (now !== null && now !== oldPid) break;

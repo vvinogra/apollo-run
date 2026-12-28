@@ -63,7 +63,7 @@ import {
   type StepAction,
   type TargetGrounding,
 } from '@apollo-run/agent';
-import { usableDevices, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type Platform, type Point, type UiNode } from '@apollo-run/devices';
+import { DEFAULT_READINESS_TIMEOUT_MS, IOS_LAUNCH_TIMEOUT_MS, readinessTimeoutFromEnv, usableDevices, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type Platform, type Point, type UiNode } from '@apollo-run/devices';
 import type { Env } from '@apollo-run/providers';
 import { ALLOW_NAMES, withBuildAppIds } from '@apollo-run/runner';
 import { createRedactor, REDACTED, secretForms } from '@apollo-run/security';
@@ -127,8 +127,22 @@ function optInFor(intent: ActionIntent, policy: ActionPolicy, violation: string)
 
 /** A session ends after this long without an observe_device or act_on_device call (10 min). */
 export const HOST_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
-/** Longest acquire_device waits for a device and its driver to start. */
+/** Longest acquire_device waits for a device and its driver to start, where hostAcquireTimeoutMs adds nothing. */
 export const HOST_ACQUIRE_TIMEOUT_MS = 180_000;
+/** The longest delay a timer holds; a longer one fires at once. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/**
+ * Longest acquire_device waits when it may lease one of `devices`: HOST_ACQUIRE_TIMEOUT_MS, plus
+ * what `APOLLO_READINESS_TIMEOUT_MS` raises the driver's readiness budget by, plus, for an iOS
+ * simulator, the wait for its runner to launch, which that budget does not count. One launch: a
+ * restart that is as slow again does not fit.
+ */
+function hostAcquireTimeoutMs(devices: readonly Pick<DeviceInfo, 'platform' | 'kind'>[], env: Env): number {
+  const readiness = readinessTimeoutFromEnv(env);
+  const launch = devices.some((d) => d.platform === 'ios' && d.kind === 'simulator') ? Math.max(IOS_LAUNCH_TIMEOUT_MS, readiness) : 0;
+  return Math.min(MAX_TIMER_MS, HOST_ACQUIRE_TIMEOUT_MS + Math.max(0, readiness - DEFAULT_READINESS_TIMEOUT_MS) + launch);
+}
 /** Largest screenshot sent inline (1.5 MiB, as inspect_trace); a bigger one is taken once more at HOST_SMALLER_SCREENSHOT_QUALITY, and not sent when still bigger. */
 export const MAX_HOST_SCREENSHOT_BYTES = 1.5 * 1024 * 1024;
 /**
@@ -384,7 +398,7 @@ export interface HostSessionsDeps {
   log(line: string): void;
   /** Default HOST_IDLE_TIMEOUT_MS. */
   idleMs?: number;
-  /** Default HOST_ACQUIRE_TIMEOUT_MS. */
+  /** Default: what the device's driver may take (HOST_ACQUIRE_TIMEOUT_MS, more for an iOS simulator). */
   acquireTimeoutMs?: number;
   /** `driver.waitForStable` settings for every observation (tests shorten them). */
   stable?: { pollMs?: number; capMs?: number };
@@ -607,14 +621,15 @@ export class HostSessions {
       appPlatforms = envAppPlatforms(env, req.platform);
     }
     const pool = this.#deps.pool();
-    const filter = await this.#pick(pool, req, ctx.signal, appPlatforms);
-    const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(this.#deps.acquireTimeoutMs ?? HOST_ACQUIRE_TIMEOUT_MS)]);
+    const { filter, candidates } = await this.#pick(pool, req, ctx.signal, appPlatforms);
+    const limitMs = this.#deps.acquireTimeoutMs ?? hostAcquireTimeoutMs(candidates, this.#deps.env);
+    const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(limitMs)]);
     let driver: Driver;
     try {
       driver = await pool.acquire(filter, signal);
     } catch (err) {
       if (ctx.signal.aborted) throw err;
-      if (signal.aborted) throw new Error(`no device was leased within ${Math.round((this.#deps.acquireTimeoutMs ?? HOST_ACQUIRE_TIMEOUT_MS) / 1000)} s: ${messageOf(err)}`);
+      if (signal.aborted) throw new Error(`no device was leased within ${Math.round(limitMs / 1000)} s: ${messageOf(err)}`);
       throw err;
     }
     // The device is leased: whatever goes wrong from here (the call was cancelled meanwhile, the
@@ -743,10 +758,11 @@ export class HostSessions {
    * (when one is ready), so the acquire does not queue behind a run. Refused when every matching
    * device the pool would lease or wait for (`usableDevices`: not a shut-down simulator, nor one the
    * pool quarantined after a failed reset) is leased by a run. Devices locked by another process
-   * are not visible here: the acquire then waits for them, bounded by HOST_ACQUIRE_TIMEOUT_MS. With
+   * are not visible here: the acquire then waits for them, bounded by its time limit. With
    * `appPlatforms`, only devices of those platforms match (the platforms the session's app is for).
+   * `candidates` are the devices the acquire may lease.
    */
-  async #pick(pool: McpPool, req: AcquireRequest, signal: AbortSignal, appPlatforms?: readonly Platform[]): Promise<DeviceFilter> {
+  async #pick(pool: McpPool, req: AcquireRequest, signal: AbortSignal, appPlatforms?: readonly Platform[]): Promise<{ filter: DeviceFilter; candidates: readonly DeviceInfo[] }> {
     const platform = req.platform ?? (appPlatforms?.length === 1 ? appPlatforms[0] : undefined);
     const filter: DeviceFilter = { ...(platform ? { platform } : {}), ...(req.deviceId ? { id: req.deviceId } : {}) };
     const devices = await untilAborted(pool.list(signal), signal);
@@ -781,7 +797,7 @@ export class HostSessions {
     }
     const ready = free.find((d) => (d.state ?? 'ready') === 'ready');
     // None ready: the pool waits for a booting one, or says why none can be used.
-    return ready ? { ...filter, id: ready.id } : filter;
+    return ready ? { filter: { ...filter, id: ready.id }, candidates: [ready] } : { filter, candidates: free };
   }
 
   /** The session `id`, or a refusal saying it ended and why. */

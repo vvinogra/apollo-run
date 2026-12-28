@@ -225,8 +225,9 @@ iOS:
   (`launch-failure.ts`). What a replaced runner must still know (the locale, and the appearance and orientation
   from before) it keeps for its session (`SessionState.swift`).
 - Many XCTest calls do not throw: they record a failure and return as if done. The runner makes those
-  through `ApolloActions.failure(of:)` and answers with XCTest's reason: launching and switching apps,
-  `Home`, rotating, `Back`, `Pinch`, deep links, appearance and location.
+  through `ApolloActions.failure(of:)` and answers with XCTest's reason: `Home`, rotating, `Back`, `Pinch`,
+  deep links, appearance and location. A launch or a switch of app goes through `failure(opening:)`, which
+  ends the runner, so XCTest's reason does not reach the host.
 - Taps, swipes, drags and long presses in an app drawn turned (landscape) are converted to the screen's own
   points (`ScreenPoint.swift`), by the orientation XCTest reports for the app (private, looked up by name).
   XCTest takes a touch there, whatever orientation the event record names, so a tap used to miss.

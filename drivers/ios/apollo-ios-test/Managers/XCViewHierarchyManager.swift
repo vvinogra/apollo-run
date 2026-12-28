@@ -307,6 +307,8 @@ class XCViewHierarchyManager {
         do {
             let xcViewElement = try self.getHierarchy(app)
             flattenedHierarchy = self.dfs(xcViewElement: xcViewElement, screenDimensions: screenDimensions)
+            // apollo-run: before the SpringBoard overlays, which are drawn over the keyboard.
+            markCoveredByKeyboard(&flattenedHierarchy, screenSize: screenSize)
             
             // apollo-run: one query for any SpringBoard alert, sheet or popover; the three
             // separate lookups below run only when there is one (most observations have none).
@@ -344,6 +346,28 @@ class XCViewHierarchyManager {
         return result
     }
     
+    /// apollo-run: mark the app's elements that lie under the on-screen keyboard as not visible.
+    static private func markCoveredByKeyboard(_ elements: inout [XCViewHierarchy], screenSize: CGSize) {
+        let keyboard = Int(XCUIElement.ElementType.keyboard.rawValue)
+        guard elements.contains(where: { $0.elementType == keyboard }) else { return }
+        // Typed step by step: Xcode 16 cannot type-check this written as one expression.
+        var cover: [CoverElement] = []
+        for element in elements {
+            let left: Double = element.bounds?.left ?? 0
+            let top: Double = element.bounds?.top ?? 0
+            let right: Double = element.bounds?.right ?? 0
+            let bottom: Double = element.bounds?.bottom ?? 0
+            let frame = CGRect(x: left, y: top, width: right - left, height: bottom - top)
+            let id: String = element.uuid ?? ""
+            let isKeyboard: Bool = element.elementType == keyboard
+            cover.append(CoverElement(id: id, parent: element.parent_uuid, frame: frame, isKeyboard: isKeyboard))
+        }
+        let covered: Set<String> = KeyboardCover.covered(cover, screen: screenSize)
+        for index in elements.indices where covered.contains(elements[index].uuid ?? "") {
+            elements[index].is_visible_to_user = false
+        }
+    }
+
     static func getForegroundApp(_ runningAppIds: [String]) -> XCUIApplication? {
         foreground(runningAppIds)?.app
     }
@@ -411,6 +435,12 @@ class XCViewHierarchyManager {
                     hierarchy.xcChildren?.append(keyboard)
                 }
             }
+            // apollo-run: what was fetched again belongs to this element; the keyboard rule and the
+            // host both follow these links.
+            for index in (hierarchy.xcChildren ?? []).indices {
+                hierarchy.xcChildren?[index].parentUUID = hierarchy.uuid
+            }
+            hierarchy.children = (hierarchy.xcChildren ?? []).compactMap(\.uuid)
             return hierarchy
         } catch _ {
             // In apps with bigger view hierarchys, calling

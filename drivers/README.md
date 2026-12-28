@@ -21,7 +21,8 @@ scripts/build-drivers-android.sh
 export APOLLO_ANDROID_DRIVER_APK=$PWD/resources/android/app-debug.apk
 export APOLLO_ANDROID_TEST_APK=$PWD/resources/android/app-debug-androidTest.apk
 
-# iOS (macOS): Xcode 16+, protoc, protoc-gen-swift, protoc-gen-grpc-swift-2
+# iOS (macOS): Xcode 16+, protoc, and the Swift generators at the versions Package.resolved pins
+# (protoc-gen-swift 1.33.x, protoc-gen-grpc-swift-2 2.1.x); the script checks and says how to build them.
 scripts/build-drivers-ios.sh
 export APOLLO_IOS_RUNNER_APP=$PWD/resources/ios/apollo-ios-test-Runner.app
 ```
@@ -183,6 +184,26 @@ iOS:
   whole field that has the keyboard: Command-A and delete, and for a field that
   ignores the shortcut, delete from its end. They read the field back and fail,
   typing nothing, when it is not empty or no field has the keyboard.
+- An element lying wholly under the on-screen keyboard carries `is_visible_to_user: false`: XCUITest
+  reports it like any other. The keyboard's own views, anything partly above it and windows drawn over it
+  stay visible (`KeyboardCover.swift`). What a sheet or an alert covers is not in the snapshot at all; a
+  view an app draws over another in the same window is still reported.
+- `EnterText` reads the focused text field back (`TypedText.swift`). Lost or swapped characters are
+  deleted and typed once more; what the field does the same way twice stays, except a text cut short by
+  a length limit, which fails, as does a password field that took only some of the characters (one that
+  took none reads like a field the app cleared, and passes). A field
+  without a focus the runner can read (a web view, a game), one that moves the keyboard on, and a text
+  with a tab, a delete or (outside a text view) a line break are typed unchecked. Typing again must not
+  send anything twice: a field holding only what followed a line break, a space or a comma is left alone
+  (the app took the start, as a send-on-return composer or a tag field does; keys lost up to there look
+  the same), one holding part of what follows the last space or comma fails without typing again, and so
+  does a text with a line break unless only line breaks did not arrive (Return as "done"). A start of the
+  text of two words or more that also ends it reads as a length limit and fails, unless it follows a line
+  break (so a length limit that cuts a text of several lines just there passes). CR LF is typed as one Return. From one typing a field's own filter looks like lost keys, so a
+  filtering field fails a text with a line break, and also a one-line text whose remainder reads as part
+  of its last word.
+- The server accepts the host's keepalive pings (one every 10 s); the default allows one in 5 minutes,
+  which cut off any call that stayed quiet for half a minute.
 - `Back` taps a navigation bar's back button only: `BackButton` (iOS 26), else a
   button flush with a side of its bar (earlier versions give the back button no
   identifier and inset every other item) or one labelled "Back". With none of

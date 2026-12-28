@@ -105,7 +105,10 @@ final class GrpcDriverServer {
         // that same address when it picks the port.
         let transport = HTTP2ServerTransport.Posix(
             address: .ipv4(host: "127.0.0.1", port: port),
-            transportSecurity: .plaintext
+            transportSecurity: .plaintext,
+            // apollo-run: the host pings every 10 s. The default allows one ping in 5 minutes, so a
+            // call that stayed quiet for half a minute (a long text, a slow host) lost its connection.
+            config: .defaults { $0.connection.keepalive.clientBehavior.minPingIntervalWithoutCalls = .seconds(5) }
         )
         
         let service = DriverServiceImpl(
@@ -267,7 +270,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
                 let erased = count > 0 ? performDeleteSync(count: count) : clearFocusedField()
                 if !erased.0 { return erased }
             }
-            return (performEnterTextSync(text: request.value), "")
+            return typeCheckedSync(request.value)
         }
         
         var response = APActionResponse()
@@ -1172,6 +1175,129 @@ private func navigationBackButton(in app: XCUIApplication) -> XCUIElement? {
         }
     }
     return nil
+}
+
+// apollo-run: typing, checked against what arrived (TypedText.swift).
+
+/// The text in a field: an empty one reports its placeholder as the value.
+@MainActor
+private func fieldText(_ snapshot: XCUIElementSnapshot) -> String {
+    let value = snapshot.value as? String
+    return value == snapshot.placeholderValue ? "" : value ?? ""
+}
+
+/// The field that has the keyboard before typing, told apart by what it was: a code split over
+/// several boxes moves the keyboard on, and the next box is not this one.
+@MainActor
+private struct TypingField {
+    private let element: XCUIElement
+    private let original: XCUIElementSnapshot
+    /// Its text before typing.
+    let text: String
+    var isSecure: Bool { original.elementType == .secureTextField }
+    var isMultiline: Bool { original.elementType == .textView }
+
+    init?(in app: XCUIApplication) {
+        let element = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
+        // Right after a tap the focus may still be on its way, and keys sent before it are lost.
+        guard element.waitForExistence(timeout: 2), let snapshot = try? element.snapshot(),
+              [.textField, .secureTextField, .searchField, .textView, .comboBox].contains(snapshot.elementType)
+        else { return nil }
+        self.element = element
+        original = snapshot
+        text = fieldText(snapshot)
+    }
+
+    /// Its text now; nil once another element, or none, has the keyboard. A field may grow from
+    /// its top or its bottom as it is typed into.
+    func read() -> String? {
+        guard let now = try? element.snapshot(),
+              now.elementType == original.elementType, now.identifier == original.identifier,
+              abs(now.frame.minX - original.frame.minX) < 1, abs(now.frame.width - original.frame.width) < 1,
+              abs(now.frame.minY - original.frame.minY) < 1 || abs(now.frame.maxY - original.frame.maxY) < 1
+        else { return nil }
+        return fieldText(now)
+    }
+
+    /// Its text once the keys have arrived: at once when `done`, else when two reads agree.
+    func settled(_ done: (String) -> Bool) -> String? {
+        var last = read()
+        for _ in 0..<20 {
+            guard let value = last, !done(value) else { break }
+            Thread.sleep(forTimeInterval: 0.3)
+            let now = read()
+            if now == value { break }
+            last = now
+        }
+        return last
+    }
+
+    /// What typing `typed` into a field that read `before` made of it, when it reads `after`.
+    func compare(before: String, typed: String, after: String) -> TypedComparison {
+        isSecure ? TypedText.compareSecure(before: before.count, typed: typed.count, after: after.count)
+            : TypedText.compare(before: before, typed: typed, after: after)
+    }
+}
+
+/// Type `text` and check that the focused field got it, typing it once more when characters were
+/// lost or swapped. What a field does the same way twice is its own rule and stays, except that a
+/// text it cut short, or a password it did not take whole, fails. Messages carry counts, never text.
+@MainActor
+private func typeCheckedSync(_ value: String) -> (Bool, String) {
+    // XCUITest types CR LF as two returns: a composer would send an empty message after each line.
+    let text = value.replacingOccurrences(of: "\r\n", with: "\n")
+    let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds)
+        ?? XCViewHierarchyManager.springboardApplication
+    // A tab moves on, a delete takes away and a newline submits: the field cannot tell what arrived.
+    // A field the driver cannot read is typed into unchecked.
+    guard !text.isEmpty, !text.contains(where: { "\t\u{8}\u{7F}".contains($0) }),
+          let field = TypingField(in: app), field.isMultiline || !text.contains(where: \.isNewline)
+    else { return (performEnterTextSync(text: text), "") }
+    guard performEnterTextSync(text: text) else { return (false, "") }
+
+    let before = field.text
+    guard let first = field.settled({ field.compare(before: before, typed: text, after: $0).outcome == .whole })
+    else { return (true, "") }
+    let result = field.compare(before: before, typed: text, after: first)
+    guard result.outcome == .missing || result.outcome == .reordered else { return (true, "") }
+    let short = "only \(result.arrived) of \(text.count) characters arrived"
+    let swapped = "the \(text.count) characters typed arrived in the wrong order"
+    let problem = result.outcome == .missing ? short : swapped
+    let kept = "the field kept only the first \(result.arrived) of the \(text.count) characters typed"
+    // A line break sends or submits in many fields: typing the text again could repeat that. So it
+    // fails as it is, unless only line breaks are not there.
+    if text.contains(where: \.isNewline) {
+        if result.cutOff { return (false, kept) }
+        if TypedText.allButLineBreaksArrived(before: before, typed: text, after: first) { return (true, "") }
+        return (false, "\(problem), and a text with a line break is not typed again: part of it may have been sent")
+    }
+    // A tag field may have taken the earlier words and lost a key in the last one.
+    if result.startTaken {
+        return (false, result.cutOff ? kept : "\(problem), and typing the text again could repeat what the field took")
+    }
+    // Its old text cannot be read back, so it could not be put right.
+    if field.isSecure && !before.isEmpty { return (false, "\(problem), and a password field that held text is not typed again") }
+    let erased = before.isEmpty ? clearFocusedField() : performDeleteSync(count: result.arrived)
+    if !erased.0 { return (false, "\(problem), and \(erased.1.isEmpty ? "deleting them failed" : erased.1)") }
+    let rest = field.isSecure ? "" : result.rest
+    guard field.settled({ $0 == rest }) == rest else {
+        return (false, "\(problem), and the field changed while they were being typed again")
+    }
+    guard performEnterTextSync(text: text) else { return (false, "") }
+
+    // Gone now: the whole text made it move on.
+    guard let second = field.settled({ field.compare(before: rest, typed: text, after: $0).outcome == .whole })
+    else { return (true, "") }
+    let again = field.compare(before: rest, typed: text, after: second)
+    if again.outcome == .whole { return (true, "") }
+    if field.isSecure { return (false, "only \(second.count) of \(text.count) characters arrived, twice") }
+    if second == first {
+        return result.cutOff
+            ? (false, "the field kept only the first \(result.arrived) of the \(text.count) characters typed")
+            : (true, "")
+    }
+    if again.outcome == .changed && second != rest && !second.isEmpty { return (true, "") }
+    return (false, "\(problem), and typing them again did not help")
 }
 
 // apollo-run: erasing.

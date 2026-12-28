@@ -237,6 +237,15 @@ test('a failed verdict from the call that crossed the cost limit stays failed, a
   assert.equal(res.usage.inputTokens, 1_000_100);
 });
 
+test('the driver is told the run\'s app ids before the first action', async () => {
+  const s = setup([tap(), done()]);
+  const told: { ids: readonly string[]; actionsBefore: number }[] = [];
+  const driver = Object.assign(s.driver, { expectApps: async (ids: readonly string[]) => { told.push({ ids, actionsBefore: s.driver.performed.length }); } });
+  const res = await runTest({ test: s.t, driver, llm: s.factory, budget: s.budget, sink: s.sink, appIds: ['com.example.app'] });
+  assert.equal(res.status, 'passed', res.message);
+  assert.deepEqual(told, [{ ids: ['com.example.app'], actionsBefore: 0 }]);
+});
+
 test('budgetScope run: another test spending the run limit stops this one', async () => {
   const run = new RunBudget({ config: { maxCostUsdPerRun: 1 } });
   const t = compiled(['one']);

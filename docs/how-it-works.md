@@ -68,9 +68,10 @@ teardown:
 | `- remember: {as: code, text_of: "Invite code"}` | Reads the text of the one matching element into `${memory.code}` for later steps. |
 | `- flow: login` with `with: {...}` | Inlines a sub-flow with parameters. Flows can call flows; cycles are an error. |
 
-`expected_state` text entries are judged after every step of `steps` has run, by the planner, or by
-the independent verifier in the `pro` profile: together with the last step when that is a
-plain-language one, else in a step of their own that only looks. Its `assert:` entries are checked
+`expected_state` text entries are judged after every step of `steps` has run. In `flash` they are
+judged in a step of their own that only looks: it may wait for the screen, and any other action it
+asks for fails the test. In `pro` the independent verifier judges them together with the last step
+when that is a plain-language one, else in such a look-only step. Its `assert:` entries are checked
 deterministically after that.
 
 References: `${variables.x}` and `${params.x}` are filled in when the file loads. `${secrets.x}` is
@@ -254,7 +255,9 @@ long test the oldest step lines and the longest kept values are cut (6,000 chara
 
 Two profiles, chosen with `--profile`:
 
-- **flash** (the default): the loop above. The planner's own verdict ends the step.
+- **flash** (the default): the loop above. The planner's own verdict ends the step. With
+  `--verify-expected` the verifier model also judges `expected_state` text, as in pro: one more
+  model call for each test that has it.
 - **pro**: before each action, a validator checks the target against a fresh observation and
   re-grounds it if it moved or vanished. When the planner says done, an independent verifier
   model, which did not choose the actions, judges the final screen against the goal. It is told the
@@ -289,12 +292,18 @@ against each limit is in the reports.
 
 When a test passes, the runner stores each step's resolved actions in `.apollo/cache/`, under a key
 that chains the step texts with the test, platform, screen size and the sha256 of the app build
-(`app_file`). The next run replays those actions with no model call:
+(`app_file`). The next run replays those actions with no model call (a written check is still
+looked at, below):
 
 - Every cached target must be found again on the live screen (visible, with the same ids, text,
   label and hint), and every action must pass the same action policy as a live one.
 - When a target is gone or renamed, that step runs live from the current screen. If it passes, only
   that step's entry is rewritten. This is the self-heal.
+- A step that also asks to check something (`Verify ...`, `Tap Next and check ...`) is looked at
+  again after its replayed actions, with one model call that may only look. When part of the check
+  could only be seen between two of its actions, the step is not cached and runs live every time.
+  `expected_state` text is judged by a model on every run too. An `assert:` step is checked with no
+  model call.
 - Editing a step invalidates that step and the steps after it, a `device:` step included.
 - A step that kept a value for later steps, and every step after it in the test, runs live every
   time and is not stored: a replay calls no model, so it would keep nothing and could not use what

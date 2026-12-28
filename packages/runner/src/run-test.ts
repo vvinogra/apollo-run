@@ -596,6 +596,11 @@ export interface RunTestInput {
   budget: TestBudget;
   sink: ArtifactSink;
   profile?: Profile;
+  /**
+   * In flash, have the verifier judge `expected_state` text too, as pro does: the check-only step
+   * then needs a second model call to pass, so the model that did the steps does not judge alone.
+   */
+  verifyExpected?: boolean;
   /** The test's app ids, the app under test first. */
   appIds?: readonly string[];
   platform?: Platform;
@@ -1302,7 +1307,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         maxActions: Math.max(1, maxActions),
         testId: ctx.testId,
         step: String(index),
-        profile,
+        profile: planned.phase === 'check' && input.verifyExpected ? 'pro' : profile,
         ...(dev.appIds ? { appIds: dev.appIds } : {}),
         ...(dev.platform ? { platform: dev.platform } : {}),
         ...(input.stable ? { stable: input.stable } : {}),

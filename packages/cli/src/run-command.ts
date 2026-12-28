@@ -106,6 +106,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
     paths: positionals,
     profile: oneOf('profile', values.profile, ['flash', 'pro'] as const) ?? 'flash',
     strict: values.strict ?? false,
+    ...(values['verify-expected'] ? { verifyExpected: true } : {}),
     ...(values['fail-on-no-device'] ? { failOnNoDevice: true } : {}),
     artifacts: nonEmpty('artifacts', values.artifacts) ?? 'artifacts',
     cache: oneOf('cache', values.cache, ['replay', 'update', 'off'] as const) ?? 'replay',

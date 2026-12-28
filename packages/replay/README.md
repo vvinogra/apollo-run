@@ -33,6 +33,11 @@ step runs live from the current screen. If that live run passes, only that step'
 rewritten under the same key (a heal), after the test's result is reported, so a slow write never
 changes the result or the time budget. A cancelled run writes no heal.
 
+A step whose text also asks to check or wait for something is stored with `checks: now` when all of
+it can be seen at the end of the step: a hit then replays the actions and asks the model to look,
+acting on nothing but waits, and that answer is the step's verdict. When part of the check could
+only be seen between two of its actions, the step is not stored (`mid-step-check`).
+
 The cache is off for multi-device tests and for tests that use `remember` or `${memory.x}`.
 `apollo-run run --cache off` neither reads nor writes it; `--cache update` runs every step live and
 rewrites the entries of passing tests.

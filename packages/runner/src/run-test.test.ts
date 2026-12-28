@@ -500,6 +500,18 @@ test('P3: in flash the expected_state text is checked by a step of its own, neve
   assert.deepEqual(res.steps.map((r) => r.text), ['one', 'two', 'Verify (observe only): The cart shows 2 items']);
 });
 
+test('verifyExpected: in flash the verifier judges the expected_state check, and only that', async () => {
+  const t = compiled(['one'], { expected_state: [action('The cart shows 2 items')] });
+  const fail = reply({ verdict: 'fail', reason: 'the cart shows 1 item', evidence: 'Cart (1)' });
+  for (const verifyExpected of [false, true]) {
+    const s = setup([done(), done(), ...(verifyExpected ? [fail] : [])], { test: t });
+    const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected });
+    assert.equal(s.calls.length, verifyExpected ? 3 : 2);
+    assert.equal(res.status, verifyExpected ? 'failed' : 'passed', res.message);
+    if (verifyExpected) assert.match(res.message, /verifier: the cart shows 1 item/);
+  }
+});
+
 test('P4: expected text with no action step gets a check-only step, in both profiles', async () => {
   for (const profile of ['flash', 'pro'] as const) {
     const t = compiled([], { steps: [{ kind: 'assert', assert: { visible: 'X' }, source }], expected_state: [action('The cart shows 2 items')] });

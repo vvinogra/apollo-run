@@ -116,6 +116,8 @@ export interface RunFromOptions {
   profile: Profile;
   /** Flaky tests count as failed. */
   strict: boolean;
+  /** `--verify-expected`: in flash, the verifier judges `expected_state` text too (RunTestInput). */
+  verifyExpected?: boolean;
   /**
    * `--fail-on-no-device`: a test skipped because no usable device of its platform is connected makes
    * the run end 3. The other tests still run; a `--platform` skip never counts.
@@ -803,6 +805,7 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
   if (models && !deps.llm) {
     try {
       resolveRoleModel('planner', models, env);
+      if (opts.verifyExpected) resolveRoleModel('verifier', models, env);
     } catch (err) {
       const message = messageOf(err);
       problems.push({ kind: 'config', code: /^No model for role /.test(message) ? 'model_not_configured' : 'models_config_invalid', message });
@@ -1230,6 +1233,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     ...(workspace ? { filePathPrefix: toPosix(path.relative(workspace.root, workspace.testsDir)) } : {}),
     testOptions: {
       profile: opts.profile,
+      ...(opts.verifyExpected ? { verifyExpected: true } : {}),
       ...(vault ? { vault } : {}),
       ...(plan?.env.inboxes && Object.keys(plan.env.inboxes).length ? { inboxes: plan.env.inboxes } : {}),
       ...(cache ? { cache } : {}),

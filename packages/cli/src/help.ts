@@ -429,6 +429,8 @@ Limits and retries:
   --retries <n>            Retry a failed test up to n times, at most 10 (overrides each test's
                            retries; 0 disables)
   --strict                 Flaky tests count as failed
+  --verify-expected        With --profile flash, have the verifier model judge expected_state text
+                           too, as pro does (one more model call for each test that has it)
   --fail-on-no-device      Exit 3 when a test was skipped for lack of a connected device (the other
                            tests still run; a --platform skip never counts)
   --timeout-s <s>          Cap on each test's time limit

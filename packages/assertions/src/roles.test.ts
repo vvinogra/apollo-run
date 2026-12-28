@@ -49,3 +49,12 @@ test('a field a test can type into and a toggle go by the same name on both plat
   assert.deepEqual(found('ios', ios(49, 41), 'edit_text'), ['t49']);
   assert.deepEqual(found('ios', ios(49, 41), 'toggle_button'), ['t41']);
 });
+
+test('an Android password field is found as the secure_text_field it is on iOS', () => {
+  const nodes = parseHierarchy(JSON.stringify([
+    { uuid: 'a0', text: 'email', class: 'android.widget.EditText', is_editable: true, is_password: false, bounds: [0, 0, 100, 40] },
+    { uuid: 'a1', text: 'pin', class: 'android.widget.EditText', is_editable: true, is_password: true, bounds: [0, 50, 100, 90] },
+  ]), 'android');
+  assert.deepEqual(found('android', nodes, 'secure_text_field'), ['pin']);
+  assert.deepEqual(found('android', nodes, 'text_field'), ['email', 'pin']);
+});

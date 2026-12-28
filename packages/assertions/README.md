@@ -62,12 +62,15 @@ These names find the same kind of control on both platforms, in either spelling:
 
 `role:button` also finds an Android `image_button`; `role:image_button` finds only that.
 `button`, `switch` and `cell` are spelled the same, but not every list row is a `cell` on Android,
-and an iOS password field is a `secure_text_field` while Android's is a `text_field`. Where a
-role differs, use `id:`, or limit the step with `platform:`.
+and a password field is a `secure_text_field` on iOS. An Android password field keeps the role
+`text_field` and is also found by `role:secure_text_field`. Where a role differs, use `id:`, or
+limit the step with `platform:`.
 
 A role no element has matches nothing, so `not_visible: role:...` passes on it. Loading a test
 fails on a name one typo from a known role (`role:checkbx`); any other unknown name is accepted,
-since it may be a custom Android view.
+since it may be a custom Android view. Under `not_visible`, loading warns about a name no platform
+is known to have, and about a role one of the test's platforms does not have
+(`role:image_button` in a test that also runs on iOS).
 
 ## Assertions
 

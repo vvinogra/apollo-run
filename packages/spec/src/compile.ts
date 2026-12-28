@@ -4,9 +4,9 @@ import { MAX_PUSH_PAYLOAD_BYTES, apnsPayloadJson, pushContentProblem, type PushC
 import { SpecError, formatIssue, type FieldPath, type SpecIssue } from './errors.js';
 import { FlowLibrary, bindFlowParams } from './flows.js';
 import type { LoadedEnv } from './env.js';
-import { REFERENCE_PATTERN, memoryNames, substitute, type Bindings } from './placeholders.js';
+import { REFERENCE_PATTERN, memoryNames, printable, substitute, type Bindings } from './placeholders.js';
 import { TestCase, assertionSelector, type Assertion, type DeviceAction, type Expectation, type Platform, type Step } from './schema.js';
-import { SelectorSyntaxError, parseSelector, roleTypo } from './selector.js';
+import { SelectorSyntaxError, parseSelector, rolePlatforms, roleTypo } from './selector.js';
 import { isWithin, testIdFromPath, toPosix, type Workspace } from './workspace.js';
 import { YamlSource } from './yamlSource.js';
 
@@ -102,6 +102,11 @@ export interface CompiledTest {
   flows?: CompiledFlow[];
   /** Names of the secrets this case references (runtime secrets included). */
   secrets: string[];
+  /**
+   * What loads but likely checks less than it says (`file:line: message`): a flow call that does
+   * nothing, a `not_visible` role no control has. Undefined when there is nothing to say.
+   */
+  warnings?: string[];
   /**
    * Secrets this case sets itself while it runs (`save_as:` of `device: {otp}` steps), sorted;
    * undefined when it has none. Scope the vault with `vault.forTest(test.secrets, { runtime })`.
@@ -226,8 +231,11 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
     if (ctx.usedFlows.size) compiled.flows = [...ctx.usedFlows.values()].sort((a, b) => a.flow.localeCompare(b.flow));
     if (ctx.runtime.size) compiled.runtimeSecrets = [...ctx.runtime].sort();
     if (ctx.deviceSecrets.size) compiled.deviceSecrets = [...ctx.deviceSecrets].sort();
-    checkPlatformLimits(compiled, ctx.limitedCalls, source, report);
-    checkSteps(compiled, report);
+    const warnings = new Set<string>();
+    const warn = (issue: SpecIssue): void => { warnings.add(formatIssue(issue)); };
+    checkPlatformLimits(compiled, ctx.flowCalls, source, report, warn);
+    checkSteps(compiled, report, warn);
+    if (warnings.size) compiled.warnings = [...warnings];
     const memory = checkMemory(compiled, report);
     if (memory.length) compiled.memory = memory;
     out.push(compiled);
@@ -285,11 +293,12 @@ function checkDevicePlatforms(test: TestCase, source: YamlSource, report: (i: Sp
  * leased: a selector that cannot be parsed, a missing app id, push content the drivers refuse,
  * and a device action the only platform the step can run on does not support.
  */
-function checkSteps(test: CompiledTest, report: (i: SpecIssue) => void): void {
+function checkSteps(test: CompiledTest, report: (i: SpecIssue) => void, warn: (i: SpecIssue) => void): void {
   for (const [phase, steps] of phasesOf(test)) {
     for (const step of steps) {
       const platforms = stepPlatforms(test, step);
       for (const message of stepProblems(step, platforms)) issueAt(step, message, report);
+      for (const message of roleWarnings(step, platforms)) issueAt(step, message, warn);
       // A teardown failure never changes the verdict, so a test that relies on that still loads.
       if (phase !== 'teardown' && platforms.length === 1) {
         for (const message of platformProblems(step, platforms[0]!)) issueAt(step, message, report);
@@ -313,21 +322,32 @@ function devicePlatforms(test: CompiledTest, step: { device?: string | undefined
 const stepPlatforms = (test: CompiledTest, step: ResolvedStep): readonly Platform[] =>
   (step.platform ? [step.platform] : devicePlatforms(test, step));
 
-/** A `flow:` call of the test itself with a `platform:`: its steps carry the flow, not the call. */
-interface LimitedCall {
+/** A `flow:` call of the test itself: its steps carry the flow, not the call. */
+interface FlowCall {
   source: SourceRef;
-  platform: Platform;
+  flow: string;
+  platform: Platform | undefined;
   device: string | undefined;
   steps: readonly ResolvedStep[];
+  /** How many steps were left out because their `platform:` contradicts a call's. */
+  contradicted: number;
+  /** Whether the flow holds an assert, those left out included. */
+  asserts: boolean;
 }
 
 /**
  * `platform:` against where the test can run. A step or `flow:` call written in the test that can
- * never run is an error; a step inside a flow is left out, since flows are shared between tests.
- * Every platform the test can run on must keep a step of `steps`, so that no run passes having
- * done nothing.
+ * never run is an error; a step inside a flow is left out, since flows are shared between tests,
+ * with a warning when that leaves a call doing or checking nothing. Every platform the test can run
+ * on must keep a step of `steps`, so that no run passes having done nothing.
  */
-function checkPlatformLimits(test: CompiledTest, calls: readonly LimitedCall[], source: YamlSource, report: (i: SpecIssue) => void): void {
+function checkPlatformLimits(
+  test: CompiledTest,
+  calls: readonly FlowCall[],
+  source: YamlSource,
+  report: (i: SpecIssue) => void,
+  warn: (i: SpecIssue) => void,
+): void {
   const runs = (step: ResolvedStep): boolean => !step.platform || devicePlatforms(test, step).includes(step.platform);
   for (const [, steps] of phasesOf(test)) {
     for (const step of steps) {
@@ -336,10 +356,27 @@ function checkPlatformLimits(test: CompiledTest, calls: readonly LimitedCall[], 
       }
     }
   }
-  for (const { source: at, platform, device, steps } of calls) {
+  /** Whether a step that can run does in a run of `platform`. */
+  const runsOn = (step: ResolvedStep, platform: Platform): boolean => {
+    const own = devicePlatforms(test, step);
+    return runs(step) && (!step.platform || step.platform === (own.length === 1 ? own[0] : platform));
+  };
+  for (const call of calls) {
+    const { source: at, platform, device, steps } = call;
     const can = devicePlatforms(test, { device });
-    if (can.includes(platform) || steps.some(runs)) continue;
-    report({ file: at.file, ...(at.line !== undefined ? { line: at.line } : {}), message: `this flow call is limited to ${platform}, but it can only run on ${can.join(' and ')} (platforms: and devices:)` });
+    const say = (to: (i: SpecIssue) => void, message: string): void => to({ file: at.file, ...(at.line !== undefined ? { line: at.line } : {}), message });
+    // A flow that did not load has no steps and left none out: its own error says why.
+    const dead = !steps.some(runs) && steps.length + call.contradicted > 0;
+    if (platform && !can.includes(platform)) {
+      if (!steps.some(runs)) say(report, `this flow call is limited to ${platform}, but it can only run on ${can.join(' and ')} (platforms: and devices:)`);
+    } else if (dead && platform) {
+      say(report, `this flow call is limited to ${platform} and every step of the flow to another platform, so it does nothing`);
+    } else if (dead) {
+      say(warn, `flow "${printable(call.flow)}" does nothing in this test: every step in it is limited to another platform`);
+    } else if (call.asserts) {
+      const unchecked = (platform ? [platform] : can).filter((p) => !steps.some((s) => s.kind === 'assert' && runsOn(s, p)));
+      if (unchecked.length) say(warn, `flow "${printable(call.flow)}" checks nothing on ${unchecked.join(' and ')}: its asserts are limited to another platform`);
+    }
   }
   // With no step to begin with, another error already says why.
   const written = test.steps.length;
@@ -396,6 +433,28 @@ function stepProblems(step: ResolvedStep, platforms: readonly Platform[]): strin
   return platforms.filter((p) => !want[p]?.trim()).map(
     (p) => `assert app_in_foreground: no app id for ${p}, which this step can run on; add ${p}: <app id>, or list the test's platforms`,
   );
+}
+
+/**
+ * A `not_visible` role no control has on a platform the step runs on: it passes there whatever the
+ * screen shows. Any other assert with such a role fails when it runs.
+ */
+function roleWarnings(step: ResolvedStep, platforms: readonly Platform[]): string[] {
+  if (step.kind !== 'assert' || !('not_visible' in step.assert)) return [];
+  let role: string | undefined;
+  try {
+    ({ role } = parseSelector(step.assert.not_visible));
+  } catch {
+    return []; // stepProblems says why
+  }
+  if (role === undefined || roleTypo(role)) return [];
+  const known = rolePlatforms(role);
+  const missing = platforms.filter((p) => !known.includes(p));
+  if (!missing.length) return [];
+  const where = known.length
+    ? `on ${missing.join(' and ')} no control has the role "${printable(role)}", so this not_visible always passes there; limit the step with platform:`
+    : `no control is known to have the role "${printable(role)}", so not_visible passes whenever nothing matches it; check the name, or use id:`;
+  return [`assert not_visible: ${where}`];
 }
 
 function platformProblems(step: ResolvedStep, platform: Platform): string[] {
@@ -536,8 +595,11 @@ interface Frame {
 /** Substitutes text and inlines flows for one test case. */
 class Expander {
   readonly secrets = new Set<string>();
-  /** The test's own limited `flow:` calls (checkPlatformLimits). */
-  readonly limitedCalls: LimitedCall[] = [];
+  /** The test's own `flow:` calls (checkPlatformLimits). */
+  readonly flowCalls: FlowCall[] = [];
+  /** Steps left out for a contradicting `platform:`, and asserts written, over the whole case. */
+  #contradicted = 0;
+  #asserts = 0;
   /** `save_as:` names, in the order their steps compiled. */
   readonly runtime = new Set<string>();
   /** Env secrets only device steps read (seeds, inbox credentials). */
@@ -606,8 +668,12 @@ class Expander {
       }
       const device = this.#device(typeof item === 'string' ? undefined : item.on, inherited, source, at, stack);
       const own = typeof item === 'string' ? undefined : item.platform;
+      if (typeof item !== 'string' && 'assert' in item) this.#asserts++;
       // A step limited to one platform inside a call limited to the other can never run.
-      if (own && limit && own !== limit) continue;
+      if (own && limit && own !== limit) {
+        this.#contradicted++;
+        continue;
+      }
       const platform = own ?? limit;
       const on = { ...(device !== undefined ? { device } : {}), ...(platform ? { platform } : {}) };
       if (typeof item === 'string') {
@@ -628,8 +694,12 @@ class Expander {
           ...on,
         });
       } else {
+        const contradicted = this.#contradicted;
+        const asserts = this.#asserts;
         const inner = await this.#flow(item, at, bindings, source, stack, device, platform);
-        if (own && !stack.length) this.limitedCalls.push({ source: ref(), platform: own, device, steps: inner });
+        if (!stack.length) {
+          this.flowCalls.push({ source: ref(), flow: item.flow, platform: own, device, steps: inner, contradicted: this.#contradicted - contradicted, asserts: this.#asserts > asserts });
+        }
         out.push(...inner);
       }
     }

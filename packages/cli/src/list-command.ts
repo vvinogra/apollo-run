@@ -146,11 +146,12 @@ export async function listCommand(args: readonly string[], deps: ListCommandDeps
     const files = new Set(listing.tests.map((t) => t.file));
     deps.debug(`list: read ${files.size} test file${files.size === 1 ? '' : 's'} under ${listing.testsDir} with env ${listing.env ?? 'not loaded'}: ${listing.tests.length} tests, ${listing.suites.length} suites, ${listing.problems.length} problems`);
   }
+  // Names, descriptions, tags and messages come from the repository's files.
+  const { sanitizeForTerminal } = await import('@apollo-run/security');
+  for (const warning of listing.warnings) deps.stderr.write(`warning: ${sanitizeForTerminal(warning)}\n`);
   if (values.json) {
     deps.stdout.write(`${JSON.stringify({ schemaVersion: LIST_SCHEMA_VERSION, ...listing }, null, 2)}\n`);
   } else {
-    // Names, descriptions, tags and messages come from the repository's files.
-    const { sanitizeForTerminal } = await import('@apollo-run/security');
     deps.stdout.write(sanitizeForTerminal(formatListing(listing)));
   }
   return listing.problems.length ? EXIT_LIST_PROBLEMS : 0;

@@ -347,3 +347,15 @@ test('list checks the files below the top of a folder that flows share with suit
     assert.deepEqual([listed.code, listed.problems.map((p) => p.file)], [2, ['shared/auth/broken.yaml']], paths);
   }
 });
+
+test('list prints the load warnings on stderr and lists them in --json', async (t) => {
+  const w = await world(t, {
+    ...WORKSPACE,
+    '.apollo/tests/warned.yaml': "name: Warned\nsteps:\n  - Tap\n  - { assert: { not_visible: 'role:password' } }\n",
+  });
+  assert.equal(await w.cli(['list']), 0, w.stderr.text);
+  assert.match(w.stderr.text, /^warning: .*warned\.yaml:4: assert not_visible: no control is known to have the role "password"/m);
+  const doc = await w.list() as unknown as { code: number; warnings: string[] };
+  assert.equal(doc.code, 0);
+  assert.equal(doc.warnings.length, 1, doc.warnings.join('; '));
+});

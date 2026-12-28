@@ -5,6 +5,7 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { YamlSource, type Workspace } from '@apollo-run/spec';
+import { MODELS_FILE_KEYS } from '@apollo-run/providers';
 import { z } from 'zod';
 import { insideWorkspace, type WorkspaceFrom } from './models-config.js';
 
@@ -73,8 +74,11 @@ export async function loadUserLimits(
   if (data === null || data === undefined) return out;
   if (typeof data !== 'object' || Array.isArray(data)) throw new Error(`${userConfigPath}: must be a mapping`);
   // Beside `models:` nothing else reads the other keys, so a typo would set no limit. Without it the
-  // file is the models config and its loader rejects them, except that `--models` skips that loader.
-  const stray = Object.keys(data).filter((key) => !USER_SECTIONS.includes(key) && ('models' in data || /^(limits?|allows?)$/i.test(key)));
+  // file is the models config and its loader rejects them, except that `--models` skips that loader:
+  // then the keys it would take are the ones left alone.
+  const skipped = modelsFile !== undefined && path.resolve(modelsFile) !== path.resolve(userConfigPath);
+  const stray = Object.keys(data).filter((key) => !USER_SECTIONS.includes(key)
+    && ('models' in data || /^(limits?|allows?)$/i.test(key) || (skipped && !MODELS_FILE_KEYS.includes(key))));
   if (stray.length) throw new Error(`${userConfigPath}: unknown section ${stray.join(', ')}: apollo reads ${USER_SECTIONS.join(', ')}`);
   const raw = (data as Record<string, unknown>).limits;
   if (raw === undefined || raw === null) return out;

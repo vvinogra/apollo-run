@@ -253,11 +253,13 @@ file's secrets. Images are PNG or JPEG files inside the project.
 | `role:button "Sign in"` | a button whose text matches `Sign in` |
 
 `checkbox`, `radio`, `text`, `image`, `slider`, `progress`, `text_field` and `toggle` find the same
-kind of control on both platforms. Other role names follow each platform, and a name no element has
-makes `not_visible` pass, so check it on the screen first.
+kind of control on both platforms. A password field is `secure_text_field` on both. Other role
+names follow each platform, and a name no element has makes `not_visible` pass, so check it on the
+screen first (validating warns about the roles it knows to be missing).
 
 To run a step on one platform only, add `platform: android` or `platform: ios` to its object form,
-as in `{ do: "Allow notifications", platform: ios }`.
+as in `{ do: "Allow notifications", platform: ios }`. Give a flow shared between platforms a check
+for each one, or validating warns that the flow checks nothing there.
 
 Prefer `id:` selectors when the app has ids (read them from the code); they survive copy changes.
 `text_equals` and the state checks fail on a selector that matches several elements: narrow it
@@ -274,6 +276,8 @@ with `id:` or `role:`.
 
 An unknown reference is an error at its line. In a flow-style list or map (`[...]`, `{...}`) quote
 values that contain `${...}`: `with: { email: "${secrets.email}" }`. Block lists need no quotes.
+To type such text as written, put a backslash before it (`\${env.HOME}`; `\\${env.HOME}` inside
+double quotes); secrets and memory values cannot be written that way.
 
 ### Flows
 

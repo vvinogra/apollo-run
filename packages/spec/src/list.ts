@@ -71,6 +71,8 @@ export interface TestListing {
    * without a selection, also suite, flow and env files that do not load.
    */
   problems: { file: string | null; message: string }[];
+  /** What the listed tests load with but likely check less than they say (CompiledTest.warnings). */
+  warnings: string[];
 }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -136,6 +138,7 @@ export async function listWorkspaceTests(ws: Workspace, query: ListTestsQuery = 
     suites,
     suiteDetails,
     problems,
+    warnings: [...new Set(selected.flatMap((t) => t.warnings ?? []))],
   };
 }
 

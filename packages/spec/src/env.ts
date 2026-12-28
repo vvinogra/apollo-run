@@ -7,7 +7,7 @@ import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { inboxConfigProblem } from '@apollo-run/otp';
 import { SpecError, type SpecIssue } from './errors.js';
-import { REFERENCE_PATTERN, misspelledReferences } from './placeholders.js';
+import { REFERENCE_PATTERN, misspelledReferences, unescapeLiterals } from './placeholders.js';
 import { EnvFile } from './schema.js';
 import { MIN_SCRUBBABLE_SECRET_LENGTH, SecretVault, ShortSecretError } from './secrets.js';
 import { assertRealWithin, isYamlFile, type Workspace } from './workspace.js';
@@ -91,7 +91,7 @@ export async function loadEnvFile(file: string, options: EnvLoadOptions & { name
       );
     }
     for (const problem of misspelledReferences(text)) issues.push(source.issue(['variables', key], problem));
-    variables[key] = text;
+    variables[key] = unescapeLiterals(text);
   }
 
   const values: Record<string, string> = {};

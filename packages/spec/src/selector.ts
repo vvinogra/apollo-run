@@ -3,6 +3,7 @@
  * here so a test is rejected at load for a selector that could never be matched; the matcher is in
  * `@apollo-run/assertions`, whose README documents the grammar.
  */
+import type { Platform } from './schema.js';
 
 /** Parsed form of a selector. Every field that is set must match. */
 export interface Selector {
@@ -95,6 +96,23 @@ export const KNOWN_ROLES: readonly string[] = [
   'spinner', 'seek_bar', 'progress_bar', 'rating_bar', 'recycler_view', 'list_view', 'grid_view', 'horizontal_scroll_view',
   'linear_layout', 'relative_layout', 'frame_layout', 'view_pager', 'tab_widget', 'number_picker', 'time_picker', 'compose_view',
 ];
+
+/** Android view classes beyond the ones a typo is measured against, and the iOS names Android also gives. */
+const MORE_ANDROID_ROLES: readonly string[] = [
+  'button', 'switch', 'text_field', 'secure_text_field', 'scroll_view', 'web_view', 'toolbar', 'date_picker', 'dialog',
+  'table_row', 'table_layout', 'checked_text_view', 'search_view', 'calendar_view', 'video_view', 'view_flipper',
+  'drawer_layout', 'coordinator_layout',
+];
+
+const PLATFORM_ROLES: Readonly<Record<Platform, readonly string[]>> = {
+  ios: KNOWN_ROLES.slice(0, KNOWN_ROLES.indexOf('view')),
+  android: [...KNOWN_ROLES.slice(KNOWN_ROLES.indexOf('view')), ...MORE_ANDROID_ROLES],
+};
+
+/** The platforms whose drivers give a role `role:<wanted>` finds; none for a custom or made-up name. */
+export function rolePlatforms(wanted: string): Platform[] {
+  return (['android', 'ios'] as const).filter((p) => PLATFORM_ROLES[p].some((role) => roleMatches(role, wanted)));
+}
 
 /** Whether one inserted, dropped, changed or swapped character turns `a` into `b`. */
 function oneEditApart(a: string, b: string): boolean {

@@ -188,6 +188,8 @@ const CONFIG_CASES: ConfigCase[] = [
   { name: 'an unknown allow: name', userConfig: 'allow: [no-such-opt-in]\n', kind: 'config', code: 'user_config_invalid', problem: /no-such-opt-in/ },
   // Beside models: the models loader never looks at the other keys, so a typo there would set no limit.
   { name: 'a misspelled section beside models:', userConfig: 'models:\n  default: anthropic/claude-sonnet-5-5\nlimit:\n  max_run_cost_usd: 1\n', kind: 'config', code: 'user_config_invalid', problem: /unknown section limit: apollo reads models, allow, limits/ },
+  // --models skips the loader that would refuse an unknown key of a user config without models:.
+  { name: 'a misspelled limits: section in a run given --models', files: { 'models.yaml': 'default: anthropic/claude-sonnet-5-5\n' }, userConfig: 'limts:\n  max_run_cost_usd: 1\n', opts: { models: 'models.yaml' }, kind: 'config', code: 'user_config_invalid', problem: /unknown section limts: apollo reads models, allow, limits/ },
   { name: '--capture-network on iOS', opts: { captureNetwork: true, platform: 'ios', paths: ['ios-only.yaml'] }, kind: 'config', code: 'network_capture_unavailable', problem: /--capture-network works on Android devices only/ },
   { name: '--capture-network without mitmdump', opts: { captureNetwork: true }, kind: 'config', code: 'network_capture_unavailable', problem: /network capture needs mitmdump/ },
   { name: 'shards that are not a positive integer', opts: { shards: 0 }, kind: 'config', code: 'settings_invalid', problem: /shards must be a positive integer/ },
@@ -774,4 +776,22 @@ test('a secret written into a suite or a flow description is masked in every rep
   const result = await w.run({ suite: 'login', paths: [] }, { env: { APP_PASSWORD: 'hunter2-secret' } });
   assert.ok(result.summary?.suite && result.summary.flows?.length, w.stderr.text);
   for (const file of Object.values(result.reports!)) assert.doesNotMatch(await readFile(file, 'utf8'), /hunter2-secret/, file);
+});
+
+test('load warnings are printed by a run and a dry run and listed in its reports, without changing the exit code', async (t) => {
+  const files = { '.apollo/flows/scan.yaml': 'name: Scan\nsteps:\n  - Tap Scan\n  - { assert: { visible: "Face ID" }, platform: ios }\n', '.apollo/tests/warned.yaml': 'name: warned\nplatforms: [android]\nsteps:\n  - { flow: scan }\n' };
+  const warning = /warned\.yaml:4: flow "scan" checks nothing on android/;
+  const printed = new RegExp(`^warning: .*${warning.source}`, 'm');
+  const android: DeviceInfo = { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '15', state: 'ready' };
+  const dry = await world(t, files, [android]);
+  assert.equal((await dry.dry({ paths: ['warned.yaml'] })).exitCode, 0, dry.stderr.text);
+  assert.match(dry.stderr.text, printed);
+
+  const w = await world(t, files, [android]);
+  const result = await w.run({ paths: ['warned.yaml'] });
+  assert.equal(result.exitCode, 0, w.stderr.text);
+  assert.match(w.stderr.text, printed);
+  const listed = result.problems.filter((p) => p.warning && p.testId === 'warned');
+  assert.equal(listed.length, 1, JSON.stringify(result.problems));
+  assert.match(listed[0]!.message, warning);
 });

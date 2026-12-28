@@ -83,6 +83,32 @@ export function printable(text: string): string {
   return text.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, '?');
 }
 
+/**
+ * Reference-like text after a backslash, which keeps it as written: `\${env.HOME}`, `\{secrets.x}`,
+ * `\$vars.user`. Not `$$`, which is a dollar before a value.
+ */
+const ESCAPED = String.raw`\\(\$\{[^{}\n$\\]*\}?|\{\s*[A-Za-z]+\s*\.\s*[A-Za-z0-9_-]+\s*\}?|\$[A-Za-z]+\.[A-Za-z0-9_-]+)`;
+const ESCAPED_PATTERN = new RegExp(ESCAPED, 'g');
+const ESCAPED_OR_REFERENCE = new RegExp(`${ESCAPED}|${REFERENCE_PATTERN.source}`, 'g');
+
+/**
+ * Whether loading would substitute or refuse `token` without its backslash; only then is the
+ * backslash an escape. `followed` says more text comes after it, which an unclosed `{` needs to know.
+ */
+function needsEscape(token: string, followed: boolean): boolean {
+  return token.search(REFERENCE_PATTERN) !== -1 || misspelledReferences(followed ? `${token}x` : token).length > 0;
+}
+
+/** `text` with each escape replaced by `keep` of the text it protects. */
+function replaceEscapes(text: string, keep: (token: string) => string): string {
+  return text.replace(ESCAPED_PATTERN, (match, token: string, at: number) => (needsEscape(token, at + match.length < text.length) ? keep(token) : match));
+}
+
+/** `text` without the backslashes that keep reference-like text as written. */
+export function unescapeLiterals(text: string): string {
+  return replaceEscapes(text, (token) => token);
+}
+
 /** Longest text quoted in a problem. */
 const MAX_QUOTED_REFERENCE = 60;
 
@@ -97,15 +123,15 @@ function builtAround(text: string): boolean {
  * `${...}` text (`${user.name}`, `${HOME}`, `${memory_size}`) is left alone.
  */
 export function misspelledReferences(text: string): string[] {
-  // Real references are blanked, so what is left cannot be taken for one.
-  const rest = text.replace(REFERENCE_PATTERN, '\0');
+  // Escaped text and real references are blanked, so what is left cannot be taken for one.
+  const rest = replaceEscapes(text, () => '\0').replace(REFERENCE_PATTERN, '\0');
   const found = new Set<string>();
   // A name with a reference inside it is only part of a name, so none is suggested.
   const flag = (written: string, ns: Namespace, name: string | undefined, around = false): void => {
     const shown = printable(written.length > MAX_QUOTED_REFERENCE ? `${written.slice(0, MAX_QUOTED_REFERENCE)}...` : written);
     const fix = around
       ? 'a reference cannot be built around another'
-      : name ? `did you mean \${${ns}.${name}}?` : `a reference is written \${${ns}.<name>}, with letters, digits, _ and - in the name`;
+      : `${name ? `did you mean \${${ns}.${name}}?` : `a reference is written \${${ns}.<name>}, with letters, digits, _ and - in the name`} (to keep it as written, put a backslash before it)`;
     found.add(`"${shown}" is not a reference, so it would be used as written; ${fix}`);
   };
   // `${secret.x}`, `${ Secrets.x }`, `${secrets:x}`, `${secrets}`, `${secrets.x`
@@ -123,10 +149,11 @@ export function misspelledReferences(text: string): string[] {
       flag(lead ? m[0].slice(0, m[0].length - tail.length + lead[0].length) : m[0], like.ns, lead?.[1], builtAround(rest.slice(m.index)));
     }
   }
-  // `{secrets.x}`: the `$` is missing. A word that only resembles a namespace needs the `}` too.
+  // `{secrets.x}`: the `$` is missing. A word that only resembles a namespace also needs the `}`,
+  // or to end the text: `{env.prod && x)` is code.
   for (const m of rest.matchAll(/(?<!\$)\{\s*([A-Za-z]+)\s*\.\s*([A-Za-z0-9_-]+)\s*\}?/g)) {
     const like = namespaceLike(m[1]!);
-    if (like && (like.exact || m[0].endsWith('}'))) flag(m[0], like.ns, m[2], builtAround(rest.slice(m.index)));
+    if (like && (like.exact || m[0].endsWith('}') || m.index + m[0].length === rest.length)) flag(m[0], like.ns, m[2], builtAround(rest.slice(m.index)));
   }
   // `$secrets.x`: the braces are missing.
   for (const m of rest.matchAll(/\$([A-Za-z]+)\.([A-Za-z0-9_-]+)/g)) {
@@ -144,6 +171,7 @@ export function misspelledReferences(text: string): string[] {
  * where they are written, and env variables may not hold references. An inserted value that
  * still holds a `${params.x}` or `${variables.x}` reference is an error; `${secrets.x}` inside an
  * inserted value stays a placeholder and is validated and recorded like one written directly.
+ * A backslash before reference-like text is removed and the text kept (not in a `prose` field).
  */
 export function substitute(text: string, bindings: Bindings): SubstitutionResult {
   const problems: string[] = [];
@@ -170,8 +198,16 @@ export function substitute(text: string, bindings: Bindings): SubstitutionResult
   // Where each substituted (or kept) reference starts and ends in the output.
   const boundaries: number[] = [];
   let shift = 0;
-  const out = text.replace(REFERENCE_PATTERN, (match: string, ns: string, key: string, offset: number) => {
-    const value = resolve(match, ns, key);
+  const escapes = bindings.prose ? REFERENCE_PATTERN : ESCAPED_OR_REFERENCE;
+  const out = text.replace(escapes, (match: string, ...groups: unknown[]) => {
+    const offset = groups[groups.length - 2] as number;
+    const [token, ns, key] = (bindings.prose ? [undefined, ...groups] : groups) as [string | undefined, string, string];
+    if (token !== undefined && !needsEscape(token, offset + match.length < text.length)) return match;
+    if (token !== undefined && /^\$\{(secrets|memory)\.[A-Za-z0-9_-]+\}$/.test(token)) {
+      problems.push(`"\\${token}" cannot be written literally: the run fills in ${token} wherever it appears`);
+    }
+    // Escaped text is inserted like a value: nothing next to it may join it into a reference.
+    const value = token ?? resolve(match, ns, key);
     const start = offset + shift;
     boundaries.push(start, start + value.length);
     shift += value.length - match.length;
@@ -185,7 +221,7 @@ export function substitute(text: string, bindings: Bindings): SubstitutionResult
     const to = from + m[0].length;
     if (boundaries.some((b) => b > from && b < to)) {
       joined = true;
-      problems.push(`${m[0]} is formed by joining a substituted value with the text next to it; it is not a reference in the source and is not allowed`);
+      problems.push(`${m[0]} is formed by joining a substituted value or escaped text with the text next to it; it is not a reference in the source and is not allowed`);
     }
   }
   // A joined reference already says what is wrong with the text around a value.

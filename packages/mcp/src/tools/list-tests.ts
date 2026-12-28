@@ -58,7 +58,7 @@ export const listTestsTool = defineTool({
     omittedTests: z.number().int(),
     suites: z.array(z.string()),
     problems: z.array(z.object({ file: z.string().nullable(), message: z.string() })),
-    /** What the list left out (`omittedTests`) and which arguments narrow it. */
+    /** What the list left out (`omittedTests`) and which arguments narrow it; what a test likely does not check. */
     warnings: z.array(z.string()),
   }),
   hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -73,6 +73,6 @@ export const listTestsTool = defineTool({
     });
     // The suites' names and descriptions are `apollo-run list`'s; run_tests takes a suite by the name in `suites`.
     const { suiteDetails: _suiteDetails, ...result } = listed;
-    return { ...result, warnings: omittedTestsNotes(listed.omittedTests) };
+    return { ...result, warnings: [...omittedTestsNotes(listed.omittedTests), ...result.warnings] };
   },
 });

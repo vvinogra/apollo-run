@@ -60,7 +60,6 @@ export function parseSelector(input: string): Selector {
 const SAME_CONTROL: readonly (readonly string[])[] = [
   ['checkbox', 'check_box'],
   ['radio', 'radio_button'],
-  ['text', 'text_view'],
   ['image', 'image_view'],
   ['slider', 'seek_bar'],
   ['progress', 'progress_bar'],
@@ -69,8 +68,11 @@ const SAME_CONTROL: readonly (readonly string[])[] = [
   ['toggle', 'toggle_button'],
 ];
 
-/** A role that also finds a narrower one, and not the other way round. */
-const ALSO_FINDS: Readonly<Record<string, readonly string[]>> = { button: ['image_button'] };
+/**
+ * A role that also finds a narrower one, and not the other way round. `text_view` is not every
+ * `text`: on iOS it is a multi-line input or text area, and a label is only a `text`.
+ */
+const ALSO_FINDS: Readonly<Record<string, readonly string[]>> = { button: ['image_button'], text: ['text_view'] };
 
 /** Whether a node of role `nodeRole` is what `role:<wanted>` asks for, on either platform. */
 export function roleMatches(nodeRole: string, wanted: string): boolean {

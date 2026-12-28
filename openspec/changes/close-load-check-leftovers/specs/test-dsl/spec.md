@@ -40,3 +40,21 @@ Loading SHALL fail on `{` followed by an alias or typo of a namespace, a dot and
 #### Scenario: Code
 - **WHEN** a step types `run({env.prod && x)`
 - **THEN** the test loads and the text is unchanged
+
+### Requirement: Steps a run cannot reach
+Loading SHALL fail when flow calls' `platform:` limits leave a test no step. A secret only a step no run can reach reads SHALL NOT be required. A value saved on each platform a role can be SHALL count as saved for every role.
+
+#### Scenario: Nested limits that contradict
+- **WHEN** a test's only flow calls a second flow `platform: ios` and every step of that one is `platform: android`
+- **THEN** loading fails
+
+#### Scenario: iOS-only secret in an Android test
+- **WHEN** an Android-only test calls a flow whose `platform: ios` step types a secret whose variable is unset
+- **THEN** the test does not require that secret
+
+### Requirement: Devices that leave nothing to run
+A test whose leased devices leave out every step of `steps` SHALL NOT pass: it is not run, and reported as an error.
+
+#### Scenario: Unpinned role on the other platform
+- **WHEN** a role without `platform:` gets an Android device and every step of the test is `platform: ios` on that role
+- **THEN** the test is an error and no step is performed

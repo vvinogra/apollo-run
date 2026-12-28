@@ -3,7 +3,7 @@ import type { Driver, Platform } from '@apollo-run/devices';
 import type { CostMeter } from '@apollo-run/providers';
 import path from 'node:path';
 import { safeJoin } from '@apollo-run/security';
-import { MAX_RETRIES, testForPlatforms, type CompiledTest, type SkippedTest } from '@apollo-run/spec';
+import { MAX_RETRIES, noStepLeft, testForPlatforms, type CompiledTest, type SkippedTest } from '@apollo-run/spec';
 import {
   BudgetConfigError,
   RunBudget,
@@ -835,6 +835,8 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
       });
       let reset = false;
       try {
+        const emptied = noStepLeft(test, planned);
+        if (emptied !== undefined) return { kind: 'not-run', problem: 'config', message: `not run: ${emptied}` };
         let budget: TestBudget;
         try {
           budget = rb.startTest({ ...planned, id: budgetId });

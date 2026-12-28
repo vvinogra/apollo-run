@@ -253,7 +253,8 @@ file's secrets. Images are PNG or JPEG files inside the project.
 | `role:button "Sign in"` | a button whose text matches `Sign in` |
 
 `checkbox`, `radio`, `text`, `image`, `slider`, `progress`, `text_field` and `toggle` find the same
-kind of control on both platforms. A password field is `secure_text_field` on both. Other role
+kind of control on both platforms (use `text`, not `text_view`, for a label; an iOS multi-line input
+is a `text_view`). A password field is `secure_text_field` on both. Other role
 names follow each platform, and a name no element has makes `not_visible` pass, so check it on the
 screen first (validating warns about the roles it knows to be missing).
 

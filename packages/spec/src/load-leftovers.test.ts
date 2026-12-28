@@ -167,6 +167,48 @@ test('a value cannot carry an escaped secret', async () => {
   await assert.rejects(compile(['name: T', 'steps: [Tap]'], { '.apollo/env/dev.yaml': yaml(String.raw`variables: { a: '\${secrets.password}' }`) }), /cannot reference \$\{secrets\.password\}/);
 });
 
+test('a test whose every step a flow call\'s platform: leaves out does not load', async () => {
+  const nested = {
+    '.apollo/flows/f.yaml': yaml('name: F', 'steps:', '  - { flow: g, platform: ios }'),
+    '.apollo/flows/g.yaml': yaml('name: G', 'steps:', '  - { do: Tap, platform: android }'),
+  };
+  assert.match(await rejected(['name: T', 'steps:', '  - { flow: f }'], nested), /no step left to run/);
+});
+
+test('a secret only a step no run reaches reads is not required', async () => {
+  const flows = flow(
+    `{ do: 'Type \${secrets.password}', platform: ios }`,
+    `{ device: { otp: { totp: password, save_as: code } }, platform: ios }`,
+    'Tap Scan',
+  );
+  const steps = ['name: T', 'platforms: [android]', 'steps:', '  - { flow: f }'];
+  const [android] = await compile(steps, flows);
+  assert.deepEqual(android!.secrets, []);
+  assert.equal(android!.deviceSecrets, undefined);
+  const [both] = await compile(['name: T', 'steps:', '  - { flow: f }'], flows);
+  assert.ok(both!.secrets.includes('password'));
+  assert.deepEqual(both!.deviceSecrets, ['password']);
+  // A secret a step that runs reads too stays required.
+  const [used] = await compile([...steps, "  - 'Type \${secrets.password}'"], flows);
+  assert.deepEqual(used!.secrets, ['password']);
+});
+
+test('a value remembered on each platform of a role is there for every role', async () => {
+  const lines = [
+    'name: T',
+    'devices: { alice: {}, bob: {} }',
+    'steps:',
+    '  - { remember: { as: code, text_of: id:code }, on: alice, platform: android }',
+    '  - { remember: { as: code, text_of: id:code }, on: alice, platform: ios }',
+    "  - { do: 'Type \${memory.code}', on: bob }",
+  ];
+  assert.equal((await compile(lines))[0]!.memory?.[0], 'code');
+  // One platform of the role is not every run.
+  assert.match(await rejected(lines.filter((l) => !l.includes('platform: ios'))), /memory\.code\} is used before/);
+  // Nor are two roles with one platform each.
+  assert.match(await rejected(lines.map((l) => l.replace('on: alice, platform: ios', 'on: bob, platform: ios'))), /memory\.code\} is used before/);
+});
+
 test('an unclosed alias that ends the text is a near miss, one followed by more text is not', () => {
   for (const written of ['{secret.password', '{vars.user', '{secrts.password  ', 'x {env.user']) {
     const { problems } = substitute(written, {});

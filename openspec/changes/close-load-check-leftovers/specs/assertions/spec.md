@@ -17,3 +17,10 @@ Loading SHALL warn about `not_visible: role:<role>` when no control is known to 
 #### Scenario: Role of one platform
 - **WHEN** a test that runs on both platforms asserts `not_visible: role:image_button`
 - **THEN** the warning says it always passes on ios
+
+### Requirement: Text views
+`role:text` SHALL find a label on both platforms and an Android `text_view`. `role:text_view` SHALL find only a node of that role, so it does not find an iOS label.
+
+#### Scenario: iOS label
+- **WHEN** a test asserts `visible: role:text_view` on an iOS screen with only labels
+- **THEN** the assertion fails

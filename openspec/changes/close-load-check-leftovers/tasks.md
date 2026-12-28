@@ -17,3 +17,10 @@
 ## 4. Docs
 
 - [x] 4.1 READMEs, skills and a changeset
+
+## 5. From the check of #160
+
+- [x] 5.1 Flow calls that leave a test no step, at load and on the leased devices
+- [x] 5.2 No secret required for a step no run reaches
+- [x] 5.3 A value saved on each platform of a role is saved for every role
+- [x] 5.4 `role:text_view` no longer finds an iOS label

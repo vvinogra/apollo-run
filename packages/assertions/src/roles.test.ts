@@ -31,7 +31,10 @@ test('the Android spelling of a role finds the control on iOS', () => {
   const one = (role: string) => found('ios', nodes, role);
   assert.deepEqual(one('check_box'), ['t12']);
   assert.deepEqual(one('radio_button'), ['t10']);
-  assert.deepEqual(one('text_view'), ['t48']);
+  // `text_view` is not every label: on iOS it is the multi-line element, and `text` finds that too.
+  assert.deepEqual(one('text_view'), []);
+  assert.deepEqual(found('ios', ios(48, 52), 'text_view'), ['t52']);
+  assert.deepEqual(found('ios', ios(48, 52), 'text'), ['t48', 't52']);
   assert.deepEqual(one('image_view'), ['t43']);
   assert.deepEqual(one('seek_bar'), ['t33']);
   assert.deepEqual(one('progress_bar'), ['t35']);

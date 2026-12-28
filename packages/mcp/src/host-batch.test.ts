@@ -79,6 +79,15 @@ test('act actions: an action the device cannot do is named by acquire_device and
   assert.deepEqual(w.drivers[0]!.performed, [], 'nothing was performed');
 });
 
+test('act actions: a fingerprint refused on an adb-connected emulator says which serial it needs', async (t) => {
+  const w = await world(t, {}, {
+    devices: [{ id: '127.0.0.1:5555', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' }],
+    driver: (app) => { Object.assign(app, { unsupportedActions: ['biometric'] }); },
+  });
+  const session = await acquire(w);
+  await refused(w, 'act_on_device', { session, action: { type: 'biometric', result: 'match' } }, /cannot do biometric.*needs the emulator's own emulator-NNNN serial.*nothing was performed/s);
+});
+
 /** The centre of the first element whose line in get_ui_tree holds `needle`. */
 async function centreOf(w: Awaited<ReturnType<typeof world>>, session: string, needle: string): Promise<{ x: number; y: number }> {
   const { out } = await call<{ tree: string }>(w, 'get_ui_tree', { session });

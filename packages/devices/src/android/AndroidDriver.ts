@@ -633,10 +633,14 @@ export class AndroidDriver extends GrpcDriverBase {
   /** Take an image this session pushed out of the gallery again, so later tests do not see it. */
   private async removeFromGallery(name: string, signal: AbortSignal): Promise<void> {
     // The library entry first (it takes the file with it), then the file, for one never indexed.
-    const gone = await this.baseAdb.shellChecked(this.serial, ['content', 'delete', '--uri', 'content://media/external/images/media', '--where', `_display_name='${name}'`], { signal });
-    // `content` reports a refusal of the provider in its output, with exit code 0.
-    if (/Exception|Error/.test(gone)) throw new Error(`the media provider refused to delete ${name}: ${gone.trim().slice(0, 300)}`);
-    await this.baseAdb.shellChecked(this.serial, ['rm', '-f', androidMediaPath(name)], { signal });
+    try {
+      const r = await this.baseAdb.shell(this.serial, ['content', 'delete', '--uri', 'content://media/external/images/media', '--where', `_display_name='${name}'`], { signal });
+      // `content` reports a refusal of the provider on stderr or stdout, also with exit code 0.
+      const said = `${r.stderr}\n${r.stdout}`.trim();
+      if (r.code !== 0 || /Exception|Error/.test(said)) throw new Error(`the media provider refused to delete ${name}: ${said.slice(0, 300)}`);
+    } finally {
+      await this.baseAdb.shellChecked(this.serial, ['rm', '-f', androidMediaPath(name)], { signal });
+    }
   }
 
   /** A private, checked copy of the image (see ImageStage); the directory goes with the driver. */

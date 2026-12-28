@@ -543,6 +543,21 @@ test('android gallery: the images a session pushed are deleted on release, also 
   rmSync(img.dir, { recursive: true, force: true });
 });
 
+test('android gallery: a delete the media provider refuses is reported, on either stream, and the file is removed all the same', async () => {
+  const img = imageDir();
+  const refusal = 'Error while accessing provider:media\njava.lang.SecurityException: Permission Denial';
+  for (const [stdout, stderr] of [['', refusal], [refusal, '']] as const) {
+    const host = galleryHost({ indexAfter: 0 });
+    host.hooks.push((c) => (c.args.join(' ').includes('content delete') ? { code: 0, stdout, stderr } : undefined));
+    const { driver } = makeAndroid({ host, clock: new FakeClock() });
+    await driver.start();
+    await driver.perform({ type: 'inject_image', path: img.jpg, to: 'gallery' });
+    await assert.rejects(driver.dispose(), /media provider refused to delete apollo-.*Permission Denial/s);
+    assert.equal(host.adbCommands().filter((c) => c.startsWith('shell rm -f /sdcard/Pictures/apollo/')).length, 1);
+  }
+  rmSync(img.dir, { recursive: true, force: true });
+});
+
 test('android gallery: below API 29 the scan broadcast goes to the media provider', async () => {
   const img = imageDir();
   const host = galleryHost({ sdk: '28', indexAfter: 0 });

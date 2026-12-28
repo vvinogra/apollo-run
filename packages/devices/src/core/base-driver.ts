@@ -240,11 +240,12 @@ export abstract class GrpcDriverBase implements Driver {
     });
   }
 
-  /** A setting whose old value the on-device driver keeps: a driver that was restarted has forgotten it. */
+  /** True when the on-device driver reports the capability. */
   protected hasCapability(name: string): boolean {
     return this.capabilities.has(name);
   }
 
+  /** A setting whose old value the on-device driver keeps: a driver that was restarted has forgotten it. */
   protected restoreByDriver(what: string, restore: Restore): Promise<void> {
     return this.restoreAtDispose(what, async () => {
       const generation = this.generation;

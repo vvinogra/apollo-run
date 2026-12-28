@@ -394,3 +394,21 @@ test('sample app on Android: a screenshot taken right after a screen opens or cl
     await driver.dispose({ reset: true });
   }
 });
+
+test('sample app on Android: launch_app args arrive as intent extras', { skip }, async () => {
+  await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: {},
+  }).start();
+  try {
+    // Text that would not survive a shell command line: nothing on the way may split or retype it.
+    const args = { a_user: 'qa+1@example.com', b_words: "two words, a 'quote' and ünïcode", c_number: '42', d_flag: 'true', e_dash: '-x' };
+    await driver.perform({ type: 'launch_app', appId: SAMPLE, args });
+    const obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'launched'));
+    assert.equal(byId(obs, 'launched').text, Object.entries(args).map(([k, v]) => `${k}:String=${v}`).join('\n'));
+  } finally {
+    await driver.dispose();
+  }
+});
+

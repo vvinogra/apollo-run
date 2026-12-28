@@ -125,6 +125,12 @@ test('media push and reverse forwards use fixed argument shapes', async () => {
   }
   await adb.reverse('S', 8080);
   assert.deepEqual(host.calls.at(-1)!.args, ['-s', 'S', 'reverse', 'tcp:8080', 'tcp:8080']);
+  let printed = '41000\n';
+  host.hooks.unshift((c) => (c.args.includes('tcp:0') ? { code: 0, stdout: printed, stderr: '' } : undefined));
+  assert.equal(await adb.forwardAnyPort('S', 3000), 41000);
+  assert.deepEqual(host.calls.at(-1)!.args, ['-s', 'S', 'forward', 'tcp:0', 'tcp:3000']);
+  for (printed of ['', '0\n', '70000\n', 'error\n']) await assert.rejects(adb.forwardAnyPort('S', 3000), /did not print the port/);
+  await assert.rejects(adb.forwardAnyPort('S', 0), /invalid port/);
   // The second reverse names the same host port while the first goes, or the adb server can abort.
   const before = host.calls.length;
   await adb.removeReverse('S', 8080);

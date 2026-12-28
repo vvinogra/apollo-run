@@ -203,6 +203,18 @@ export class Adb {
     await this.checked(serial, ['forward', ...(opts.noRebind ? ['--no-rebind'] : []), `tcp:${localPort}`, `tcp:${remotePort}`], { signal, timeoutMs: 15_000 });
   }
 
+  /**
+   * Forward a free port of this computer, adb's choice, to the device's `devicePort`, and return it:
+   * how network capture reaches a server on the device. Not cancellable, so that the port adb chose
+   * is always known and can be removed.
+   */
+  async forwardAnyPort(serial: string, devicePort: number): Promise<number> {
+    assertPort(devicePort);
+    const out = (await this.checked(serial, ['forward', 'tcp:0', `tcp:${devicePort}`], { timeoutMs: 15_000 })).trim();
+    if (!/^\d+$/.test(out) || Number(out) === 0 || Number(out) > 65535) throw new Error(`adb forward tcp:0 tcp:${devicePort} did not print the port it chose: ${JSON.stringify(out.slice(0, 100))}`);
+    return Number(out);
+  }
+
   /** Remove one forward. Missing forwards are fine; other failures are reported. */
   async removeForward(serial: string, localPort: number): Promise<void> {
     const r = await this.run(serial, ['forward', '--remove', `tcp:${localPort}`], { timeoutMs: 15_000 });

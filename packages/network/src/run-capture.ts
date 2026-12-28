@@ -21,6 +21,7 @@ export interface CaptureDriver {
   attachProxy?(opts: { port: number; caCertPath?: string }, signal?: AbortSignal): Promise<void>;
   detachProxy?(): Promise<void>;
   reversedPorts?(signal?: AbortSignal): Promise<ReadonlyMap<number, number>>;
+  forwardToDevice?(devicePort: number): Promise<number>;
 }
 
 /** What a finished capture reports (the runner's `NetworkSummary`, structurally). */
@@ -166,14 +167,18 @@ export class RunNetworkCapture {
     return path.join(this.confdir, 'mitmproxy-ca-cert.pem');
   }
 
-  /** A mitmdump for `device` (none: the warm-up's), which follows the device's `reversedPorts`. */
-  private newCapture(device?: CaptureDriver['device'], reversedPorts?: ReadonlyMap<number, number>): NetworkCapture {
+  /**
+   * A mitmdump for `device` (none: the warm-up's), which reaches the device's loopback through its
+   * `reversedPorts` and `forwardToDevice`.
+   */
+  private newCapture(device?: CaptureDriver['device'], reversedPorts?: ReadonlyMap<number, number>, forwardToDevice?: NetworkCaptureOptions['forwardToDevice']): NetworkCapture {
     const capture = new NetworkCapture({
       ...this.opts.capture,
       // The proxy is on this computer, where 10.0.2.2 is not it: without this, a dev server the app
       // reaches there stops answering. On a physical device the address is some other machine.
       ...(device?.platform === 'android' && device.kind === 'emulator' ? { hostAlias: EMULATOR_HOST_ALIAS } : {}),
       ...(reversedPorts ? { reversedPorts } : {}),
+      ...(forwardToDevice ? { forwardToDevice } : {}),
       ...(this.opts.signalCleanup !== undefined ? { signalCleanup: this.opts.signalCleanup } : {}),
       confdir: this.confdir,
       ...(this.opts.command !== undefined ? { command: this.opts.command } : {}),
@@ -219,7 +224,7 @@ export class RunNetworkCapture {
     return {
       start: async (driver, signal, devices) => {
         if (this.disposed) throw new Error('network capture is closed');
-        return startSession((d, reversed) => this.newCapture(d, reversed), (c) => this.release(c), devices?.length ? devices : [{ driver }], dir, this.caCertPath, signal, opts);
+        return startSession((d, reversed, forward) => this.newCapture(d, reversed, forward), (c) => this.release(c), devices?.length ? devices : [{ driver }], dir, this.caCertPath, signal, opts);
       },
     };
   }
@@ -351,7 +356,7 @@ function passedThrough(taps: readonly Tap[], scrub: (text: string) => string): R
 }
 
 async function startSession(
-  newCapture: (device: CaptureDriver['device'], reversedPorts?: ReadonlyMap<number, number>) => NetworkCapture,
+  newCapture: (device: CaptureDriver['device'], reversedPorts?: ReadonlyMap<number, number>, forwardToDevice?: NetworkCaptureOptions['forwardToDevice']) => NetworkCapture,
   release: (c: NetworkCapture) => Promise<void>,
   devices: readonly { role?: string; driver: CaptureDriver }[],
   dir: string,
@@ -378,7 +383,8 @@ async function startSession(
       if (!routable(driver) || taps.some((t) => t.driver.device.id === driver.device.id)) continue;
       // Read before the proxy is set: what `adb reverse` forwards when the capture starts.
       const reversed = external ? undefined : await driver.reversedPorts?.(signal);
-      const tap: Tap = { ...(role !== undefined ? { role } : {}), driver, capture: newCapture(driver.device, reversed), attached: false };
+      const forward = external ? undefined : driver.forwardToDevice?.bind(driver);
+      const tap: Tap = { ...(role !== undefined ? { role } : {}), driver, capture: newCapture(driver.device, reversed, forward), attached: false };
       taps.push(tap);
       for (let attempt = 1; ; attempt++) {
         const { port } = await tap.capture.start({ signal, ...(route.port !== undefined ? { port: route.port } : {}) });
@@ -391,7 +397,7 @@ async function startSession(
           if (route.port !== undefined || attempt >= MAX_ATTACH_ATTEMPTS || signal.aborted || !PORT_TAKEN.test(String(err))) throw err;
           // mitmdump moves too: the device reaches it on the port it listens on.
           await release(tap.capture);
-          tap.capture = newCapture(driver.device, reversed);
+          tap.capture = newCapture(driver.device, reversed, forward);
         }
       }
       tap.attached = true;

@@ -567,6 +567,51 @@ test('real mitmdump with reversedPorts: the app\'s localhost at a port adb rever
   }
 });
 
+test('real mitmdump with forwardToDevice: a loopback port adb does not reverse reaches the device, recorded as the app asked', { skip: realMitmdump ? false : 'mitmdump is not on PATH' }, async (t) => {
+  const root = tmpRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pair = selfSigned(root);
+  if (!pair) {
+    t.skip('openssl is not installed');
+    return;
+  }
+  // The computer's servers answer 200, the device's 201. Servers of the computer hold the device's port numbers too.
+  const computer = http.createServer((_req, res) => res.end('computer'));
+  const other = http.createServer((_req, res) => res.end('computer'));
+  const device = http.createServer((_req, res) => { res.statusCode = 201; res.end('device'); });
+  const secure = https.createServer(pair, (_req, res) => res.end('ok'));
+  const listen = (s: net.Server): Promise<number> => new Promise((r) => s.listen(0, '127.0.0.1', () => r((s.address() as { port: number }).port)));
+  const [devicePort, unreachable] = [await listen(computer), await listen(other)];
+  const [deviceServer, securePort] = [await listen(device), await listen(secure)];
+  const secureDevicePort = await allocateLoopbackPort();
+  const asked: number[] = [];
+  const forwardToDevice = async (port: number): Promise<number> => {
+    asked.push(port);
+    if (port === devicePort) return deviceServer;
+    if (port === secureDevicePort) return securePort;
+    throw new Error('adb: device offline');
+  };
+  const cap = new NetworkCapture({ tmpRoot: root, signalCleanup: null, readyTimeoutMs: 30_000, passthroughTls: true, forwardToDevice });
+  try {
+    const { port: proxy } = await cap.start();
+    assert.equal(await getViaProxy(proxy, `http://localhost:${devicePort}/a`), 201);
+    assert.equal(await getViaProxy(proxy, `http://localhost:${devicePort}/b`), 201);
+    assert.equal(await getViaProxy(proxy, `http://127.0.0.1:${devicePort}/ip`), 201);
+    assert.equal(await getViaProxy(proxy, `http://localhost:${unreachable}/never`), 502);
+    assert.equal(await httpsViaProxy(proxy, secureDevicePort, pair.cert), 200);
+    const raw = await cap.stop();
+    const har: unknown = JSON.parse(readFileSync(raw!, 'utf8'));
+    assertHar(har);
+    const answered = har.log.entries.filter((e) => e.response.status > 0 && e.response.status < 500).map((e) => e.request.url).sort();
+    assert.deepEqual(answered, [`http://127.0.0.1:${devicePort}/ip`, `http://localhost:${devicePort}/a`, `http://localhost:${devicePort}/b`]);
+    assert.deepEqual(asked, [devicePort, unreachable, secureDevicePort], 'one forward per device port');
+    assert.deepEqual(cap.passedThrough, { [`localhost:${secureDevicePort}`]: 1 });
+  } finally {
+    await cap.dispose();
+    for (const s of [computer, other, device, secure]) { s.closeAllConnections(); s.close(); }
+  }
+});
+
 test('real mitmdump does not start on a port another program holds', { skip: realMitmdump ? false : 'mitmdump is not on PATH' }, async () => {
   const root = tmpRoot();
   const other = net.createServer();
@@ -666,7 +711,7 @@ import asyncio, io, json, os, runpy, socket, sys, types
 
 addresses = []
 server = types.SimpleNamespace(listen_addrs=lambda: list(addresses))
-options = types.SimpleNamespace(listen_port=8080, apollo_passthrough="", apollo_host_alias="", apollo_reverse_ports="")
+options = types.SimpleNamespace(listen_port=8080, apollo_passthrough="", apollo_host_alias="", apollo_reverse_ports="", apollo_forwards="")
 ctx = types.SimpleNamespace(options=options, master=types.SimpleNamespace(addons={"proxyserver": server}))
 sys.modules["mitmproxy"] = types.SimpleNamespace(ctx=ctx)
 addon = runpy.run_path(sys.argv[1])["addons"][0]
@@ -698,7 +743,7 @@ for d in (hello("a.example.com", ("10.0.0.1", 443)), hello(None, ("10.0.0.2", 84
     assert d.ignore_connection is True
 
 def connection(address):
-    return types.SimpleNamespace(server=types.SimpleNamespace(id="c", address=address))
+    return types.SimpleNamespace(server=types.SimpleNamespace(id="c", address=address, error=None))
 
 def connect(c):
     asyncio.run(addon.server_connect(c))
@@ -756,7 +801,81 @@ addon.server_connected(c)
 c = connection(("localhost", 9000))
 connect(c)
 assert c.server.address == ("localhost", 9000), "never to the proxy itself"
+addon.server_connected(c)
+
+# A server on the device: a loopback port that is not reversed goes there, over a forward asked for.
+options.apollo_reverse_ports = "3000:8081"
+options.apollo_forwards = sys.argv[3]
+open(sys.argv[3], "w").close()
+asked, answers = [], {4000: 40004, 4001: 40014, 5000: 0}
+
+class ApolloRun:
+    def write(self, text):
+        port = int(text.split()[-1])
+        assert text == "apollo-run: forward %d\\n" % port, text
+        asked.append(port)
+        if port in answers:
+            with open(sys.argv[3], "a") as f:
+                f.write("%d %d\\n" % (port, answers[port]))
+
+    def flush(self):
+        pass
+
+def connect_asking(address):
+    c = connection(address)
+    sys.stderr = ApolloRun()
+    try:
+        connect(c)
+    finally:
+        sys.stderr = real
+    return c
+
+for host in ("localhost", "127.0.0.1", "::1", "0.0.0.0", "lvh.me"):
+    c = connect_asking((host, 4000))
+    assert c.server.address == ("127.0.0.1", 40004) and c.server.error is None, (host, c.server.address)
+    addon.server_connected(c)
+    assert c.server.address == (host, 4000), "the address the app used again"
+assert asked == [4000], "one forward per device port"
+c = connect_asking(("localhost", 3000))
+assert c.server.address == ("localhost", 8081), "a reversed port is the computer's"
+addon.server_connected(c)
+# Not the device's loopback: no forward.
+for address in (("example.com", 4001), ("10.0.0.7", 4001), ("gone.test", 4001), ("mac.local", 4001), ("devbox", 4001)):
+    c = connect_asking(address)
+    assert c.server.address == address and c.server.error is None, address
+c = connect_asking(("10.0.2.2", 4001))
+assert c.server.address == ("127.0.0.1", 4001), "the computer, not the device"
+addon.server_connected(c)
+assert asked == [4000]
+
+async def both():
+    a, b = connection(("localhost", 4001)), connection(("127.0.0.1", 4001))
+    await asyncio.gather(addon.server_connect(a), addon.server_connect(b))
+    return a.server.address, b.server.address
+
+sys.stderr = ApolloRun()
+together = asyncio.run(both())
+sys.stderr = real
+assert together == (("127.0.0.1", 40014),) * 2 and asked == [4000, 4001], (together, asked)
+# No forward: the request fails, never to the computer's port of that number, and the next one asks again.
+for _ in range(2):
+    c = connect_asking(("localhost", 5000))
+    assert c.server.address == ("localhost", 5000) and "port 5000 of the device" in c.server.error, c.server.error
+assert asked == [4000, 4001, 5000, 5000]
+# No answer at all.
+addon.ask.__func__.__globals__["FORWARD_SECONDS"] = 0.1
+c = connect_asking(("localhost", 6000))
+assert c.server.address == ("localhost", 6000) and c.server.error and asked[-1] == 6000
+# A forward that is gone (the connection to it fails): the next one asks for a new one.
+c = connect_asking(("localhost", 4000))
+addon.server_connect_error(c)
+assert c.server.address == ("localhost", 4000)
+answers[4000] = 40005
+c = connect_asking(("localhost", 4000))
+assert c.server.address == ("127.0.0.1", 40005) and asked[-1] == 4000, (c.server.address, asked)
+addon.server_connected(c)
 options.apollo_reverse_ports = ""
+options.apollo_forwards = ""
 assert [json.loads(l) for l in open(sys.argv[2])] == [{"host": "a.example.com", "port": 443}, {"host": "10.0.0.2", "port": 8443}]
 assert os.stat(sys.argv[2]).st_mode & 0o777 == 0o600
 `;
@@ -767,7 +886,7 @@ test('the capture addon announces its port once mitmdump holds it, passes TLS th
     return;
   }
   const root = tmpRoot();
-  const r = spawnSync('python3', ['-I', '-B', '-c', PY_ADDON_TEST, CAPTURE_ADDON, path.join(root, 'tls.jsonl')], { encoding: 'utf8' });
+  const r = spawnSync('python3', ['-I', '-B', '-c', PY_ADDON_TEST, CAPTURE_ADDON, path.join(root, 'tls.jsonl'), path.join(root, 'forwards.txt')], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   rmSync(root, { recursive: true, force: true });
 });

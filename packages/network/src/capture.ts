@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -144,10 +144,16 @@ export interface NetworkCaptureOptions extends MitmdumpCommand {
    */
   hostAlias?: string;
   /**
-   * Device ports that lead to another port of this computer (`adb reverse`), device port to computer
-   * port: a request for the device's loopback at one is made to that port, and recorded as asked.
+   * Device ports that lead to this computer (`adb reverse`), device port to computer port: a request
+   * for the device's loopback at one is made to that port, and recorded as asked.
    */
   reversedPorts?: ReadonlyMap<number, number>;
+  /**
+   * Reaches a server on the device: returns a port of this computer that leads to `devicePort` there
+   * (`adb forward`). With it, a request for the device's loopback at a port not in `reversedPorts`
+   * goes to the device, or fails; without it, to the same port of this computer.
+   */
+  forwardToDevice?: (devicePort: number) => Promise<number>;
   /**
    * Spawn mitmdump with a stdin pipe this process holds open (SpawnOptions.stdin), for the host
    * addon's `apollo_watch_stdin`: mitmdump then exits when this process dies, even by SIGKILL.
@@ -206,6 +212,8 @@ export function announced(output: string, port: number): boolean {
   return new RegExp(`apollo-run: proxy listening on port ${port}\\b`).test(output);
 }
 const CRASH_STDERR_TAIL = 2 * 1024;
+/** The line CAPTURE_ADDON writes to ask for a device port (`apollo_forwards`). */
+const FORWARD_REQUEST = /^apollo-run: forward (\d{1,5})$/;
 const BIND_FAILURE = /address already in use|EADDRINUSE|could not bind|bind\(\) failed|error binding/i;
 
 /**
@@ -328,6 +336,8 @@ export class NetworkCapture {
     this.tlsLog = this.opts.passthroughTls ? path.join(tmp, `tls-${this.seq}.jsonl`) : undefined;
     this.stderr = '';
     this.stdout = '';
+    const forwardsFile = this.opts.forwardToDevice ? path.join(tmp, `forwards-${this.seq}.txt`) : undefined;
+    if (forwardsFile) writeFileSync(forwardsFile, '', { mode: 0o600 });
 
     // Registered before spawn: whatever happens next, the process is killed.
     this.cleanup.add('mitmdump', async () => { await this.kill(); });
@@ -345,6 +355,7 @@ export class NetworkCapture {
       ...(this.tlsLog ? ['--set', `apollo_passthrough=${this.tlsLog}`] : []),
       ...(this.opts.hostAlias ? ['--set', `apollo_host_alias=${this.opts.hostAlias}`] : []),
       ...(this.opts.reversedPorts?.size ? ['--set', `apollo_reverse_ports=${[...this.opts.reversedPorts].map(([device, host]) => `${device}:${host}`).join(',')}`] : []),
+      ...(forwardsFile ? ['--set', `apollo_forwards=${forwardsFile}`] : []),
     ];
     const command = this.opts.command ?? 'mitmdump';
     let child: ChildHandle;
@@ -356,6 +367,7 @@ export class NetworkCapture {
     }
     this.child = child;
     child.stderr?.on('data', (d: Buffer) => { this.stderr = (this.stderr + d.toString()).slice(-MAX_STDERR); });
+    if (forwardsFile) this.answerForwards(child, forwardsFile);
     child.stdout?.on('data', (d: Buffer) => { this.stdout = (this.stdout + d.toString()).slice(-MAX_STDERR); });
 
     try {
@@ -365,6 +377,34 @@ export class NetworkCapture {
       throw e;
     }
     return { port, rawHarPath };
+  }
+
+  /** Makes each forward the addon asks for on stderr, and appends its answer to `file`. */
+  private answerForwards(child: ChildHandle, file: string): void {
+    let partial = '';
+    child.stderr?.on('data', (d: Buffer) => {
+      const lines = (partial + d.toString()).split('\n');
+      partial = lines.pop()!.slice(-200);
+      for (const line of lines) {
+        const asked = FORWARD_REQUEST.exec(line.trimEnd());
+        if (asked) void this.answerForward(Number(asked[1]), file);
+      }
+    });
+  }
+
+  private async answerForward(devicePort: number, file: string): Promise<void> {
+    // 0: it could not be made, and the addon fails the request.
+    let local = 0;
+    try {
+      local = await this.opts.forwardToDevice!(devicePort);
+    } catch {
+      // The device, or its proxy, is gone.
+    }
+    try {
+      appendFileSync(file, `${devicePort} ${local}\n`);
+    } catch {
+      // Disposed: the file's directory is gone, and mitmdump with it.
+    }
   }
 
   /**

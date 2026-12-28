@@ -128,6 +128,10 @@ test('media push and reverse forwards use fixed argument shapes', async () => {
   await adb.removeReverse('S', 8080);
   assert.deepEqual(host.calls.at(-1)!.args, ['-s', 'S', 'reverse', '--remove', 'tcp:8080']);
   await assert.rejects(adb.reverse('S', 0), /invalid port/);
+  host.hooks.unshift((c) => (c.args.join(' ') === '-s L reverse --list' ? { code: 0, stdout: 'UsbFfs tcp:7777 tcp:7777\nhost-19 tcp:3000 tcp:8081\n(reverse) localabstract:x tcp:5000\n\n', stderr: '' } : undefined));
+  assert.deepEqual(await adb.reverses('L'), [{ device: 7777, host: 7777 }, { device: 3000, host: 8081 }]);
+  assert.equal(await adb.hasReverse('L', 7777), true);
+  assert.equal(await adb.hasReverse('L', 3000), false);
   host.hooks.push((c) => (c.args.includes('reverse') ? { code: 1, stdout: '', stderr: 'error: closed' } : undefined));
   await assert.rejects(adb.removeReverse('S', 8080), /closed/);
   host.hooks.push((c) => (c.args.includes('emu') ? { code: 1, stdout: '', stderr: 'error: no emulator' } : undefined));

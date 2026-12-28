@@ -378,8 +378,11 @@ proxy's port, the capture takes another one (three tries).
 
 **A dev server on your computer.** An emulator app reaches it at `10.0.2.2` (or a name that resolves
 to it) during capture as without it, and the requests are recorded under the address the app used. The app's `localhost` goes through the proxy
-too, to the same port on your computer: `adb reverse tcp:3000 tcp:3000` works, but a reverse to a
-different port, or a server running on the device itself, does not while capture is on.
+too. The capture reads `adb reverse --list` when it starts (for each test attempt of a run, and at
+`acquire_device`), so after `adb reverse tcp:3000 tcp:8081` the app's `localhost:3000` reaches port
+8081 on your computer and is recorded as the app asked. Set the forward up before that. A port with
+no forward leads to the same port on your computer, so a server running on the device itself cannot
+be reached while capture is on.
 
 Details: [packages/report-web/README.md](../packages/report-web/README.md),
 [packages/network/README.md](../packages/network/README.md),

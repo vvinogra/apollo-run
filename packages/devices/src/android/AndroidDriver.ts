@@ -787,6 +787,11 @@ export class AndroidDriver extends GrpcDriverBase {
     });
   }
 
+  async reversedPorts(signal?: AbortSignal): Promise<ReadonlyMap<number, number>> {
+    const reverses = await this.adb.reverses(this.serial, signal);
+    return new Map(reverses.filter((r) => r.device !== r.host).map((r) => [r.device, r.host]));
+  }
+
   async detachProxy(): Promise<void> {
     await this.inNetworkChain(undefined, async () => {
       const port = this.proxyPort;

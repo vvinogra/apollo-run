@@ -144,6 +144,11 @@ export interface NetworkCaptureOptions extends MitmdumpCommand {
    */
   hostAlias?: string;
   /**
+   * Device ports that lead to another port of this computer (`adb reverse`), device port to computer
+   * port: a request for the device's loopback at one is made to that port, and recorded as asked.
+   */
+  reversedPorts?: ReadonlyMap<number, number>;
+  /**
    * Spawn mitmdump with a stdin pipe this process holds open (SpawnOptions.stdin), for the host
    * addon's `apollo_watch_stdin`: mitmdump then exits when this process dies, even by SIGKILL.
    */
@@ -339,6 +344,7 @@ export class NetworkCapture {
       '-s', CAPTURE_ADDON,
       ...(this.tlsLog ? ['--set', `apollo_passthrough=${this.tlsLog}`] : []),
       ...(this.opts.hostAlias ? ['--set', `apollo_host_alias=${this.opts.hostAlias}`] : []),
+      ...(this.opts.reversedPorts?.size ? ['--set', `apollo_reverse_ports=${[...this.opts.reversedPorts].map(([device, host]) => `${device}:${host}`).join(',')}`] : []),
     ];
     const command = this.opts.command ?? 'mitmdump';
     let child: ChildHandle;

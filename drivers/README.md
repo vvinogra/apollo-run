@@ -21,7 +21,8 @@ scripts/build-drivers-android.sh
 export APOLLO_ANDROID_DRIVER_APK=$PWD/resources/android/app-debug.apk
 export APOLLO_ANDROID_TEST_APK=$PWD/resources/android/app-debug-androidTest.apk
 
-# iOS (macOS): Xcode 16+, protoc, protoc-gen-swift, protoc-gen-grpc-swift-2
+# iOS (macOS): Xcode 16+, protoc, and the Swift generators at the versions Package.resolved pins
+# (protoc-gen-swift 1.33.x, protoc-gen-grpc-swift-2 2.1.x); the script checks and says how to build them.
 scripts/build-drivers-ios.sh
 export APOLLO_IOS_RUNNER_APP=$PWD/resources/ios/apollo-ios-test-Runner.app
 ```
@@ -180,6 +181,17 @@ iOS:
   whole field that has the keyboard: Command-A and delete, and for a field that
   ignores the shortcut, delete from its end. They read the field back and fail,
   typing nothing, when it is not empty or no field has the keyboard.
+- An element lying wholly under the on-screen keyboard carries `is_visible_to_user: false`: XCUITest
+  reports it like any other. The keyboard's own views, anything partly above it and windows drawn over it
+  stay visible (`KeyboardCover.swift`). What a sheet or an alert covers is not in the snapshot at all; a
+  view an app draws over another in the same window is still reported.
+- `EnterText` reads the focused text field back (`TypedText.swift`). Lost or swapped characters are
+  deleted and typed once more; what the field does the same way twice stays, except a text cut short by
+  a length limit, which fails, as does a password field that did not take every character. A field
+  without a focus the runner can read (a web view, a game), one that moves the keyboard on, and a text
+  with a tab, a delete or (outside a text view) a newline are typed unchecked.
+- The server accepts the host's keepalive pings (one every 10 s); the default allows one in 5 minutes,
+  which cut off any call that stayed quiet for half a minute.
 - `Back` taps a navigation bar's back button only: `BackButton` (iOS 26), else a
   button flush with a side of its bar (earlier versions give the back button no
   identifier and inset every other item) or one labelled "Back". With none of

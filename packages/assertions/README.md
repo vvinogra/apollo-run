@@ -35,8 +35,8 @@ every field set must match.
 Text comparisons trim and NFC-normalize both sides, so `Café` matches whether the app composes
 the accent or not.
 
-Only on-screen nodes match: not reported invisible by the driver (Android `is_visible_to_user:
-false`), bounds with non-zero width and height and, when the observation carries a screen size
+Only on-screen nodes match: not reported invisible by the driver (`is_visible_to_user: false`:
+on Android a covered view, on iOS an element under the keyboard), bounds with non-zero width and height and, when the observation carries a screen size
 with both sides above zero, bounds that overlap the screen. Enabled or disabled does not matter.
 Several matches are not an error for `findNodes`, `visible` or `not_visible`.
 

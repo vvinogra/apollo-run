@@ -307,6 +307,8 @@ class XCViewHierarchyManager {
         do {
             let xcViewElement = try self.getHierarchy(app)
             flattenedHierarchy = self.dfs(xcViewElement: xcViewElement, screenDimensions: screenDimensions)
+            // apollo-run: before the SpringBoard overlays, which are drawn over the keyboard.
+            markCoveredByKeyboard(&flattenedHierarchy, screenSize: screenSize)
             
             // apollo-run: one query for any SpringBoard alert, sheet or popover; the three
             // separate lookups below run only when there is one (most observations have none).
@@ -344,6 +346,23 @@ class XCViewHierarchyManager {
         return result
     }
     
+    /// apollo-run: mark the app's elements that lie under the on-screen keyboard as not visible.
+    static private func markCoveredByKeyboard(_ elements: inout [XCViewHierarchy], screenSize: CGSize) {
+        let keyboard = Int(XCUIElement.ElementType.keyboard.rawValue)
+        guard elements.contains(where: { $0.elementType == keyboard }) else { return }
+        let covered = KeyboardCover.covered(elements.map { element in
+            let bounds = element.bounds
+            let frame = CGRect(x: bounds?.left ?? 0, y: bounds?.top ?? 0,
+                               width: (bounds?.right ?? 0) - (bounds?.left ?? 0),
+                               height: (bounds?.bottom ?? 0) - (bounds?.top ?? 0))
+            return CoverElement(id: element.uuid ?? "", parent: element.parent_uuid, frame: frame,
+                                isKeyboard: element.elementType == keyboard)
+        }, screen: screenSize)
+        for index in elements.indices where covered.contains(elements[index].uuid ?? "") {
+            elements[index].is_visible_to_user = false
+        }
+    }
+
     static func getForegroundApp(_ runningAppIds: [String]) -> XCUIApplication? {
         foreground(runningAppIds)?.app
     }

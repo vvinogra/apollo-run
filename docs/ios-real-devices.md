@@ -17,7 +17,7 @@ fails if one is committed (`npm run check:signing`).
 | `iproxy` | libusbmuxd 2.0.2 or newer | port forward (`-s` bind address) |
 | `idevicesyslog` | libimobiledevice 1.3.0 or newer | device log capture |
 | Apple developer account | free or paid | signs the runner |
-| `protoc`, `protoc-gen-swift`, `protoc-gen-grpc-swift-2` | as in `scripts/build-drivers-ios.sh` | Swift gRPC code is generated at build time |
+| `protoc`, `protoc-gen-swift`, `protoc-gen-grpc-swift-2` | the generators at the versions `scripts/build-drivers-ios.sh` checks | Swift gRPC code is generated at build time |
 
 ```bash
 brew install libimobiledevice    # installs iproxy and idevicesyslog
@@ -112,6 +112,13 @@ A location set with `set_location` stays for the rest of the session on that dev
 lease see it) and ends when the runner stops.
 
 Unsupported actions fail the step with "not supported on real iOS devices".
+
+## Which app is read
+
+The runner sees only the apps it is told about, and asks them in turn which one is in front: the env's app ids, the
+apps the run launched or installed, what `devicectl` lists and a short list of system apps (Safari, Settings, Photos,
+Camera, Messages, Mail, Maps, the App Store, Files, Calendar, Contacts, Phone, Notes). Anything else in front reads as
+the home screen: name it in the env's app ids, or start it with `launch_app`.
 
 ## Device states
 

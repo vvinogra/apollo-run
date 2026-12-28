@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, join } from 'node:path';
 import type { RunOptions, RunResult } from '@apollo-run/security';
 import { Devicectl } from '../ios/devicectl.js';
-import { IosDeviceDriver, xcodebuildHint } from '../ios/IosDeviceDriver.js';
+import { IOS_SYSTEM_APP_IDS, IosDeviceDriver, xcodebuildHint } from '../ios/IosDeviceDriver.js';
 import { IOS_DRIVER_RUNNER_BUNDLE_ID } from '../ios/IosSimulatorDriver.js';
 import { parsePlist, serializeXmlPlist, parseXmlPlist, type PlistValue } from '../core/plist.js';
 import { rewriteXctestrun, testTargets, writeSessionXctestrun, XctestrunError } from '../ios/xctestrun.js';
@@ -131,7 +131,8 @@ test('setup: session .xctestrun with port, token and device id; xcodebuild and i
   assert.equal((t!['EnvironmentVariables'] as Record<string, string>)['OS_ACTIVITY_DT_MODE'], 'YES', 'existing variables kept');
   assert.equal(t!['TestHostPath'], join(art.products, 'Debug-iphoneos/apollo-ios-test-Runner.app'));
   // The runner learned the installed app ids from devicectl.
-  assert.deepEqual(rpc.calls.find((c) => c.method === 'updateAppIds')?.req, { appIds: [IOS_DRIVER_RUNNER_BUNDLE_ID, 'com.apple.Preferences'] });
+  // System apps, which devicectl leaves out, are added.
+  assert.deepEqual(rpc.calls.find((c) => c.method === 'updateAppIds')?.req, { appIds: [...new Set([IOS_DRIVER_RUNNER_BUNDLE_ID, 'com.apple.Preferences', ...IOS_SYSTEM_APP_IDS])] });
   await driver.dispose();
   assert.ok(xb!.hasExited() && ip!.hasExited());
   assert.deepEqual(readdirSync(tempRoot), [], 'session copy with the token removed');
@@ -222,6 +223,21 @@ test('only physical iOS devices with a safe id are accepted', () => {
   const base = { rpc: new FakeRpc(IOS_HIERARCHY), devicectl: fakeDevicectl({ apps: [], processes: [], calls: [] }) };
   assert.throws(() => new IosDeviceDriver({ ...base, device: { ...phone, kind: 'simulator' } }), /physical iOS device/);
   assert.throws(() => new IosDeviceDriver({ ...base, device: { ...phone, id: '--evil' } }), /invalid device id/);
+});
+
+test('app ids: the named and launched ones first, then the listed apps, then the system apps devicectl leaves out', async () => {
+  const { driver, rpc } = makeDevice();
+  await driver.start();
+  const sent = (): string[] => (rpc.calls.filter((c) => c.method === 'updateAppIds').at(-1)!.req as { appIds: string[] }).appIds;
+  // A store install is in no list: the run names it (the env's app id).
+  await driver.expectApps(['com.example.store']);
+  assert.equal(sent()[0], 'com.example.store');
+  await driver.perform({ type: 'launch_app', appId: 'com.example.app' });
+  assert.deepEqual(sent().slice(0, 2), ['com.example.app', 'com.example.store']);
+  for (const id of ['com.apple.mobilesafari', 'com.apple.Preferences', 'com.apple.mobileslideshow']) assert.ok(sent().includes(id), id);
+  assert.equal(new Set(sent()).size, sent().length, 'no id is sent twice');
+  await assert.rejects(driver.expectApps(['--evil']), /invalid/);
+  await driver.dispose();
 });
 
 test('device behaviour table: runner RPCs, refusals, launch and app ids', async () => {

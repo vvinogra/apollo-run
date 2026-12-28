@@ -14,10 +14,10 @@
 # cannot use the app.apollo.* bundle ids; APOLLO_IOS_ASC_KEY_PATH, APOLLO_IOS_ASC_KEY_ID and
 # APOLLO_IOS_ASC_KEY_ISSUER_ID (an App Store Connect API key) for provisioning without an
 # Xcode account signed in. See docs/ios-real-devices.md. No signing material is stored here.
-# Needs: macOS, Xcode 16+, protoc, protoc-gen-swift (swift-protobuf 1.33.x) and
-# protoc-gen-grpc-swift-2 (grpc-swift-protobuf 2.1.x), e.g.
-#   brew install protobuf swift-protobuf
-#   (protoc-gen-grpc-swift-2 is built from https://github.com/grpc/grpc-swift-protobuf)
+# Needs: macOS, Xcode 16+, protoc (e.g. brew install protobuf), and protoc-gen-swift and
+# protoc-gen-grpc-swift-2 at the versions Package.resolved pins (swift-protobuf 1.33.x and
+# grpc-swift-protobuf 2.1.x). Homebrew's swift-protobuf may be newer: the script checks, and
+# prints how to build both.
 set -euo pipefail
 
 MODE=simulator
@@ -116,6 +116,39 @@ OUTPUT_ROOT="$REPO_ROOT/resources/ios"
 for tool in protoc protoc-gen-swift protoc-gen-grpc-swift-2 xcodebuild node; do
   command -v "$tool" >/dev/null 2>&1 || { printf 'missing tool: %s\n' "$tool" >&2; exit 1; }
 done
+
+# The generated Swift has to match the runtime libraries the Xcode project pins: a newer generator
+# writes code they cannot compile, with no hint why. Same major.minor as the pin is needed;
+# APOLLO_IOS_ANY_CODEGEN=1 builds with whatever is installed.
+RESOLVED="$IOS_ROOT/apollo-ios.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+pinned() {
+  node -e '
+const { pins } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+const version = pins.find((pin) => pin.identity === process.argv[2])?.state.version;
+if (!version) process.exit(1);
+process.stdout.write(version);
+' "$RESOLVED" "$1" || { printf 'no %s version pinned in %s\n' "$1" "$RESOLVED" >&2; exit 1; }
+}
+if [[ "${APOLLO_IOS_ANY_CODEGEN:-}" != 1 ]]; then
+  SWIFT_PROTOBUF_PIN="$(pinned swift-protobuf)"
+  GRPC_SWIFT_PROTOBUF_PIN="$(pinned grpc-swift-protobuf)"
+  for pair in "protoc-gen-swift $SWIFT_PROTOBUF_PIN" "protoc-gen-grpc-swift-2 $GRPC_SWIFT_PROTOBUF_PIN"; do
+    read -r tool want <<<"$pair"
+    have="$("$tool" --version 2>/dev/null | awk 'NR == 1 { print $NF }')" || have=""
+    [[ "${have%.*}" == "${want%.*}" ]] && continue
+    printf '%s is %s, and the driver needs %s.x (Package.resolved pins %s): its generated code would not compile.\n' \
+      "$tool" "${have:-of an unknown version}" "${want%.*}" "$want" >&2
+    cat >&2 <<HINT
+Build the pinned generators, then put both .build/release directories first on PATH:
+  git clone --depth 1 --recurse-submodules --shallow-submodules --branch $SWIFT_PROTOBUF_PIN https://github.com/apple/swift-protobuf.git
+  swift build -c release --package-path swift-protobuf --product protoc-gen-swift
+  git clone --depth 1 --branch $GRPC_SWIFT_PROTOBUF_PIN https://github.com/grpc/grpc-swift-protobuf.git
+  swift build -c release --package-path grpc-swift-protobuf --product protoc-gen-grpc-swift-2
+APOLLO_IOS_ANY_CODEGEN=1 skips this check.
+HINT
+    exit 1
+  done
+fi
 
 rm -rf "$GENERATED"
 mkdir -p "$GENERATED"

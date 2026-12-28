@@ -91,6 +91,28 @@ export interface IosDeviceDriverOptions extends Omit<BaseDriverOptions, 'rpc'> {
   pickDevicePort?: () => number;
 }
 
+/**
+ * System apps a test can bring to the front (a deep link into Safari, Settings, a photo picked in
+ * Photos). `devicectl device info apps` leaves system apps out, and the runner sees only the apps
+ * it is told about: without these their screen reads as the home screen. Kept short, since the
+ * runner asks each id in turn which one is in front.
+ */
+export const IOS_SYSTEM_APP_IDS: readonly string[] = [
+  'com.apple.mobilesafari',
+  'com.apple.Preferences',
+  'com.apple.mobileslideshow',
+  'com.apple.camera',
+  'com.apple.MobileSMS',
+  'com.apple.mobilemail',
+  'com.apple.Maps',
+  'com.apple.AppStore',
+  'com.apple.DocumentsApp',
+  'com.apple.mobilecal',
+  'com.apple.MobileAddressBook',
+  'com.apple.mobilephone',
+  'com.apple.mobilenotes',
+];
+
 /** Locate the device build: APOLLO_IOS_DEVICE_XCTESTRUN, else the first `.xctestrun` in the device derived data. */
 export function resolveIosDeviceArtifacts(env: NodeJS.ProcessEnv = process.env): IosDeviceArtifacts {
   const root = driverRoot(import.meta.url);
@@ -159,6 +181,10 @@ export class IosDeviceDriver extends GrpcDriverBase {
   private logs: CaptureProcess | null = null;
   /** Apps installed from a file, by this driver or by an earlier lease's (adoptInstalledApp): bundle id -> file. */
   private readonly installed = new Map<string, string>();
+  /** App ids this run named or launched, newest first: a store or TestFlight install may be in no list. */
+  private expected: readonly string[] = [];
+  /** The app ids of devicectl's last list. */
+  private listed: readonly string[] = [];
 
   constructor(opts: IosDeviceDriverOptions) {
     if (opts.device.platform !== 'ios' || opts.device.kind !== 'physical') throw new TypeError('IosDeviceDriver needs a physical iOS device');
@@ -386,13 +412,17 @@ export class IosDeviceDriver extends GrpcDriverBase {
   }
 
   private async syncAppIds(signal?: AbortSignal): Promise<void> {
-    let ids: string[];
     try {
-      ids = (await this.devicectl.listApps(this.udid, signal)).map((a) => a.bundleId);
+      this.listed = (await this.devicectl.listApps(this.udid, signal)).map((a) => a.bundleId);
     } catch (e) {
       throw new DriverActionError('updateAppIds', `listing installed apps failed: ${(e as Error).message}`, { cause: e });
     }
-    if (ids.length === 0) return;
+    await this.sendAppIds(signal);
+  }
+
+  /** Tell the runner which apps may be in front, the likeliest first. */
+  private async sendAppIds(signal?: AbortSignal): Promise<void> {
+    const ids = [...new Set([...this.expected, ...this.listed, ...IOS_SYSTEM_APP_IDS])];
     const res = await this.rpc.call('updateAppIds', { appIds: ids }, { signal, timeoutMs: 15_000 });
     if (!res.success) throw new DriverActionError('updateAppIds', res.message ?? 'driver reported failure');
   }
@@ -430,9 +460,22 @@ export class IosDeviceDriver extends GrpcDriverBase {
     }
   }
 
+  async expectApps(appIds: readonly string[], signal?: AbortSignal): Promise<void> {
+    for (const id of appIds) assertAppId(id);
+    this.remember(appIds);
+    await this.sendAppIds(this.withLease(signal));
+  }
+
+  private remember(appIds: readonly string[]): void {
+    this.expected = [...new Set([...appIds, ...this.expected])];
+  }
+
   override async perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void> {
     const result = await super.perform(action, signal);
-    if (action.type === 'launch_app') await this.syncAppIds(this.withLease(signal));
+    if (action.type === 'launch_app') {
+      this.remember([action.appId]);
+      await this.syncAppIds(this.withLease(signal));
+    }
     return result;
   }
 

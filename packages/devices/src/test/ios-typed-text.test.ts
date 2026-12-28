@@ -1,0 +1,82 @@
+/**
+ * What the iOS driver makes of a field after typing into it (drivers/ios/apollo-ios-test/TypedText.swift).
+ * The rule is kept free of UIKit and XCTest, so the host's Swift compiler builds it here; the driver
+ * around it needs a simulator.
+ */
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { testTempDir } from './helpers.js';
+
+const root = fileURLToPath(new URL('../../../../', import.meta.url));
+const rule = join(root, 'drivers/ios/apollo-ios-test/TypedText.swift');
+const front = join(root, 'drivers/ios/unit-tests/typed-text/main.swift');
+
+/** [what happened, the field before, the typed text, the field after, "<outcome> <arrived> <cutOff> <rest>"] */
+type Case = readonly [string, string, string, string, string];
+
+const CASES: readonly Case[] = [
+  ['the text arrived in an empty field', '', 'qa@example.com', 'qa@example.com', 'whole 0 false '],
+  ['appended to old text', 'hello', ' world', 'hello world', 'whole 0 false '],
+  ['typed in the middle of old text', 'hed', 'llo wor', 'hello word', 'whole 0 false '],
+  ['typed over a selection', 'old value', 'new', 'new', 'whole 0 false '],
+  ['typed over part of the text', 'say hello now', 'bye', 'say bye now', 'whole 0 false '],
+  ['the keyboard capitalised the first letter', '', 'hello', 'Hello', 'whole 0 false '],
+  ['a key was lost', '', 'qa@example.com', 'q@example.com', 'missing 13 false '],
+  ['a key was lost after old text', 'hello', ' world', 'hello wrld', 'missing 5 false hello'],
+  ['a key was lost in the middle of old text', 'ab-yz', 'mnop', 'ab-moyz', 'missing 2 false ab-yz'],
+  ['a key was lost, capitalised', '', 'hello', 'Hllo', 'missing 4 false '],
+  ['only the start arrived', '', 'ABCDEFGHIJ', 'ABCDEF', 'missing 6 true '],
+  ['only the start arrived after old text', 'abc', 'defghij', 'abcdef', 'missing 3 true abc'],
+  ['only trailing spaces are gone: a field that trims', '', 'john  ', 'john', 'missing 4 false '],
+  ['two keys arrived in the wrong order', '', 'abcdef', 'acbdef', 'reordered 6 false '],
+  ['the wrong order after old text', 'x', 'abc', 'xacb', 'reordered 3 false x'],
+  ['a mask formatted the digits', '', '1234567890', '(123) 456-7890', 'changed 0 false '],
+  ['autocorrect changed a word', '', 'dont', "don't", 'changed 0 false '],
+  ['nothing arrived', 'abc', 'xyz', 'abc', 'changed 0 false '],
+  ['the field emptied itself', 'abc', 'xyz', '', 'changed 0 false '],
+  ['the app put something else there', '', 'query', 'Results for you', 'changed 0 false '],
+  ['the app cut old text', 'hello', 'x', 'hel', 'changed 0 false '],
+];
+
+/** [what happened, length before, typed length, length after, result] */
+const SECURE: readonly (readonly [string, number, number, number, string])[] = [
+  ['the password arrived', 0, 8, 8, 'whole 0 false '],
+  ['a key was lost', 0, 8, 7, 'missing 7 false '],
+  ['appended to what was there', 3, 8, 11, 'whole 0 false '],
+  ['the field dropped its old text when typing started', 3, 8, 8, 'whole 0 false '],
+  ['fewer characters than were typed', 3, 8, 6, 'missing 6 false '],
+  ['nothing arrived', 3, 8, 3, 'changed 0 false '],
+  ['the field emptied itself', 0, 8, 0, 'changed 0 false '],
+];
+
+/** The built front end, or why it cannot be built on this machine. */
+function build(t: TestContext): string | undefined {
+  const version = spawnSync('swiftc', ['--version'], { encoding: 'utf8', timeout: 60_000 });
+  if (version.error || version.status !== 0) {
+    t.skip('no usable swiftc on this machine');
+    return undefined;
+  }
+  const dir = testTempDir('apollo-swift-typed-');
+  const binary = join(dir, 'typed-text');
+  const built = spawnSync('swiftc', [rule, front, '-module-cache-path', join(dir, 'module-cache'), '-o', binary], { encoding: 'utf8', timeout: 300_000, cwd: dir });
+  assert.equal(built.status, 0, `swiftc failed: ${built.error?.message ?? built.stderr}`);
+  return binary;
+}
+
+const run = (binary: string, args: string[]): string[] => {
+  const r = spawnSync(binary, args, { encoding: 'utf8', timeout: 60_000 });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.split('\n').slice(0, -1);
+};
+
+test('iOS typed text: what counts as lost or reordered keys, and what is the app\'s doing', (t) => {
+  const binary = build(t);
+  if (!binary) return;
+  const got = run(binary, CASES.flatMap(([, before, typed, after]) => [before, typed, after]));
+  CASES.forEach(([what, , , , want], i) => assert.equal(got[i], want, what));
+  const secure = run(binary, ['--secure', ...SECURE.flatMap(([, before, typed, after]) => [String(before), String(typed), String(after)])]);
+  SECURE.forEach(([what, , , , want], i) => assert.equal(secure[i], want, what));
+});

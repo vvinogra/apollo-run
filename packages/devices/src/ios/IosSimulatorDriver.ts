@@ -524,12 +524,9 @@ export class IosSimulatorDriver extends GrpcDriverBase {
    * or a signal came meanwhile. stopRecording throws when the recorder did not stop cleanly (see
    * ScreenRecording): the file may be cut short or unplayable.
    *
-   * A clean stop is exit code 0 on SIGINT. That `xcrun simctl io recordVideo` finalises its file
-   * and exits 0 on SIGINT is assumed, not verified: nothing in this repo documents its exit code,
-   * and no macOS host has run it here. If it exits with another code, every iOS simulator video is
-   * dropped as not stopped cleanly (a `recording` warning), never kept broken.
-   * TODO(appolo-9al.8): check the exit code in the iOS simulator job of .github/workflows/devices.yml
-   * (an on-device recording, stopped with SIGINT) and accept simctl's documented code if it is not 0.
+   * A clean stop is exit code 0 on SIGINT: `xcrun simctl io recordVideo` finishes its file and
+   * exits 0 (the smoke test checks it on the macOS job). Another code drops the video with a
+   * `recording` warning, never keeps a broken one.
    */
   async startRecording(path: string): Promise<void> {
     await this.recording.start(() => {

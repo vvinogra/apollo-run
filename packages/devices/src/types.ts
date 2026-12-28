@@ -255,6 +255,11 @@ export interface Driver {
   waitForStable(opts?: WaitForStableOptions): Promise<StableObservation>;
   perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void>;
   /**
+   * Name apps that may come to the front, for a driver that sees only the apps it is told about (a
+   * real iPhone, where a store install or a system app is in no list it can read). Optional.
+   */
+  expectApps?(appIds: readonly string[], signal?: AbortSignal): Promise<void>;
+  /**
    * Which of the actions the agent can choose `perform` always refuses on this device (an iOS
    * simulator cannot change the network, say), so that the agent is not offered them. Absent: none.
    */

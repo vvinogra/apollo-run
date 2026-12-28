@@ -73,11 +73,8 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
   or a signal's cleanup may have stopped the recorder before `stopRecording`
   was called, and the video ends then. A `startRecording` that waited for a
   stop launches nothing when another `stopRecording`, dispose or a signal came
-  meanwhile. iOS simulators: the clean-stop check assumes `xcrun simctl io
-  recordVideo` exits 0 on SIGINT. That is unverified on macOS here (nothing in
-  the repo documents its exit code); if it is wrong, every simulator video is
-  dropped as not stopped cleanly. No CI job records a simulator yet, so this
-  is still to be checked on a Mac.
+  meanwhile. iOS simulators: `xcrun simctl io recordVideo` finishes its file
+  and exits 0 on SIGINT (the macOS smoke test records and checks it).
 - **Signals**: drivers register their cleanup with a `SignalCleanup`
   (`createDevicePool({ signals })`; default `sharedSignalCleanup()`, which exits
   the process after cleanup). The CLI passes one that never exits, so its own

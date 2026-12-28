@@ -10,3 +10,4 @@
 - [x] 1.8 `act_on_device` and the planner prompt offer only what the device can do
 - [x] 1.9 A uid-wide mock location mode fails `set_location`
 - [x] 1.10 Remove the dead clipboard types from the drivers' JSON action models
+- [x] 1.11 Restore the emulator camera image, write the app-op back only when it changed, and say that `network: offline` needs the emulator's own serial

@@ -145,8 +145,9 @@ How a device is chosen:
 - `--platform android|ios` uses only devices of that platform. Tests for the other platform are
   skipped, with the reason in every report.
 - `--device <serial or udid>` uses that device. An emulator attached with `adb connect` (an `ip:port`
-  serial) works like any other, but the `biometric` step, camera images and the network `speed` and
-  `delay` presets need the emulator's own `emulator-NNNN` serial.
+  serial) works like any other, but the `biometric` step, camera images, `network: offline` (it would
+  cut the connection) and the network `speed` and `delay` presets need the emulator's own
+  `emulator-NNNN` serial.
 - With neither, a test that runs on one platform only leases a device of that platform. If none is
   connected it is skipped, with a reason that says what to connect or boot.
 - `--shards N` runs up to N tests at once, each on its own device, with one merged report.
@@ -157,8 +158,9 @@ back; a device whose reset fails is not used again in that run.
 
 What a test changes is also put back when it gives the device back, whether it passed or not: the
 appearance, language, rotation and app permissions, a location set with `set_location`, images it
-added to the Android gallery, and on the iOS simulator a Face ID / Touch ID enrollment made with
-`biometric: enroll`. A setting the test did not change is not read or written, and one that cannot be
+added to the Android gallery, an image it showed to the Android emulator's camera (the default image
+comes back, not an earlier custom one), and on the iOS simulator a Face ID / Touch ID enrollment made
+with `biometric: enroll`. A setting the test did not change is not read or written, and one that cannot be
 restored is a warning. What is not put back: the iOS simulator cannot report a permission, so a changed
 one goes back to "never asked" (also one a script had granted before: grant it in the test's
 `launch_app`); a simulator's location is cleared, not set to an earlier one; images added to the iOS

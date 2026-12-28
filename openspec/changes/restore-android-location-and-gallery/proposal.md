@@ -6,7 +6,7 @@ A session left two things on an Android device that later tests saw: the driver'
 
 ## What Changes
 
-- The Android driver takes its mock location away and puts the app-op back when the session is released, and deletes the gallery images it pushed. It no longer allows the app-op before a test sets a location.
+- The Android driver takes its mock location away and puts the app-op back when the session is released, deletes the gallery images it pushed and takes its image off the emulator camera. It no longer allows the app-op before a test sets a location.
 - A `push` without `android_action` that can run on Android is warned about by `list`, by a run and its dry run, and by MCP `list_tests`; a run where the shell posted it carries a warning problem (`push_not_delivered`) in its summary. No new required key.
 - An emulator with an `ip:port` serial is listed as an emulator; refusals that need the emulator console say it needs the emulator's own `emulator-NNNN` serial.
 - A test may cap what its teardown spends (`teardown_max_cost_usd`).
@@ -18,7 +18,7 @@ A session left two things on an Android device that later tests saw: the driver'
 
 ### Modified Capabilities
 
-- `device-drivers`: cleanup of the mock location and pushed images; how an emulator is recognised.
+- `device-drivers`: cleanup of the mock location, pushed images and the camera image; how an emulator is recognised.
 - `environment-actions`: a push that cannot reach the app is announced.
 - `run-budgets`: a test's own teardown cost limit.
 - `mcp-server`: actions a device cannot do in host mode.

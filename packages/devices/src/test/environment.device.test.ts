@@ -128,6 +128,13 @@ test('environment actions on an Android emulator', { skip }, async (t) => {
       assert.match(listed, /relative_path=Pictures\/apollo\//, 'the image sits in Pictures/apollo/');
     });
 
+    await t.test('inject_image to the camera sets the virtual scene image; dispose takes it away', async () => {
+      const file = path.join(dir, 'scene.png');
+      writeFileSync(file, png(Date.now() + 1));
+      // The console refuses (KO) what it cannot do; dispose below would fail the same way.
+      await driver.perform({ type: 'inject_image', path: file, to: 'camera' });
+    });
+
     await t.test('set_location mocks the GPS provider', async () => {
       // A known mode for dispose to put back; the driver reads it on the first set_location.
       await shell('appops', 'set', 'app.apollo.android', 'android:mock_location', 'deny');

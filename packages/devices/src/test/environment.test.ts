@@ -299,10 +299,19 @@ test('network: physical, wireless-adb and iOS limits fail before any command', a
   const wifi = makeAndroid({ device: { ...androidDevice, id: '192.168.1.20:5555', kind: 'physical' } });
   await wifi.driver.start();
   try {
-    await assert.rejects(wifi.driver.perform({ type: 'set_network', mode: 'offline' }), /wireless adb/);
+    await assert.rejects(wifi.driver.perform({ type: 'set_network', mode: 'offline' }), /reached over the network \(adb connect or wireless debugging\)(?!.*emulator-NNNN)/s);
     assert.ok(!wifi.host.adbCommands().some((c) => c.includes('svc')));
   } finally {
     await wifi.driver.dispose();
+  }
+  // An emulator has another way in: its own serial.
+  const emu = makeAndroid({ device: { ...androidDevice, id: '127.0.0.1:5555', kind: 'emulator' } });
+  await emu.driver.start();
+  try {
+    await assert.rejects(emu.driver.perform({ type: 'set_network', mode: 'offline' }), /reached over the network.*emulator-NNNN serial/s);
+    assert.ok(!emu.host.adbCommands().some((c) => c.includes('svc')));
+  } finally {
+    await emu.driver.dispose();
   }
   const ios = makeIos();
   await ios.driver.start();
@@ -463,9 +472,15 @@ test('android camera: the emulator virtual scene shows the image; physical devic
     assert.ok(host.adbCommands().some((c) => /^emu virtualscene-image wall \/\S+\/apollo-images-[^/]+\/apollo-[0-9a-f]{16}\.png$/.test(c)), 'the private copy, not the caller\'s file');
     await assert.rejects(driver.perform({ type: 'inject_image', path: img.text, to: 'camera' }), /not a PNG or JPEG/);
     await assert.rejects(driver.perform({ type: 'inject_image', path: 'qr.png', to: 'camera' }), /must be absolute/);
+    assert.ok(!host.adbCommands().includes('emu virtualscene-image wall'), 'the image stays during the session');
   } finally {
     await driver.dispose();
   }
+  assert.equal(host.adbCommands().filter((c) => c === 'emu virtualscene-image wall').length, 1, 'release puts the default image back');
+  const unused = makeAndroid();
+  await unused.driver.start();
+  await unused.driver.dispose();
+  assert.ok(!unused.host.adbCommands().some((c) => c.includes('virtualscene')), 'a session that shows no image leaves the camera alone');
   const phone = makeAndroid({ device: { ...androidDevice, id: 'R58M123', kind: 'physical' } });
   await phone.driver.start();
   try {

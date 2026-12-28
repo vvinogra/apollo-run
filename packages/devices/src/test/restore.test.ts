@@ -339,6 +339,16 @@ test('android: a uid-wide mode of allow lets set_location through', async () => 
   assert.equal(rpc.methods().filter((m) => m === 'setLocation').length, 2);
 });
 
+test('android: a phone that refuses appops set reports no release failure, as nothing was changed', async () => {
+  for (const before of ['deny', 'unset']) {
+    const { driver, host } = mockLocationDevice(before);
+    host.hooks.unshift((c) => (c.args.join(' ').includes('appops set') ? { code: 255, stdout: '', stderr: 'java.lang.SecurityException: uid 2000 does not have MANAGE_APP_OPS_MODES' } : undefined));
+    await driver.start();
+    await assert.rejects(driver.perform({ type: 'set_location', lat: 50.45, lon: 30.52 }), /could not be allowed to mock locations/);
+    await driver.dispose();
+  }
+});
+
 test('android: a session that sets no location never touches the mock location app-op', async () => {
   const { driver, host } = makeAndroid();
   await driver.start();

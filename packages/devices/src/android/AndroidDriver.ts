@@ -446,9 +446,12 @@ export class AndroidDriver extends GrpcDriverBase {
    * app-op goes back to what it was. In that order, as Android ignores the removal without it.
    */
   private async readMockLocation(signal?: AbortSignal): Promise<Restore> {
-    const out = await this.adb.shellChecked(this.serial, ['appops', 'get', ANDROID_DRIVER_PACKAGE, 'android:mock_location'], { signal });
-    // "No operations." before the app-op was ever set: its default.
-    const before = /^\s*MOCK_LOCATION: (allow|deny|ignore|default|foreground)\b/m.exec(out)?.[1] ?? 'default';
+    const mode = async (adb: Adb, sig?: AbortSignal): Promise<string> => {
+      const out = await adb.shellChecked(this.serial, ['appops', 'get', ANDROID_DRIVER_PACKAGE, 'android:mock_location'], { signal: sig });
+      // "No operations." before the app-op was ever set: its default.
+      return /^\s*MOCK_LOCATION: (allow|deny|ignore|default|foreground)\b/m.exec(out)?.[1] ?? 'default';
+    };
+    const before = await mode(this.adb, signal);
     return async (s) => {
       try {
         if (!this.locationMocked) return;
@@ -456,7 +459,8 @@ export class AndroidDriver extends GrpcDriverBase {
         await this.assertMockLocationAllowed(s);
         await this.write('setLocation', { latitude: 0, longitude: 0, reset: true }, s);
       } finally {
-        if (before !== 'allow') await this.baseAdb.shellChecked(this.serial, ['appops', 'set', ANDROID_DRIVER_PACKAGE, 'android:mock_location', before], { signal: s });
+        // Written only when it changed: a phone that refuses `appops set` has nothing to put back.
+        if (await mode(this.baseAdb, s) !== before) await this.baseAdb.shellChecked(this.serial, ['appops', 'set', ANDROID_DRIVER_PACKAGE, 'android:mock_location', before], { signal: s });
       }
     };
   }
@@ -612,7 +616,10 @@ export class AndroidDriver extends GrpcDriverBase {
     const image = this.stageImage(a.path);
     try {
       if (a.to === 'camera') {
-        await this.adb.emu(s, ['virtualscene-image', 'wall', assertVirtualSceneImagePath(image.path)], { signal });
+        const shown = assertVirtualSceneImagePath(image.path);
+        // With no path the console puts the default image back (not one set before this session).
+        await this.restoreAtDispose('virtual scene camera image', async () => async (sig) => { await this.baseAdb.emu(s, ['virtualscene-image', 'wall'], { signal: sig }); });
+        await this.adb.emu(s, ['virtualscene-image', 'wall', shown], { signal });
         return;
       }
       // Registered before the push, so a push that fails half way is cleaned up too.
@@ -670,8 +677,8 @@ export class AndroidDriver extends GrpcDriverBase {
    * Offline: a loopback capture proxy (reached over `adb reverse`, which survives the radios going
    * down) is cleared so the app really is offline, then `svc wifi disable` and `svc data disable`.
    * Online restores the proxy first, so no request slips past capture, then the radios. Speed and
-   * delay presets go to the emulator console. Going offline is refused over wireless adb, where it
-   * would cut this very connection. A cleanup entry undoes every change when the driver is
+   * delay presets go to the emulator console. Going offline is refused over a network connection,
+   * where it would cut this very connection. A cleanup entry undoes every change when the driver is
    * disposed, so the next lease never inherits an offline device.
    */
   private async setNetwork(a: Extract<DriverAction, { type: 'set_network' }>, signal?: AbortSignal): Promise<void> {
@@ -683,7 +690,8 @@ export class AndroidDriver extends GrpcDriverBase {
       throw new DriverActionError('set_network', needsEmulator('speed and delay presets need', s));
     }
     if (a.mode === 'offline' && isWirelessAdbSerial(s)) {
-      throw new DriverActionError('set_network', `${s} is connected over wireless adb: turning the network off would disconnect it`);
+      const instead = this.device.kind === 'emulator' ? '; use the emulator\'s own emulator-NNNN serial' : '';
+      throw new DriverActionError('set_network', `${s} is reached over the network (adb connect or wireless debugging): turning the network off would disconnect it${instead}`);
     }
     // Dispose aborts the lifetime first: an in-flight change then rolls itself back, and the
     // cleanup entry waits for it before undoing anything, so the two never interleave.

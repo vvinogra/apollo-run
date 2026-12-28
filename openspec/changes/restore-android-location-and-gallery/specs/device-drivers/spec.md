@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: A mocked location and added images are removed
-When an Android session is released, the driver SHALL remove the mock location provider it added, put the mock location app-op back to what it was before the session set a location, and delete the gallery images the session pushed. A session that sets no location SHALL NOT change the app-op. A cleanup that fails SHALL be reported as a release warning.
+When an Android session is released, the driver SHALL remove the mock location provider it added, put the mock location app-op back to what it was before the session set a location, delete the gallery images the session pushed, and put the default image back on an emulator camera the session showed an image to. A session that sets no location SHALL NOT change the app-op. A cleanup that fails SHALL be reported as a release warning.
 
 #### Scenario: Location in one test
 - **WHEN** a test sets a location and the session is released
@@ -13,8 +13,16 @@ When an Android session is released, the driver SHALL remove the mock location p
 - **WHEN** a test adds an image to the gallery and the session is released
 - **THEN** the image is neither in the media library nor on storage
 
+#### Scenario: Camera image in one test
+- **WHEN** a test shows an image to the emulator camera and the session is released
+- **THEN** the camera shows its default image again
+
+#### Scenario: A phone that refuses appops set
+- **WHEN** `appops set` is refused, so a location step fails, and the session is released
+- **THEN** the release reports no failure
+
 ### Requirement: Emulators attached over the network are recognised
-Device discovery SHALL list an Android device whose properties say it is an emulator as an emulator, whatever its serial is. An action that needs the emulator console SHALL be refused on a serial other than `emulator-NNNN` with an error that says which serial it needs.
+Device discovery SHALL list an Android device whose properties say it is an emulator as an emulator, whatever its serial is. An action that needs the emulator console, and `network: offline` on a serial reached over the network, SHALL be refused with an error that says which serial it needs.
 
 #### Scenario: adb connect
 - **WHEN** an emulator is attached with `adb connect 127.0.0.1:5555`

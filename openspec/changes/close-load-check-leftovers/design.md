@@ -28,6 +28,7 @@ silence or cannot be written at all.
 
 ## Risks / Trade-offs
 
-- [A test that had a literal backslash before a real reference now loses it] → unlikely in text typed
-  into a mobile app; the changeset says so.
+- [A test that had a literal backslash before a real reference loses it] → before a real reference a
+  backslash is an escape only where a word starts, so `DOMAIN\${variables.user}` and Windows paths
+  keep it and are filled in. The changeset says where it counts.
 - [A custom Android view under `not_visible` warns every time] → a warning only; `id:` avoids it.

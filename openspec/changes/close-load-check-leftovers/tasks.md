@@ -25,3 +25,8 @@
 - [x] 5.2 No secret required for a step no run reaches
 - [x] 5.3 A value saved on each platform of a role is saved for every role
 - [x] 5.4 `role:text_view` no longer finds an iOS label
+
+## 6. From the check of #181
+
+- [x] 6.1 A limited flow call keeps the secrets of steps on another role
+- [x] 6.2 A backslash inside a word before a real reference stays, and the value is filled in

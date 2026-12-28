@@ -289,11 +289,15 @@ export interface FlashStepInput {
    * Most actions in this step. Required: there is no unlimited default. Every action sent to the
    * device counts (each tap of a `repeat`, a wait) except typing right after a single tap, which
    * counts with that tap (actionCost: tapping a field and typing into it is one action), and so does
-   * a planned action whose target could not be located. 0 lets the step only judge: it may `wait` for
-   * the screen (at most MAX_UNCOUNTED_WAITS times, not counted), and any other action it sends is not
-   * performed (the step fails with `max actions`).
+   * a planned action whose target could not be located.
    */
   maxActions: number;
+  /**
+   * The step only looks: the planner may `wait` for the screen (at most MAX_OBSERVE_WAITS times,
+   * counted against nothing) and judge. Any other action it sends is not performed and fails the
+   * step, so a check can never bring about what it was to check.
+   */
+  observeOnly?: boolean;
   /**
    * The app ids of the test (the app under test first). They are the only apps `launch_app`,
    * `kill_app` and `set_permissions` may name, and, when not empty (and unless `allow.leaveApp`),
@@ -781,8 +785,8 @@ async function validateTargets(
 /** Whether pro validation has anything to check: some grounding carries a node. */
 const needsValidation = (groundings: readonly TargetGrounding[]): boolean => groundings.some((g) => nodeOf(g));
 
-/** How often a step with `maxActions` 0 may wait before it has to judge. */
-const MAX_UNCOUNTED_WAITS = 3;
+/** How often an observe-only step may wait before it has to judge. */
+const MAX_OBSERVE_WAITS = 5;
 
 /**
  * The Flash profile: observe, plan, ground if needed, act, until the planner gives a verdict or
@@ -839,7 +843,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
     input = { ...input, resolve: fromVault.resolve, scrub: input.scrub ? (t) => callerScrub(fromVault.scrub(t)) : fromVault.scrub };
   }
   const { goal, driver, llm, signal, maxActions } = input;
-  if (!Number.isInteger(maxActions) || maxActions < 0) throw new RangeError(`maxActions must be a non-negative integer, got ${maxActions}`);
+  if (!Number.isInteger(maxActions) || maxActions < 1) throw new RangeError(`maxActions must be a positive integer, got ${maxActions}`);
   const policy = flashPolicy(input);
   const allowedApps = policy.appIds ?? [];
   const unsupported = driver.unsupportedActions?.length ? { unsupported: driver.unsupportedActions } : {};
@@ -862,8 +866,10 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
    * it read off a screenshot. The typed text and urls of its actions go through the vault's scrub
    * only, so replay can resolve them again; see keptAction for text another scrub would change.
    */
+  /** What the planner's `done` said the goal asks to check (StepResult.checks). */
+  let checks: StepResult['checks'];
   const result = (status: StepResult['status'], reason: string, cause?: StepResult['cause']): StepResult =>
-    ({ status, reason: scrub(reason), ...(cause ? { cause } : {}), actions: actions.map((a) => keptAction(a, vaultScrub, callerScrub, secrets)), actionsUsed: used, ...(kept.length ? { keep: scrub(kept.join('\n')) } : {}), usage });
+    ({ status, reason: scrub(reason), ...(cause ? { cause } : {}), ...(checks && status === 'passed' ? { checks } : {}), actions: actions.map((a) => keptAction(a, vaultScrub, callerScrub, secrets)), actionsUsed: used, ...(kept.length ? { keep: scrub(kept.join('\n')) } : {}), usage });
   const userScrub = input.scrub ?? identity;
   /** The values `resolve` put into what the driver received (see SecretRedactor). */
   const secrets = new SecretRedactor({ onTooShort: (info) => input.onEvent?.({ type: 'secret-too-short', ...info }) });
@@ -915,8 +921,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
    */
   let queue: { intents: ActionIntent[]; planned: Observation; listed: ReadonlyMap<number, UiNode> } | undefined;
   let used = 0;
-  /** Waits taken with `maxActions` 0: they touch nothing, so they are not counted against it. */
-  let uncountedWaits = 0;
+  /** The waits an observe-only step took. */
+  let observeWaits = 0;
   /** The step's last device action, for actionCost: typing right after a tap counts with the tap. */
   let lastAction: StepAction | undefined;
   /** Set once the no-progress guard tripped: the planner's next turn may only give a verdict. */
@@ -1024,6 +1030,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         const d = planned.decision.decision;
         if (d.status === 'done') {
           if (outside) return result('failed', `cannot pass while ${outside} (planner said: ${d.reason})`);
+          if (d.checks !== 'none') checks = d.checks;
           if (!pro) return result('passed', d.reason);
           // Pro: the planner's done is a claim. The final screen is observed again after stabilisation
           // and judged by a verifier call that did not choose any action and never sees the planner's
@@ -1086,8 +1093,10 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       }
       // Typing right after a tap counts with the tap (actionCost), so it may follow a tap that used the last action.
       const free = intent.type === 'input_text' && !intent.target && actionCost({ type: 'input_text', text: intent.text }, lastAction) === 0;
-      const uncounted = maxActions === 0 && intent.type === 'wait' && uncountedWaits < MAX_UNCOUNTED_WAITS;
-      if (used >= maxActions && !free && !uncounted) return result('failed', `max actions (${maxActions}) reached without completing the goal`, 'max-actions');
+      if (input.observeOnly) {
+        if (intent.type !== 'wait') return result('failed', `the check may only look, and the model tried to act (${intent.type}): the screen does not show what is expected as it is`);
+        if (++observeWaits > MAX_OBSERVE_WAITS) return result('failed', `the check was still waiting after ${MAX_OBSERVE_WAITS} waits`);
+      } else if (used >= maxActions && !free) return result('failed', `max actions (${maxActions}) reached without completing the goal`, 'max-actions');
       signal.throwIfAborted();
 
       if (outside && !relaunches(intent)) {
@@ -1175,7 +1184,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         continue; // plan again, on the latest screen
       }
       const needed = actionsCost(steps, lastAction);
-      if (used + needed > maxActions && !uncounted) {
+      if (used + needed > maxActions && !input.observeOnly) {
         return result('failed', `max actions (${maxActions}) reached: ${intent.type} needs ${needed} action(s) and ${maxActions - used} are left`, 'max-actions');
       }
       const node = nodeOf(groundings[0]);
@@ -1188,8 +1197,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       const performStarted = Date.now();
       for (const action of steps) {
         input.onEvent?.({ type: 'act', action });
-        if (uncounted) uncountedWaits++;
-        else used += actionCost(action, lastAction);
+        if (!input.observeOnly) used += actionCost(action, lastAction);
         lastAction = action;
         /** Set once the action is handed to the driver: from then on part of it may have run. */
         let sent = false;

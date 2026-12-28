@@ -104,6 +104,8 @@ export interface RecordedStep {
   cacheable: boolean;
   /** The agent's resolved actions, for a step that returned a result. */
   actions?: readonly ResolvedAction[];
+  /** What the step's goal asks to check (StepResult.checks). */
+  checks?: StepEntryInput['checks'];
   /** Screen size the driver reported with the step's first observation (never a hierarchy guess). */
   screen?: { width: number; height: number };
   /**
@@ -150,7 +152,7 @@ function recordEntries(scope: CacheScope, input: Pick<RecordInput, 'profile' | '
   return input.steps.flatMap((s, i) => (s.cacheable
     ? [{
       index: s.index, key: keys[i]!, profile: input.profile, ...(s.screen ? { screen: s.screen } : {}),
-      actions: s.actions ?? [], ...(s.detoured ? { detoured: true } : {}),
+      ...(s.checks ? { checks: s.checks } : {}), actions: s.actions ?? [], ...(s.detoured ? { detoured: true } : {}),
     }]
     : []));
 }
@@ -217,7 +219,7 @@ export function healEntry(input: HealEntryInput): StepEntryInput | undefined {
   if (!step.cacheable) return undefined;
   const entry: StepEntryInput = {
     index: step.index, key: input.key, profile: input.profile, ...(step.screen ? { screen: step.screen } : {}),
-    actions: step.actions ?? [], ...(step.detoured ? { detoured: true } : {}),
+    ...(step.checks ? { checks: step.checks } : {}), actions: step.actions ?? [], ...(step.detoured ? { detoured: true } : {}),
   };
   return typeof toCachedStep(entry, input.redact) === 'string' ? undefined : entry;
 }

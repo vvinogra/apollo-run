@@ -23,8 +23,8 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * the test's total is what ran out (a step would start with none left, or Flash stopped a step at
  * `max-actions` while the test's remainder was no larger than the per-step cap) the test ends as
  * `error` with reason `budget` and scope `actions`: it was stopped by its budget, not judged. The
- * check-only step is the exception: with nothing left it still judges the screen (it may wait for
- * it), and ends the test that way only if it wants to act.
+ * check-only step is the exception: it only looks (FlashStepInput.observeOnly), so it runs with
+ * nothing left too.
  *
  * Abort and the step in flight: when the budget signal fires, runTest stops waiting for the step at
  * once but keeps its promise and waits up to `graceMs` (default 2 s) for it to settle, so the
@@ -137,7 +137,7 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * under the same scope and chained key the lookup used, with the step's whole result (replayed
  * actions, then live ones). When `expected_state` has text, the last action step is queued only once
  * the expected-state check (its own or the check-only step) and the expected_state asserts have all
- * passed, and not at all if the check-only step acted (waits aside). Queued heals are written after the test, in the
+ * passed. Queued heals are written after the test, in the
  * recorder's place: after `budget.dispose` and `sink.finish`, in the same write as a green run's
  * recorder (one `put`, bounded by `cache.writeTimeoutMs`), whatever the test's outcome, so a later
  * step failing keeps the heal and a slow write never touches the test's clock or result; a test
@@ -779,6 +779,8 @@ interface Planned {
   goal?: string;
   /** Pro: shown to the verifier. */
   expected?: string;
+  /** Flash: the expected_state text the step's cache key holds, as pro's does; a later step checks it. */
+  keyExpected?: string;
 }
 
 interface StepRun {
@@ -1052,7 +1054,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       ...(appBinaryHashFor(cache, cachePlatform) ? { appBinaryHash: appBinaryHashFor(cache, cachePlatform)! } : {}),
       screen,
     };
-    replayScope = { scope, keys: stepKeys(scope, plan.map((p) => cacheStepText(p.step, p.expected))) };
+    replayScope = { scope, keys: stepKeys(scope, plan.map((p) => cacheStepText(p.step, p.expected ?? p.keyExpected))) };
     return { ...replayScope, ...(first ? { first } : {}) };
   };
 
@@ -1066,7 +1068,8 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     stepSignal: AbortSignal,
     maxActions: number,
     record: StepRecord,
-    live: (maxActions: number, check?: boolean) => Promise<StepResult>,
+    live: (maxActions: number, check?: string) => Promise<StepResult>,
+    text: string,
   ): Promise<StepResult> => {
     const note = (status: 'hit' | 'miss', actions: number, reason?: string): void => {
       if (status === 'hit') cacheCount.hits++;
@@ -1107,15 +1110,19 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       noteForCache(index, event);
       emit({ type: 'agent', index, event, source: 'cache' });
     };
-    const checks = planned.expected !== undefined;
+    // What the recorded run judged and the actions alone do not show again: what the step itself
+    // asks to check, and (pro) the expected state.
+    const asked = [
+      ...(planned.expected !== undefined ? [memory.fill(planned.expected)] : []),
+      ...(entry.checks ? [`what this step asks to check holds on the current screen. Its actions are already done: ${text}`] : []),
+    ].join('\nAlso: ');
     emit({ type: 'replay', index, status: 'attempt' });
     attempted.add(index);
     const outcome = await replayStep({
       entry,
       driver,
       signal: stepSignal,
-      // The expected-state check needs a turn of its own after the replayed actions.
-      maxActions: checks ? maxActions - 1 : maxActions,
+      maxActions,
       ...(input.appIds ? { appIds: input.appIds } : {}),
       ...(resolve ? { resolve } : {}),
       ...(input.vault ? { scrub } : {}),
@@ -1130,16 +1137,16 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     }
     if (outcome.kind === 'hit') {
       note('hit', outcome.actions.length);
-      if (!checks) {
+      const recorded = entry.checks ? { checks: entry.checks } : {};
+      if (!asked) {
         return { status: 'passed', reason: `replayed ${outcome.actions.length} cached action(s)`, actions: outcome.actions, actionsUsed: used, usage: zero() };
       }
-      const check = await live(maxActions - used, true);
-      // The check was told to observe only: if it acted, the step's path is not the cached one.
-      if (check.actions.length) detoured.add(index);
+      // It only looks: its waits are no part of the step's path.
+      const check = await live(maxActions - used, `Verify (observe only): ${asked}`);
       const reason = check.status === 'passed'
         ? check.reason
         : `${check.reason} (the step's actions were replayed from the replay cache without the model, then this check ran live; if the app or the step changed, rerun with --cache update to record the step live again)`;
-      return { ...check, reason: scrub(reason), actions: [...outcome.actions, ...check.actions], actionsUsed: used + (check.actionsUsed ?? check.actions.length) };
+      return { ...check, ...recorded, reason: scrub(reason), actions: outcome.actions, actionsUsed: used };
     }
     note('miss', outcome.actions.length, outcome.reason);
     if (outcome.detoured) detoured.add(index);
@@ -1267,8 +1274,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           return { status: 'passed', message: `remembered ${as} (${r.value.length} characters) from ${JSON.stringify(filled.selector)}` };
         });
     } else {
-      // The check-only step only looks, so it runs also when the steps before it used every action:
-      // with none left it may judge, not act.
+      // The check-only step only looks, so it runs also when the steps before it used every action.
       const maxActions = Math.max(0, ctx.maxActions);
       if (maxActions < 1 && planned.phase !== 'check') {
         actionsExhausted = true;
@@ -1279,16 +1285,21 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       /** The check after a replay saw none of the replayed turns: to it, this step is the latest earlier one. */
       const replayed = (): EarlierSteps['steps'][number] => (
         { number: index + 1, ...(record.device ? { device: record.device } : {}), text: step.kind === 'action' ? memory.fill(step.text) : goal });
-      const live = (maxActions: number, check?: boolean): Promise<StepResult> => runFlashStep({
-        goal: check ? `Verify (observe only): ${filled.expected!}` : goal,
+      /** The step's own turn or, with `check`, the goal of a look at the screen after its replayed actions. */
+      const live = (maxActions: number, check?: string): Promise<StepResult> => {
+        // Only the expected state is judged with the step among the earlier ones: a check of the step's
+        // own text would read as a new step to carry out again.
+        const behind = check !== undefined && filled.expected !== undefined ? [...earlier.steps, replayed()] : [...earlier.steps];
+        return runFlashStep({
+        goal: check ?? goal,
+        ...(check !== undefined || planned.phase === 'check' ? { observeOnly: true } : {}),
         ...(filled.expected !== undefined ? { expected: filled.expected } : {}),
-        ...(earlier.steps.length || earlier.kept.length || check
-          ? { earlier: { steps: check ? [...earlier.steps, replayed()] : [...earlier.steps], kept: [...earlier.kept] } }
-          : {}),
+        ...(behind.length || earlier.kept.length ? { earlier: { steps: behind, kept: [...earlier.kept] } } : {}),
         driver: dev.driver,
         llm: llm!,
         signal: stepSignal,
-        maxActions,
+        // An observe-only step takes no action, so a test with none left still has its check.
+        maxActions: Math.max(1, maxActions),
         testId: ctx.testId,
         step: String(index),
         profile,
@@ -1303,6 +1314,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           emitAgent(index, event);
         },
       });
+      };
       // A replay cannot use what earlier steps kept, so a step that was given something runs live.
       const cacheable = cacheReads && planned.phase !== 'check' && planned.phase !== 'teardown';
       const replays = cacheable && !earlier.kept.length;
@@ -1316,7 +1328,8 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       const hint = (result: StepResult): string => (planned.phase === 'check' && result.status === 'failed' && cacheCount.hits > 0
         ? scrub(`${result.reason} (earlier steps were replayed from the replay cache without the model, then this check ran live; if the app or a step changed, rerun with --cache update to record them live again)`)
         : result.reason);
-      promise = (replays ? replayThenLive(planned, index, stepSignal, maxActions, record, live) : live(maxActions))
+      const stepText = step.kind === 'action' ? memory.fill(step.text) : goal;
+      promise = (replays ? replayThenLive(planned, index, stepSignal, maxActions, record, live, stepText) : live(maxActions))
         .then((result) => ({ status: result.status, message: hint(result), result }));
     }
 
@@ -1356,20 +1369,21 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
 
   // ---- Plan the sequence ----
   const expected = expectedText(test);
-  // The action step the expected state is judged with: only a last one, so that nothing runs after the check.
-  const judged = test.steps.at(-1)?.kind === 'action' ? test.steps.length - 1 : -1;
+  // The action step the expected state is judged with: only a last one, so that nothing runs after the
+  // check, and only in pro, whose verifier judges it and cannot act. In flash the planner that acted
+  // would be the one to judge, free to bring the expected state about itself, so the check is always a
+  // step of its own that only looks. The key of that last step holds the text either way.
+  const last = test.steps.at(-1)?.kind === 'action' ? test.steps.length - 1 : -1;
+  const judged = profile === 'pro' ? last : -1;
   const withExpected = (step: ResolvedStep): Planned => {
-    const text = step.kind === 'action' ? step.text : '';
-    return {
-      step,
-      phase: 'steps',
-      ...(profile === 'flash' ? { goal: `${text}\nThen verify (observe only, take no action): ${expected}` } : {}),
-      expected: expected!,
-    };
+    return { step, phase: 'steps', expected: expected! };
   };
   const plan: Planned[] = [
     ...test.setup.map((step): Planned => ({ step, phase: 'setup' })),
-    ...test.steps.map((step, i): Planned => (i === judged && expected !== undefined ? withExpected(step) : { step, phase: 'steps' })),
+    ...test.steps.map((step, i): Planned => {
+      if (i !== last || expected === undefined) return { step, phase: 'steps' };
+      return i === judged ? withExpected(step) : { step, phase: 'steps', keyExpected: expected };
+    }),
   ];
   if (expected !== undefined && judged < 0) {
     const first = test.expected_state.find((s) => s.kind === 'action')!;
@@ -1467,20 +1481,14 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         const noted: RecordedStep = {
           index,
           // The compiled step text, never the profile's goal: flash and pro share keys.
-          text: cacheStepText(planned.step, planned.expected),
+          text: cacheStepText(planned.step, planned.expected ?? planned.keyExpected),
           cacheable: planned.step.kind === 'action' && planned.phase !== 'check',
           ...(record.result ? { actions: record.result.actions } : {}),
+          ...(record.result?.checks ? { checks: record.result.checks } : {}),
           ...(screen ? { screen } : {}),
           ...(detoured.has(index) ? { detoured: true } : {}),
         };
         recorded.push(noted);
-        // A check-only step that acted (told to observe only) finished the last action step's work, so that
-        // step's own actions are not the path: neither healed nor recorded, as for a check on the step itself.
-        if (planned.phase === 'check' && record.result?.actions.some((a) => a.action.type !== 'wait')) {
-          heldHeal = undefined;
-          const acted = recorded.find((r) => r.index === heldIndex);
-          if (acted) acted.detoured = true;
-        }
         addUsage(usage, record.usage);
         actionsUsed += record.actionsUsed;
         emit({ type: 'step-end', step: record });

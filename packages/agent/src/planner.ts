@@ -36,7 +36,17 @@ const plannerFields = {
 };
 
 const verdicts = [
-  z.object({ status: z.literal('done'), reason: reason.describe('Visual evidence that the whole goal is achieved.') }).describe('Goal achieved.'),
+  z
+    .object({
+      status: z.literal('done'),
+      reason: reason.describe('Visual evidence that the whole goal is achieved.'),
+      // Kept with the step's cached actions: a replay performs them without the model, so it needs to
+      // be told that something was also judged.
+      checks: z.preprocess((v) => v ?? 'none', z.enum(['none', 'now', 'earlier'])).describe(
+        'Whether the Goal asks you to check, verify or wait to see something, besides doing actions. "none": actions only. "now": yes, and all of it can be seen on the current screen. "earlier": yes, and some of it could only be seen before a later action of yours.',
+      ),
+    })
+    .describe('Goal achieved.'),
   z
     .object({
       status: z.literal('failed'),

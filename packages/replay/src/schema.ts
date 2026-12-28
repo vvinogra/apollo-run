@@ -8,7 +8,11 @@ const Point = z.object({ x: num, y: num });
 const Bounds = z.object({ x: num, y: num, width: num, height: num });
 const Permissions = z.record(z.string(), z.enum(['grant', 'deny', 'unset']));
 
-/** Every `StepAction` (driver actions plus `wait`). An unknown type fails the file, which reads as a miss. */
+/**
+ * The actions replay can perform: `StepAction` (driver actions plus `wait`) without `set_network` and
+ * `biometric`, which are left out on purpose, so a step holding one runs live every time. An unknown
+ * type fails the file, which reads as a miss.
+ */
 const Action = z.discriminatedUnion('type', [
   z.object({ type: z.literal('tap'), target: Point, repeat: z.number().int().positive().optional() }),
   z.object({ type: z.literal('long_press'), target: Point, durationMs: num.optional() }),
@@ -65,6 +69,7 @@ export const CachedStepSchema = z.object({
   key: z.string().regex(/^[0-9a-f]{64}$/),
   profile: z.enum(['flash', 'pro']).optional(),
   screen: z.object({ width: num, height: num }).optional(),
+  checks: z.literal('now').optional(),
   actions: z.array(CachedActionSchema),
 });
 
@@ -94,6 +99,8 @@ export interface CachedStep {
   profile?: 'flash' | 'pro';
   /** Logical screen size the actions were recorded on, so replay can scale swipes. */
   screen?: { width: number; height: number };
+  /** The step also asks to check something on screen: after its actions a replay has the model look. */
+  checks?: 'now';
   actions: CachedAction[];
 }
 
@@ -103,6 +110,8 @@ export interface StepEntryInput {
   key: string;
   profile?: 'flash' | 'pro';
   screen?: { width: number; height: number };
+  /** See StepResult.checks. `earlier` cannot be checked after a replay: `put` removes the key's old entry. */
+  checks?: 'now' | 'earlier';
   /** Empty: the step only looked; `put` removes the key's old entry (`no-actions`). */
   actions: ReadonlyArray<ResolvedAction & { selector?: CachedSelector }>;
   /** The step's run took a detour (recovery, refused or timed-out action): `put` removes the key's old entry (`detoured`). */

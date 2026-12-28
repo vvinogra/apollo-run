@@ -6,7 +6,7 @@ import type { Platform } from '@apollo-run/devices';
  * read as a miss. 2: Android fields parse as `text_field` and an empty field reports a hint, not
  * text; selectors may store a field's `hint`.
  */
-export const CACHE_SCHEMA_VERSION = 2;
+export const CACHE_SCHEMA_VERSION = 3;
 
 /** The app version to use when the build's version is not known. */
 export const UNKNOWN_APP_VERSION = 'unknown';

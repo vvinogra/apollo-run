@@ -31,7 +31,8 @@ test('planner returns done and failed verdicts with reasons', async () => {
     ],
   });
   const done = await plan({ llm, goal: 'Sign in', observation: screen, signal: signal() });
-  assert.deepEqual(done.decision.decision, { status: 'done', reason: 'Home screen shows "Hi, Ana".' });
+  // A reply without `checks` reads as a goal of actions only.
+  assert.deepEqual(done.decision.decision, { status: 'done', reason: 'Home screen shows "Hi, Ana".', checks: 'none' });
   const failed = await plan({ llm, goal: 'Sign in', observation: screen, signal: signal() });
   assert.equal(failed.decision.decision.status, 'failed');
   assert.equal(failed.decision.decision.status === 'failed' && failed.decision.decision.severity, 'critical');

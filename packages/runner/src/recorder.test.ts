@@ -212,11 +212,12 @@ test('the key text is the compiled step text (plus expected); an assertion is ca
   assert.equal(cacheStepText(step('Tap'), 'ok'), 'action:Tap\0expected:ok');
 });
 
-test('flash and pro record the same keys (the goal flash sends is not in the key)', async () => {
+test('flash and pro record the same keys (the check step flash adds does not change them)', async () => {
   const tc = compiled([step('Tap Next'), step('Tap Next again')], { expected_state: [step('The counter shows 2')] });
   const keysOf = async (profile: 'flash' | 'pro'): Promise<string[]> => {
     const { store } = memCache();
-    const planner = [tap(), done(), tap(), done()];
+    // Flash checks expected_state in a step of its own; pro judges it with the last step.
+    const planner = [tap(), done(), tap(), done(), done()];
     const verdict = reply({ verdict: 'pass', reason: 'shows 2', evidence: 'Count: 2' });
     const llm = (meter: CostMeter) => fakeLlm({ planner, verifier: [verdict, verdict, verdict] }, { meter }).llm;
     const res = await run(tc, planner, { profile, llm, cache: { store, appVersion: '1' } });

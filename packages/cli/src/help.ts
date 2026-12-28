@@ -115,6 +115,9 @@ export const ENVIRONMENT_HELP = `Environment:
   APOLLO_BATCH_ACTIONS             Experimental: most actions per planner turn (1 to 4), over the
                                    models config's batch_actions
   APOLLO_LLM_TIMEOUT_MS            The default timeout of one model request, in milliseconds
+  APOLLO_READINESS_TIMEOUT_MS      How long the driver on the device has to get ready, in
+                                   milliseconds (60000; on a real iPhone or iPad 120000). An
+                                   iOS simulator's time to launch it is not counted
   APOLLO_TRUSTED_CREDENTIAL_ENVS   Env var names the workspace config may name as credentials
                                    (comma-separated)
   APOLLO_ANDROID_DRIVER_APK, APOLLO_ANDROID_TEST_APK, APOLLO_ANDROID_DRIVER_SHA256,
@@ -679,12 +682,14 @@ The @apollo-run npm scope is not ours: never install @apollo-run/* from the npm 
 package is apollo-run).
 `;
 
-export const MCP_SERVE_USAGE = `Usage: apollo-run mcp serve [--workspace <dir>] [--tools <groups>] [--debug]
+export const MCP_SERVE_USAGE = `Usage: apollo-run mcp serve [--workspace <dir> | --choose-workspace] [--tools <groups>] [--debug]
 
 Serve the apollo MCP server on stdio: what a coding agent starts, from the entry
 "apollo-run mcp install" writes. It serves until the client closes the connection.
 
   --workspace <dir>  Look for the workspace upward from this directory (default: the current one)
+  --choose-workspace The agent names the project with the set_workspace tool; for a client that
+                     starts the server outside the project, as a plugin that carries it does
   --tools <groups>   Expose only these tool groups: a comma-separated list (repeatable) of
                      ${MCP_TOOL_GROUPS_HELP}; default all. The tool list stays the same until the
                      server stops

@@ -29,9 +29,10 @@ export interface McpCommandDeps {
   stderr: { write(text: string): unknown };
   /**
    * Runs the MCP server on stdio with the tools of `toolGroups`; it owns the process from then on
-   * and exits it itself.
+   * and exits it itself. With `chooseWorkspace` the agent names the project (`set_workspace`) and
+   * `cwd` is not searched.
    */
-  serveMcp(cwd: string, toolGroups: readonly ToolGroup[]): Promise<number>;
+  serveMcp(cwd: string, toolGroups: readonly ToolGroup[], chooseWorkspace: boolean): Promise<number>;
   /** The node binary the installed entry runs (default: this process's). */
   nodePath: string;
   /** This CLI's bin, which the installed entry runs with `mcp serve`. */
@@ -137,15 +138,21 @@ export async function mcpCommand(args: readonly string[], deps: McpCommandDeps):
   }
   try {
     if (sub === 'serve') {
-      const { values } = parse(rest, { workspace: { type: 'string' }, tools: { type: 'string', multiple: true } });
+      const { values } = parse(rest, { workspace: { type: 'string' }, 'choose-workspace': { type: 'boolean' }, tools: { type: 'string', multiple: true } });
+      const choose = values['choose-workspace'] === true;
+      if (choose && values.workspace !== undefined) throw new UsageError('--choose-workspace and --workspace exclude each other: with --choose-workspace the agent names the project');
       const { groups, every } = await toolGroupsOf(values.tools);
       const dir = workspaceDir(values.workspace as string | undefined, deps);
-      deps.debug?.(`mcp serve: looking for the workspace upward from ${dir}${values.workspace === undefined ? ' (the current directory)' : ' (--workspace)'}`);
+      deps.debug?.(
+        choose
+          ? 'mcp serve: the agent names the project with set_workspace (--choose-workspace)'
+          : `mcp serve: looking for the workspace upward from ${dir}${values.workspace === undefined ? ' (the current directory)' : ' (--workspace)'}`,
+      );
       deps.debug?.(
         `mcp serve: starting the MCP server on stdio with ${every ? 'every tool group' : `the tool groups ${groups.join(', ')} (--tools)`}; ` +
           'from here the server owns the process, and stdout carries the protocol only',
       );
-      return await deps.serveMcp(dir, groups);
+      return await deps.serveMcp(dir, groups, choose);
     }
     if (sub !== 'install' && sub !== 'uninstall') {
       throw new UsageError(`unknown ${sub.startsWith('-') ? 'option' : 'subcommand'} "${sub}"${didYouMean(sub.startsWith('-') ? undefined : closest(sub, MCP_SUBCOMMANDS))}`);

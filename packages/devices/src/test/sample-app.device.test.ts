@@ -93,6 +93,33 @@ test('sample app on Android: launch, read the screen, type and tap', { skip }, a
   }
 });
 
+test('sample app on Android: launch_app gives a running app a new process, which stays in front', { skip }, async () => {
+  await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
+  const pid = async (): Promise<string> => (await run('adb', ['-s', serial!, 'shell', 'pidof', SAMPLE])).stdout.trim();
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: {},
+  }).start();
+  try {
+    await driver.perform({ type: 'launch_app', appId: SAMPLE, clearState: true });
+    let before = await pid();
+    for (let i = 0; i < 6; i++) {
+      // In front and, every other time, in the background.
+      if (i % 2 === 1) await driver.perform({ type: 'home' });
+      await driver.perform({ type: 'launch_app', appId: SAMPLE });
+      const after = await pid();
+      assert.notEqual(after, before, `launch ${i + 1} kept the process`);
+      // Android's "remove task" kill comes up to 1 s late; it must not take the new process.
+      await new Promise((r) => setTimeout(r, 1500));
+      assert.equal(await pid(), after, `the process of launch ${i + 1} was killed`);
+      assert.equal((await driver.observe()).foregroundApp, SAMPLE);
+      before = after;
+    }
+  } finally {
+    await driver.dispose();
+  }
+});
+
 /** True when the on-screen keyboard is up, read from the input method service. */
 async function keyboardShown(): Promise<boolean> {
   const { stdout } = await run('adb', ['-s', serial!, 'shell', 'dumpsys', 'input_method']);
@@ -392,5 +419,46 @@ test('sample app on Android: a screenshot taken right after a screen opens or cl
   } finally {
     // Back to the home screen: the smoke test starts there.
     await driver.dispose({ reset: true });
+  }
+});
+
+test('sample app on Android: launch_app args arrive as intent extras', { skip }, async () => {
+  await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: {},
+  }).start();
+  try {
+    // Text that would not survive a shell command line: nothing on the way may split or retype it.
+    const args = { a_user: 'qa+1@example.com', b_words: "two words, a 'quote' and ünïcode", c_number: '42', d_flag: 'true', e_dash: '-x' };
+    await driver.perform({ type: 'launch_app', appId: SAMPLE, args });
+    const obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'launched'));
+    assert.equal(byId(obs, 'launched').text, Object.entries(args).map(([k, v]) => `${k}:String=${v}`).join('\n'));
+  } finally {
+    await driver.dispose();
+  }
+});
+
+/** Sends an argument type no `launch_app` action can express, which only the raw request can. */
+class OddArgumentDriver extends AndroidDriver {
+  async launchWithType(type: string): Promise<void> {
+    await this.write('launchApp', {
+      appUpload: { packageName: SAMPLE }, allowAllPermissions: false,
+      arguments: { user: { type, value: 's3cret' } }, permissions: {}, shouldUninstallBeforeLaunch: false,
+    });
+  }
+}
+
+test('sample app on Android: a launch argument of an unknown type fails the launch', { skip }, async () => {
+  const driver = new OddArgumentDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: {},
+  });
+  await driver.start();
+  try {
+    await assert.rejects(driver.launchWithType('Float'), (e: Error) =>
+      /launch argument "user" has the unsupported type "Float"/.test(e.message) && !e.message.includes('s3cret'));
+  } finally {
+    await driver.dispose();
   }
 });

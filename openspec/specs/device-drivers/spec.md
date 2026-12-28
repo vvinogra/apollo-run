@@ -14,7 +14,7 @@ Android and iOS drivers SHALL implement the same `Driver` interface, and the age
 - **THEN** both runs use the same agent code path
 
 ### Requirement: Readiness check
-A driver SHALL report ready only after a real hierarchy read succeeds, and SHALL fail within the readiness budget otherwise (default 60 seconds, set by `APOLLO_READINESS_TIMEOUT_MS`) with a named cause.
+A driver SHALL report ready only after a real hierarchy read succeeds, and SHALL otherwise fail with a named cause within the readiness budget: 60 seconds, 120 on a real iOS device, or `APOLLO_READINESS_TIMEOUT_MS`, which the error of a late driver SHALL name. On an iOS simulator the budget SHALL count only the time the XCTest runner has been running; its launch SHALL be waited for at most 5 minutes, or the budget if that is longer.
 
 #### Scenario: Stale UiAutomation
 - **WHEN** the second run reuses a dead UiAutomation binding
@@ -23,6 +23,22 @@ A driver SHALL report ready only after a real hierarchy read succeeds, and SHALL
 #### Scenario: Restart within the same deadline
 - **WHEN** the driver never becomes ready, even after its one restart
 - **THEN** setup fails within the readiness budget in total, not per attempt
+
+#### Scenario: Slow launch on a just-booted simulator
+- **WHEN** the simulator takes 100 seconds to launch the runner, which then answers within seconds
+- **THEN** setup succeeds with the default budget, and the launch is not stopped and started again
+
+#### Scenario: Launch that never finishes
+- **WHEN** the simulator has not launched the runner within the launch limit
+- **THEN** setup fails, saying the runner did not start
+
+#### Scenario: The timeout says how to wait longer
+- **WHEN** a driver is not ready within its readiness budget
+- **THEN** the error names `APOLLO_READINESS_TIMEOUT_MS` and the value to set it above
+
+#### Scenario: Budget of a real iOS device
+- **WHEN** `APOLLO_READINESS_TIMEOUT_MS` is set and the device is a real iPhone or iPad
+- **THEN** that value is the readiness budget, in place of the 120 seconds
 
 ### Requirement: Resource cleanup
 A driver SHALL release port forwards, recordings and temp files on success, failure and SIGINT.
@@ -178,3 +194,18 @@ The host SHALL install its own iOS runner on a simulator every time a session st
 #### Scenario: Simulator with an older runner
 - **WHEN** a session starts on a simulator that has a runner from an earlier build
 - **THEN** the host's runner is installed over it before it is launched, and the session's screenshots follow the current size rule
+
+### Requirement: Launch arguments reach the app
+`launch_app` `args` SHALL reach the app: on Android as String intent extras, on iOS as `-key value` launch arguments, with the text unchanged. The Android driver SHALL fail the action for an argument it cannot put in the intent, naming its key and type and not its value, and SHALL NOT start the app without it.
+
+#### Scenario: Android arguments
+- **WHEN** `launch_app` carries `args` on Android
+- **THEN** the app's intent holds each as a String extra with the same text
+
+#### Scenario: Unsupported type
+- **WHEN** the Android driver is sent an argument of a type it does not know
+- **THEN** the launch fails naming the key and the type
+
+#### Scenario: iOS arguments
+- **WHEN** `launch_app` carries `args` on iOS
+- **THEN** the app is started with `-key value` for each

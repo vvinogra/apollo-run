@@ -1,7 +1,6 @@
 import { TOOL_ERROR_CODES } from './errors.js';
 import { format } from 'node:util';
 import type { Env } from '@apollo-run/providers';
-import { findWorkspace } from '@apollo-run/spec';
 import { McpServer } from '@modelcontextprotocol/server';
 import { PACKAGE_INFO } from './package-info.js';
 import { secretRedactor, type Redactor } from './redaction.js';
@@ -10,6 +9,7 @@ import { RunService, type RunServiceOptions } from './runs.js';
 import { APP_CONTENT_INSTRUCTION } from './tools/app-content.js';
 import { checkToolGroups, TOOL_GROUPS, type ToolGroup } from './tools/groups.js';
 import { BUILTIN_TOOLS, enabledTools } from './tools/index.js';
+import { setWorkspaceTool } from './tools/set-workspace.js';
 
 export interface Output {
   write(text: string): unknown;
@@ -19,6 +19,12 @@ export interface Output {
 export interface ServerBaseDeps {
   /** Where workspace discovery starts: the directory the host launched the server in. */
   cwd: string;
+  /**
+   * The agent names the project with `set_workspace`, which is then exposed, and `cwd` is not searched:
+   * for a client that starts the server outside the project (`--choose-workspace`). Default: false.
+   * With `runs` given, that service decides.
+   */
+  chooseWorkspace?: boolean;
   /** Home directory for discovery (`~/.apollo` alone does not make it a workspace). Empty: none. */
   home: string;
   /**
@@ -91,13 +97,14 @@ const list = (items: readonly string[]): string => (items.length <= 1 ? items.jo
 /**
  * The server instructions of a server that exposes `groups`: what its tools are for, group by
  * group, and nothing about a group that is off but one sentence saying that it is and how the user
- * turns it on. Every tool it names is exposed.
+ * turns it on. With `chooseWorkspace` it starts with `set_workspace`. Every tool it names is exposed.
  */
-export function serverInstructions(groups: readonly ToolGroup[] = TOOL_GROUPS): string {
+export function serverInstructions(groups: readonly ToolGroup[] = TOOL_GROUPS, chooseWorkspace = false): string {
   const on = (group: ToolGroup): boolean => groups.includes(group);
   const off = TOOL_GROUPS.filter((group) => !on(group));
   return (
     'apollo-run tests Android and iOS apps from plain-language YAML tests. ' +
+    (chooseWorkspace ? 'First call `set_workspace` with the absolute path of the project you are working in. ' : '') +
     `Call \`get_server_info\` to check the server and see which apollo workspace it will use${on('tests') ? ', `list_tests` to see the tests' : ''}. ` +
     (on('tests')
       ? '`run_tests` starts a run on a real device; it returns a run id at once. With a configured model it spends model budget (capped per run); ' +
@@ -131,16 +138,6 @@ export function createServer(deps: ServerDeps, options: CreateServerOptions = {}
   const log = (line: string): void => {
     deps.stderr.write(`apollo-mcp: ${redact(line)}\n`);
   };
-  const server = new McpServer(
-    { name: PACKAGE_INFO.name, version: PACKAGE_INFO.version, title: 'apollo-run' },
-    {
-      capabilities: { tools: {} },
-      instructions: serverInstructions(toolGroups),
-      // The SDK's default sink is `console`, whose debug output would go to stdout.
-      logger: { warn: (...args: unknown[]) => log(format(...args)) },
-      maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS,
-    },
-  );
   if (!deps.runs && !deps.shutdown) {
     throw new TypeError(
       'createServer: deps.shutdown is required unless deps.runs is given: it cancels the runs the server starts and releases their device pool',
@@ -152,6 +149,7 @@ export function createServer(deps: ServerDeps, options: CreateServerOptions = {}
     deps.runs ??
     new RunService({
       cwd: deps.cwd,
+      ...(deps.chooseWorkspace ? { chooseWorkspace: true } : {}),
       home: deps.home,
       env: deps.env ?? process.env,
       shutdown,
@@ -160,8 +158,19 @@ export function createServer(deps: ServerDeps, options: CreateServerOptions = {}
       log,
       ...(options.runs ? { options: options.runs } : {}),
     });
-  registerTools(server, enabledTools(toolGroups, options.tools ?? BUILTIN_TOOLS), {
-    workspace: () => findWorkspace(deps.cwd, { home: deps.home }),
+  const server = new McpServer(
+    { name: PACKAGE_INFO.name, version: PACKAGE_INFO.version, title: 'apollo-run' },
+    {
+      capabilities: { tools: {} },
+      instructions: serverInstructions(toolGroups, runs.project.choosable),
+      // The SDK's default sink is `console`, whose debug output would go to stdout.
+      logger: { warn: (...args: unknown[]) => log(format(...args)) },
+      maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS,
+    },
+  );
+  const tools = enabledTools(toolGroups, options.tools ?? BUILTIN_TOOLS);
+  registerTools(server, runs.project.choosable ? [setWorkspaceTool, ...tools] : tools, {
+    workspace: () => runs.project.workspace(),
     redact,
     addSecret: (value) => redact.add(value),
     shutdown,

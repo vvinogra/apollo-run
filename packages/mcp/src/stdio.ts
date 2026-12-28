@@ -96,6 +96,7 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
   // One for the process: runs outlive the calls that start them, and serveStdio may build two servers.
   const runs = new RunService({
     cwd: deps.cwd,
+    ...(deps.chooseWorkspace ? { chooseWorkspace: true } : {}),
     home: deps.home,
     env: deps.env ?? process.env,
     shutdown: shutdown.signal,

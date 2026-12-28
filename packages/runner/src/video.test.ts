@@ -18,6 +18,7 @@ import { RunBudget, type Clock } from './budget.js';
 import { runTest, type ArtifactSink, type RunTestInput, type TestEvent, type TestResult } from './run-test.js';
 import { runSuite, type DriverLease } from './run-suite.js';
 import { SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_VIDEO, VIDEO_FILE, usesSecrets, videoFileName, videoPartFileName } from './video.js';
+import { driveClock, until } from './testing/drive-clock.js';
 
 const PLANNER = 'anthropic/fake-planner';
 const GROUNDER = 'google/fake-grounder';
@@ -41,16 +42,6 @@ class FakeClock implements Clock {
       tm.fn();
     }
   }
-}
-
-async function driveClock<T>(clock: FakeClock, pending: Promise<T>, stepMs: number): Promise<T> {
-  let settled = false;
-  void pending.then(() => { settled = true; }, () => { settled = true; });
-  for (let i = 0; i < 2_000 && !settled; i++) {
-    await new Promise((r) => setImmediate(r));
-    if (!settled) clock.advance(stepMs);
-  }
-  return pending;
 }
 
 const shot = (n: number) => new Uint8Array([0x89, 0x50, 0x4e, 0x47, n]);
@@ -352,7 +343,7 @@ test('a start that does not answer never fails the test: the test\'s timeout clo
   let warnedAt: number | undefined;
   input.sink = { ...input.sink, onEvent: (e) => { onEvent(e); if (e.type === 'recording') warnedAt ??= c.clock.now(); } };
   const pending = runTest(input);
-  while (!c.log.some((l) => l.startsWith('start '))) await new Promise((r) => setImmediate(r));
+  await until(() => c.log.some((l) => l.startsWith('start ')));
   const cancelledAt = c.clock.now();
   ctrl.abort(new Error('ctrl-c'));
   const cr = await driveClock(c.clock, pending, 50);

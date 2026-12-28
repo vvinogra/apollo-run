@@ -15,6 +15,7 @@ import { formatBudgetSummary, runBudgetReport, testBudgetReport } from './budget
 import { cacheStepText, healEntry, type CacheMode, type RecordedStep } from './recorder.js';
 import { cachedActionProblem, replayStep } from './replayer.js';
 import { SinkError, runTest, type RunTestInput, type TestEvent, type TestResult } from './run-test.js';
+import { driveClock } from './testing/drive-clock.js';
 
 class FakeClock implements Clock {
   t = 0;
@@ -111,13 +112,7 @@ async function run(
   const pending = runTest({
     test: t, driver: app, llm, budget, sink: { onEvent: (e) => events.push(e), finish: (r) => { finished = r; trace?.push('finish'); } }, appIds: [SHOP_APP], platform: 'android', graceMs: 50, ...rest,
   });
-  let settled = false;
-  void pending.then(() => { settled = true; }, () => { settled = true; });
-  for (let i = 0; i < 2_000 && !settled; i++) {
-    await new Promise((r) => setImmediate(r));
-    if (!settled) clock.advance(100);
-  }
-  const res = await pending;
+  const res = await driveClock(clock, pending, 100);
   return { res, calls, prompts, events, app, ...(finished ? { finished } : {}) };
 }
 

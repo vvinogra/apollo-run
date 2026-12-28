@@ -375,6 +375,17 @@ function deviceLabel(lease: DriverLease): string {
   return one(lease.driver, lease.platform);
 }
 
+/** For each leased driver that measured it: how long it took to answer after its launch. */
+function readinessNote(lease: DriverLease): string {
+  const drivers: [string, Driver][] = lease.devices
+    ? Object.entries(lease.devices).map(([role, d]) => [`${role} `, d.driver])
+    : [['', lease.driver]];
+  return drivers.map(([role, { readiness }]) => (readiness
+    ? `; ${role}ready ${formatMs(readiness.ms)} after launch${readiness.launchMs === undefined ? '' : ` (${formatMs(readiness.launchMs)} to start the process)`}`
+      + `${readiness.attempts > 1 ? ', on the second launch' : ''}`
+    : '')).join('');
+}
+
 /**
  * `summary.json` while a run goes: `start` once the run is past configuration, `update` after each
  * test, `stop` before the final reports. One write at a time, each of the state at the moment it
@@ -769,7 +780,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
           say(() => `lease: test ${test.id} gave up waiting for a device: the run was cancelled`);
         } else if ('lease' in first) {
           const { lease } = first;
-          say(() => `lease: test ${test.id} got ${deviceLabel(lease)} after ${formatMs(clock.now() - askedAt)} (driver started)`);
+          say(() => `lease: test ${test.id} got ${deviceLabel(lease)} after ${formatMs(clock.now() - askedAt)} (driver started${readinessNote(lease)})`);
         } else if ('error' in first) {
           const { error } = first;
           say(() => `lease: test ${test.id} got no device after ${formatMs(clock.now() - askedAt)}: ${messageOf(error)}`);

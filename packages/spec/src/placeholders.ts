@@ -207,11 +207,11 @@ export function substitute(text: string, bindings: Bindings): SubstitutionResult
   let shift = 0;
   /** What each match of `escapes` stands for in a `value`, its backslashes kept. */
   const kept: string[] = [];
-  const escapes = bindings.prose ? REFERENCE_PATTERN : ESCAPED_OR_REFERENCE;
-  const out = text.replace(escapes, (match: string, ...groups: unknown[]) => {
+  const out = text.replace(ESCAPED_OR_REFERENCE, (match: string, ...groups: unknown[]) => {
     const offset = groups[groups.length - 2] as number;
-    const [token, ns, key] = (bindings.prose ? [undefined, ...groups] : groups) as [string | undefined, string, string];
-    if (token !== undefined && !needsEscape(token, offset + match.length < text.length)) {
+    const [token, ns, key] = groups as [string | undefined, string, string];
+    // A `prose` field is shown, not typed: it stays as written, backslash and all.
+    if (token !== undefined && (bindings.prose || !needsEscape(token, offset + match.length < text.length))) {
       kept.push(match);
       return match;
     }
@@ -241,7 +241,7 @@ export function substitute(text: string, bindings: Bindings): SubstitutionResult
   // A joined reference already says what is wrong with the text around a value.
   if (!bindings.prose && !joined) problems.push(...misspelledReferences(text));
   let next = 0;
-  return { text: bindings.value ? text.replace(escapes, () => kept[next++]!) : out, problems, secrets, memory };
+  return { text: bindings.value ? text.replace(ESCAPED_OR_REFERENCE, () => kept[next++]!) : out, problems, secrets, memory };
 
   function resolve(match: string, ns: string, key: string): string {
     if (ns === 'secrets') {

@@ -61,6 +61,7 @@ const PINNED: Record<string, [exitCode: number | null, retryable: boolean]> = {
   network_capture_incomplete: [3, true],
   retry_incomplete: [3, true],
   push_not_delivered: [null, false],
+  load_warning: [null, false],
   teardown_failed: [null, false],
   cancelled_by_signal: [4, true],
   cost_limit_reached: [4, false],
@@ -90,7 +91,7 @@ test('every code is snake_case with a meaning; a hint is a sentence; the exit co
   // Every code but a usage error (its hint names the command's --help) has a hint of its own.
   assert.deepEqual(entries().filter(([, e]) => e.hint === undefined).map(([code]) => code), ['usage_error']);
   // The warnings: they never change the exit code.
-  assert.deepEqual(entries().filter(([, e]) => e.exitCode === null).map(([code]) => code), ['device_quarantined', 'push_not_delivered', 'teardown_failed']);
+  assert.deepEqual(entries().filter(([, e]) => e.exitCode === null).map(([code]) => code), ['device_quarantined', 'push_not_delivered', 'load_warning', 'teardown_failed']);
 });
 
 test('retryable is true only where the same command, with nothing changed, can succeed', () => {

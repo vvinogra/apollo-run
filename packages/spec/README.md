@@ -221,7 +221,8 @@ An error inside a flow names the call sites that led to it:
 
 To type or match such text as written, put a backslash before it: `\${env.HOME}`, `\$vars.user`,
 `\{secrets.x}`, `\${variables.x}`. The backslash is removed, only where the text would otherwise
-be substituted or refused (elsewhere it stays), in tests, flows, params rows and env variables.
+be substituted or refused (elsewhere it stays), in tests, flows, params rows and env variables. A
+`description` is only shown, so an escape there stays as written, backslash and all.
 `${secrets.x}` and `${memory.x}` are filled in while the run goes, so they cannot be written
 literally. In a double-quoted YAML string the backslash is written twice (`"\\${env.HOME}"`);
 single-quoted and unquoted strings take it as is.

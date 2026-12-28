@@ -1196,7 +1196,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     problems: [
       ...problems,
       ...tests.flatMap((t) => (t.warnings ?? []).map(({ source, message }): RunProblem => ({
-        kind: 'spec', testId: t.id, warning: true,
+        kind: 'spec', code: 'load_warning', testId: t.id, warning: true,
         message: `${workspace ? toPosix(path.relative(workspace.root, source.file)) : source.file}: ${source.line === undefined ? '' : `line ${source.line}: `}${message}`,
       }))),
     ],

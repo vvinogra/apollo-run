@@ -8,7 +8,7 @@ A top-level key of the user-level config that nothing reads SHALL be a config er
 - **THEN** the run fails as a configuration error naming the key
 
 ### Requirement: Load warnings in the run
-A run SHALL print the load warnings of the tests it takes and list them in its reports as warnings, without changing what runs or the exit code.
+A run SHALL print the load warnings of the tests it takes and list them in its reports as warnings, without changing what runs or the exit code. In `run --json` each has the code `load_warning`.
 
 #### Scenario: Flow that checks nothing
 - **WHEN** a run takes a test whose flow leaves out its only assert

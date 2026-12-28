@@ -812,4 +812,7 @@ test('load warnings are printed by a run and a dry run and listed in its reports
   const listed = result.problems.filter((p) => p.warning && p.testId === 'warned');
   assert.equal(listed.length, 1, JSON.stringify(result.problems));
   assert.match(listed[0]!.message, warning);
+  // Not `test_invalid`, the general code of its kind: the test loaded and ran.
+  const coded = runResultJson(result, { cwd: w.root, strict: false }).problems.filter((p) => p.testId === 'warned');
+  assert.deepEqual(coded.map((p) => [p.code, p.warning]), [['load_warning', true]]);
 });

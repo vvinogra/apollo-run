@@ -16,7 +16,7 @@ Loading SHALL fail when a `flow:` call of a test has a `platform:` and keeps no 
 - **THEN** there is no warning
 
 ### Requirement: Literal reference-like text
-A backslash before text that loading would otherwise refuse or substitute SHALL be removed and the text kept as written. A backslash anywhere else SHALL stay. An escaped `${secrets.x}` or `${memory.x}`, and an escape that joins the text before it into a reference, SHALL be refused.
+A backslash before text that loading would otherwise refuse or substitute SHALL be removed and the text kept as written. A backslash anywhere else SHALL stay. An escaped `${secrets.x}` or `${memory.x}`, and an escape that joins the text before it into a reference, SHALL be refused. A `description` is shown, not typed, and SHALL stay as written, backslash and all.
 
 #### Scenario: Typing a shell variable
 - **WHEN** a step types `\${env.HOME}`

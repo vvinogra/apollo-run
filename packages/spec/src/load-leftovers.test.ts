@@ -125,8 +125,10 @@ test('a backslash that is not needed stays, and one in a description is left as 
   for (const text of [String.raw`C:\Users\ann`, String.raw`\${HOME}`, String.raw`\$5`, String.raw`a \{b} c`, String.raw`run(\{secret.password)`]) {
     assert.deepEqual(substitute(text, {}), { text, problems: [], secrets: [], memory: [] }, text);
   }
-  const description = String.raw`Write \${env.HOME} in docs`;
-  assert.equal((await compile(['name: T', `description: '${description}'`, 'steps: [Tap]']))[0]!.description, description);
+  const description = String.raw`Write \${env.HOME}, \${variables.user} and \${secrets.password} in docs`;
+  const [tc] = await compile(['name: T', `description: '${description}'`, 'steps: [Tap]']);
+  assert.equal(tc!.description, description);
+  assert.deepEqual(tc!.secrets, []);
 });
 
 test('a secret or memory reference cannot be written literally, nor joined by an escape', async () => {

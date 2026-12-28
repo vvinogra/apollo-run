@@ -88,7 +88,6 @@ const MAX_QUOTED_REFERENCE = 60;
 
 /** Whether the brace `text` opens with closes after a blanked reference inside it. */
 function builtAround(text: string): boolean {
-  // eslint-disable-next-line no-control-regex -- NUL stands for a blanked reference
   return /^\$?\{[^{}\n\0]*(?:\0[^{}\n\0]*)+\}/.test(text);
 }
 

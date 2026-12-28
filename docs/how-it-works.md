@@ -361,9 +361,10 @@ or the exit code. To record an app's API calls, run it against a build or backen
 HTTP.
 
 **An app that ignores the system proxy is not captured at all**, not even its plain HTTP: Dart's and
-Flutter's `HttpClient` do by default. So an empty list does not mean the app sent nothing. A test
-that recorded no request is named in a warning at the end of the run, and the report's Network
-panel and `get_network_requests` say the same.
+Flutter's `HttpClient` do by default. A request is recorded once it is answered or fails, so one
+still waiting when the test ends is not in the capture either. So an empty list does not mean the
+app sent nothing. A test that recorded no request is named in a warning at the end of the run, and
+the report's Network panel and `get_network_requests` say the same.
 
 A run that may put a test on an iOS device (no `--platform`) warns before it starts: iOS traffic is
 not captured, and a test with no Android device ends as an error. When the device already uses the

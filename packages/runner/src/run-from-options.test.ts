@@ -279,7 +279,7 @@ test('--capture-network warns once, at the start of the run, that HTTPS is not r
   assert.equal(result.exitCode, 0, w.stderr.text);
   assert.equal(w.stderr.text.match(/^warning: --capture-network does not record HTTPS on Android/gm)?.length, 1, w.stderr.text);
   // The fake app sends nothing, as an app that ignores the system proxy.
-  assert.match(w.stderr.text, /^warning: --capture-network recorded no request for a: .*ignores the system proxy/m);
+  assert.match(w.stderr.text, /^warning: --capture-network recorded no finished request for a: .*not answered when its test ended.*ignores the system proxy/m);
   w.stderr.text = '';
   await w.run({}, extra);
   assert.doesNotMatch(w.stderr.text, /HTTPS|proxy/);
@@ -293,7 +293,7 @@ test('--capture-network warns once, at the start of the run, that HTTPS is not r
   const cancelled = await w.run({ captureNetwork: true }, { ...extra, signal: cancel.signal, pool: () => ({ list: async () => [], acquire: async () => cut, release: async () => {} }) });
   assert.equal(cancelled.cancelled, true, w.stderr.text);
   assert.equal(cancelled.results[0]?.network?.total, 0, 'the capture ran and recorded nothing');
-  assert.doesNotMatch(w.stderr.text, /recorded no request/);
+  assert.doesNotMatch(w.stderr.text, /recorded no finished request/);
 });
 
 test('--capture-network without --platform warns before the run when a test can get an iOS device', async (t) => {

@@ -137,11 +137,11 @@ test('set_network_faults: refused without the network-faults opt-in (naming it),
   await call(allowed.w, 'release_device', { session: s3 });
 });
 
-test('get_network_requests: while a session has recorded nothing, the warnings say the app may ignore the system proxy', async (t) => {
+test('get_network_requests: while a session has recorded nothing, the warnings say why it may be empty', async (t) => {
   const up = await upstream(t);
   const { w, proxy } = await captureWorld(t, undefined);
   const session = await acquire(w, { app: SHOP_APP, captureNetwork: true });
-  const silent = /may ignore the system proxy/;
+  const silent = /none may have finished yet, or it may ignore the system proxy/;
   const { out: empty } = await call<Net>(w, 'get_network_requests', { session });
   assert.match(empty.warnings.join('\n'), silent);
   assert.equal(await send(proxy(), 'GET', `${up.base}/feed`), 200);

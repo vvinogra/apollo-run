@@ -1227,7 +1227,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   // Not after a cancel: a test cut off before its app did anything has an empty capture too.
   if (capture && !result.cancelled) {
     const silent = [...new Set(result.results.filter((r) => r.network?.total === 0 && r.network.problem === undefined).map((r) => r.testId))];
-    if (silent.length) stderr.write(`warning: ${scrub(`--capture-network recorded no request for ${someOf(silent)}: HTTPS is never recorded, and an app that ignores the system proxy (Dart/Flutter HttpClient does) is not seen at all, so an empty network.har does not mean the app sent nothing`)}\n`);
+    if (silent.length) stderr.write(`warning: ${scrub(`--capture-network recorded no finished request for ${someOf(silent)}: HTTPS is never recorded, nor is a request not answered when its test ended, and an app that ignores the system proxy (Dart/Flutter HttpClient does) is not seen at all, so an empty network.har does not mean the app sent nothing`)}\n`);
   }
   // A failed teardown changes no verdict, so it is said here, whoever prints the run's end.
   for (const p of result.problems) if (p.kind === 'teardown') stderr.write(`warning: ${scrub(p.message)}\n`);

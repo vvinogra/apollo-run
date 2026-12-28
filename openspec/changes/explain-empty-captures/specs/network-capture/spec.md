@@ -1,16 +1,16 @@
 ## ADDED Requirements
 
 ### Requirement: An empty capture says why it may be empty
-A capture through a proxy that recorded no request SHALL say that an app which ignores the system proxy is not seen,
-so that an empty list is not read as an app that sent nothing.
+A capture through a proxy that recorded no request SHALL say that a request not finished is not in it and that an app
+which ignores the system proxy is not seen, so that an empty list is not read as an app that sent nothing.
 
 #### Scenario: A run that recorded nothing
 - **WHEN** a test ran with capture on, its capture is complete and it holds no request
-- **THEN** the run warns once, naming the test, and its report's Network panel says the app may ignore the system proxy
+- **THEN** the run warns once, naming the test, and its report's Network panel names both causes
 
 #### Scenario: A host session that recorded nothing
 - **WHEN** `get_network_requests` is called on an Android session that has recorded no request
-- **THEN** its warnings say the app may ignore the system proxy
+- **THEN** its warnings say none may have finished yet, or the app may ignore the system proxy
 
 ### Requirement: iOS tests are announced before a capture run
 A run or dry run with capture on and no `--platform` SHALL warn before any test starts when a selected test can get an

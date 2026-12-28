@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.Selection;
 import android.text.Spanned;
 import android.text.TextWatcher;
 import android.text.method.DigitsKeyListener;
@@ -43,6 +44,17 @@ public class MainActivity extends Activity {
         email.setId(R.id.email);
         email.setHint("Email");
         email.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+
+        // Launched with prefilled, the email field already holds "me@", the cursor after it.
+        if (getIntent().hasExtra("prefilled")) {
+            email.setText("me@");
+            email.setSelection(email.length());
+        }
+
+        // Launched with password, the email field is a password field: it shows dots.
+        if (getIntent().hasExtra("password")) {
+            email.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        }
 
         CheckBox remember = new CheckBox(this);
         remember.setId(R.id.remember);
@@ -93,6 +105,54 @@ public class MainActivity extends Activity {
                     return dest.subSequence(dstart, dend);
                 }
             } });
+        }
+
+        // Launched with deaf, no typed character reaches the email field; with lose_first_try the first
+        // 14 (as many as "qa@example.com" has) do not. A text set all at once is kept.
+        if (getIntent().hasExtra("deaf") || getIntent().hasExtra("lose_first_try")) {
+            final int lose = getIntent().hasExtra("deaf") ? Integer.MAX_VALUE : 14;
+            email.setFilters(new InputFilter[] { new InputFilter() {
+                private int lost;
+
+                @Override
+                public CharSequence filter(CharSequence source, int start, int end, Spanned dest, int dstart, int dend) {
+                    boolean oneMore = (end - start) - (dend - dstart) == 1;
+                    if (!oneMore || lost >= lose) return null;
+                    lost++;
+                    status.setText("A key was lost");
+                    return dest.subSequence(dstart, dend);
+                }
+            } });
+        }
+
+        // Launched with auto_submit, the code field takes its 6 characters as the whole code: it says so
+        // and empties itself, as a one-time-code field does.
+        if (getIntent().hasExtra("auto_submit")) {
+            code.addTextChangedListener(new TextWatcher() {
+                private int submitted;
+
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+                @Override public void afterTextChanged(Editable s) {
+                    if (s.length() != 6) return;
+                    status.setText("Submitted " + ++submitted);
+                    s.clear();
+                }
+            });
+        }
+
+        // Launched with prefix, the email field keeps "+1 " in front: it is put back when it is removed.
+        if (getIntent().hasExtra("prefix")) {
+            email.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+                @Override public void afterTextChanged(Editable s) {
+                    if (s.toString().startsWith("+1 ")) return;
+                    s.replace(0, s.length(), "+1 ");
+                    Selection.setSelection(s, s.length());
+                }
+            });
+            email.setText("+1 ");
         }
 
         // Launched with refill, the email field puts "x" back whenever it is emptied, as a field with a default does.

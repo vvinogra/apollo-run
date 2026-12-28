@@ -88,8 +88,8 @@ export function printable(text: string): string {
   return text.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, '?');
 }
 
-/** Where a word starts: at the start of the text, or after a space, a quote, an opening bracket or `=`. */
-const AT_WORD_START = String.raw`(?<![^\s"'([{<=])`;
+/** Where a word starts: at the start of the text, or after a space, a quote or backtick, an opening bracket or `=`. */
+const AT_WORD_START = '(?<![^\\s"\'`\u2018\u201c\u201e\u00ab([{<=])';
 const ESCAPE_AT_END = new RegExp(String.raw`${AT_WORD_START}\\$`);
 
 /** Whether the reference at `at` in `text` has a backslash that keeps it as written. */

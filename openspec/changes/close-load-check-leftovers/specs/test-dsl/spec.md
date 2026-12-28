@@ -31,7 +31,7 @@ A backslash before text that loading would otherwise refuse or substitute SHALL 
 - **THEN** loading fails and says it cannot be written literally
 
 ### Requirement: A backslash inside a word
-Before a real `${...}` reference a backslash SHALL be an escape only where a word starts: at the start of the text, or after a space, a quote, an opening bracket or `=`. Elsewhere it SHALL stay and the reference SHALL be filled in.
+Before a real `${...}` reference a backslash SHALL be an escape only where a word starts: at the start of the text, or after a space, a quote or backtick, an opening bracket or `=`. Elsewhere it SHALL stay and the reference SHALL be filled in.
 
 #### Scenario: A domain login or a Windows path
 - **WHEN** a step types `CORP\${variables.user}` and `user` is `ann`

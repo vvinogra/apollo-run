@@ -273,7 +273,7 @@ test('a backslash inside a word stays, and the reference after it is filled in',
   assert.equal((withSecret!.steps[0] as { text: string }).text, String.raw`Enter CORP\${secrets.password}`);
   assert.deepEqual(withSecret!.secrets, ['password']);
   // Where a word starts, the backslash still keeps the reference as written.
-  for (const before of ['', ' ', '"', '(', '[', '<', '=']) {
+  for (const before of ['', ' ', '"', "'", '`', '‘', '“', '„', '«', '(', '[', '<', '=']) {
     const { text, problems } = substitute(`${before}\\\${variables.user}`, { variables: { user: 'ann' } });
     assert.deepEqual([text, problems], [`${before}\${variables.user}`, []], JSON.stringify(before));
   }

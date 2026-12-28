@@ -232,7 +232,7 @@ To type or match such text as written, put a backslash before it: `\${env.HOME}`
 `\{secrets.x}`, `\${variables.x}`. The backslash is removed, only where the text would otherwise
 be substituted or refused (elsewhere it stays), in tests, flows, params rows and env variables.
 Before a real `${...}` reference it counts only where a word starts (the start of the text, or after
-a space, a quote, an opening bracket or `=`): in `DOMAIN\${variables.user}` or
+a space, a quote or backtick, an opening bracket or `=`): in `DOMAIN\${variables.user}` or
 `C:\logs\${params.file}` it is a plain backslash and the value is filled in. A
 `description` is only shown, so an escape there stays as written, backslash and all.
 `${secrets.x}` and `${memory.x}` are filled in while the run goes, so they cannot be written

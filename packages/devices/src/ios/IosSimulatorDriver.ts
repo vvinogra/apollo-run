@@ -560,7 +560,9 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   async startRecording(path: string): Promise<void> {
     await this.recording.start(() => {
       this.assertAlive(); // never launch a recorder once dispose or a signal's cleanup began
-      return new ScreenRecording({ spawn: this.spawn, label: 'simctl recordVideo', cleanup: this.cleanup, file: 'xcrun', args: ['simctl', 'io', this.udid, 'recordVideo', '--codec=h264', '--force', path] });
+      // It records only once it says so; signalled before that, it dies without writing its file,
+      // and on a loaded machine that takes seconds.
+      return new ScreenRecording({ spawn: this.spawn, label: 'simctl recordVideo', cleanup: this.cleanup, file: 'xcrun', args: ['simctl', 'io', this.udid, 'recordVideo', '--codec=h264', '--force', path], readyText: 'Recording started' });
     });
   }
 

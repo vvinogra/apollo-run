@@ -66,3 +66,11 @@ The iOS runner SHALL accept the host's keepalive pings during a call, however lo
 #### Scenario: A call longer than half a minute
 - **WHEN** a call to the runner takes 45 seconds
 - **THEN** it returns its result and the connection stays open
+
+### Requirement: A simulator recording is stopped only once it records
+`startRecording` on an iOS simulator SHALL return once `simctl` says it records, waiting at most a few seconds for that. A stop that is not clean SHALL say how the recorder ended.
+
+#### Scenario: A slow machine
+- **WHEN** `simctl` takes several seconds to start recording and the recording is stopped at once
+- **THEN** it is signalled only after it records, and the video is written
+

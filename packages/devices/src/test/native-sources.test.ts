@@ -206,6 +206,17 @@ test('iOS: input_text clear removes the old text before typing, and erase_text w
   assert.match(server, /guard let snapshot = try\? field\.snapshot\(\) else \{ return nil \}/);
 });
 
+test('iOS: input_text is typed through the check, and what the keyboard covers is marked', () => {
+  assert.match(read(ios, 'GrpcDriverServer.swift'), /return typeCheckedSync\(request\.value\)/);
+  assert.match(read(ios, 'Managers/XCViewHierarchyManager.swift'), /markCoveredByKeyboard\(&flattenedHierarchy, screenSize: screenSize\)/);
+});
+
+test("iOS: the runner accepts the host's keepalive pings, or a quiet call loses its connection", () => {
+  const every = Number(/'grpc\.keepalive_time_ms': ([\d_]+)/.exec(read(root, 'packages/devices/src/grpc/client.ts'))?.[1]?.replaceAll('_', ''));
+  const allowed = Number(/minPingIntervalWithoutCalls = \.seconds\((\d+)\)/.exec(read(ios, 'GrpcDriverServer.swift'))?.[1]);
+  assert.ok(allowed * 1000 <= every, `the host pings every ${every} ms, the runner allows one every ${allowed} s`);
+});
+
 test('iOS: back taps a navigation back button, never whichever button is first', () => {
   const server = read(ios, 'GrpcDriverServer.swift');
   assert.doesNotMatch(server, /navigationBars\.buttons\.element\(boundBy: 0\)/);

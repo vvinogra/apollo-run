@@ -19,5 +19,9 @@ The text entries of `expected_state` SHALL be judged after every step of `steps`
 - **THEN** the banner is judged after the network was turned off
 
 #### Scenario: No actions left for the check
-- **WHEN** the steps used every action of the test and the model asks for an action during the check
+- **WHEN** the steps used every action of the test and the model asks for an action other than a wait during the check
 - **THEN** the action is not performed and the test ends as error with reason budget and scope actions
+
+#### Scenario: Waiting with no actions left
+- **WHEN** the steps used every action of the test and the check waits for the screen
+- **THEN** it waits, the wait is not counted, and the check is judged

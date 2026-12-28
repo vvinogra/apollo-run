@@ -128,12 +128,14 @@ test('max actions 0: the planner judges the screen, and an action it sends is no
   const driver = new FakeDriver([login()]);
   const judged = fakeLlm({ planner: [done()] });
   assert.equal((await runFlashStep({ goal: 'Look', driver, llm: judged.llm, signal, maxActions: 0 })).status, 'passed');
-  for (const action of [{ type: 'back' }, { type: 'wait', seconds: 1 }]) {
-    const res = await runFlashStep({ goal: 'Look', driver, llm: fakeLlm({ planner: [act(action)] }).llm, signal, maxActions: 0 });
-    assert.equal(res.status, 'failed');
-    assert.equal(res.cause, 'max-actions');
-    assert.equal(res.actionsUsed, 0);
-  }
+  const acting = await runFlashStep({ goal: 'Look', driver, llm: fakeLlm({ planner: [act({ type: 'back' })] }).llm, signal, maxActions: 0 });
+  assert.deepEqual([acting.status, acting.cause, acting.actionsUsed], ['failed', 'max-actions', 0]);
+  // Waiting for the screen touches nothing: allowed, and not counted, but only a few times.
+  const wait = act({ type: 'wait', seconds: 0.001 });
+  const waited = await runFlashStep({ goal: 'Look', driver, llm: fakeLlm({ planner: [wait, done()] }).llm, signal, maxActions: 0 });
+  assert.deepEqual([waited.status, waited.actionsUsed], ['passed', 0]);
+  const forever = await runFlashStep({ goal: 'Look', driver, llm: fakeLlm({ planner: [wait, wait, wait, wait] }).llm, signal, maxActions: 0 });
+  assert.deepEqual([forever.status, forever.cause, forever.actionsUsed], ['failed', 'max-actions', 0]);
   assert.deepEqual(driver.performed, []);
 });
 

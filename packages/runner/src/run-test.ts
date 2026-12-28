@@ -23,8 +23,8 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * the test's total is what ran out (a step would start with none left, or Flash stopped a step at
  * `max-actions` while the test's remainder was no larger than the per-step cap) the test ends as
  * `error` with reason `budget` and scope `actions`: it was stopped by its budget, not judged. The
- * check-only step is the exception: with nothing left it still judges the screen, and ends the test
- * that way only if it wants to act.
+ * check-only step is the exception: with nothing left it still judges the screen (it may wait for
+ * it), and ends the test that way only if it wants to act.
  *
  * Abort and the step in flight: when the budget signal fires, runTest stops waiting for the step at
  * once but keeps its promise and waits up to `graceMs` (default 2 s) for it to settle, so the

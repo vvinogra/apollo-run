@@ -158,6 +158,22 @@ test('environment actions on an Android emulator', { skip }, async (t) => {
       assert.doesNotMatch(await adb('reverse', '--list'), new RegExp(`tcp:${port} tcp:${port}`));
     });
 
+    await t.test('detachProxy while the device connects through the reverse leaves adb running', async () => {
+      const port = 28_000 + (Date.now() % 1000);
+      // Nothing listens on this computer: adb opens each connection and refuses it. An adb server
+      // that no longer expects one when the reverse goes aborts, and takes the device connection along.
+      const loop = `end=$(($(date +%s)+10)); while [ $(date +%s) -lt $end ]; do echo x | nc -w 1 127.0.0.1 ${port}; done >/dev/null 2>&1`;
+      const traffic = shell(`for k in 1 2 3 4; do (${loop}) & done; wait`);
+      traffic.catch(() => undefined); // awaited below; a lost connection must not go unhandled first
+      // One removal meets a connection only some of the time, so several in a row.
+      for (let i = 0; i < 8; i++) {
+        await driver.attachProxy!({ port });
+        await new Promise((r) => setTimeout(r, 300));
+        await driver.detachProxy!();
+      }
+      await traffic;
+    });
+
     await t.test('offline while capturing parks the proxy; online restores it', async () => {
       const port = 30_000 + (Date.now() % 1000);
       await driver.attachProxy!({ port });
@@ -184,7 +200,8 @@ test('environment actions on an Android emulator', { skip }, async (t) => {
   await until(wifiOn, (v) => v !== '0', 'dispose turned wifi back on');
   await until(mobileData, (v) => v !== '0', 'dispose turned data back on');
   await until(gpsProvider, (v) => v !== '' && !v.includes('[mock]') && !v.includes('50.450000'), 'dispose removed the mock GPS provider');
-  assert.match(await mockAppOp(), /MOCK_LOCATION: deny/, 'dispose put the mock location app-op back');
+  // Android drops an app-op put back to its default unless it was used since it was created.
+  assert.match(await mockAppOp(), /MOCK_LOCATION: deny|Default mode: deny/, 'dispose put the mock location app-op back');
   await until(() => galleryEntry(pushed), (v) => v.includes('No result found'), 'dispose deleted the pushed image');
   assert.doesNotMatch(await shell('ls', '/sdcard/Pictures/apollo/'), new RegExp(pushed.replace('.', '\\.')));
 });

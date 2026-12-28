@@ -448,8 +448,9 @@ export class AndroidDriver extends GrpcDriverBase {
   private async readMockLocation(signal?: AbortSignal): Promise<Restore> {
     const mode = async (adb: Adb, sig?: AbortSignal): Promise<string> => {
       const out = await adb.shellChecked(this.serial, ['appops', 'get', ANDROID_DRIVER_PACKAGE, 'android:mock_location'], { signal: sig });
-      // "No operations." before the app-op was ever set: its default.
-      return /^\s*MOCK_LOCATION: (allow|deny|ignore|default|foreground)\b/m.exec(out)?.[1] ?? 'default';
+      // "No operations." while the app-op holds its own default, which the next line names (deny).
+      // Android also drops an app-op set back to it, so that is not the mode `default`.
+      return /^\s*(?:MOCK_LOCATION|Default mode): (allow|deny|ignore|default|foreground)\b/m.exec(out)?.[1] ?? 'default';
     };
     const before = await mode(this.adb, signal);
     return async (s) => {

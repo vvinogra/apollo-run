@@ -79,6 +79,13 @@ export interface VerifyInput {
    * the action is no evidence that the action worked.
    */
   before?: Observation;
+  /**
+   * For a step that only checks, whose `before` and `finished` are of the step before it: the screen
+   * this step's own last wait changed to, when it differs from `finished` and from the screen now.
+   */
+  late?: Observation;
+  /** Whether `late` is shown with its screenshot (default true), as `finishedScreenshot` for `finished`. */
+  lateScreenshot?: boolean;
   /** What was done in this step, oldest first. Structured: never planner-written text. */
   history?: readonly VerifierAction[];
   platform?: Platform;
@@ -116,8 +123,8 @@ export function verifierSystemPrompt(platform?: Platform): string {
 
 /**
  * The user message: goal, expected outcome, the earlier steps and what they kept, the last actions and the screens: the one before the last
- * action (element list only, when given), the one that action produced (when given) and the screen now,
- * the last two each with its screenshot, in that order. The
+ * action (element list only, when given), the one that action produced (when given), the one a check's last
+ * wait changed to (when given) and the screen now, all but the first with its screenshot, in that order. The
  * element lists use the grounder's filter (every visible element with text), not the planner's
  * (interactive only), so a plain error or success message on screen is listed too.
  */
@@ -142,19 +149,21 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
   const before = input.before ? `\n\nScreen before the last action (element list only, no screenshot):\n${format(input.before).text}` : '';
   const earlier = earlierSections(input.earlier, scrub).map((section) => `\n\n${section}`).join('');
   const head = `Goal:\n${scrub(input.goal)}\n\nExpected outcome:\n${expected}${earlier}\n\nActions taken:\n${history}${before}`;
-  if (!input.finished) {
-    return [{ type: 'text', text: `${head}\n\nScreen now:\n${now.text}\n\nScreenshot now:` }, now.image];
-  }
-  const finished = format(input.finished);
-  if (input.finishedScreenshot === false) {
-    return [{ type: 'text', text: `${head}\n\nScreen when the agent finished (element list only, no screenshot):\n${finished.text}\n\nScreen now:\n${now.text}\n\nScreenshot now:` }, now.image];
-  }
-  return [
-    { type: 'text', text: `${head}\n\nScreen when the agent finished:\n${finished.text}\n\nScreenshot when the agent finished:` },
-    finished.image,
-    { type: 'text', text: `Screen now:\n${now.text}\n\nScreenshot now:` },
-    now.image,
-  ];
+  const parts: MessagePart[] = [];
+  let text = head;
+  const paragraph = (p: string): void => { text = text ? `${text}\n\n${p}` : p; };
+  const picture = (image: MessagePart): void => { parts.push({ type: 'text', text }, image); text = ''; };
+  const earlierScreen = (obs: Observation, when: string, shot: boolean): void => {
+    const shown = format(obs);
+    if (!shot) return paragraph(`Screen ${when} (element list only, no screenshot):\n${shown.text}`);
+    paragraph(`Screen ${when}:\n${shown.text}\n\nScreenshot ${when}:`);
+    picture(shown.image);
+  };
+  if (input.finished) earlierScreen(input.finished, 'when the agent finished', input.finishedScreenshot !== false);
+  if (input.late) earlierScreen(input.late, 'after the last wait', input.lateScreenshot !== false);
+  paragraph(`Screen now:\n${now.text}\n\nScreenshot now:`);
+  picture(now.image);
+  return parts;
 }
 
 /**

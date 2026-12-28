@@ -1102,10 +1102,14 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
           if (away) return result('failed', `cannot pass while ${away} (planner said: ${d.reason})`);
           // An observe-only step's own turns are waits: the action to look back on is the step before's.
           const act = endedShown(final) ?? lastAct;
+          // With the step before's screens taking that place, the screen this step's last wait changed to
+          // is shown besides them, chosen as `finished` is: what it brought up (a late toast) may be gone.
+          const late = act !== lastAct && lastAct?.changed && [act!.after, final].every((o) => differs(lastAct!.after, o)) ? lastAct.after : undefined;
           const verifierInput = {
             goal, history: verified, observation: final, scrub,
             ...(act ? { before: act.before } : {}),
             ...(act?.changed && differs(act.after, final) ? { finished: act.after } : {}),
+            ...(late ? { late } : {}),
             ...(input.expected !== undefined ? { expected: input.expected } : {}),
             ...(input.earlier ? { earlier: input.earlier } : {}),
             ...(input.platform ? { platform: input.platform } : {}),
@@ -1297,9 +1301,13 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       const attempted = failed ? [...turn, { action: failed, ...(node && failed === steps[0] && failed.type !== 'input_text' ? { selector: selectorOf(node, scrub) } : {}) }] : turn;
       // After a purely visual action (dark mode) the hierarchy may not move while the pixels do.
       const changed = fingerprintBefore !== fingerprint || (attempted.some((a) => changesOnlyPixels(a.action)) && before !== after);
-      lastAct = { before: actOn, after: current, changed };
-      // An observe-only step's turns are waits: what a later check would look back on is another step's.
-      if (!input.observeOnly) input.onActionScreens?.(lastAct);
+      // A wait that changed nothing brought nothing up: the screens stay those of the action before it,
+      // which may hold a message that action showed. A step that only checks has nothing but waits.
+      if (input.observeOnly || changed || attempted.some((a) => a.action.type !== 'wait')) {
+        lastAct = { before: actOn, after: current, changed };
+        // An observe-only step's turns are waits: what a later check would look back on is another step's.
+        if (!input.observeOnly) input.onActionScreens?.(lastAct);
+      }
       stuck = guard?.record(attempted, changed);
       if (stuck) input.onEvent?.({ type: 'stuck', ...stuck });
       // A hostile screen, a wrong tap or kill_app can leave the app under test: from there only

@@ -364,6 +364,11 @@ export abstract class GrpcDriverBase implements Driver {
     return { ...obs, stable: res.stable, waitedMs: res.waitedMs, polls: res.polls, observeMs: Math.max(0, totalMs - res.waitedMs), totalMs };
   }
 
+  /** What a failed `launchApp` call ends with. An adapter that can say more, or mend the driver, does. */
+  protected async launchError(e: unknown, _appId: string, _signal: AbortSignal | undefined): Promise<unknown> {
+    return e;
+  }
+
   async perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void> {
     signal = this.withLease(signal);
     if (signal?.aborted) throw abortError(signal);
@@ -438,7 +443,7 @@ export abstract class GrpcDriverBase implements Driver {
           arguments: toProtoArguments(action.args),
           permissions: toProtoPermissions(action.permissions ?? {}),
           shouldUninstallBeforeLaunch: false,
-        }, signal, 60_000);
+        }, signal, 60_000).catch(async (e: unknown) => { throw await this.launchError(e, action.appId, signal); });
         return;
       case 'kill_app': await this.write('killApp', { packageName: action.appId }, signal); return;
       case 'set_network':

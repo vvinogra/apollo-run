@@ -479,18 +479,17 @@ export class IosDeviceDriver extends GrpcDriverBase {
     this.expected = [...new Set([...appIds, ...this.expected])];
   }
 
+  protected override launchError(e: unknown, appId: string, signal: AbortSignal | undefined): Promise<unknown> {
+    return launchFailure(e, appId, {
+      // devicectl leaves Apple's own apps out of the list, so nothing is said about them.
+      installedApps: async () => (appId.startsWith('com.apple.') ? [] : (await this.devicectl.listApps(this.udid, signal)).map((a) => a.bundleId)),
+      endApp: () => this.endProcessesOf([appId], signal),
+      restartRunner: () => this.restartOnce(signal),
+    }, signal);
+  }
+
   override async perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void> {
-    const result = await super.perform(action, signal).catch(async (e: unknown) => {
-      if (action.type !== 'launch_app') throw e;
-      const { appId } = action;
-      const leased = this.withLease(signal);
-      throw await launchFailure(e, appId, {
-        // devicectl leaves Apple's own apps out of the list, so nothing is said about them.
-        installedApps: async () => (appId.startsWith('com.apple.') ? [] : (await this.devicectl.listApps(this.udid, leased)).map((a) => a.bundleId)),
-        endApp: () => this.endProcessesOf([appId], leased),
-        restartRunner: () => this.restartOnce(leased),
-      }, leased);
-    });
+    const result = await super.perform(action, signal);
     if (action.type === 'launch_app') {
       this.remember([action.appId]);
       await this.syncAppIds(this.withLease(signal));

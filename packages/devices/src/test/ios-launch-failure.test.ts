@@ -57,4 +57,21 @@ test('iOS: only a launch that did not come back is explained', async () => {
   assert.equal(await launchFailure(lost, 'com.example.app', recovery, undefined), lost);
   const stuck = await launchFailure(late(), 'com.example.app', recovery, undefined);
   assert.match((stuck as Error).message, /did not finish launching in time; the driver could not be restarted: no runner came up/);
+  const kept = await launchFailure(late(), 'com.example.app', { ...recovery, endApp: async () => { throw new Error('no such process'); }, restartRunner: async () => {} }, undefined);
+  assert.match((kept as Error).message, /the driver was restarted, but the app could not be stopped/);
+});
+
+test('iOS: a step before the launch that fails keeps its own error', async () => {
+  const { driver, rpc, host } = makeIos();
+  await driver.start();
+  // An exit code of 1 or 4 from a host tool reads like a gRPC status.
+  host.hooks.push((c) => {
+    if (c.args.includes('get_app_container')) throw Object.assign(new Error('the container could not be read'), { code: 1 });
+    return undefined;
+  });
+  const calls = rpc.calls.length;
+  await assert.rejects(driver.perform({ ...launch('com.example.missing'), clearState: true }), /clear state: the container could not be read/);
+  assert.ok(!rpc.calls.slice(calls).some((c) => c.method === 'launchApp'));
+  assert.equal(runners(host.spawned), 1, 'no restart for it');
+  await driver.dispose();
 });

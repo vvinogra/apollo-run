@@ -218,17 +218,16 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     return { appId: meta.bundleId, version: meta.version, build: meta.build };
   }
 
+  protected override launchError(e: unknown, appId: string, signal: AbortSignal | undefined): Promise<unknown> {
+    return launchFailure(e, appId, {
+      installedApps: () => this.simctl.listAppIds(this.udid),
+      endApp: () => this.simctl.terminate(this.udid, appId),
+      restartRunner: () => this.restartOnce(signal),
+    }, signal);
+  }
+
   override async perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void> {
-    const result = await super.perform(action, signal).catch(async (e: unknown) => {
-      if (action.type !== 'launch_app') throw e;
-      const { appId } = action;
-      const leased = this.withLease(signal);
-      throw await launchFailure(e, appId, {
-        installedApps: () => this.simctl.listAppIds(this.udid),
-        endApp: () => this.simctl.terminate(this.udid, appId),
-        restartRunner: () => this.restartOnce(leased),
-      }, leased);
-    });
+    const result = await super.perform(action, signal);
     // A launch can install or reveal apps the runner has not been told about.
     if (action.type === 'launch_app') await this.syncAppIds(signal);
     return result;

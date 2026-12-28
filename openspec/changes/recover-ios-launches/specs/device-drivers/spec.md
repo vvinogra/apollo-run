@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A failed iOS launch is recovered and explained
-The iOS driver SHALL stop the app and replace the runner when a launch does not return in time, and SHALL say that the app is not installed when a launch failed for that.
+The iOS driver SHALL stop the app and replace the runner when a launch does not return in time, and SHALL say that the app is not installed when a launch failed for that. A call that launches an app SHALL be given longer than the launch's own limit, so that the recovery runs.
 
 #### Scenario: An app that hangs as it starts
 - **WHEN** the agent launches an app whose main thread never returns from starting

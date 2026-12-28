@@ -168,6 +168,8 @@ export const HOST_CALL_TIMEOUT_MS = 60_000;
 export const MAX_ACT_BATCH = 10;
 /** Time added to an `act_on_device` call's limit for each action of a batch after the first. */
 const ACT_BATCH_EXTRA_MS = 20_000;
+/** Time added to the limit of a call that launches an app: a driver gives a launch 60 s of its own, then has to recover. */
+const ACT_LAUNCH_EXTRA_MS = 60_000;
 
 /** What `act_on_device` returns. `completed` (a batch only): how many of its actions ran through without an error. */
 export interface HostActResult {
@@ -1011,8 +1013,9 @@ export class HostSessions {
     const batch = Array.isArray(action) ? (action as readonly HostAction[]) : [action as HostAction];
     if (batch.length === 0 || batch.length > MAX_ACT_BATCH) throw new HostRefusal(`actions must hold 1 to ${MAX_ACT_BATCH} actions`, 'invalid');
     const label = batch.map((a) => a.type).join(', ');
-    // A batch gets time for each action after the first, on top of one call's limit.
-    const longMs = batch.length > 1 ? HOST_CALL_TIMEOUT_MS + (batch.length - 1) * ACT_BATCH_EXTRA_MS : undefined;
+    // A batch gets time for each action after the first, on top of one call's limit, and a launch more.
+    const extraMs = (batch.length - 1) * ACT_BATCH_EXTRA_MS + (batch.some((a) => a.type === 'launch_app') ? ACT_LAUNCH_EXTRA_MS : 0);
+    const longMs = extraMs > 0 ? HOST_CALL_TIMEOUT_MS + extraMs : undefined;
     return this.#call(session, ctx, `act_on_device ${label}`, async (signal, scrub) => {
       // Checked for every action before anything is performed: the whole call is refused.
       const intents = batch.map((a) => {

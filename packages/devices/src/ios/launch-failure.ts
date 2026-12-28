@@ -7,7 +7,7 @@ const DEADLINE_EXCEEDED = 4;
 export interface LaunchRecovery {
   /** Bundle ids installed on the device; empty when that cannot be said for this app. */
   installedApps(): Promise<readonly string[]>;
-  /** End the app's processes from the host: the runner is waiting on them. */
+  /** End the app's processes from the host: the runner is waiting on them. Rejects when it cannot. */
   endApp(): Promise<void>;
   /** Replace a runner that is stuck in the launch. */
   restartRunner(): Promise<void>;
@@ -25,9 +25,9 @@ export async function launchFailure(e: unknown, appId: string, recovery: LaunchR
   // An app that hangs as it starts keeps XCTest inside the launch: the runner answers nothing until replaced.
   if ((e as { code?: unknown } | null)?.code !== DEADLINE_EXCEEDED) return e;
   // The app first: a new runner could not read a screen held by an app that answers nothing.
-  await recovery.endApp().catch(() => undefined);
+  const stopped = await recovery.endApp().then(() => true, () => false);
   const outcome = await recovery.restartRunner().then(
-    () => 'it was stopped and the driver restarted',
+    () => (stopped ? 'it was stopped and the driver restarted' : 'the driver was restarted, but the app could not be stopped'),
     (failed: unknown) => `the driver could not be restarted: ${failed instanceof Error ? failed.message : String(failed)}`,
   );
   return new DriverActionError('launchApp', `${appId} did not finish launching in time; ${outcome}`, { cause: e });

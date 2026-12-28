@@ -604,6 +604,9 @@
 //   packages/devices/src/test/unsupported-actions.test.ts > iOS: the simulator has no network switch; a real device also has no permissions or Face ID
 // Scenario: Batch
 //   packages/mcp/src/host-batch.test.ts > act actions: an action the device cannot do is named by acquire_device and refused before anything runs
+// Scenario: Wireless debugging
+//   packages/mcp/src/host-batch.test.ts > act actions: the network switch refused over adb connect says why
+//   packages/devices/src/test/unsupported-actions.test.ts > Android over the network (adb connect, wireless debugging): no network switch either
 // Requirement: The limit of acquire_device fits a slow driver start
 // Scenario: A slow iOS simulator launch
 //   packages/mcp/src/host.test.ts > host-agent: acquire_device waits as long as a driver of the device may take to start: an iOS simulator\'s launch and a raised readiness budget are added

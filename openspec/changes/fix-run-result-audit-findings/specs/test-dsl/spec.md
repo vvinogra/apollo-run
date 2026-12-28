@@ -24,4 +24,4 @@ The text entries of `expected_state` SHALL be judged after every step of `steps`
 
 #### Scenario: Waiting with no actions left
 - **WHEN** the steps used every action of the test and the check waits for the screen
-- **THEN** it waits, the wait is not counted, and the check is judged
+- **THEN** it waits, the wait is not counted, and the check is judged; at most five waits are made, and asking for a sixth fails the test

@@ -24,7 +24,7 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * `max-actions` while the test's remainder was no larger than the per-step cap) the test ends as
  * `error` with reason `budget` and scope `actions`: it was stopped by its budget, not judged. The
  * check-only step is the exception: it only looks (FlashStepInput.observeOnly), so it runs with
- * nothing left too.
+ * nothing left too. Its waits count against nothing, whatever is left, and a sixth fails the step.
  *
  * Abort and the step in flight: when the budget signal fires, runTest stops waiting for the step at
  * once but keeps its promise and waits up to `graceMs` (default 2 s) for it to settle, so the

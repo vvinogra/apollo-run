@@ -69,8 +69,8 @@ teardown:
 | `- flow: login` with `with: {...}` | Inlines a sub-flow with parameters. Flows can call flows; cycles are an error. |
 
 `expected_state` text entries are judged after every step of `steps` has run. In `flash` they are
-judged in a step of their own that only looks: it may wait for the screen, and any other action it
-asks for fails the test. In `pro` the independent verifier judges them together with the last step
+judged in a step of their own that only looks: it may wait for the screen (at most five times), and
+any other action it asks for fails the test. In `pro` the independent verifier judges them together with the last step
 when that is a plain-language one, else in such a look-only step. Its `assert:` entries are checked
 deterministically after that.
 

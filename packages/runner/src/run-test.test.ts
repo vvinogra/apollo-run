@@ -1002,12 +1002,20 @@ test('the check may only look: an action it wants fails the test, with or withou
   }
 });
 
-test('the check may wait for the screen, also with no actions left', async () => {
+test('the check may wait five times, however many actions the test has left', async () => {
   const offline: ResolvedStep = { kind: 'device', action: { type: 'network', mode: 'offline' }, source };
   const t = compiled(['Tap Refresh'], { steps: [action('Tap Refresh'), offline], expected_state: [action('The offline banner is shown')] });
   const wait = reply({ plan: '[→ step]', think: 'loading', decision: { status: 'act', action: { type: 'wait', seconds: 0.001 } } });
-  const s = setup([tap(), done(), wait, done()], { test: t, config: { caps: { maxActionsPerTest: 1 } } });
-  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
-  assert.equal(res.status, 'passed', res.message);
-  assert.equal(res.actionsUsed, 1);
+  const run = async (maxActionsPerTest: number, waits: number) => {
+    const s = setup([tap(), done(), ...Array.from({ length: waits }, () => wait), done()], { test: t, config: { caps: { maxActionsPerTest } } });
+    return runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
+  };
+  // 0, 1, 2 and 5 actions left for the check: raising the limit never takes a wait away.
+  for (const max of [1, 2, 3, 6]) {
+    const res = await run(max, 5);
+    assert.deepEqual([res.status, res.actionsUsed], ['passed', 1], `max_actions ${max}: ${res.message}`);
+    const more = await run(max, 6);
+    assert.equal(more.status, 'failed', `max_actions ${max}: ${more.message}`);
+    assert.match(more.message, /still waiting after 5 waits/);
+  }
 });

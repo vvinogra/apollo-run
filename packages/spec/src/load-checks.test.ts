@@ -99,6 +99,21 @@ test('a reference built around one that is not joined into a reference is a near
   }
 });
 
+test('a reference built around another suggests no part of a name', () => {
+  const bindings = { secrets: new Set(['otp_1']), variables: { user_1: 'ann' }, params: { p: 'a b' }, memory: true };
+  for (const written of [
+    '${secrets.otp_${memory.a}}', '${variables.user_${memory.n}}', '${secrets.otp_${secrets.otp_1}}', '${secrets.otp_${params.p}}',
+    '${secrets.otp_${memory.a}_x}', '{secrets.otp_${memory.a}}', '$secrets.otp_${memory.a}',
+  ]) {
+    const { problems } = substitute(`Type ${written}`, bindings);
+    assert.equal(problems.length, 1, `${written}: ${problems.join('; ')}`);
+    assert.match(problems[0]!, /a reference cannot be built around another/, written);
+    assert.doesNotMatch(problems[0]!, /did you mean/, written);
+  }
+  // Next to a reference is not around it.
+  assert.match(substitute('$secrets.otp_1${memory.a}', bindings).problems.join(), /did you mean \$\{secrets\.otp_1\}\?/);
+});
+
 test('a reference built around another is reported once, as joined', () => {
   for (const written of ['${variables.x_${params.f}}', '${secrets.${params.f}}']) {
     const { problems } = substitute(written, { params: { f: '1' }, variables: { x_1: 'v' }, secrets: new Set(['1']) });

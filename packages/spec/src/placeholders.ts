@@ -86,6 +86,12 @@ export function printable(text: string): string {
 /** Longest text quoted in a problem. */
 const MAX_QUOTED_REFERENCE = 60;
 
+/** Whether the brace `text` opens with closes after a blanked reference inside it. */
+function builtAround(text: string): boolean {
+  // eslint-disable-next-line no-control-regex -- NUL stands for a blanked reference
+  return /^\$?\{[^{}\n\0]*(?:\0[^{}\n\0]*)+\}/.test(text);
+}
+
 /**
  * Problems for text that looks like a reference but is not one, such as `${secret.x}`,
  * `{secrets.x}` or `$params.x`, which would otherwise be typed or matched as written. Other
@@ -95,9 +101,12 @@ export function misspelledReferences(text: string): string[] {
   // Real references are blanked, so what is left cannot be taken for one.
   const rest = text.replace(REFERENCE_PATTERN, '\0');
   const found = new Set<string>();
-  const flag = (written: string, ns: Namespace, name: string | undefined): void => {
+  // A name with a reference inside it is only part of a name, so none is suggested.
+  const flag = (written: string, ns: Namespace, name: string | undefined, around = false): void => {
     const shown = printable(written.length > MAX_QUOTED_REFERENCE ? `${written.slice(0, MAX_QUOTED_REFERENCE)}...` : written);
-    const fix = name ? `did you mean \${${ns}.${name}}?` : `a reference is written \${${ns}.<name>}, with letters, digits, _ and - in the name`;
+    const fix = around
+      ? 'a reference cannot be built around another'
+      : name ? `did you mean \${${ns}.${name}}?` : `a reference is written \${${ns}.<name>}, with letters, digits, _ and - in the name`;
     found.add(`"${shown}" is not a reference, so it would be used as written; ${fix}`);
   };
   // `${secret.x}`, `${ Secrets.x }`, `${secrets:x}`, `${secrets}`, `${secrets.x`
@@ -112,18 +121,19 @@ export function misspelledReferences(text: string): string[] {
     } else {
       // Never closed: the rest of the line is not part of it.
       const lead = /^\s*\.\s*([A-Za-z0-9_-]+)/.exec(tail);
-      flag(lead ? m[0].slice(0, m[0].length - tail.length + lead[0].length) : m[0], like.ns, lead?.[1]);
+      flag(lead ? m[0].slice(0, m[0].length - tail.length + lead[0].length) : m[0], like.ns, lead?.[1], builtAround(rest.slice(m.index)));
     }
   }
   // `{secrets.x}`: the `$` is missing. A word that only resembles a namespace needs the `}` too.
   for (const m of rest.matchAll(/(?<!\$)\{\s*([A-Za-z]+)\s*\.\s*([A-Za-z0-9_-]+)\s*\}?/g)) {
     const like = namespaceLike(m[1]!);
-    if (like && (like.exact || m[0].endsWith('}'))) flag(m[0], like.ns, m[2]);
+    if (like && (like.exact || m[0].endsWith('}'))) flag(m[0], like.ns, m[2], builtAround(rest.slice(m.index)));
   }
   // `$secrets.x`: the braces are missing.
   for (const m of rest.matchAll(/\$([A-Za-z]+)\.([A-Za-z0-9_-]+)/g)) {
     const like = namespaceLike(m[1]!);
-    if (like) flag(m[0], like.ns, m[2]);
+    // Without braces, only a name that stops at a joiner shows that a reference is part of it.
+    if (like) flag(m[0], like.ns, m[2], /[_-]$/.test(m[2]!) && rest[m.index + m[0].length] === '\0');
   }
   return [...found];
 }

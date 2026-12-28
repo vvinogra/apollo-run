@@ -396,10 +396,13 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
                     success = false
                     message = why
                 }
+            // apollo-run: typed, as text is, which waits for XCTest and says when it could not. A key event
+            // of its own (typeKey) did not reach the app (seen on iOS 26.1), and XCTest still called it done.
             case "enter", "return":
-                performKeyPressSync(key: XCUIKeyboardKey.return.rawValue)
+                success = performEnterTextSync(text: "\n")
+                if !success { message = "the Return key could not be typed" }
             case "delete", "backspace":
-                performKeyPressSync(key: XCUIKeyboardKey.delete.rawValue)
+                (success, message) = performDeleteSync(count: 1)
             default:
                 success = false
                 message = "Unsupported key: \(key)"
@@ -1386,17 +1389,6 @@ private func clearFocusedField() -> (Bool, String) {
         left = now
     }
     return left.isEmpty ? (true, "") : (false, "cannot clear: the field still holds \(left.count) characters after deleting")
-}
-
-@MainActor
-private func performKeyPressSync(key: String) {
-    var eventPath = PointerEventPath.pathForTextInput()
-    eventPath.typeKey(key)
-    // Use actual device orientation instead of hardcoded .portrait
-    let interfaceOrientation = getCurrentInterfaceOrientation()
-    let eventRecord = EventRecord(orientation: interfaceOrientation)
-    _ = eventRecord.add(eventPath)
-    RunnerDaemonProxy().synthesize(eventRecord: eventRecord) { _ in }
 }
 
 /// Converts the current UIDeviceOrientation to UIInterfaceOrientation for EventRecord

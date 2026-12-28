@@ -274,6 +274,12 @@ test('iOS: a call XCTest fails without throwing is answered as a failure', () =>
   assert.match(server, /actionResponse\(result\.0, "Pinch"\)\s*if !result\.1\.isEmpty \{ response\.message = result\.1 \}/);
 });
 
+test('iOS: Return and Delete are typed as text is, which waits and can fail', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  assert.match(server, /case "enter", "return":\s*success = performEnterTextSync\(text: "\\n"\)\s*if !success \{ message = /);
+  assert.match(server, /case "delete", "backspace":\s*\(success, message\) = performDeleteSync\(count: 1\)/);
+});
+
 test('iOS: what a restart of the runner must not lose is kept for its session', () => {
   const actions = read(ios, 'ApolloActions.swift');
   for (const name of ['locale', 'appearance', 'orientation']) assert.match(actions, new RegExp(`set \\{ session\\["${name}"\\] = `), name);

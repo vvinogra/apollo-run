@@ -224,6 +224,29 @@ test('ios simulator: a runner that restarted keeps the orientation from before, 
   assert.equal((rpc.calls.filter((c) => c.method === 'setOrientation').at(-1)?.req as { orientation: string }).orientation, 'ORIENTATION_UNSPECIFIED');
 });
 
+test('ios simulator: a runner that died before release is replaced, so the orientation is still put back', async () => {
+  const { driver, rpc, host } = makeIos();
+  await driver.start();
+  await driver.perform({ type: 'rotate', orientation: 'landscape' });
+  // Dead until a new one is connected.
+  const connects = rpc.connects;
+  const gone = (): void => { if (rpc.connects === connects) throw Object.assign(new Error('gone'), { code: 14 }); };
+  rpc.on('getDriverInfo', () => { gone(); return { success: true, protocolVersion: 'apollo.driver/1', platform: '', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: rpc.deviceId ?? UDID }; });
+  rpc.on('setOrientation', () => { gone(); return { success: true, orientation: 'Portrait' }; });
+  await driver.dispose();
+  assert.equal(host.spawned.filter((c) => c.args.includes('--console')).length, 2);
+});
+
+test('ios simulator: release starts no driver when it has nothing to put back through one', async () => {
+  const { driver, rpc, host } = makeIos();
+  await driver.start();
+  await driver.perform({ type: 'set_appearance', mode: 'dark' });
+  const before = rpc.calls.length;
+  await driver.dispose().catch(() => undefined);
+  assert.deepEqual(rpc.calls.slice(before), []);
+  assert.equal(host.spawned.filter((c) => c.args.includes('--console')).length, 1);
+});
+
 test('ios simulator: a Face ID enrollment the session made is undone, one that was there stays', async () => {
   for (const [state, undone] of [['0', true], ['1', false]] as const) {
     const { driver, host } = makeIos({ host: iosHost({

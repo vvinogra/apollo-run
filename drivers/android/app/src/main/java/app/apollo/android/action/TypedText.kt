@@ -173,8 +173,10 @@ fun checkBlindTyping(field: TypedField, value: String, log: (String) -> Unit) {
             val set = field.set(value) && field.read(value).let { it == null || it == value }
             check(set) { "$count out of order, and the field did not take the text set" }
         }
+        // A code split over boxes leaves a few characters in the last one: lost keys are judged only
+        // where more than half the text is.
         TypedText.CUT_OFF, TypedText.GAPPED ->
-            check(!field.tellsHint) { "$count in a field that took focus while they were typed" }
+            check(!field.tellsHint || part.length * 2 <= value.length) { "$count in a field that took focus while they were typed" }
     }
 }
 

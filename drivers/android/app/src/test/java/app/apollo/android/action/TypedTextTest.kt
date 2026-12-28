@@ -733,7 +733,7 @@ class TypedTextTest {
 
     @Test
     fun blindKeysPartlyLostFail() {
-        for (field in listOf(FakeField(text = "@example.com"), FakeField(text = "q@example.com"), FakeField(text = "1234567", masked = true))) {
+        for (field in listOf(FakeField(text = "@example.com"), FakeField(text = "q@example.com"), FakeField(text = "12345678", masked = true))) {
             val error = failure { blind(field) }!!
             assertTrue(error, error.endsWith("of the 14 characters arrived in a field that took focus while they were typed"))
             assertTrue(field.done.isEmpty())
@@ -753,6 +753,14 @@ class TypedTextTest {
             assertTrue(field.done.isEmpty())
         }
         blind(FakeField(text = "green"), "red,green")
+    }
+
+    @Test
+    fun blindTypingOfACodeSplitOverBoxesIsNotFailed() {
+        // The keys moved on box by box, and focus is in the last one.
+        for ((last, value) in listOf("6" to "123456", "2" to "12", "456" to "123456")) {
+            blind(FakeField(text = last), value)
+        }
     }
 
     @Test

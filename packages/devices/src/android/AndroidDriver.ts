@@ -321,7 +321,9 @@ export class AndroidDriver extends GrpcDriverBase {
    * identity.
    */
   private async startAndAwaitReady(signal: AbortSignal): Promise<void> {
-    const deadline = this.clock.now() + this.readinessTimeoutMs;
+    const started = this.clock.now();
+    const deadline = started + this.readinessTimeoutMs;
+    let attempts = 1;
     this.spawnInstrumentation();
     try {
       await this.awaitReady(signal, Math.ceil(this.readinessTimeoutMs * FIRST_ATTEMPT_SHARE));
@@ -334,9 +336,11 @@ export class AndroidDriver extends GrpcDriverBase {
       signal.throwIfAborted();
       const remaining = deadline - this.clock.now();
       if (remaining <= 0) throw e;
+      attempts = 2;
       this.spawnInstrumentation();
       await this.awaitReady(signal, remaining);
     }
+    this.readiness = { ms: this.clock.now() - started, attempts };
     await this.verifyDriverIdentity(signal);
   }
 
@@ -355,6 +359,7 @@ export class AndroidDriver extends GrpcDriverBase {
     return awaitDriverReady(this.rpc, {
       platform: 'android',
       timeoutMs,
+      budgetMs: this.readinessTimeoutMs,
       pollMs: this.readinessPollMs,
       signal,
       now: () => this.clock.now(),

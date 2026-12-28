@@ -20,7 +20,7 @@ import type { DriverAction, InstallAppOptions, InstalledApp, PerformResult } fro
 import { DriverActionError, DriverNotReadyError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
 import { CaptureProcess } from '../core/capture.js';
-import { awaitDriverReady } from '../core/readiness.js';
+import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
 import { attachRing, defaultSpawner, LineRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
 import { assertAppId, assertCoordinates } from '../core/quote.js';
@@ -172,7 +172,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
     if (ownId !== undefined && !isRunnerBundleId(ownId)) {
       throw new TypeError(`artifacts.runnerBundleId must be an XCUITest runner id ending in .xctrunner, got: ${ownId}`);
     }
-    this.readinessTimeoutMs = opts.readinessTimeoutMs ?? DEFAULT_DEVICE_READINESS_TIMEOUT_MS;
+    this.readinessTimeoutMs = opts.readinessTimeoutMs ?? readinessTimeoutFromEnv(process.env, DEFAULT_DEVICE_READINESS_TIMEOUT_MS);
     this.readinessPollMs = opts.readinessPollMs ?? 1_000;
     const env = helperInstallFromEnv();
     this.helperInstall = { allowUnverified: opts.helperInstall?.allowUnverified ?? env.allowUnverified };
@@ -235,7 +235,9 @@ export class IosDeviceDriver extends GrpcDriverBase {
 
   /** Start runner and forward, wait for readiness (one restart within one deadline), then identity and app ids. */
   private async startAndAwaitReady(signal: AbortSignal): Promise<void> {
-    const deadline = this.clock.now() + this.readinessTimeoutMs;
+    const started = this.clock.now();
+    const deadline = started + this.readinessTimeoutMs;
+    let attempts = 1;
     await this.terminateLeftoverRunners(signal);
     this.startProcesses();
     try {
@@ -249,9 +251,11 @@ export class IosDeviceDriver extends GrpcDriverBase {
       signal.throwIfAborted();
       const remaining = deadline - this.clock.now();
       if (remaining <= 0) throw e;
+      attempts = 2;
       this.startProcesses();
       await this.awaitReady(signal, remaining);
     }
+    this.readiness = { ms: this.clock.now() - started, attempts };
     // xcodebuild has read the session copies by now (this one and any from an
     // earlier attempt); do not keep the token on disk longer than needed.
     this.removeSessionFiles({ results: false });
@@ -300,7 +304,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
 
   private awaitReadyInner(signal: AbortSignal, timeoutMs: number, xb: ChildHandle | null, ip: ChildHandle | null): Promise<void> {
     return awaitDriverReady(this.rpc, {
-      platform: 'ios', timeoutMs, pollMs: this.readinessPollMs, signal,
+      platform: 'ios', timeoutMs, budgetMs: this.readinessTimeoutMs, pollMs: this.readinessPollMs, signal,
       now: () => this.clock.now(), sleep: (ms, s) => this.clock.sleep(ms, s),
       processExited: () => {
         if (xb?.hasExited()) {

@@ -7,7 +7,7 @@ CI reporting makes a run usable as a CI gate: `apollo-run run` writes JUnit XML 
 ## Requirements
 
 ### Requirement: Exit codes
-The CLI SHALL exit 0 when every test passed, 1 if any test failed, 2 on a usage or config error, 3 when a test errored outside its verdict (infrastructure), and 4 when the run was stopped by its cost limit or cancelled. A test stopped by its own limits counts as failed, and a test skipped for the platform does not count. When several apply, the first of 2, 4, 3, 1 wins.
+The CLI SHALL exit 0 when every test passed, 1 if any test failed, 2 on a usage or config error, 3 when a test errored outside its verdict (infrastructure), and 4 when the run was stopped by its cost limit or cancelled. A test stopped by its own limits counts as failed, and a test skipped for the platform does not count (for a skip with no device connected, see `--fail-on-no-device`). When several apply, the first of 2, 4, 3, 1 wins.
 
 #### Scenario: Outcome in summary.json
 - **WHEN** a run that got past configuration ends
@@ -62,7 +62,7 @@ The CLI SHALL exit 0 when every test passed, 1 if any test failed, 2 on a usage 
 - **THEN** no test runs and exit code is 2, as for an empty suite, with a problem that says why
 
 #### Scenario: Test skipped for a platform with no device
-- **WHEN** a run without `--platform` skips a test whose one platform has no usable device connected, and every other test passes
+- **WHEN** a run without `--platform` or `--fail-on-no-device` skips a test whose one platform has no usable device connected, and every other test passes
 - **THEN** exit code is 0, and the test is reported as skipped for the platform
 
 #### Scenario: Strict flaky
@@ -580,3 +580,39 @@ The reports of a run SHALL carry the `name` and `description` of the suite it ra
 #### Scenario: Flows
 - **WHEN** the run's tests call a flow, directly or through another flow
 - **THEN** `summary.json` lists it once in `flows` with its `flow` id, `name` and `description` (null where the file has none), and `summary.md` and `junit.xml` show those that have a name or a description
+
+### Requirement: Unread keys of the user config
+A top-level key of the user-level config that nothing reads SHALL be a config error, also in a run given `--models`, so a misspelled `limits:` never drops a ceiling in silence.
+
+#### Scenario: Misspelled limits with --models
+- **WHEN** the user-level config holds only `limts:` and the run passes `--models`
+- **THEN** the run fails as a configuration error naming the key
+
+### Requirement: Load warnings in the run
+A run SHALL print the load warnings of the tests it takes and list them in `summary.json` and `junit.xml` as warnings, without changing what runs or the exit code. In `run --json` each has the code `load_warning`.
+
+#### Scenario: Flow that checks nothing
+- **WHEN** a run takes a test whose flow leaves out its only assert
+- **THEN** `summary.json` lists a problem marked `warning` for that test and a passing run exits 0
+
+### Requirement: A narrowed rerun keeps what it left out
+When `--last-failed` is narrowed by paths, a suite, tags or `--platform`, `summary.json` SHALL list under `notRerun` the previous run's tests that did not pass and are not rerun. They SHALL NOT affect the exit code or be part of its tests or totals, except that one skipped for `--platform` is also listed in `tests` as skipped. The next `--last-failed` SHALL run them with its own.
+
+#### Scenario: Two failures, one rerun
+- **WHEN** `a` and `b` failed, and `apollo-run run --last-failed a.yaml` passes `a`
+- **THEN** the run exits 0, and the next `--last-failed` runs `b`
+
+#### Scenario: Another platform
+- **WHEN** an Android test and an iOS test failed, and the rerun is for `--platform android`
+- **THEN** the next `--last-failed` still runs the iOS test
+
+### Requirement: Failing when a test has no device
+With `apollo-run run --fail-on-no-device`, a run that skips a test because no usable device of its platform is connected SHALL run its other tests and exit 3 with a problem of code `no_usable_device`. A test skipped for the platform the run asked for SHALL NOT count. Without the flag such a skip SHALL NOT change the exit code while another test runs.
+
+#### Scenario: No iOS device
+- **WHEN** a run without `--platform` has an iOS test, no iOS device, and `--fail-on-no-device`
+- **THEN** the Android tests run and the exit code is 3
+
+#### Scenario: The platform was asked for
+- **WHEN** the run has `--platform android --fail-on-no-device` and an iOS-only test
+- **THEN** the exit code is 0 when the other tests pass

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The replay cache stores the resolved actions of each passing test's steps under keys that chain the step texts with the test, platform, app build and screen size, and replays them on later runs with no model call: each cached target is re-found on the live screen (visible, at least 4x4 screen units (px on Android, pt on iOS) on the screen, every stored id, text, label and hint matching, and a target with no text or label holding the recorded point) and every action passes the live agent's policy, so a step that changed, or whose target is gone or renamed, runs live from where the replay stopped and heals only its own entry. A bad, stale or unwritable cache never fails a test or stores a secret value.
+The replay cache stores the resolved actions of each passing test's steps under keys that chain the step texts with the test, platform, app build and screen size, and replays their actions on later runs with no model call: each cached target is re-found on the live screen (visible, at least 4x4 screen units (px on Android, pt on iOS) on the screen, every stored id, text, label and hint matching, and a target with no text or label holding the recorded point) and every action passes the live agent's policy, so a step that changed, or whose target is gone or renamed, runs live from where the replay stopped and heals only its own entry. A bad, stale or unwritable cache never fails a test or stores a secret value.
 
 ## Requirements
 
@@ -10,7 +10,7 @@ The replay cache stores the resolved actions of each passing test's steps under 
 A step with a valid cache entry SHALL replay its actions with no model call when every selector is re-found in the live hierarchy and every action passes the agent's action policy. A miss at any action SHALL run the step live from the current screen. Typed secrets SHALL be resolved only for the driver; events and the cache keep placeholders.
 
 #### Scenario: Second run
-- **WHEN** a test passed once and nothing changed
+- **WHEN** a passing test whose steps ask for no check and which has no `expected_state` text runs again unchanged
 - **THEN** the second run makes no model calls for its steps
 
 #### Scenario: Selector not found
@@ -125,7 +125,7 @@ The cache SHALL store one file per test and platform under `.apollo/cache/`, wri
 - **THEN** the cache holds only its `${secrets.x}` placeholder, or no entry for that step
 
 ### Requirement: Steps that use step memory run live
-A step that kept a value for later steps, and a step that was given one, SHALL NOT be stored in the replay cache, and a passing run SHALL drop an entry it had. A step that was given one SHALL NOT be looked up, and SHALL be counted and reported as a miss. A replay makes no model call: it would keep nothing and could not use what was kept. What the check after a cache hit keeps SHALL NOT drop the entry that was replayed.
+A step that kept a value for later steps, and a step that was given one, SHALL NOT be stored in the replay cache, and a passing run SHALL drop an entry it had. A step that was given one SHALL NOT be looked up, and SHALL be counted and reported as a miss. Replaying actions makes no model call: it would keep nothing and could not use what was kept. What the check after a cache hit keeps SHALL NOT drop the entry that was replayed.
 
 #### Scenario: Second run of a test that remembers a value
 - **WHEN** a test passed once, its second step having kept a value
@@ -143,9 +143,39 @@ When `expected_state` has text, the last action step of `steps` SHALL heal only 
 - **THEN** nothing is healed, the old entry stays and the next run runs that step live again
 
 #### Scenario: The check-only step acts
-- **WHEN** the check-only step performs an action other than a wait and passes
-- **THEN** the last action step is neither healed nor recorded
+- **WHEN** the check-only step asks for an action other than a wait
+- **THEN** nothing is done on the device, the test does not pass and nothing is healed
 
 #### Scenario: A failing check after replayed steps
 - **WHEN** steps were replayed from the cache and the check-only step fails
 - **THEN** its message says so and suggests `--cache update`
+
+### Requirement: A written check is made again on replay
+A step whose text asks to check, verify or wait to see something SHALL NOT pass on replay on its actions alone. When all of the check can be seen at the end of the step, the entry SHALL say so, and a replay SHALL ask the model to look at the screen after the replayed actions; that answer SHALL be the step's verdict. When part of the check could only be seen between two of the step's actions, the step SHALL NOT be stored and SHALL run live every time.
+
+#### Scenario: A check inside an action step
+- **WHEN** `Tap Next and check the count is 1` passed once, the app now shows 5, and the test runs again
+- **THEN** the tap is replayed, the model looks at the screen, and the test fails
+
+#### Scenario: A Verify step that only waited
+- **WHEN** a `Verify ...` step passed after one wait and the test runs again
+- **THEN** the screen is looked at by the model, and a wrong value fails the test
+
+#### Scenario: A check between two actions
+- **WHEN** a step checks a toast and then taps on
+- **THEN** the step is not cached, and the next run runs it live
+
+#### Scenario: A step that only acts
+- **WHEN** a step asks for no check and `expected_state` is not judged with it
+- **THEN** its replay makes no model call
+
+### Requirement: The look at a replayed step
+The look SHALL be shown the screens around the last replayed action, as the check after the last step is, and what it writes down SHALL NOT count as a value the step kept.
+
+#### Scenario: A toast from a replayed action
+- **WHEN** a replayed step shows a toast that is gone when the look is made
+- **THEN** the look is shown the screen with the toast
+
+#### Scenario: The look writes a value down
+- **WHEN** the look at a replayed step answers with something to keep
+- **THEN** the later steps still replay

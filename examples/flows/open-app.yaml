@@ -1,3 +1,7 @@
+# Clearing the app's data is something the agent may not do by default, so run every test that calls
+# this flow with `--allow clear-state` (or `allow: [clear-state]` in the user config,
+# ~/.config/apollo/config.yaml). Without it the data is not cleared: the test can error
+# or fail in this flow, or go on with what the app had stored.
 description: Start from a clean, signed-out app
 steps:
   - Launch the app with cleared state

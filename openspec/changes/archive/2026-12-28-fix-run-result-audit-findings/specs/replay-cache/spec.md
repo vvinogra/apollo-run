@@ -7,6 +7,10 @@ When `expected_state` has text, the last action step of `steps` SHALL heal only 
 - **WHEN** `steps` ends with an `assert:` or `device:` step, the last action step misses, runs live and does the wrong thing, and the check fails
 - **THEN** nothing is healed, the old entry stays and the next run runs that step live again
 
+#### Scenario: The check-only step acts
+- **WHEN** the check-only step performs an action other than a wait and passes
+- **THEN** the last action step is neither healed nor recorded
+
 #### Scenario: A failing check after replayed steps
 - **WHEN** steps were replayed from the cache and the check-only step fails
 - **THEN** its message says so and suggests `--cache update`

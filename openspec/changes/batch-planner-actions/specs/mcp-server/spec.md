@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Points in later batched host actions are checked
-When an `act` call holds several actions, a point target of any action after the first SHALL run only when the element that point named in the observation before the call is still in place on the screen the action is judged on and still holds the point; for a swipe or drag, its scroll container may stand in for it, and for a swipe that element or container may have new bounds. Otherwise the action SHALL NOT be performed and the batch SHALL stop with an `error` that says the screen changed.
+When an `act_on_device` call holds several actions, a point target of any action after the first SHALL run only when the element that point named in the observation before the call is still in place on the screen the action is judged on and still holds the point; for a swipe or drag, its scroll container may stand in for it, and for a swipe that element or container may have new bounds. Otherwise it SHALL NOT be performed and the batch SHALL stop with an `error` saying the screen changed.
 
 #### Scenario: Point on an element that is still there
 - **WHEN** a batch types into two fields by index and then taps Log in by its point

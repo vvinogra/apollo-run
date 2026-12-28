@@ -438,6 +438,8 @@ Limits and retries:
   --max-actions <n>        Cap on each test's actions (tapping a field and typing into it is one)
   --max-cost-usd <usd>     Cap on each test's cost
   --max-run-cost-usd <usd> Cost limit for the whole run (default 20); reaching it stops the run (exit 4)
+  A limit in the user config's limits: section (max_cost_usd, timeout_s, max_actions,
+  max_run_cost_usd) applies to every run: a flag only lowers it
 
 Output:
   --artifacts <dir>        Reports and per-test artifacts (default ./artifacts)

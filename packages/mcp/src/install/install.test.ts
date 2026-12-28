@@ -662,6 +662,18 @@ test('bundled skills: Claude Code frontmatter and no source project named', () =
   }
 });
 
+test('apollo-explore-app states its rules: a bug is confirmed from a fresh start, no harm, no test that would pass', () => {
+  const text = read(path.join(bundledSkillsDir(), 'apollo-explore-app', 'SKILL.md')).replace(/\s+/g, ' ');
+  const rules = [
+    /If it does not come back after two tries, list it as "seen once"/,
+    /`assertsHold` in the result says, in order, which checks hold at this moment\. At least one must be `false`/,
+    /would give a test that passes today\. Don't save one/,
+    /For a crash, the screen it kept you from and then the app itself/,
+    /do no harm/i,
+  ];
+  for (const rule of rules) assert.match(text, rule);
+});
+
 test('host-mode skills name only real tools, and use the debugging tools', () => {
   const dir = bundledSkillsDir();
   const tools = new Set(BUILTIN_TOOLS.map((t) => t.name));

@@ -11,8 +11,8 @@ that in this repository.
 The example runs the CLI from a checkout of apollo-run, which also builds the Android driver from
 source. `npm install -g apollo-run@<exact version>` works as well (the npm package ships the driver
 APKs with their checksums compiled in); pin an exact version and bump it deliberately. The
-example checks out `vvinogra/apollo-run` at a pinned commit into `./apollo`
-(`actions/checkout` with `repository:`, `ref:` set to a full commit SHA, `path: apollo` and
+example checks out `vvinogra/apollo-run` into `./apollo`
+(`actions/checkout` with `repository:`, `ref: main`, `path: apollo` and
 `persist-credentials: false`), runs `npm ci && npm run build` there, and then runs
 `node apollo/packages/cli/dist/bin.js run ...` from your repository's root, where your apollo
 workspace is. Pin `ref:` to a commit you have reviewed and bump it deliberately. Do not install

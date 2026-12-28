@@ -113,7 +113,7 @@ steps:
 export ANTHROPIC_API_KEY=...   # or any supported provider's key
 apollo-run doctor
 apollo-run run
-apollo-run report              # opens the results in the report viewer
+apollo-run report              # serves the results; open the printed URL
 ```
 
 `assert:` steps don't use a model, and a failed one fails the test no matter what the model says. Steps that passed before replay from a cache without calling the model. Runs produce JUnit, retry flaky tests, spread across devices and stop at a cost limit. To see a run without your own app, try [examples/try-it](examples/try-it).

@@ -70,6 +70,8 @@
 //   runner/src/replayer.test.ts > a different screen size misses everywhere (it is in the key)
 //   runner/src/replay-spec.test.ts > New app build or screen: another app version, build hash or platform misses every step
 //   cli/src/cli.test.ts > replay cache: a second run replays the passing test with no model calls and prints the counts
+// Scenario: Edited device step
+//   runner/src/device-step.test.ts > a device step is part of the replay key chain: changing it changes the keys of the steps after it
 // Scenario: Corrupt cache file
 //   replay/src/store.test.ts > file: corrupt, unknown version, wrong test and oversized files read as a miss with one warning
 //   runner/src/replay-spec.test.ts > Corrupt cache file: its steps run live with one warning, the next green run rewrites it, and the run after replays
@@ -79,6 +81,16 @@
 // Scenario: Secret typed
 //   runner/src/recorder.test.ts > a step typing ${secrets.x} stores only the placeholder
 //   runner/src/recorder.test.ts > a step with a non-replayable action or a secret value is not stored
+// Scenario: Second run of a test that remembers a value
+//   runner/src/step-memory.test.ts > a step that keeps a value, and every step given one, runs live and is not cached
+// Scenario: The value changes between runs
+//   runner/src/step-memory.test.ts > a step that keeps a value, and every step given one, runs live and is not cached
+// Scenario: A wrong action caught by the check-only step
+//   runner/src/replayer.test.ts > self-heal (${profile}): with a step after the last action, its heal waits for the check-only step
+// Scenario: The check-only step acts
+//   runner/src/replayer.test.ts > a check-only step that asks to act does nothing, fails the test and heals nothing
+// Scenario: A failing check after replayed steps
+//   runner/src/replayer.test.ts > a failing check-only step after replayed steps suggests --cache update
 //
 // Requirement text with no scenario of its own: `--cache off` and `--cache update`
 // (recorder.test.ts > without cache (--cache off) nothing is written; update mode (--cache update)

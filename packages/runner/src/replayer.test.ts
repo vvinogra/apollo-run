@@ -1188,6 +1188,20 @@ for (const profile of ['flash', 'pro'] as const) {
   });
 }
 
+test('a check-only step that asks to act does nothing, fails the test and heals nothing', async () => {
+  const tc = compiled([step('Tap Next'), step('Tap Add ten'), { kind: 'assert', assert: { visible: 'Next' }, source }], { expected_state: [step('The count is 12')] });
+  const store = newStore();
+  const cache = { store, appVersion: '1' };
+  assert.equal((await run(tc, [tapNext(), done(), tapTen(), done(), done()], { cache })).res.status, 'passed');
+  const before = cachedSteps(store);
+  // The second step misses and runs live, then the check wants to finish the work itself.
+  const r = await run(tc, [tapTen(), done(), tapNext(), done()], { cache }, new FakeApp(counterApp({ doneText: 'Plus ten' })));
+  assert.equal(r.res.status, 'failed', r.res.message);
+  assert.match(r.res.message, /the check may only look/);
+  assert.deepEqual(r.res.cache, { hits: 1, misses: 1, healQueued: 0, healed: 0 });
+  assert.deepEqual(cachedSteps(store), before);
+});
+
 test('a failing check-only step after replayed steps suggests --cache update', async () => {
   const store = newStore();
   const cache = { store, appVersion: '1' };

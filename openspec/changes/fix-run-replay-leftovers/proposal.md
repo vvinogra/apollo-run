@@ -35,6 +35,7 @@ None.
 ### Modified Capabilities
 
 - `replay-cache`: written checks on replay.
+- `test-dsl`: `expected_state` is judged by a step that only looks.
 - `agent-loop`: look-only checks, cleared data without the opt-in, the verifier in flash.
 - `ci-reporting`: narrowed reruns keep left-out failures; failing on a test with no device.
 - `cli-setup`: the wording of a dry run that is not ready.

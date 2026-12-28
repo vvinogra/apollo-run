@@ -318,3 +318,29 @@ test('list still reports a broken suite file in a shared folder, once', async (t
   const listed = await w.list();
   assert.deepEqual([listed.code, listed.problems.map((p) => p.file).sort()], [2, ['shared/ghost.yaml', 'shared/typo.yaml']]);
 });
+
+test('list names only suites among the files of a shared folder', async (t) => {
+  const layouts: [string, Record<string, string>][] = [
+    ['tests, flows and suites in one folder', shared('{ tests: e2e, flows: e2e, suites: e2e }', { '.apollo/env/dev.yaml': ENV, 'e2e/login.yaml': SMOKE, 'e2e/sign-in.yaml': FLOW, 'e2e/quick.yaml': SUITE })],
+    ['flows and suites in one folder', shared('{ flows: shared, suites: shared }', { '.apollo/env/dev.yaml': ENV, '.apollo/tests/login.yaml': SMOKE, 'shared/sign-in.yaml': FLOW, 'shared/quick.yaml': SUITE })],
+    ['suites at the workspace root', shared("{ suites: '.' }", { '.apollo/env/dev.yaml': ENV, '.apollo/tests/login.yaml': SMOKE, 'docker-compose.yml': COMPOSE, 'quick.yaml': SUITE })],
+  ];
+  for (const [layout, files] of layouts) {
+    const w = await world(t, files);
+    assert.deepEqual((await w.list()).suites, ['quick'], layout);
+    assert.deepEqual((await w.list(['--tag', 'smoke'])).suites, ['quick'], `${layout}, with a selection`);
+  }
+});
+
+test('list checks the files below the top of a folder that flows share with suites or env files', async (t) => {
+  for (const paths of ['{ flows: shared, suites: shared }', '{ flows: shared, env: shared }']) {
+    const w = await world(t, shared(paths, {
+      '.apollo/env/dev.yaml': ENV,
+      'shared/dev.yaml': ENV,
+      '.apollo/tests/login.yaml': SMOKE,
+      'shared/auth/broken.yaml': 'steps: 7\n',
+    }));
+    const listed = await w.list(['--env', 'dev']);
+    assert.deepEqual([listed.code, listed.problems.map((p) => p.file)], [2, ['shared/auth/broken.yaml']], paths);
+  }
+});

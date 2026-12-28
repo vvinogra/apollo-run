@@ -30,7 +30,7 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
 | `core/integrity.ts`, `core/pinned-checksums.ts` | helper install consent and SHA-256 checks |
 | `core/push.ts`, `core/image.ts` | push notification payloads and image checks for environment actions |
 | `grpc/client.ts` | gRPC client; the proto is loaded at runtime with `@grpc/proto-loader` (no generated TS) |
-| `core/readiness.ts` | ready = a real hierarchy read, 60 s timeout (`APOLLO_READINESS_TIMEOUT_MS`), named cause |
+| `core/readiness.ts` | ready = a real hierarchy read, 60 s timeout (120 s on a real iOS device; `APOLLO_READINESS_TIMEOUT_MS` sets it), named cause that says to raise it; on an iOS simulator it counts from the runner running, and the launch has 5 min of its own |
 | `core/stable.ts` | screenshot-hash polling, 300 ms poll, 5 s cap |
 | `core/cleanup.ts` | cleanup stack run on success, failure, abort and SIGINT/SIGTERM |
 | `core/capture.ts` | recorder/log processes with SIGINT stop and awaited file finalisation |

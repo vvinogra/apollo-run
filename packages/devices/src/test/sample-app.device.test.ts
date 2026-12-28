@@ -247,6 +247,11 @@ test('sample app on Android: input_text types over a default the field puts back
       await driver.perform({ type: 'input_text', text: 'qa@example.com' });
       await assertText(driver, 'email', 'q@exmple.com');
     });
+    await t.test('with clear, a prefix that comes back over the first key', async () => {
+      await tapField(driver, 'email', 'prefix');
+      await driver.perform({ type: 'input_text', text: '5551234', clear: true });
+      await assertText(driver, 'email', '+1 5551234');
+    });
     await t.test('after a lost key', async () => {
       await tapField(driver, 'email', 'lose_a_key', 'refill');
       await driver.perform({ type: 'input_text', text: 'qa@example.com' });
@@ -536,5 +541,46 @@ test('sample app on Android: a screenshot taken right after a screen opens or cl
   } finally {
     // Back to the home screen: the smoke test starts there.
     await driver.dispose({ reset: true });
+  }
+});
+
+test('sample app on Android: launch_app args arrive as intent extras', { skip }, async () => {
+  await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: {},
+  }).start();
+  try {
+    // Text that would not survive a shell command line: nothing on the way may split or retype it.
+    const args = { a_user: 'qa+1@example.com', b_words: "two words, a 'quote' and ünïcode", c_number: '42', d_flag: 'true', e_dash: '-x' };
+    await driver.perform({ type: 'launch_app', appId: SAMPLE, args });
+    const obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'launched'));
+    assert.equal(byId(obs, 'launched').text, Object.entries(args).map(([k, v]) => `${k}:String=${v}`).join('\n'));
+  } finally {
+    await driver.dispose();
+  }
+});
+
+/** Sends an argument type no `launch_app` action can express, which only the raw request can. */
+class OddArgumentDriver extends AndroidDriver {
+  async launchWithType(type: string): Promise<void> {
+    await this.write('launchApp', {
+      appUpload: { packageName: SAMPLE }, allowAllPermissions: false,
+      arguments: { user: { type, value: 's3cret' } }, permissions: {}, shouldUninstallBeforeLaunch: false,
+    });
+  }
+}
+
+test('sample app on Android: a launch argument of an unknown type fails the launch', { skip }, async () => {
+  const driver = new OddArgumentDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: {},
+  });
+  await driver.start();
+  try {
+    await assert.rejects(driver.launchWithType('Float'), (e: Error) =>
+      /launch argument "user" has the unsupported type "Float"/.test(e.message) && !e.message.includes('s3cret'));
+  } finally {
+    await driver.dispose();
   }
 });

@@ -27,6 +27,10 @@ On Android, `input_text` SHALL leave what the app makes of the whole text where 
 - **WHEN** the agent types with `clear` into a field that fills itself with a default when emptied
 - **THEN** the field holds only what was typed, and the action fails when the default cannot be selected and the text lands next to it
 
+#### Scenario: Clearing leaves a prefix
+- **WHEN** the agent types with `clear` into a field that puts a prefix back over the first keys typed over it
+- **THEN** the field holds the prefix followed by the whole text
+
 #### Scenario: No character arrives
 - **WHEN** the field reads as before and reports no change of its text
 - **THEN** the driver types once more, and the action fails when nothing arrives again
@@ -46,6 +50,10 @@ On Android, `input_text` SHALL leave what the app makes of the whole text where 
 #### Scenario: The field cannot be cleared
 - **WHEN** characters are missing and the field refuses to be emptied, or claims to be emptied and then set and changes nothing
 - **THEN** the action fails with how many characters arrived
+
+#### Scenario: The field ignores or cuts the set text
+- **WHEN** the driver sets the text and the field says it did, but still reads as before or keeps only the start up to its limit
+- **THEN** the action fails with counts only
 
 #### Scenario: The app formats the text
 - **WHEN** the field adds or changes characters as they are typed, as a phone number mask does

@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.Selection;
 import android.text.Spanned;
 import android.text.TextWatcher;
 import android.text.method.DigitsKeyListener;
@@ -18,6 +19,8 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.Switch;
 import android.widget.TextView;
+
+import java.util.TreeSet;
 
 /**
  * The main screen, with known widgets. Device tests assert on these exact labels,
@@ -138,6 +141,20 @@ public class MainActivity extends Activity {
             });
         }
 
+        // Launched with prefix, the email field keeps "+1 " in front: it is put back when it is removed.
+        if (getIntent().hasExtra("prefix")) {
+            email.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+                @Override public void afterTextChanged(Editable s) {
+                    if (s.toString().startsWith("+1 ")) return;
+                    s.replace(0, s.length(), "+1 ");
+                    Selection.setSelection(s, s.length());
+                }
+            });
+            email.setText("+1 ");
+        }
+
         // Launched with refill, the email field puts "x" back whenever it is emptied, as a field with a default does.
         if (getIntent().hasExtra("refill")) {
             email.addTextChangedListener(new TextWatcher() {
@@ -184,6 +201,22 @@ public class MainActivity extends Activity {
         root.addView(help);
         root.addView(code);
         root.addView(details);
+
+        // Shows each intent extra with its type, for the launch_app args test. Below everything, so it
+        // moves nothing.
+        Bundle extras = getIntent().getExtras();
+        if (extras != null) {
+            StringBuilder got = new StringBuilder();
+            for (String key : new TreeSet<>(extras.keySet())) {
+                Object value = extras.get(key);
+                if (value == null) continue;
+                got.append(key).append(':').append(value.getClass().getSimpleName()).append('=').append(value).append('\n');
+            }
+            TextView launched = new TextView(this);
+            launched.setId(R.id.launched);
+            launched.setText(got.toString().trim());
+            root.addView(launched);
+        }
         setContentView(root);
     }
 }

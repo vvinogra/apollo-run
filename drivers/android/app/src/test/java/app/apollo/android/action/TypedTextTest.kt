@@ -32,8 +32,8 @@ class TypedTextTest {
         val refuses: (String) -> Boolean = { false },
         /** What the field holds after it was set to a text, although it said yes. */
         val onSet: (String) -> String = { it },
-        /** Whether the field ignores being set, saying yes. */
-        val ignoresSet: Boolean = false,
+        /** Which texts the field ignores being set to, saying yes. */
+        val ignores: (String) -> Boolean = { false },
         /** What the app makes of the field once something was typed. */
         val onTyped: (String) -> String = { it },
         /** Whether focus moves away once the field is emptied, or once it is typed into. */
@@ -74,8 +74,9 @@ class TypedTextTest {
         override fun set(text: String): Boolean {
             done.add("set $text")
             if (refuses(text)) return false
-            if (!ignoresSet) {
-                this.text = onSet(text)
+            if (!ignores(text)) {
+                // A length limit cuts a set text too.
+                this.text = onSet(text).let { if (maxLength >= 0) it.take(maxLength) else it }
                 from = this.text.length
                 to = from
             }
@@ -185,9 +186,36 @@ class TypedTextTest {
     @Test
     fun aClearThatChangedNothingFails() {
         // The field says yes to every set and keeps what it had.
-        val field = FakeField("q@example.com", ignoresSet = true)
+        val field = FakeField("q@example.com", ignores = { true })
         assertEquals("13 of the 14 characters arrived, and the field did not take a change", failure { field.typeIn(email) })
         assertEquals(listOf("type $email", "set ", "set $email"), field.done)
+    }
+
+    @Test
+    fun aSetThatIsIgnoredFails() {
+        // The field says yes and keeps what it had: after keys out of order, and after keys lost twice.
+        for (field in listOf(
+            FakeField("qxa@eample.com", ignores = { it.isNotEmpty() }),
+            FakeField("q@example.com", "qa@exmple.com", ignores = { it.isNotEmpty() }),
+        )) {
+            val error = failure { field.typeIn(email) }!!
+            assertTrue(error, error.endsWith("characters arrived as typed, and the field did not take a change"))
+        }
+    }
+
+    @Test
+    fun aSetTextTheLimitCutsFails() {
+        // A different key lost on each try: the set text is cut too, and reads like a whole one.
+        val field = FakeField("124567", "134567", maxLength = 6)
+        assertEquals("the field kept only the first 6 of the 7 characters typed (it allows 6)", failure { field.typeIn("1234567") })
+    }
+
+    @Test
+    fun aCodeFieldThatLostAKeyIsNotSubmittedTwice() {
+        // It submits and empties itself on the second try: setting the code would submit it again.
+        val field = FakeField("12345", "123456", onTyped = { if (it.length == 6) "" else it })
+        field.typeIn("123456")
+        assertEquals(listOf("type 123456", "set ", "type 123456"), field.done)
     }
 
     @Test
@@ -238,6 +266,73 @@ class TypedTextTest {
         val field = FakeField("bd", text = "ae", tellsHint = false, onSet = { it.uppercase() })
         assertEquals("2 of the 3 characters arrived, and the field could not be put back to type again", failure { field.typeIn("bcd") })
         assertEquals(listOf("type bcd", "set ae"), field.done)
+    }
+
+    @Test
+    fun beforeApi26ATextThatHoldsTheHintIsNotWrittenNextToIt() {
+        for ((hint, value) in listOf("0" to "100", "0.00" to "10.00", "example.com" to "qa@example.com")) {
+            val field = FakeField(tellsHint = false, hint = hint)
+            field.typeIn(value)
+            assertEquals(listOf("type $value"), field.done)
+            assertEquals(value, field.text)
+        }
+    }
+
+    @Test
+    fun beforeApi26ALostKeyIsTypedAgainIntoAFieldWhoseHintTheTextHolds() {
+        for (typed in listOf("10", "010")) {
+            val field = FakeField(typed, "100", tellsHint = false, hint = "0")
+            field.typeIn("100")
+            assertEquals("100", field.text)
+            assertFalse("the hint was written into the field", "set 0" in field.done)
+        }
+    }
+
+    @Test
+    fun beforeApi26TextBehindTheCursorIsNotAHint() {
+        val field = FakeField(text = "5", from = 0, tellsHint = false)
+        field.typeIn("100")
+        assertEquals(listOf("select 0-1", "select 0-0", "type 100"), field.done)
+        assertEquals("1005", field.text)
+    }
+
+    @Test
+    fun beforeApi26AFormattedTextMayEndInTheHint() {
+        for ((value, shown) in listOf("1000" to "1,000", "1500" to "1,500")) {
+            val field = FakeField(tellsHint = false, hint = "0", onTyped = { shown })
+            field.typeCleared(value)
+            assertEquals(listOf("type $value"), field.done)
+        }
+    }
+
+    @Test
+    fun aPrefixThatSwallowsTheFirstKeysIsTypedAfter() {
+        // The prefix comes back over the first key, or over all of them when the cursor goes to its start.
+        for (swallow in listOf<(String) -> String>({ "+1 " + it.drop(1) }, { "+1 " })) {
+            val field = FakeField(
+                text = "+1 ",
+                onTyped = { if (it.startsWith("+1 ")) it else swallow(it) },
+                onSet = { if (it.startsWith("+1 ")) it else "+1 " },
+            )
+            field.typeCleared("5551234")
+            assertEquals(listOf("select 0-3", "type 5551234", "set 5", "set +1 ", "type 5551234"), field.done)
+            assertEquals("+1 5551234", field.text)
+        }
+    }
+
+    @Test
+    fun aDefaultThatComesBackForARejectedTextIsNotTakenForAPrefix() {
+        val field = FakeField(text = "1", onTyped = { "1" })
+        field.typeCleared("200")
+        assertEquals(listOf("select 0-1", "type 200", "set 2", "set 1"), field.done)
+        assertEquals("1", field.text)
+    }
+
+    @Test
+    fun aLostKeyNextToADefaultTheTextStartsWithIsNoPrefix() {
+        val field = FakeField("10", "100", text = "1")
+        field.typeCleared("100")
+        assertEquals("100", field.text)
     }
 
     @Test

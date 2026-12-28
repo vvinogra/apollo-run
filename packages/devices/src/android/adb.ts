@@ -316,6 +316,40 @@ export class Adb {
       await clock.sleep(Math.min(pollMs, Math.max(0, capMs - (clock.now() - started))), signal).catch(() => undefined);
     }
   }
+
+  /**
+   * The activity manager's "Force stopping" lines for a package, or null when the log cannot be
+   * read. Each carries its time, so a line that was not there before is a new force-stop.
+   */
+  async forceStopLines(serial: string, pkg: string, signal?: AbortSignal): Promise<string[] | null> {
+    assertPackageName(pkg);
+    try {
+      const r = await this.run(serial, ['logcat', '-d', '-b', 'system', '-v', 'threadtime', '-s', 'ActivityManager:I'], { timeoutMs: 10_000, signal });
+      if (r.code !== 0) return null;
+      return r.stdout.split('\n').map((l) => l.trimEnd()).filter((l) => l.includes(`Force stopping ${pkg} appid=`));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * `pm clear` returns while a force-stop it queued ("clearApplicationUserData") may still be
+   * waiting to run, and only the log says when it does: poll for its line, not one of `before`.
+   * Returns false at the cap, on abort, or when the log cannot tell: it is unreadable, or lacks
+   * the line `pm clear` writes before it returns.
+   */
+  async waitForClearForceStop(serial: string, pkg: string, before: readonly string[], capMs = 5_000, pollMs = 100, signal?: AbortSignal, clock: Clock = systemClock): Promise<boolean> {
+    const seen = new Set(before);
+    const started = clock.now();
+    for (;;) {
+      if (signal?.aborted) return false;
+      const added = (await this.forceStopLines(serial, pkg, signal))?.filter((l) => !seen.has(l));
+      if (!added?.length) return false;
+      if (added.some((l) => l.endsWith(': clearApplicationUserData'))) return true;
+      if (clock.now() - started >= capMs) return false;
+      await clock.sleep(Math.min(pollMs, Math.max(0, capMs - (clock.now() - started))), signal).catch(() => undefined);
+    }
+  }
 }
 
 function assertPort(port: number): void {

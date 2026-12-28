@@ -143,6 +143,30 @@ test('an env variable and a params row can hold escaped text', async () => {
   assert.equal((tc!.steps[0] as { text: string }).text, 'Run echo ${env.HOME} and ${env.PATH}');
 });
 
+test('a value carries an escaped variables or params reference to the step as written', async () => {
+  const [tc] = await compile(
+    ['name: T ${params.cmd}', "params: [{ cmd: '\\${params.x} of ${variables.tpl}' }]", 'steps:', "  - 'Type ${params.cmd}'", "  - { flow: f, with: { a: '${params.cmd}' } }"],
+    {
+      '.apollo/env/dev.yaml': yaml('app: { android: com.example.app }', String.raw`variables: { tpl: '\${variables.tpl}' }`),
+      '.apollo/flows/f.yaml': yaml('name: F', String.raw`params: { a: , b: '\${params.a}' }`, 'steps:', "  - 'Type ${params.a} then ${params.b}'"),
+    },
+  );
+  const literal = '${params.x} of ${variables.tpl}';
+  assert.deepEqual(tc!.steps.map((s) => (s as { text: string }).text), [`Type ${literal}`, `Type ${literal} then \${params.a}`]);
+  assert.equal(tc!.name, `T ${literal}`);
+  assert.deepEqual(tc!.params, { cmd: literal });
+});
+
+test('a value cannot carry an escaped secret', async () => {
+  for (const lines of [
+    ['name: T', String.raw`params: [{ cmd: '\${secrets.password}' }]`, 'steps:', "  - 'Type ${params.cmd}'"],
+    ['name: T', 'steps:', String.raw`  - { flow: f, with: { a: '\${secrets.password}' } }`],
+  ]) {
+    assert.match(await rejected(lines, { '.apollo/flows/f.yaml': yaml('name: F', 'params: [a]', 'steps:', "  - 'Type ${params.a}'") }), /cannot be written literally/);
+  }
+  await assert.rejects(compile(['name: T', 'steps: [Tap]'], { '.apollo/env/dev.yaml': yaml(String.raw`variables: { a: '\${secrets.password}' }`) }), /cannot reference \$\{secrets\.password\}/);
+});
+
 test('an unclosed alias that ends the text is a near miss, one followed by more text is not', () => {
   for (const written of ['{secret.password', '{vars.user', '{secrts.password  ', 'x {env.user']) {
     const { problems } = substitute(written, {});

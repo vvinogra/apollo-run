@@ -22,6 +22,10 @@ A backslash before text that loading would otherwise refuse or substitute SHALL 
 - **WHEN** a step types `\${env.HOME}`
 - **THEN** the step holds `${env.HOME}`
 
+#### Scenario: Through a params row
+- **WHEN** a params row holds `\${variables.x}` and a step types `${params.cmd}`
+- **THEN** the step holds `${variables.x}`
+
 #### Scenario: Secret
 - **WHEN** a step types `\${secrets.password}`
 - **THEN** loading fails and says it cannot be written literally

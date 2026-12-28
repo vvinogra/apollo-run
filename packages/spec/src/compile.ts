@@ -4,7 +4,7 @@ import { MAX_PUSH_PAYLOAD_BYTES, apnsPayloadJson, pushContentProblem, type PushC
 import { SpecError, formatIssue, type FieldPath, type SpecIssue } from './errors.js';
 import { FlowLibrary, bindFlowParams } from './flows.js';
 import type { LoadedEnv } from './env.js';
-import { REFERENCE_PATTERN, memoryNames, printable, substitute, type Bindings } from './placeholders.js';
+import { REFERENCE_PATTERN, memoryNames, printable, substitute, unescapeLiterals, type Bindings } from './placeholders.js';
 import { TestCase, assertionSelector, type Assertion, type DeviceAction, type Expectation, type Platform, type Step } from './schema.js';
 import { SelectorSyntaxError, parseSelector, rolePlatforms, roleTypo } from './selector.js';
 import { isWithin, testIdFromPath, toPosix, type Workspace } from './workspace.js';
@@ -187,6 +187,7 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
           secrets: secretNames,
           paramsLabel: 'a params row cannot use params; write the value itself',
           memory: true,
+          value: true,
         }),
       ]),
     );
@@ -197,7 +198,9 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
       paramsLabel: row ? `row ${index + 1} of params` : 'the test has no params',
       memory: true,
     };
-    return { index, row, ctx, bindings, name: ctx.text(test.name, ['name'], { ...bindings, memory: false }) };
+    // What listings and reports show of the row: the text its values stand for.
+    const shown = row && Object.fromEntries(Object.entries(row).map(([k, v]) => [k, unescapeLiterals(v)]));
+    return { index, row: shown, ctx, bindings, name: ctx.text(test.name, ['name'], { ...bindings, memory: false }) };
   });
   const names = rowNames(cases.map((c) => ({ name: c.name, row: c.row })), /\$\{params\./.test(test.name));
 
@@ -821,7 +824,7 @@ class Expander {
     const given: Record<string, string> = {};
     for (const [k, v] of Object.entries(call.with ?? {})) {
       const p = [...at, 'with', k];
-      given[k] = this.text(source.scalarString(p, v), p, bindings, source, stack);
+      given[k] = this.text(source.scalarString(p, v), p, { ...bindings, value: true }, source, stack);
     }
     let flow;
     try {
@@ -850,7 +853,7 @@ class Expander {
           k,
           v === undefined || Object.hasOwn(given, k)
             ? v
-            : this.text(v, ['params', k], { variables: bindings.variables, secrets: bindings.secrets, paramsLabel: 'flow param defaults cannot use params', memory: false }, flow.source, inner),
+            : this.text(v, ['params', k], { variables: bindings.variables, secrets: bindings.secrets, paramsLabel: 'flow param defaults cannot use params', memory: false, value: true }, flow.source, inner),
         ]),
       );
     }

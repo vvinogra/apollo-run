@@ -32,6 +32,11 @@ export interface Bindings {
   memory?: boolean;
   /** Free text that is never typed or matched (`description`): near misses of a reference are not reported. */
   prose?: boolean;
+  /**
+   * The result is a value that other text inserts (a params row, a `with:` value, a flow default):
+   * its escapes are checked here, kept, and removed where it is inserted.
+   */
+  value?: boolean;
 }
 
 export interface SubstitutionResult {
@@ -171,7 +176,8 @@ export function misspelledReferences(text: string): string[] {
  * where they are written, and env variables may not hold references. An inserted value that
  * still holds a `${params.x}` or `${variables.x}` reference is an error; `${secrets.x}` inside an
  * inserted value stays a placeholder and is validated and recorded like one written directly.
- * A backslash before reference-like text is removed and the text kept (not in a `prose` field).
+ * A backslash before reference-like text is removed and the text kept (not in a `prose` field, and
+ * in a `value` only where that value is inserted).
  */
 export function substitute(text: string, bindings: Bindings): SubstitutionResult {
   const problems: string[] = [];
@@ -188,7 +194,8 @@ export function substitute(text: string, bindings: Bindings): SubstitutionResult
     else secrets.push(key);
   };
   const inserted = (value: string, via: string): string => {
-    for (const m of value.matchAll(REFERENCE_PATTERN)) {
+    // Real references only: what a backslash protects is literal.
+    for (const m of replaceEscapes(value, () => '\0').matchAll(REFERENCE_PATTERN)) {
       if (m[1] === 'secrets') secret(m[0], m[2]!, via);
       else if (m[1] === 'memory') remembered(m[0], m[2]!, via);
       else problems.push(`the value of ${via} contains ${m[0]}, which is not substituted again; references in values are resolved where the value is written`);
@@ -198,16 +205,23 @@ export function substitute(text: string, bindings: Bindings): SubstitutionResult
   // Where each substituted (or kept) reference starts and ends in the output.
   const boundaries: number[] = [];
   let shift = 0;
+  /** What each match of `escapes` stands for in a `value`, its backslashes kept. */
+  const kept: string[] = [];
   const escapes = bindings.prose ? REFERENCE_PATTERN : ESCAPED_OR_REFERENCE;
   const out = text.replace(escapes, (match: string, ...groups: unknown[]) => {
     const offset = groups[groups.length - 2] as number;
     const [token, ns, key] = (bindings.prose ? [undefined, ...groups] : groups) as [string | undefined, string, string];
-    if (token !== undefined && !needsEscape(token, offset + match.length < text.length)) return match;
+    if (token !== undefined && !needsEscape(token, offset + match.length < text.length)) {
+      kept.push(match);
+      return match;
+    }
     if (token !== undefined && /^\$\{(secrets|memory)\.[A-Za-z0-9_-]+\}$/.test(token)) {
       problems.push(`"\\${token}" cannot be written literally: the run fills in ${token} wherever it appears`);
     }
     // Escaped text is inserted like a value: nothing next to it may join it into a reference.
-    const value = token ?? resolve(match, ns, key);
+    const written = token === undefined ? resolve(match, ns, key) : match;
+    kept.push(written);
+    const value = token ?? unescapeLiterals(written);
     const start = offset + shift;
     boundaries.push(start, start + value.length);
     shift += value.length - match.length;
@@ -226,7 +240,8 @@ export function substitute(text: string, bindings: Bindings): SubstitutionResult
   }
   // A joined reference already says what is wrong with the text around a value.
   if (!bindings.prose && !joined) problems.push(...misspelledReferences(text));
-  return { text: out, problems, secrets, memory };
+  let next = 0;
+  return { text: bindings.value ? text.replace(escapes, () => kept[next++]!) : out, problems, secrets, memory };
 
   function resolve(match: string, ns: string, key: string): string {
     if (ns === 'secrets') {

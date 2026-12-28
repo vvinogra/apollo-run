@@ -30,7 +30,7 @@ import { apnsPayload, assertPushContent } from '../core/push.js';
 import { ImageStage } from '../core/image.js';
 import { Simctl, SIMCTL_PRIVACY } from './simctl.js';
 import { AppMetadataError, validateIosApp } from './app-metadata.js';
-import { blockedByDialog, clearLeftoverDialog, DIALOG_DETECT_MS } from './leftover-dialog.js';
+import { blockedByDialog, clearLeftoverDialog, DIALOG_DETECT_MS, refusedByOldSpringBoard } from './leftover-dialog.js';
 import { foregroundLookupOrder } from './springboard.js';
 
 export const IOS_DRIVER_RUNNER_BUNDLE_ID = 'app.apollo.iosUITests.xctrunner';
@@ -162,7 +162,8 @@ export class IosSimulatorDriver extends GrpcDriverBase {
    * failure. Both attempts share one readiness budget, which counts the time a
    * launched runner has had to answer, not the launches (`launchTimeoutMs` bounds
    * those), so this fails with a named cause. A system dialog that kept the
-   * runner from starting is closed before the restart. Then the runner's
+   * runner from starting is closed before the restart, and a launch that still
+   * reached the old SpringBoard is made once more. Then the runner's
    * identity is checked and it is told the installed app ids.
    */
   private async startAndAwaitReady(signal: AbortSignal): Promise<void> {
@@ -185,12 +186,21 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       signal.throwIfAborted();
       // If it cannot be closed, the restart is still worth a try: XCTest gets past some dialogs then.
       const restorePermissions = blocked
-        ? await clearLeftoverDialog(this.simctl, this.udid, { signal }).catch(() => undefined) : undefined;
-      signal.throwIfAborted();
+        ? await clearLeftoverDialog(this.simctl, this.udid, { signal, clock: this.clock }).catch(() => undefined) : undefined;
       attempts = 2;
-      this.spawnRunner();
       try {
-        await this.awaitReady(signal, remaining);
+        signal.throwIfAborted();
+        const relaunched = this.clock.now();
+        this.spawnRunner();
+        await this.awaitReady(signal, remaining).catch(async (err: unknown) => {
+          const left = remaining - (this.clock.now() - relaunched);
+          if (!restorePermissions || left <= 0 || signal.aborted || !refusedByOldSpringBoard(this.runnerLog.recent(20))) throw err;
+          await this.stopRunner();
+          signal.throwIfAborted();
+          attempts = 3;
+          this.spawnRunner();
+          await this.awaitReady(signal, left);
+        });
       } finally {
         await restorePermissions?.();
       }

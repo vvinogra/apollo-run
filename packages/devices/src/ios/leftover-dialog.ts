@@ -5,6 +5,7 @@
  * terminating the app that asked leaves it on screen. iOS then stores the unanswered permission as
  * denied, so that is put back to "not asked yet" with `simctl privacy reset`.
  */
+import { systemClock, type Clock } from '../core/clock.js';
 import { assertAppId } from '../core/quote.js';
 import type { Simctl } from './simctl.js';
 
@@ -20,6 +21,16 @@ const BLOCKED = /Failed to background test runner/i;
 export function blockedByDialog(lines: readonly string[]): boolean {
   return lines.some((l) => BLOCKED.test(l));
 }
+
+/** `launchctl stop` returns before SpringBoard is gone; a launch that reaches the dying one fails with this. */
+const OLD_SPRINGBOARD = /system shell \(SpringBoard[^)]*\) probably crashed/i;
+
+export function refusedByOldSpringBoard(lines: readonly string[]): boolean {
+  return lines.some((l) => OLD_SPRINGBOARD.test(l));
+}
+
+/** Longest wait for the new SpringBoard process; it took about 0.5 s where measured. */
+const SPRINGBOARD_WAIT_MS = 5_000;
 
 /** TCC services an app asks for with a dialog -> `simctl privacy` services. */
 const TCC_TO_SIMCTL: Record<string, string> = {
@@ -42,15 +53,23 @@ const TCC_TO_SIMCTL: Record<string, string> = {
  */
 export async function clearLeftoverDialog(
   simctl: Simctl, udid: string,
-  opts: { signal?: AbortSignal; warn?: (message: string) => void } = {},
+  opts: { signal?: AbortSignal; clock?: Clock; warn?: (message: string) => void } = {},
 ): Promise<() => Promise<void>> {
-  const { signal, warn = (m) => process.emitWarning(m) } = opts;
+  const { signal, clock = systemClock, warn = (m) => process.emitWarning(m) } = opts;
   const answers = (s?: AbortSignal): Promise<Map<string, string> | null> => simctl.permissionAnswers(udid, s).catch(() => null);
+  const pid = (): Promise<number | null> => simctl.springboardPid(udid, signal).catch(() => null);
   const before = await answers(signal);
+  const oldPid = await pid();
   await simctl.checked(['spawn', udid, 'launchctl', 'stop', 'com.apple.SpringBoard'], { signal, timeoutMs: 15_000 });
   // An unanswered location request is not stored, but locationd goes on waiting for its answer
   // and shows no dialog for the next request until it is restarted.
-  await simctl.run(['spawn', udid, 'launchctl', 'stop', 'com.apple.locationd'], { signal, timeoutMs: 15_000 });
+  await simctl.run(['spawn', udid, 'launchctl', 'stop', 'com.apple.locationd'], { signal, timeoutMs: 15_000 }).catch(() => undefined);
+  // Not knowing the old pid, there is nothing to compare with: the caller launches once more if refused.
+  for (const until = clock.now() + SPRINGBOARD_WAIT_MS; oldPid !== null && !signal?.aborted && clock.now() < until;) {
+    const now = await pid();
+    if (now !== null && now !== oldPid) break;
+    await clock.sleep(200, signal).catch(() => undefined);
+  }
   // Without the signal: a cancelled start must not leave the permission denied either.
   return async () => {
     const after = before && await answers();

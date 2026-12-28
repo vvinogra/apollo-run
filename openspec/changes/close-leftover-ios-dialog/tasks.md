@@ -6,6 +6,7 @@
 - [x] 1.3 Name the dialog in the error on a real device
 
 ## 2. Close
-- [ ] 2.1 Prove on simulators (iOS 18 and 26) with camera, location and notification dialogs
-- [x] 2.2 Check `back` in Settings in the simulator smoke test
-- [x] 2.3 Docs and changeset
+- [x] 2.1 Prove on simulators (iOS 18 and 26) with camera, location and notification dialogs
+- [ ] 2.2 Prove the repeated launch and the wait for the new SpringBoard on iOS 18
+- [x] 2.3 Check `back` in Settings in the simulator smoke test
+- [x] 2.4 Docs and changeset

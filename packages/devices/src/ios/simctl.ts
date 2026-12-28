@@ -61,6 +61,13 @@ export class Simctl {
     return Object.keys(JSON.parse(r.stdout) as Record<string, unknown>);
   }
 
+  /** The pid of the simulator's SpringBoard, or null while none runs. */
+  async springboardPid(udid: string, signal?: AbortSignal): Promise<number | null> {
+    const list = await this.checked(['spawn', udid, 'launchctl', 'list'], { signal, timeoutMs: 15_000 });
+    const m = /^\s*(\d+)\s+\S+\s+com\.apple\.SpringBoard\s*$/m.exec(list);
+    return m ? Number(m[1]) : null;
+  }
+
   /**
    * Resident memory (KB) of `bundleId`'s running app on simulator `udid`, or null when it is not
    * running: its pid from `simctl spawn <udid> launchctl list`, then the host's `ps -o rss= -p <pid>`

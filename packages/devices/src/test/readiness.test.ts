@@ -258,11 +258,13 @@ test('a driver that is not ready in time names APOLLO_READINESS_TIMEOUT_MS and t
 const BLOCKED = 'Failed to initialize for UI testing: Error Code=10300 "Failed to background test runner within 30.0s."';
 
 /** A simulator with a permission dialog open: runners give up after 30.5 s until SpringBoard is restarted. */
-function iosWithDialog(opts: { stopFails?: boolean; deniedService?: string } = {}) {
+function iosWithDialog(opts: { stopFails?: boolean; deniedService?: string; refusals?: number } = {}) {
   const { deniedService = 'kTCCServiceCamera' } = opts;
   const sim = slowIos({ launchMs: 1_000, answerMs: 5_000 });
   const answering = sim.rpc;
   let open = true;
+  let refusals = opts.refusals ?? 0;
+  let listed = 0;
   const seen = new Map<FakeChild, number>();
   const old = 'kTCCServicePhotos|com.example.other|0';
   sim.host.hooks.push(({ file, args }) => {
@@ -271,6 +273,8 @@ function iosWithDialog(opts: { stopFails?: boolean; deniedService?: string } = {
       if (opts.stopFails) return { code: 1, stdout: '', stderr: 'no such service' };
       open = false;
     }
+    // The old SpringBoard is still listed once after the stop.
+    if (words.endsWith('launchctl list')) return { code: 0, stdout: `PID\tStatus\tLabel\n${open || listed++ === 0 ? 100 : 200}\t0\tcom.apple.SpringBoard\n`, stderr: '' };
     if (words.includes('getenv')) return { code: 0, stdout: '/sim/data\n', stderr: '' };
     if (file === 'sqlite3') return { code: 0, stdout: `${old}\n${open ? '' : `${deniedService}|com.example.app|0\n`}`, stderr: '' };
     return undefined;
@@ -280,6 +284,12 @@ function iosWithDialog(opts: { stopFails?: boolean; deniedService?: string } = {
     if (!seen.has(runner)) { seen.set(runner, sim.clock.now()); runner.stderr.write('Interface orientation changed to Portrait\n'); }
     const age = sim.clock.now() - seen.get(runner)!;
     if (open && age >= 30_500 && !runner.hasExited()) { runner.stderr.write(`${BLOCKED}\n`); setImmediate(() => runner.exit(0)); }
+    if (!open && refusals > 0) {
+      refusals--;
+      runner.stderr.write('The system shell (SpringBoard:100) probably crashed.\n');
+      setImmediate(() => runner.exit(64));
+      throw Object.assign(new Error('UNAVAILABLE'), { code: 14 });
+    }
     if (open || age < 5_000) throw Object.assign(new Error('UNAVAILABLE'), { code: 14 });
     return { success: true, hierarchy: sim.rpc.hierarchy, screenWidth: 390, screenHeight: 844 };
   });
@@ -306,6 +316,33 @@ test('iOS: a system dialog left open is closed, and the permission it asked for 
   assert.deepEqual(cmds.filter((c) => c.includes(' privacy ')), ['simctl privacy AAAA-BBBB reset camera com.example.app']);
   assert.deepEqual(warnings, []);
   await sim.driver.dispose();
+});
+
+test('iOS: the runner is launched once the new SpringBoard is up, and once more if the old one refused it', async () => {
+  const sim = iosWithDialog({ refusals: 1 });
+  await sim.driver.start();
+  assert.equal(sim.driver.readiness?.attempts, 3);
+  const cmds = sim.host.simctlCommands();
+  const lists = cmds.slice(cmds.findIndex((c) => c.endsWith('stop com.apple.SpringBoard'))).filter((c) => c.endsWith('launchctl list'));
+  assert.equal(lists.length, 2, 'waited until another pid was listed');
+  assert.ok(cmds.includes('simctl privacy AAAA-BBBB reset camera com.example.app'));
+  await sim.driver.dispose();
+
+  const stuck = iosWithDialog({ refusals: 9 });
+  await assert.rejects(stuck.driver.start(), { reason: 'process_exited', message: /probably crashed/ });
+  assert.equal(stuck.runners(), 3);
+});
+
+test('iOS: a start cancelled while SpringBoard restarts still resets the permission', async () => {
+  const sim = iosWithDialog();
+  const cancel = new AbortController();
+  sim.host.hooks.unshift(({ args }) => {
+    if (args.includes('com.apple.locationd')) cancel.abort(new Error('cancelled'));
+    return undefined;
+  });
+  await assert.rejects(sim.driver.start(cancel.signal));
+  assert.equal(sim.runners(), 1);
+  assert.ok(sim.host.simctlCommands().includes('simctl privacy AAAA-BBBB reset camera com.example.app'));
 });
 
 test('iOS: a permission that simctl cannot put back is a warning, not a failed start', async () => {

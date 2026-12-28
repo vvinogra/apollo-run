@@ -7,6 +7,10 @@ When a system dialog on an iOS simulator keeps the XCTest runner from starting, 
 - **WHEN** a run ends with the camera prompt open on the simulator and another run starts
 - **THEN** the driver starts, and the app asks for the camera again
 
+#### Scenario: Launch that reaches the old SpringBoard
+- **WHEN** the restarted runner is refused because SpringBoard is still going down
+- **THEN** the driver launches it once more within the same budget
+
 #### Scenario: Permission that cannot be reset
 - **WHEN** the closed dialog asked for a permission `simctl privacy` does not know
 - **THEN** the driver starts, and a warning names the app and the permission

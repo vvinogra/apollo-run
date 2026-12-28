@@ -510,6 +510,10 @@ export class AndroidDriver extends GrpcDriverBase {
           try {
             await this.clearAppState(action.appId, signal);
           } catch (e) { throw new DriverActionError('launch_app', `clear state: ${(e as Error).message}`, { cause: e }); }
+        } else {
+          // Launch means a new process: the launch intent alone clears the app's screens but brings
+          // back a running process with everything it holds in memory. (Clearing the data stops it too.)
+          await this.adb.forceStop(s, action.appId, signal);
         }
         if (action.permissions) await this.applyPermissions(action.appId, action.permissions, signal);
         await this.write('launchApp', {

@@ -88,13 +88,14 @@ test('Android launch_app with clearState stops each wait after 10 s, then launch
   assert.equal(order.at(-1), 'launch');
 });
 
-test('Android launch_app without clearState does not stop the app or wait', async () => {
+test('Android launch_app without clearState stops the app, and neither clears it nor waits', async () => {
   const { driver, host } = driverShowing([OPEN]);
   await driver.start();
   try {
     await driver.perform({ type: 'launch_app', appId: APP });
     assert.ok(!host.adbCommands().includes(DUMP));
-    assert.ok(!host.adbCommands().includes(`shell am force-stop ${APP}`));
+    assert.ok(host.adbCommands().includes(`shell am force-stop ${APP}`));
+    assert.ok(!host.adbCommands().includes(`shell pm clear ${APP}`));
   } finally {
     await driver.dispose();
   }

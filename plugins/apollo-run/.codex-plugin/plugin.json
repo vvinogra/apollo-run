@@ -1,0 +1,41 @@
+{
+  "name": "apollo-run",
+  "version": "0.2.1",
+  "description": "Give your coding agent a phone: open your Android or iOS app on an emulator, simulator or device, tap through it, read logs and network traffic, check fixes and save the steps as YAML tests.",
+  "author": {
+    "name": "vvinogra",
+    "url": "https://github.com/vvinogra"
+  },
+  "homepage": "https://github.com/vvinogra/apollo-run#readme",
+  "repository": "https://github.com/vvinogra/apollo-run",
+  "license": "Apache-2.0",
+  "keywords": [
+    "mobile",
+    "android",
+    "ios",
+    "qa",
+    "testing",
+    "emulator",
+    "flutter",
+    "react-native",
+    "mcp"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "apollo-run",
+    "shortDescription": "Test your iOS and Android apps",
+    "longDescription": "apollo-run lets your agent open your Android or iOS app on an emulator, simulator or real device, tap through it, read its logs and network traffic, and check its own fixes. It saves the steps as plain YAML tests that run in CI. The MCP server runs on your computer and needs Node 22.12 or later, plus the Android SDK for Android or a Mac with Xcode 16 or later for iOS.",
+    "developerName": "vvinogra",
+    "category": "Developer Tools",
+    "websiteURL": "https://github.com/vvinogra/apollo-run",
+    "supportURL": "https://github.com/vvinogra/apollo-run/issues",
+    "privacyPolicyURL": "https://github.com/vvinogra/apollo-run/blob/main/plugins/apollo-run/README.md#privacy",
+    "defaultPrompt": [
+      "Explore my app and find bugs.",
+      "Reproduce this bug on the emulator, fix it and add a test."
+    ],
+    "composerIcon": "./assets/logo.svg",
+    "logo": "./assets/logo.svg"
+  }
+}

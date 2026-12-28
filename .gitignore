@@ -27,4 +27,6 @@ __pycache__/
 
 # npm package assembled by scripts/pack-npm.mjs
 /.npm-package/
+# plugin ZIP built by scripts/pack-plugin.mjs
+/apollo-run-codex-plugin-*.zip
 benchmarks/batch-actions/results/

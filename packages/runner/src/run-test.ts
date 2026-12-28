@@ -1146,8 +1146,9 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       if (!asked) {
         return { status: 'passed', reason: `replayed ${outcome.actions.length} cached action(s)`, actions: outcome.actions, actionsUsed: used, usage: zero() };
       }
-      // It only looks: its waits are no part of the step's path.
-      const check = await live(maxActions - used, `Verify (observe only): ${asked}`);
+      // It only looks: its waits are no part of the step's path, and what it was asked is no part of
+      // the step's own text, so only the entry's own flag is carried on.
+      const { checks: _looked, ...check } = await live(maxActions - used, `Verify (observe only): ${asked}`);
       const reason = check.status === 'passed'
         ? check.reason
         : `${check.reason} (the step's actions were replayed from the replay cache without the model, then this check ran live; if the app or the step changed, rerun with --cache update to record the step live again)`;

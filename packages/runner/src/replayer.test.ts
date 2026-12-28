@@ -415,6 +415,17 @@ test('a Verify step that only waited is looked at again after its replay', async
   assert.deepEqual([bad.res.status, bad.calls, bad.res.steps[0]!.replay?.status], ['failed', 1, 'hit'], bad.res.message);
 });
 
+test('an entry with no check of its own does not get one from the expected-state look after its replay', async () => {
+  const store = newStore();
+  const cache = { store, appVersion: '1' };
+  const tc = compiled([step('Tap Next')], { expected_state: [step('The counter shows 1')] });
+  const pass = reply({ verdict: 'pass', reason: 'shown', evidence: '1' });
+  assert.equal((await run(tc, [tapNext(), done()], { cache, profile: 'pro', verifier: [pass] })).res.status, 'passed');
+  const again = await run(tc, [doneChecked('now')], { cache, profile: 'pro', verifier: [pass] });
+  assert.deepEqual([again.res.status, again.res.steps[0]!.replay?.status], ['passed', 'hit'], again.res.message);
+  assert.deepEqual(cachedSteps(store).map((s) => s.checks), [undefined]);
+});
+
 test('a check that could only be seen between actions keeps the step out of the cache', async () => {
   const store = newStore();
   const cache = { store, appVersion: '1' };

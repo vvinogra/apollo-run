@@ -235,7 +235,9 @@ export class IosDeviceDriver extends GrpcDriverBase {
 
   /** Start runner and forward, wait for readiness (one restart within one deadline), then identity and app ids. */
   private async startAndAwaitReady(signal: AbortSignal): Promise<void> {
-    const deadline = this.clock.now() + this.readinessTimeoutMs;
+    const started = this.clock.now();
+    const deadline = started + this.readinessTimeoutMs;
+    let attempts = 1;
     await this.terminateLeftoverRunners(signal);
     this.startProcesses();
     try {
@@ -249,9 +251,11 @@ export class IosDeviceDriver extends GrpcDriverBase {
       signal.throwIfAborted();
       const remaining = deadline - this.clock.now();
       if (remaining <= 0) throw e;
+      attempts = 2;
       this.startProcesses();
       await this.awaitReady(signal, remaining);
     }
+    this.readiness = { ms: this.clock.now() - started, attempts };
     // xcodebuild has read the session copies by now (this one and any from an
     // earlier attempt); do not keep the token on disk longer than needed.
     this.removeSessionFiles({ results: false });

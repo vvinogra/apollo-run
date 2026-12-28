@@ -141,3 +141,25 @@ test('iOS runner that exits during startup is reported as process_exited', async
   });
   await assert.rejects(driver.start(), { reason: 'process_exited' });
 });
+
+test('a started driver records how long it took to answer, and on which launch', async () => {
+  for (const make of [makeAndroid, makeIos]) {
+    const quick = make({ clock: new FakeClock() });
+    await quick.driver.start();
+    assert.equal(quick.driver.readiness?.attempts, 1);
+    await quick.driver.dispose();
+
+    // The first launch never answers; the second does.
+    const clock = new FakeClock();
+    const slow = make({ clock, readinessTimeoutMs: 1_000 });
+    const began = clock.now();
+    slow.rpc.on('getHierarchy', () => {
+      if (clock.now() - began < 600) throw Object.assign(new Error('UNAVAILABLE'), { code: 14 });
+      return { success: true, hierarchy: slow.rpc.hierarchy, screenWidth: 1, screenHeight: 1 };
+    });
+    await slow.driver.start();
+    assert.equal(slow.driver.readiness?.attempts, 2);
+    assert.ok(slow.driver.readiness!.ms >= 600 && slow.driver.readiness!.ms <= 1_000, `took ${slow.driver.readiness!.ms} ms, both launches counted`);
+    await slow.driver.dispose();
+  }
+});

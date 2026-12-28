@@ -142,7 +142,9 @@ export class IosSimulatorDriver extends GrpcDriverBase {
    * checked and it is told the installed app ids.
    */
   private async startAndAwaitReady(signal: AbortSignal): Promise<void> {
-    const deadline = this.clock.now() + this.readinessTimeoutMs;
+    const started = this.clock.now();
+    const deadline = started + this.readinessTimeoutMs;
+    let attempts = 1;
     await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID).catch(() => undefined);
     this.spawnRunner();
     try {
@@ -154,9 +156,11 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       signal.throwIfAborted();
       const remaining = deadline - this.clock.now();
       if (remaining <= 0) throw e;
+      attempts = 2;
       this.spawnRunner();
       await this.awaitReady(signal, remaining);
     }
+    this.readiness = { ms: this.clock.now() - started, attempts };
     await this.verifyDriverIdentity(signal);
     await this.syncAppIds(signal);
   }

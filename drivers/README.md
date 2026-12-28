@@ -141,6 +141,11 @@ Android:
   `ACTION_SET_TEXT ""` instead of 100 `input keyevent 67` commands. The field is
   the text field with input focus (the system's input-focus lookup); nodes in the
   on-screen keyboard's window are never used, even when one of them is focused.
+- `EnterText` reads the focused field back (`TypedText.kt`). It waits for the field
+  to stop changing before it types again, so keys that are late on a busy device are
+  not typed twice; a field that holds keys of the text before the whole text is set
+  to the text, or the call fails. Password fields show only a length, so that is not
+  asked of them.
 - `SetLocale` borrows the shell's `WRITE_SETTINGS` as well as
   `CHANGE_CONFIGURATION` (Android 14 refuses the change without it), and takes a
   comma-separated list, which is what the host sends to put the languages back.

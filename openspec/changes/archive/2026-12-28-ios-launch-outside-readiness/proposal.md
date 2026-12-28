@@ -13,9 +13,11 @@ On a developer Mac (10 cores) the whole start takes 5 to 13 s.
 - The launch is waited for on its own, at most 5 minutes (or the budget, if that is set longer). A launch that takes longer fails without a second one.
 - The driver records how long it took to become ready, and how much of that the launch took. The run's debug log shows it.
 - CI no longer raises the budget to 180 s.
+- The error of a driver that was not ready in time names `APOLLO_READINESS_TIMEOUT_MS` and the value to set it above, and `help environment` lists the variable.
+- A real iOS device reads the variable too; its default stays 120 s.
 
 ## Impact
 - `packages/devices` (`readiness.ts`, `IosSimulatorDriver.ts`, a `readiness` field on `Driver`), `packages/runner` (one debug line), `.github/workflows/devices.yml`.
 - A runner that runs but never answers still fails within 60 s of running, with one restart. A launch that never finishes now takes 5 minutes to fail, not 60 s.
 - Spec: `device-drivers`, requirement "Readiness check".
-- No change to the runner, the protocol, Android or real iOS devices.
+- `packages/cli` (help). No change to the runner or the protocol; Android changes only in its error text.

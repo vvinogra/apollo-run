@@ -228,7 +228,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     const launch = this.launch;
     try {
       await awaitDriverReady(this.rpc, {
-        platform: 'ios', timeoutMs, pollMs: this.readinessPollMs, signal,
+        platform: 'ios', timeoutMs, budgetMs: this.readinessTimeoutMs, pollMs: this.readinessPollMs, signal,
         launch, launchTimeoutMs: this.launchTimeoutMs,
         now: () => this.clock.now(), sleep: (ms, s) => this.clock.sleep(ms, s),
         processExited: () => (child && child.hasExited()

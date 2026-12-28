@@ -15,18 +15,24 @@ export const READINESS_CALL_CAP_MS = 15_000;
 
 /**
  * The readiness budget: `APOLLO_READINESS_TIMEOUT_MS` when it is a positive whole number of
- * milliseconds (a slow machine may need more, a fast one may want to fail sooner), else 60 s.
+ * milliseconds (a slow machine may need more, a fast one may want to fail sooner), else
+ * `fallback` (60 s; a real iOS device passes its own).
  */
-export function readinessTimeoutFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+export function readinessTimeoutFromEnv(env: NodeJS.ProcessEnv = process.env, fallback = DEFAULT_READINESS_TIMEOUT_MS): number {
   const raw = env['APOLLO_READINESS_TIMEOUT_MS']?.trim();
-  if (!raw || !/^\d+$/.test(raw)) return DEFAULT_READINESS_TIMEOUT_MS;
+  if (!raw || !/^\d+$/.test(raw)) return fallback;
   const ms = Number(raw);
-  return ms > 0 && Number.isSafeInteger(ms) ? ms : DEFAULT_READINESS_TIMEOUT_MS;
+  return ms > 0 && Number.isSafeInteger(ms) ? ms : fallback;
 }
+
+/** What to do about a driver that was still not ready after `ms`, the limit it was waited for. */
+const raiseHint = (ms: number): string => `set APOLLO_READINESS_TIMEOUT_MS above ${ms} to wait longer`;
 
 export interface ReadinessOptions {
   platform: Platform;
   timeoutMs?: number;
+  /** The whole budget `timeoutMs` is a part of, which the error says to raise. Default: `timeoutMs`. */
+  budgetMs?: number;
   pollMs?: number;
   signal?: AbortSignal;
   /**
@@ -113,6 +119,9 @@ export async function awaitDriverReady(rpc: DriverRpc, opts: ReadinessOptions): 
       continue;
     }
   }
-  if (launch && launch.upAt === null) throw new DriverNotReadyError('timeout', `the driver process did not start within ${Math.round(launchTimeoutMs / 1000)}s: ${last}`);
-  throw new DriverNotReadyError(cause, `no successful hierarchy read within ${Math.round(timeoutMs / 1000)}s${launch ? ' of the driver starting' : ''}: ${last}`);
+  if (launch && launch.upAt === null) {
+    throw new DriverNotReadyError('timeout', `the driver process did not start within ${Math.round(launchTimeoutMs / 1000)}s (${raiseHint(launchTimeoutMs)}): ${last}`);
+  }
+  const within = `${Math.round(timeoutMs / 1000)}s${launch ? ' of the driver starting' : ''}`;
+  throw new DriverNotReadyError(cause, `no successful hierarchy read within ${within} (${raiseHint(opts.budgetMs ?? timeoutMs)}): ${last}`);
 }

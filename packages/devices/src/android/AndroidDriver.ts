@@ -359,6 +359,7 @@ export class AndroidDriver extends GrpcDriverBase {
     return awaitDriverReady(this.rpc, {
       platform: 'android',
       timeoutMs,
+      budgetMs: this.readinessTimeoutMs,
       pollMs: this.readinessPollMs,
       signal,
       now: () => this.clock.now(),

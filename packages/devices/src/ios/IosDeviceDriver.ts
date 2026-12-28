@@ -20,7 +20,7 @@ import type { DriverAction, InstallAppOptions, InstalledApp, PerformResult } fro
 import { DriverActionError, DriverNotReadyError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
 import { CaptureProcess } from '../core/capture.js';
-import { awaitDriverReady } from '../core/readiness.js';
+import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
 import { attachRing, defaultSpawner, LineRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
 import { assertAppId, assertCoordinates } from '../core/quote.js';
@@ -172,7 +172,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
     if (ownId !== undefined && !isRunnerBundleId(ownId)) {
       throw new TypeError(`artifacts.runnerBundleId must be an XCUITest runner id ending in .xctrunner, got: ${ownId}`);
     }
-    this.readinessTimeoutMs = opts.readinessTimeoutMs ?? DEFAULT_DEVICE_READINESS_TIMEOUT_MS;
+    this.readinessTimeoutMs = opts.readinessTimeoutMs ?? readinessTimeoutFromEnv(process.env, DEFAULT_DEVICE_READINESS_TIMEOUT_MS);
     this.readinessPollMs = opts.readinessPollMs ?? 1_000;
     const env = helperInstallFromEnv();
     this.helperInstall = { allowUnverified: opts.helperInstall?.allowUnverified ?? env.allowUnverified };
@@ -304,7 +304,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
 
   private awaitReadyInner(signal: AbortSignal, timeoutMs: number, xb: ChildHandle | null, ip: ChildHandle | null): Promise<void> {
     return awaitDriverReady(this.rpc, {
-      platform: 'ios', timeoutMs, pollMs: this.readinessPollMs, signal,
+      platform: 'ios', timeoutMs, budgetMs: this.readinessTimeoutMs, pollMs: this.readinessPollMs, signal,
       now: () => this.clock.now(), sleep: (ms, s) => this.clock.sleep(ms, s),
       processExited: () => {
         if (xb?.hasExited()) {

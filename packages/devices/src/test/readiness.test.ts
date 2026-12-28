@@ -41,6 +41,9 @@ test('default readiness timeout is 60 s; APOLLO_READINESS_TIMEOUT_MS overrides i
   assert.equal(readinessTimeoutFromEnv({}), 60_000);
   assert.equal(readinessTimeoutFromEnv({ APOLLO_READINESS_TIMEOUT_MS: '120000' }), 120_000);
   for (const bad of ['', '0', '-5', '1.5', 'abc', '1e9']) assert.equal(readinessTimeoutFromEnv({ APOLLO_READINESS_TIMEOUT_MS: bad }), 60_000, bad);
+  // A real iOS device has its own default.
+  assert.equal(readinessTimeoutFromEnv({}, 120_000), 120_000);
+  assert.equal(readinessTimeoutFromEnv({ APOLLO_READINESS_TIMEOUT_MS: 'abc' }, 120_000), 120_000);
 });
 
 test('each readiness poll waits at most 15 s, and never past the budget', async () => {
@@ -239,4 +242,15 @@ test('iOS: a runner that replies without printing anything counts as running', a
   await assert.rejects(sim.driver.start(), { reason: 'hierarchy_unavailable', message: /no window yet/ });
   assert.equal(sim.runners(), 2, 'restarted once, as any runner that is up and never ready');
   assert.ok(sim.clock.now() - began <= 62_000, `took ${sim.clock.now() - began} ms`);
+});
+
+test('a driver that is not ready in time names APOLLO_READINESS_TIMEOUT_MS and the value to set it above', async () => {
+  for (const make of [makeAndroid, makeIos]) {
+    const made = make({ clock: new FakeClock(), readinessTimeoutMs: 1_000 });
+    made.rpc.on('getHierarchy', () => ({ success: false, message: 'no window yet', hierarchy: '', screenWidth: 390, screenHeight: 844 }));
+    // The last attempt had less than the whole budget: the hint still names the whole of it.
+    await assert.rejects(made.driver.start(), { message: /\(set APOLLO_READINESS_TIMEOUT_MS above 1000 to wait longer\): no window yet/ });
+  }
+  const sim = slowIos({ launchMs: Number.POSITIVE_INFINITY, answerMs: 0, launchTimeoutMs: 200_000 });
+  await assert.rejects(sim.driver.start(), { message: /did not start within 200s \(set APOLLO_READINESS_TIMEOUT_MS above 200000 to wait longer\)/ });
 });

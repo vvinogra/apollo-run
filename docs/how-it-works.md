@@ -74,13 +74,13 @@ only ([platform-limited steps](../packages/spec/README.md#platform-limited-steps
 `expected_state` text entries are judged after every step of `steps` has run. In `flash` the planner
 judges them, in a step of their own that only looks: it may wait for the screen (at most five
 times), and any other action it asks for fails the test. When the last step is a plain-language one,
-that look is also shown the screens around the step's last action (a wait that changed nothing does
-not count as one), so a toast or snackbar that action produced still counts after it is gone. With
-`--verify-expected` the verifier judges them too. In `pro` the independent verifier judges them
-together with the last step when that is a plain-language one, else in such a look-only step. A
-verifier that judges a look-only step is also shown the screen the look's last wait changed to, so a
-message that appeared during the wait counts. The `assert:` entries are checked deterministically
-after that.
+that look is also shown the screens around the step's last action other than a wait, so a toast or
+snackbar that action produced still counts after it is gone. The screens seen while waiting since,
+in that step and in the look itself, are kept beside them, so a message that was up only during a
+wait counts too. With `--verify-expected` the verifier judges them as well. In `pro` the independent
+verifier judges them together with the last step when that is a plain-language one, else in such a
+look-only step. Only screens whose elements differ are kept from the waits, and the prompt budget
+can drop the oldest. The `assert:` entries are checked deterministically after that.
 
 References: `${variables.x}` and `${params.x}` are filled in when the file loads. `${secrets.x}` is
 never filled in at load time: prompts, logs and reports only ever hold the placeholder, and the

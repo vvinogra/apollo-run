@@ -80,12 +80,12 @@ export interface VerifyInput {
    */
   before?: Observation;
   /**
-   * For a step that only checks, whose `before` and `finished` are of the step before it: the screen
-   * this step's own last wait changed to, when it differs from `finished` and from the screen now.
+   * Screens seen while waiting since the last device action, oldest first, that say what neither `before`,
+   * `finished` nor the screen now does. In a step that only checks, that action is the step before's.
    */
-  late?: Observation;
-  /** Whether `late` is shown with its screenshot (default true), as `finishedScreenshot` for `finished`. */
-  lateScreenshot?: boolean;
+  waits?: readonly Observation[];
+  /** Whether the newest of `waits` is shown with its screenshot (default true); the others are lists only. */
+  waitScreenshot?: boolean;
   /** What was done in this step, oldest first. Structured: never planner-written text. */
   history?: readonly VerifierAction[];
   platform?: Platform;
@@ -123,8 +123,8 @@ export function verifierSystemPrompt(platform?: Platform): string {
 
 /**
  * The user message: goal, expected outcome, the earlier steps and what they kept, the last actions and the screens: the one before the last
- * action (element list only, when given), the one that action produced (when given), the one a check's last
- * wait changed to (when given) and the screen now, all but the first with its screenshot, in that order. The
+ * action (element list only, when given), the one that action produced (when given), those seen while
+ * waiting since (element lists; the newest with its screenshot) and the screen now, in that order. The
  * element lists use the grounder's filter (every visible element with text), not the planner's
  * (interactive only), so a plain error or success message on screen is listed too.
  */
@@ -160,7 +160,8 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
     picture(shown.image);
   };
   if (input.finished) earlierScreen(input.finished, 'when the agent finished', input.finishedScreenshot !== false);
-  if (input.late) earlierScreen(input.late, 'after the last wait', input.lateScreenshot !== false);
+  const waits = input.waits ?? [];
+  waits.forEach((obs, i) => earlierScreen(obs, 'seen while waiting', input.waitScreenshot !== false && i === waits.length - 1));
   paragraph(`Screen now:\n${now.text}\n\nScreenshot now:`);
   picture(now.image);
   return parts;

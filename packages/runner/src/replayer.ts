@@ -3,6 +3,7 @@ import {
   actionCost,
   actionsCost,
   changesOnlyPixels,
+  screensAfter,
   flashPolicy,
   policyViolation,
   screenFingerprint,
@@ -190,6 +191,8 @@ export async function replayStep(input: ReplayStepInput): Promise<ReplayStepOutc
   const policy = flashPolicy({ ...(input.appIds ? { appIds: input.appIds } : {}), ...(input.leaveApp ? { allow: { allowLeaveApp: true } } : {}) });
   const allowed = policy.appIds ?? [];
   const actions: ResolvedAction[] = [];
+  /** What a later look looks back on (ReplayStepInput.onActionScreens). */
+  let screens: ActionScreens | undefined;
   let used = 0;
   const stable = async (): Promise<Observation> => {
     signal.throwIfAborted();
@@ -273,8 +276,9 @@ export async function replayStep(input: ReplayStepInput): Promise<ReplayStepOutc
       obs = await stable();
       input.onEvent({ type: 'observe', observation: obs, hash: screenshotHash(obs) });
       const changed = screenFingerprint(actedOn) !== screenFingerprint(obs) || (changesOnlyPixels(action) && before !== screenshotHash(obs));
-      // As in the live loop: a wait that changed nothing leaves the screens of the action before it.
-      if (changed || action.type !== 'wait') input.onActionScreens?.({ before: actedOn, after: obs, changed });
+      // As in the live loop: a wait adds to the screens of the action before it.
+      screens = screensAfter(screens, { wait: action.type === 'wait', before: actedOn, after: obs, changed });
+      if (screens) input.onActionScreens?.(screens);
       const selector = node ? selectorOf(node, input.scrub) : undefined;
       actions.push({ action, ...(selector ? { selector } : {}), before, after: screenshotHash(obs) });
     }

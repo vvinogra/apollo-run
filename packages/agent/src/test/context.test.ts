@@ -181,17 +181,27 @@ test('the earlier screens of a check lose their screenshot, then go whole, befor
   assert.equal(none.value.ended, undefined);
 });
 
-test('the screen after the last wait is the last thing the verifier prompt drops', () => {
+test('the screens seen while waiting are the last thing the verifier prompt drops', () => {
   const alone = { goal: 'g', observation: screen(1), before: screen(0), platform: 'android' as const };
   const floor = fitVerifierPrompt(alone);
-  const all = fitVerifierPrompt({ ...alone, late: screen(2) });
+  const all = fitVerifierPrompt({ ...alone, waits: [screen(2)] });
   assert.ok(floor.ok && all.ok && !all.reduced && all.tokens > floor.tokens + IMAGE_TOKENS);
-  const listOnly = fitVerifierPrompt({ ...alone, late: screen(2) }, cap(all.tokens - 500));
-  assert.ok(listOnly.ok && listOnly.value.lateScreenshot === false && listOnly.reduced?.droppedScreenshot);
-  assert.ok(!('late' in listOnly.value), 'its elements stay');
-  const none = fitVerifierPrompt({ ...alone, late: screen(2) }, cap(floor.tokens + 50));
+  const listOnly = fitVerifierPrompt({ ...alone, waits: [screen(2)] }, cap(all.tokens - 500));
+  assert.ok(listOnly.ok && listOnly.value.waitScreenshot === false && listOnly.reduced?.droppedScreenshot);
+  assert.ok(!('waits' in listOnly.value), 'its elements stay');
+  const none = fitVerifierPrompt({ ...alone, waits: [screen(2)] }, cap(floor.tokens + 50));
   assert.ok(none.ok, 'a budget that fits the check without it');
-  assert.equal(none.value.late, undefined);
+  assert.deepEqual(none.value.waits, []);
+  const newest = fitVerifierPrompt({ ...alone, waits: [screen(2, 40), screen(3)] }, cap(floor.tokens + 300));
+  assert.ok(newest.ok);
+  assert.deepEqual(newest.value.waits?.map((w) => w.screenshot), [screen(3).screenshot], 'the oldest goes first');
+  // An older screen seen while waiting goes before what an earlier step was told.
+  const told = { ...alone, earlier: { steps: [{ number: 1, text: 'open the form '.repeat(100) }], kept: [] } };
+  const one = fitVerifierPrompt({ ...told, waits: [screen(3)] }, cap(fitVerifierPrompt({ ...told, waits: [screen(3)] }).tokens - 500));
+  assert.ok(one.ok);
+  const two = fitVerifierPrompt({ ...told, waits: [screen(2, 200), screen(3)] }, cap(one.tokens + 50));
+  assert.ok(two.ok && two.reduced?.droppedWaitScreens === 1 && !two.reduced.droppedEarlierSteps);
+  assert.equal(two.value.waits?.length, 1);
 });
 
 test('default budget: an ordinary step is sent unchanged under DEFAULT_MAX_PROMPT_TOKENS', async () => {

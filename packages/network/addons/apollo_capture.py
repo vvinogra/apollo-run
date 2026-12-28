@@ -61,6 +61,20 @@ class Capture:
             return []
         return [info[4][0] for info in infos]
 
+    def is_device_loopback(self, host, found):
+        """Whether `host`, which this computer resolves to `found`, is the device's own loopback."""
+        name = host.lower()
+        # Loopback to the device whatever this computer's hosts file adds to it.
+        if name == "localhost":
+            return True
+        # To the device, the computer's own name is the computer on the network, though here it may
+        # resolve to loopback (Debian's hosts file gives it 127.0.1.1 only).
+        if name.split(".")[0] == socket.gethostname().split(".")[0].lower():
+            return False
+        # Every address, not only the first. 0.0.0.0 and :: reach the loopback too.
+        ips = [ipaddress.ip_address(a) for a in found]
+        return bool(ips) and all(ip.is_loopback or ip.is_unspecified for ip in ips)
+
     async def on_this_computer(self, host, port, options):
         """Where on this computer the device's connection to `host`:`port` belongs; None to leave it."""
         alias = options.apollo_host_alias
@@ -72,11 +86,7 @@ class Capture:
         found = await self.addresses(host, port)
         if alias and (host == alias or found[:1] == [alias]):
             return ("127.0.0.1", port)
-        # Every address, not only the first: the computer's own name also resolves to loopback here,
-        # but to the device it is the computer on the network. "localhost" is loopback to the device
-        # whatever this computer's hosts file adds to it. 0.0.0.0 and :: reach the loopback too.
-        ips = [ipaddress.ip_address(a) for a in found]
-        if forwarded is not None and (host.lower() == "localhost" or (ips and all(ip.is_loopback or ip.is_unspecified for ip in ips))):
+        if forwarded is not None and self.is_device_loopback(host, found):
             # "localhost", not an address: a server that listens on ::1 only is found too.
             return ("localhost", int(forwarded))
         return None

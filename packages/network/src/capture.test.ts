@@ -662,7 +662,7 @@ test('passthroughTls: tunnelled connections are counted per server, and only the
 
 /** Runs the addon against a stand-in for `mitmproxy.ctx`: a port it does not hold yet, then holds. */
 const PY_ADDON_TEST = `
-import asyncio, io, json, os, runpy, sys, types
+import asyncio, io, json, os, runpy, socket, sys, types
 
 addresses = []
 server = types.SimpleNamespace(listen_addrs=lambda: list(addresses))
@@ -683,6 +683,8 @@ async def main():
     assert out.getvalue() == "apollo-run: proxy listening on port 8080\\n", out.getvalue()
 
 asyncio.run(main())
+# Back, so that a later failure says what failed.
+sys.stderr = real
 
 def hello(sni, address):
     return types.SimpleNamespace(ignore_connection=False, client_hello=types.SimpleNamespace(sni=sni), context=types.SimpleNamespace(server=types.SimpleNamespace(address=address)))
@@ -704,7 +706,7 @@ def connect(c):
 assert asyncio.run(addon.addresses("127.0.0.1", 80))[:1] == ["127.0.0.1"]
 # Names are looked up on the computer; a stand-in, so the test needs no DNS.
 async def addresses(host, port):
-    return {"api.10.0.2.2.nip.io": ["10.0.2.2"], "example.com": ["93.184.215.14"], "gone.test": [], "localhost": ["fe80::1%lo0", "::1", "127.0.0.1"], "lvh.me": ["::1", "127.0.0.1"], "mac.local": ["::1", "fe80::2%en0", "127.0.0.1", "192.168.1.5"]}.get(host, [host])
+    return {"api.10.0.2.2.nip.io": ["10.0.2.2"], "example.com": ["93.184.215.14"], "gone.test": [], "localhost": ["fe80::1%lo0", "::1", "127.0.0.1"], "lvh.me": ["::1", "127.0.0.1"], "mac.local": ["::1", "fe80::2%en0", "127.0.0.1", "192.168.1.5"], "devbox": ["127.0.1.1"], "DevBox.lan": ["127.0.1.1"]}.get(host, [host])
 addon.addresses = addresses
 
 unset = connection(("10.0.2.2", 3000))
@@ -722,12 +724,15 @@ for over in (addon.server_connected, addon.server_connect_error):
 for address in (("10.0.2.3", 3000), ("example.com", 80), ("gone.test", 80), ("10.0.2.2", 8080)):
     c = connection(address)
     connect(c)
-    addon.server_connected(c)
+    # Before server_connected, which gives the connection back the address asked for.
     assert c.server.address == address, address
+    addon.server_connected(c)
 assert addon.aliased == {}
 
 # adb reverse to another port: only the device's own loopback, only the forwarded port.
 options.apollo_reverse_ports = "3000:8081,9000:8080"
+# The computer's own name: Debian's hosts file gives it a loopback address only.
+socket.gethostname = lambda: "devbox.corp"
 for over in (addon.server_connected, addon.server_connect_error):
     for host in ("localhost", "127.0.0.1", "::1", "0.0.0.0", "lvh.me"):
         c = connection((host, 3000))
@@ -736,11 +741,12 @@ for over in (addon.server_connected, addon.server_connect_error):
         over(c)
         assert c.server.address == (host, 3000), "the address the app used again"
 # mac.local resolves to loopback first, but also to the network: it is not the device's loopback.
-for address in (("localhost", 3001), ("example.com", 3000), ("10.0.0.7", 3000), ("gone.test", 3000), ("mac.local", 3000), ("localhost", 8080)):
+for address in (("localhost", 3001), ("example.com", 3000), ("10.0.0.7", 3000), ("gone.test", 3000), ("mac.local", 3000), ("devbox", 3000), ("DevBox.lan", 3000), ("localhost", 8080)):
     c = connection(address)
     connect(c)
-    addon.server_connected(c)
+    # Before server_connected, which gives the connection back the address asked for.
     assert c.server.address == address, address
+    addon.server_connected(c)
 # 10.0.2.2 is the computer itself, not the device: its ports are not forwarded ones.
 c = connection(("10.0.2.2", 3000))
 connect(c)

@@ -232,7 +232,8 @@ test('iOS: a screen too deep for one snapshot is read in pieces and acted on, an
   // The test is the server: a failure XCTest records for it must not stop it.
   const runner = read(ios, 'ApolloDriverTest.swift');
   const record = /override func record\(_ issue: XCTIssue\) \{[\s\S]*?\n {4}}/.exec(runner)?.[0] ?? '';
-  assert.ok(record && !record.includes('super.record'), 'recorded failures are logged, not passed on');
+  assert.equal(record.match(/super\.record/g)?.length, 1);
+  assert.match(record, /if ApolloActions\.opening \{ super\.record\(issue\) \}/, 'recorded failures are logged, passed on only from a launch or switch');
   const manager = read(ios, 'Managers/XCViewHierarchyManager.swift');
   assert.match(manager, /catch let error \{\s*guard let hierarchy = DeepSnapshot\.read\(app\) else \{ throw error \}/);
   assert.match(read(ios, 'XCView Models/XCViewElement.swift'), /below\[index\]\.parentUUID = id/, 'a piece keeps its parent');
@@ -248,6 +249,29 @@ test('iOS: a screen too deep for one snapshot is read in pieces and acted on, an
   // What still goes through an element says why it cannot, before touching one.
   assert.match(server, /canFindElements\(in: app\) else \{[\s\S]{0,200}Back not available: the screen is too deep/);
   assert.match(read(ios, 'ApolloActions.swift'), /canFindElements\(in: app\) else \{[\s\S]{0,200}cannot dismiss the keyboard/);
+});
+
+test('iOS: a call XCTest fails without throwing is answered as a failure', () => {
+  // XCTest records such a failure and returns, and the runner no longer ends on it: each call says so itself.
+  assert.match(read(ios, 'ApolloDriverTest.swift'), /override func record\(_ issue: XCTIssue\) \{\s*ApolloActions\.lastIssue = issue\.compactDescription/);
+  const actions = read(ios, 'ApolloActions.swift');
+  const server = read(ios, 'GrpcDriverServer.swift');
+  const lines = `${actions}\n${server}`.split('\n').filter((line) => !/^\s*\/\//.test(line));
+  const calls = [/backButton\.tap\(\)/, /press\(\.home\)/, /app\.launch\(\)/, /app\.activate\(\)/, /system\.open\(url\)/, /\.pinch\(withScale:/, /XCUIDevice\.shared\.appearance = /, /XCUIDevice\.shared\.location = /];
+  for (const call of calls) {
+    const made = lines.filter((line) => call.test(line));
+    assert.ok(made.length > 0, `${call} is still made`);
+    for (const line of made) assert.match(line, /failure\((of|opening): \{/, line.trim());
+  }
+  // XCTest waits for ever for an app it could not launch or switch to: there the failure ends the runner.
+  assert.match(server, /failure\(opening: \{ app\.launch\(\) \}\)/);
+  assert.match(server, /failure\(opening: \{ app\.activate\(\) \}\)/);
+  assert.match(actions, /opening = true\s*defer \{ opening = false \}\s*return failure\(of: call\)/);
+  assert.match(server, /failure\(of: \{ device\.orientation = target \}\)/, 'rotate');
+  // A keyboard XCTest could not be asked about is not "no keyboard".
+  assert.match(actions, /failure\(of: \{ up = keyboard\.exists \}\)\s*if !up && unanswered == nil/);
+  assert.match(actions, /return \(false, "cannot pinch: the screen is too deep/);
+  assert.match(server, /actionResponse\(result\.0, "Pinch"\)\s*if !result\.1\.isEmpty \{ response\.message = result\.1 \}/);
 });
 
 test("iOS: the runner accepts the host's keepalive pings, or a quiet call loses its connection", () => {

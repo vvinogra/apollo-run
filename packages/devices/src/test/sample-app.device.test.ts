@@ -26,6 +26,11 @@ function byId(obs: Observation, id: string): UiNode {
   return node;
 }
 
+/** The text of that node, or undefined when it is not on screen. */
+function textOf(obs: Observation, id: string): string | undefined {
+  return obs.hierarchy.find((n) => n.id === id)?.text;
+}
+
 function centre(n: UiNode): { x: number; y: number } {
   return { x: n.bounds.x + n.bounds.width / 2, y: n.bounds.y + n.bounds.height / 2 };
 }
@@ -93,7 +98,7 @@ test('sample app on Android: launch, read the screen, type and tap', { skip }, a
     // Empty email: the app says so.
     await driver.perform({ type: 'tap', target: centre(signIn) });
     obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'status' && n.text === 'Email is required'));
-    if (byId(obs, 'status').text !== 'Email is required') console.error(await inputLog());
+    if (textOf(obs, 'status') !== 'Email is required') console.error(await inputLog());
     assert.equal(byId(obs, 'status').text, 'Email is required');
 
     // Type an email and sign in.
@@ -105,7 +110,7 @@ test('sample app on Android: launch, read the screen, type and tap', { skip }, a
     assert.equal(byId(obs, 'email').text, 'qa@example.com');
     await driver.perform({ type: 'tap', target: centre(byId(obs, 'sign_in')) });
     obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'status' && n.text?.startsWith('Welcome') === true));
-    if (byId(obs, 'status').text !== 'Welcome, qa@example.com') console.error(await inputLog());
+    if (textOf(obs, 'status') !== 'Welcome, qa@example.com') console.error(await inputLog());
     assert.equal(byId(obs, 'status').text, 'Welcome, qa@example.com');
 
     // Back leaves the app.

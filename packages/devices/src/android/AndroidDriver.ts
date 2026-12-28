@@ -26,7 +26,7 @@ import { AppMetadataError } from '../ios/app-metadata.js';
 import { assertPushContent } from '../core/push.js';
 import { ImageStage } from '../core/image.js';
 import { DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
-import { GrpcDriverBase, toProtoPermissions, type BaseDriverOptions, type Restore } from '../core/base-driver.js';
+import { GrpcDriverBase, toProtoArguments, toProtoPermissions, type BaseDriverOptions, type Restore } from '../core/base-driver.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { CaptureProcess, RecordingSlot, ScreenRecording } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
@@ -512,7 +512,7 @@ export class AndroidDriver extends GrpcDriverBase {
         if (action.permissions) await this.applyPermissions(action.appId, action.permissions, signal);
         await this.write('launchApp', {
           appUpload: { packageName: action.appId }, allowAllPermissions: false,
-          arguments: Object.fromEntries(Object.entries(action.args ?? {}).map(([k, v]) => [k, { type: 'string', value: v }])),
+          arguments: toProtoArguments(action.args),
           permissions: {}, shouldUninstallBeforeLaunch: false,
         }, signal, 60_000);
         // Report launch failures honestly: the app must actually be in front.

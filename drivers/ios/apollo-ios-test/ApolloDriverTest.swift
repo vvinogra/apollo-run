@@ -15,6 +15,13 @@ class ApolloDriverTest: XCTestCase {
         // when an XCTest internal error happens.
     }
     
+    /// The test is the server, so it must outlive what XCTest could not do. A query it cannot
+    /// answer records a failure instead of throwing (on a screen too deep for one snapshot, any
+    /// query), and a recorded failure ends the test.
+    override func record(_ issue: XCTIssue) {
+        os_log("XCTest issue, not fatal: %{public}@", log: logger, type: .error, issue.compactDescription)
+    }
+
     @objc func replace_waitForQuiescenceIncludingAnimationsIdle() {
         return
     }

@@ -30,6 +30,17 @@ struct XCViewElement {
         }
     }
     
+    /// apollo-run: an element with `attributes` of its own and `children` already built.
+    init(attributes: [XCUIElement.AttributeName : Any], children: [XCViewElement]) {
+        let id = UUID().uuidString
+        self.root = attributes
+        self.uuid = id
+        var below = children
+        for index in below.indices { below[index].parentUUID = id }
+        self.xcChildren = below
+        self.children = below.compactMap(\.uuid)
+    }
+    
     init(children: [XCViewElement]) {
         self.xcChildren = children
         self.root = [:]

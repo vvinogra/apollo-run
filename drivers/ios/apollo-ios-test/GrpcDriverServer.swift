@@ -244,7 +244,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         let (x, y) = await MainActor.run { () -> (Int, Int) in
             let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds) 
                 ?? XCViewHierarchyManager.springboardApplication
-            let screenSize = app.frame.size
+            let screenSize = XCViewHierarchyManager.screenSize(of: app)
             let x = Int(request.point.xPercent * Double(screenSize.width))
             let y = Int(request.point.yPercent * Double(screenSize.height))
             print("gRPC tapPercent: percent=(\(request.point.xPercent), \(request.point.yPercent)) -> screenSize=\(screenSize) -> point=(\(x), \(y))")
@@ -297,6 +297,9 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         let result = await MainActor.run { () -> (Bool, String) in
             let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds)
                 ?? XCViewHierarchyManager.springboardApplication
+            guard XCViewHierarchyManager.canFindElements(in: app) else {
+                return (false, "Back not available: the screen is too deep for XCTest to find its buttons; tap the back button")
+            }
             guard let backButton = navigationBackButton(in: app) else {
                 return (false, "Back not available: no navigation bar back button on screen")
             }
@@ -420,9 +423,8 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         let durationMs = Int(request.durationMs)
         logRpc("swipe", params: "(\(startX),\(startY)) -> (\(endX),\(endY)), duration=\(durationMs)ms")
         
-        let success = await MainActor.run {
-            performSwipeSync(startX: startX, startY: startY, endX: endX, endY: endY, durationMs: durationMs)
-        }
+        let success = await performTouches(from: CGPoint(x: startX, y: startY), to: CGPoint(x: endX, y: endY),
+                                           holdMs: 50, moveMs: max(100, durationMs), settleMs: 0)
         
         var response = APActionResponse()
         response.success = success
@@ -555,9 +557,9 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
     
     nonisolated func getScreenDimension(request: APGetScreenDimensionRequest, context: GRPCCore.ServerContext) async throws -> APScreenDimensionResponse {
         // Use getForegroundApp for consistency with streaming and tapPercent
-        let screenSize = await MainActor.run { 
-            (XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds) 
-                ?? XCViewHierarchyManager.springboardApplication).frame.size 
+        let screenSize = await MainActor.run {
+            XCViewHierarchyManager.screenSize(of: XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds)
+                ?? XCViewHierarchyManager.springboardApplication)
         }
         
         var response = APScreenDimensionResponse()
@@ -588,7 +590,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             // Use getForegroundApp for consistency
             let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds) 
                 ?? XCViewHierarchyManager.springboardApplication
-            let screenSize = app.frame.size
+            let screenSize = XCViewHierarchyManager.screenSize(of: app)
             guard screenSize.width > 0, screenSize.height > 0 else { return nil }
             
             // apollo-run: scaled by ScreenshotSize, like every screenshot the driver sends.
@@ -644,7 +646,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
                   let jpeg = ScreenshotEncoder.jpegData(from: settled.image, quality: quality) else { return nil }
             let fg = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds)
             let app = fg?.app ?? XCViewHierarchyManager.springboardApplication
-            let screenSize = app.frame.size
+            let screenSize = XCViewHierarchyManager.screenSize(of: app)
             guard screenSize.width > 0, screenSize.height > 0 else { return nil }
             let treeStarted = Date()
             let flattened = XCViewHierarchyManager.getFlattenedHierarchy(app: app, screenSize: screenSize)
@@ -698,7 +700,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             // Use getForegroundApp for consistency with other screenshot methods
             let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds) 
                 ?? XCViewHierarchyManager.springboardApplication
-            let screenSize = app.frame.size
+            let screenSize = XCViewHierarchyManager.screenSize(of: app)
             guard screenSize.width > 0, screenSize.height > 0 else { return nil }
             
             // apollo-run: the same size as the observation's screenshot (ScreenshotSize), so the
@@ -732,7 +734,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             if let jsonData = try? JSONEncoder().encode(flattenedHierarchy) {
                 hierarchyJson = String(data: jsonData, encoding: .utf8) ?? "[]"
             }
-            return (hierarchyJson, app.frame.size)
+            return (hierarchyJson, XCViewHierarchyManager.screenSize(of: app))
         }
         
         var response = APScreenshotResponse()
@@ -755,7 +757,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             // every known app for its state), and its frame once.
             let fg = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds)
             let app = fg?.app ?? XCViewHierarchyManager.springboardApplication
-            let screenSize = app.frame.size
+            let screenSize = XCViewHierarchyManager.screenSize(of: app)
             guard screenSize.width > 0, screenSize.height > 0 else { return nil }
             
             // Capture screenshot (synchronous UIKit call).
@@ -800,14 +802,12 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
 
     nonisolated func drag(request: APDragRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
         logRpc("drag", params: "(\(request.startX),\(request.startY)) -> (\(request.endX),\(request.endY))")
-        let ok = await MainActor.run {
-            ApolloActions.drag(
-                from: CGPoint(x: Int(request.startX), y: Int(request.startY)),
-                to: CGPoint(x: Int(request.endX), y: Int(request.endY)),
-                durationMs: request.durationMs > 0 ? Int(request.durationMs) : 800,
-                holdMs: request.holdMs > 0 ? Int(request.holdMs) : 600
-            )
-        }
+        let from = CGPoint(x: Int(request.startX), y: Int(request.startY))
+        let to = CGPoint(x: Int(request.endX), y: Int(request.endY))
+        let durationMs = request.durationMs > 0 ? Int(request.durationMs) : 800
+        let holdMs = request.holdMs > 0 ? Int(request.holdMs) : 600
+        // Press and hold so the item is picked up, drag, and rest before releasing.
+        let ok = await performTouches(from: from, to: to, holdMs: holdMs, moveMs: max(100, durationMs), settleMs: 150)
         return actionResponse(ok, "Drag")
     }
 
@@ -824,12 +824,9 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
     }
 
     nonisolated func longPress(request: APLongPressRequest, context: GRPCCore.ServerContext) async throws -> APTapResponse {
-        let ok = await MainActor.run {
-            ApolloActions.longPress(
-                at: CGPoint(x: Int(request.point.x), y: Int(request.point.y)),
-                durationMs: request.durationMs > 0 ? Int(request.durationMs) : 1000
-            )
-        }
+        let point = CGPoint(x: Int(request.point.x), y: Int(request.point.y))
+        let durationMs = request.durationMs > 0 ? Int(request.durationMs) : 1000
+        let ok = await performTouches(from: point, to: point, holdMs: durationMs, moveMs: 0, settleMs: 0)
         var response = APTapResponse()
         response.success = ok
         response.x = request.point.x
@@ -984,7 +981,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
                     
                     // Read screen size fresh on every frame (like Android's getDisplayMetrics())
                     // This ensures correct dimensions immediately after rotation
-                    let screenSize = app.frame.size
+                    let screenSize = XCViewHierarchyManager.screenSize(of: app)
                     guard screenSize.width > 0, screenSize.height > 0 else { return nil }
                     
                     // Also update the static cache for other methods that use it
@@ -1072,6 +1069,15 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
 
 // MARK: - Helper Methods (must be called on MainActor)
 
+// apollo-run: a point of the tree as XCTest takes a touch (ScreenPoint.swift).
+@MainActor
+private func screenPoint(_ point: CGPoint, of app: XCUIApplication) -> CGPoint {
+    // XCTest's own, and private: without it, the point as it is.
+    guard app.responds(to: NSSelectorFromString("interfaceOrientation")),
+          let turned = app.value(forKey: "interfaceOrientation") as? Int, turned > 1 else { return point }
+    return ScreenPoint.native(point, size: XCViewHierarchyManager.screenSize(of: app), turned: turned)
+}
+
 /// Performs a tap at the given coordinates using EventRecord + async RunnerDaemonProxy
 /// Properly waits for the tap gesture to complete before returning, preventing race conditions with subsequent actions.
 ///
@@ -1091,6 +1097,9 @@ private func performTapSync(x: Int, y: Int, repeats: Int32, delayMs: Int32) asyn
     // Use EventRecord + RunnerDaemonProxy.synthesize() which waits for completion
     // This fixes intermittent tap failures caused by the old fire-and-forget approach
     let interfaceOrientation = getCurrentInterfaceOrientation()
+    let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds)
+        ?? XCViewHierarchyManager.springboardApplication
+    let point = screenPoint(CGPoint(x: CGFloat(x), y: CGFloat(y)), of: app)
     
     do {
         for record in 0..<records {
@@ -1100,7 +1109,7 @@ private func performTapSync(x: Int, y: Int, repeats: Int32, delayMs: Int32) asyn
             // lift itself XCTest sends an extra zero-length touch, and no double tap is seen.
             for tap in 0..<(count / records) {
                 _ = eventRecord.addPointerTouchEvent(
-                    at: CGPoint(x: CGFloat(x), y: CGFloat(y)),
+                    at: point,
                     touchUpAfter: touch,
                     offset: TimeInterval(tap) * (touch + 0.08)
                 )
@@ -1114,32 +1123,31 @@ private func performTapSync(x: Int, y: Int, repeats: Int32, delayMs: Int32) asyn
     }
 }
 
+// apollo-run: gestures are sent as touches at their screen points, as a tap is. An XCUICoordinate
+// needs XCTest to find the app first, and on a screen too deep for one snapshot that never ends.
+
+/// A press where `from` is `to`, else a drag. Refused off the screen.
 @MainActor
-private func performSwipeSync(startX: Int, startY: Int, endX: Int, endY: Int, durationMs: Int) -> Bool {
-    // Use XCUICoordinate API which handles orientation internally
-    let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds) 
+private func performTouches(from: CGPoint, to: CGPoint, holdMs: Int, moveMs: Int, settleMs: Int) async -> Bool {
+    let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds)
         ?? XCViewHierarchyManager.springboardApplication
-    
-    // Get screen size in current orientation
-    let screenSize = app.frame.size
-    
-    let startNormX = CGFloat(startX) / screenSize.width
-    let startNormY = CGFloat(startY) / screenSize.height
-    let endNormX = CGFloat(endX) / screenSize.width
-    let endNormY = CGFloat(endY) / screenSize.height
-
-    let startCoord = app.coordinate(withNormalizedOffset: CGVector(dx: startNormX, dy: startNormY))
-    let endCoord = app.coordinate(withNormalizedOffset: CGVector(dx: endNormX, dy: endNormY))
-
-    // XCUIGestureVelocity is in points per second
-    let distance = sqrt(pow(CGFloat(endX - startX), 2) + pow(CGFloat(endY - startY), 2))
-    let durationSec = max(0.1, Double(durationMs) / 1000.0)
-    let velocity = distance / durationSec
-
-    // press(forDuration:thenDragTo:withVelocity:thenHoldForDuration:) is the most reliable method
-    startCoord.press(forDuration: 0.05, thenDragTo: endCoord, withVelocity: XCUIGestureVelocity(velocity), thenHoldForDuration: 0)
-    
-    return true
+    let screen = CGRect(origin: .zero, size: XCViewHierarchyManager.screenSize(of: app))
+    guard screen.contains(from), screen.contains(to) else { return false }
+    let start = screenPoint(from, of: app), end = screenPoint(to, of: app)
+    let eventRecord = EventRecord(orientation: getCurrentInterfaceOrientation())
+    let hold = Double(holdMs) / 1000.0
+    if from == to {
+        _ = eventRecord.addPointerTouchEvent(at: start, touchUpAfter: hold)
+    } else {
+        _ = eventRecord.addDragEvent(start: start, end: end, hold: hold, move: Double(moveMs) / 1000.0, settle: Double(settleMs) / 1000.0)
+    }
+    do {
+        try await RunnerDaemonProxy().synthesize(eventRecord: eventRecord)
+        return true
+    } catch {
+        print("Gesture failed from \(from) to \(to): \(error.localizedDescription)")
+        return false
+    }
 }
 
 @MainActor

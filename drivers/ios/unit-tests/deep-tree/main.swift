@@ -1,0 +1,67 @@
+// Written for apollo-run (Apache-2.0). Not part of the driver: a command-line front for putting
+// together a tree read in pieces, so it can be tested without Xcode or a simulator.
+//
+// Arguments come in groups of four: the levels one read returns, the reads allowed, the length of
+// the chain of views, and the depth at which it forks in two (0: it does not). Each group prints
+// "<nodes> <depth> <reads made>".
+// packages/devices/src/test/ios-deep-tree.test.ts builds it with the host's swiftc. By hand:
+//
+//   swiftc drivers/ios/apollo-ios-test/DeepTree.swift drivers/ios/unit-tests/deep-tree/main.swift -o /tmp/deep-tree
+//   /tmp/deep-tree 50 200 70 0     # prints 70 70 1
+
+final class View {
+    var children: [View] = []
+}
+
+/// What a read returns: a view and what is under it, cut off after `levels`.
+struct Read {
+    let view: View
+    let children: [Read]
+
+    init(_ view: View, levels: Int) {
+        self.view = view
+        self.children = levels > 1 ? view.children.map { Read($0, levels: levels - 1) } : []
+    }
+}
+
+struct Tree {
+    let children: [Tree]
+    var nodes: Int { children.reduce(1) { $0 + $1.nodes } }
+    var depth: Int { 1 + (children.map(\.depth).max() ?? 0) }
+}
+
+func chain(_ length: Int, fork: Int) -> View {
+    let root = View()
+    var ends: [View] = [root]
+    for depth in stride(from: 2, through: length, by: 1) {
+        let count = depth == fork ? 2 : 1
+        var next: [View] = []
+        for end in ends {
+            for _ in 0..<count {
+                let view = View()
+                end.children.append(view)
+                next.append(view)
+            }
+        }
+        ends = next
+    }
+    return root
+}
+
+let arguments: [Int] = CommandLine.arguments.dropFirst().map { Int($0)! }
+guard arguments.count % 4 == 0 else { fatalError("arguments come in groups of four") }
+
+for at in stride(from: 0, to: arguments.count, by: 4) {
+    let levels = arguments[at]
+    var made = 0
+    let tree: Tree = DeepTree.assemble(
+        Read(chain(arguments[at + 2], fork: arguments[at + 3]), levels: levels),
+        levels: levels, reads: arguments[at + 1],
+        children: { $0.children },
+        read: { (node: Read) -> Read? in
+            made += 1
+            return Read(node.view, levels: levels)
+        },
+        make: { (_, children: [Tree]) -> Tree in Tree(children: children) })
+    print("\(tree.nodes) \(tree.depth) \(made)")
+}

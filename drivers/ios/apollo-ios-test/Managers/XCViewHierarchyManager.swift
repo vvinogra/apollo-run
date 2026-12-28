@@ -30,7 +30,6 @@ class XCViewHierarchyManager {
     
     static let springboardBundleId = "com.apple.springboard"
     static let springboardApplication = XCUIApplication(bundleIdentifier: springboardBundleId)
-    static let snapshotMaxDepth = 60
     private let compressionQuality: CGFloat = 0 // Most compressed, 1: Least compressed.
 
     /// Frame rates the streaming timer accepts, mirroring the Android driver's
@@ -295,7 +294,7 @@ class XCViewHierarchyManager {
     
     static func getFlattenedHierarchy() -> [XCViewHierarchy] {
         let app = self.getForegroundApp(XCViewHierarchyManager.availableAppIds) ?? XCViewHierarchyManager.springboardApplication
-        return getFlattenedHierarchy(app: app, screenSize: app.frame.size)
+        return getFlattenedHierarchy(app: app, screenSize: screenSize(of: app))
     }
 
     /// apollo-run: the hierarchy of `app` (the foreground app, or SpringBoard) whose frame the caller
@@ -417,85 +416,37 @@ class XCViewHierarchyManager {
 //        ].compactMap { $0 })
 //    }
     
-    static private func getHierarchy(_ element: XCUIElement) throws -> XCViewElement {
+    /// apollo-run: the app's view tree. XCTest cannot read one more than about 60 views deep in one
+    /// piece (kAXErrorIllegalArgument); such a tree is read in pieces (DeepSnapshot.swift).
+    static private func getHierarchy(_ app: XCUIApplication) throws -> XCViewElement {
+        if readInPieces, let hierarchy = DeepSnapshot.read(app) {
+            readInPieces = hierarchy.depth() > DeepSnapshot.levels
+            return hierarchy
+        }
         do {
-            var hierarchy = try elementHierarchy(xcuiElement: element)
-            if hierarchy.depth() < XCViewHierarchyManager.snapshotMaxDepth {
-                return hierarchy
-            }
-            let count = try element.snapshot().children.count
-            var children: [XCViewElement] = []
-            for i in 0..<count {
-                let element = element.descendants(matching: .other).element(boundBy: i).firstMatch
-                children.append(try getHierarchy(element))
-            }
-            hierarchy.xcChildren = children
-            if let element = element as? XCUIApplication {
-                if let keyboard = keyboardHierarchy(element) {
-                    hierarchy.xcChildren?.append(keyboard)
-                }
-            }
-            // apollo-run: what was fetched again belongs to this element; the keyboard rule and the
-            // host both follow these links.
-            for index in (hierarchy.xcChildren ?? []).indices {
-                hierarchy.xcChildren?[index].parentUUID = hierarchy.uuid
-            }
-            hierarchy.children = (hierarchy.xcChildren ?? []).compactMap(\.uuid)
-            return hierarchy
-        } catch _ {
-            // In apps with bigger view hierarchys, calling
-            // `XCUIApplication().snapshot().dictionaryRepresentation` or `XCUIApplication().allElementsBoundByIndex`
-            // throws "Error kAXErrorIllegalArgument getting snapshot for element <AXUIElementRef 0x6000025eb660>"
-            // We recover by selecting the first child of the app element,
-            // which should be the window, and continue from there.
-
-            let recoveryElement = try findRecoveryElement(element.children(matching: .any).firstMatch)
-            let hierarchy = try getHierarchy(recoveryElement)
-
-            // When the application element is skipped, try to fetch
-            // the keyboard, alert and other custom element hierarchies separately.
-            if let element = element as? XCUIApplication {
-                let keyboard = keyboardHierarchy(element)
-                
-                let fullscreenAlert = fullScreenAlertHierarchy(element)
-
-                let other = try customWindowElements(element)
-            
-                return XCViewElement(children: [
-                    other,
-                    keyboard,
-                    fullscreenAlert,
-                    hierarchy
-                ].compactMap { $0 })
-            }
+            readInPieces = false
+            return try elementHierarchy(xcuiElement: app)
+        } catch let error {
+            guard let hierarchy = DeepSnapshot.read(app) else { throw error }
+            readInPieces = true
             return hierarchy
         }
     }
     
-    static private func keyboardHierarchy(_ element: XCUIApplication) -> XCViewElement? {
-        guard element.keyboards.firstMatch.exists else {
-            return nil
-        }
-        
-        let keyboard = element.keyboards.firstMatch
-        return try? elementHierarchy(xcuiElement: keyboard)
+    /// apollo-run: set by a read that needed pieces. XCTest takes about 2 s to fail on such a screen,
+    /// so it is not asked first again until the pieces show a tree one request can read.
+    static private var readInPieces = false
+    
+    /// apollo-run: whether XCTest can find elements of `app`. On a screen too deep for one snapshot
+    /// it cannot, and an action on an XCUIElement there retries for ever.
+    static func canFindElements(in app: XCUIApplication) -> Bool {
+        (try? app.snapshot()) != nil
     }
     
-    static private func customWindowElements(_ element: XCUIApplication) throws -> XCViewElement? {
-        let windowElement = element.children(matching: .any).firstMatch
-        if try windowElement.snapshot().children.count > 1 {
-            return nil
-        }
-        return try? elementHierarchy(xcuiElement: windowElement)
-    }
-    
-    static private func fullScreenAlertHierarchy(_ element: XCUIApplication) -> XCViewElement? {
-        guard element.alerts.firstMatch.exists else {
-            return nil
-        }
-        
-        let alert = element.alerts.firstMatch
-        return try? elementHierarchy(xcuiElement: alert)
+    /// apollo-run: the size of `app` in points. `frame` needs XCTest to find the app, which fails on
+    /// a screen too deep to read in one piece; a request of one level does not.
+    static func screenSize(of app: XCUIApplication) -> CGSize {
+        DeepSnapshot.frame(of: app)?.size ?? app.frame.size
     }
     
     /// Detects system-level alerts (like permission dialogs) that appear over apps

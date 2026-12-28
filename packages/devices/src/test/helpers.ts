@@ -44,6 +44,8 @@ export interface MakeOptions {
   host?: FakeHost; rpc?: FakeRpc; readinessTimeoutMs?: number; tempRoot?: string; adb?: Adb;
   ports?: PortAllocator; device?: DeviceInfo; helperInstall?: HelperInstallOptions;
   artifacts?: AndroidDriverArtifacts; leaseSignal?: AbortSignal;
+  /** iOS only: how long the runner's launch is waited for, and the wait between readiness polls. */
+  launchTimeoutMs?: number; readinessPollMs?: number;
   /** Virtual time for readiness deadlines (see `FakeClock`). Default: wall clock. */
   clock?: Clock;
 }
@@ -80,9 +82,10 @@ export function makeIos(opts: Omit<MakeOptions, 'artifacts'> & { artifacts?: Ios
   const driver = new IosSimulatorDriver({
     device, rpc, simctl: new Simctl(host.run), spawn: host.spawn, ports,
     artifacts: opts.artifacts ?? { runnerApp: art.runnerApp }, signals: sig.signals, tempRoot,
-    readinessTimeoutMs: opts.readinessTimeoutMs ?? 2_000, readinessPollMs: 10,
+    readinessTimeoutMs: opts.readinessTimeoutMs ?? 2_000, readinessPollMs: opts.readinessPollMs ?? 10,
     helperInstall: opts.helperInstall ?? { allowUnverified: true },
     ...(opts.clock ? { clock: opts.clock } : {}),
+    ...(opts.launchTimeoutMs === undefined ? {} : { launchTimeoutMs: opts.launchTimeoutMs }),
   });
   return { driver, host, rpc, sig, tempRoot, ports };
 }

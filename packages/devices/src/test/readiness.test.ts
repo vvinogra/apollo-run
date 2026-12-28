@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { awaitDriverReady } from '../core/readiness.js';
 import { DriverNotReadyError } from '../types.js';
-import { ANDROID_HIERARCHY, FakeClock, FakeRpc } from '../testing/fakes.js';
+import { ANDROID_HIERARCHY, FakeClock, FakeRpc, type FakeChild } from '../testing/fakes.js';
 import { makeAndroid, makeIos } from './helpers.js';
 
 test('ready only after a real hierarchy read, not after a ping or screenshot', async () => {
@@ -41,6 +41,9 @@ test('default readiness timeout is 60 s; APOLLO_READINESS_TIMEOUT_MS overrides i
   assert.equal(readinessTimeoutFromEnv({}), 60_000);
   assert.equal(readinessTimeoutFromEnv({ APOLLO_READINESS_TIMEOUT_MS: '120000' }), 120_000);
   for (const bad of ['', '0', '-5', '1.5', 'abc', '1e9']) assert.equal(readinessTimeoutFromEnv({ APOLLO_READINESS_TIMEOUT_MS: bad }), 60_000, bad);
+  // A real iOS device has its own default.
+  assert.equal(readinessTimeoutFromEnv({}, 120_000), 120_000);
+  assert.equal(readinessTimeoutFromEnv({ APOLLO_READINESS_TIMEOUT_MS: 'abc' }, 120_000), 120_000);
 });
 
 test('each readiness poll waits at most 15 s, and never past the budget', async () => {
@@ -140,4 +143,114 @@ test('iOS runner that exits during startup is reported as process_exited', async
     throw Object.assign(new Error('UNAVAILABLE'), { code: 14 });
   });
   await assert.rejects(driver.start(), { reason: 'process_exited' });
+});
+
+test('a started driver records how long it took to answer, and on which launch', async () => {
+  for (const make of [makeAndroid, makeIos]) {
+    const quick = make({ clock: new FakeClock() });
+    await quick.driver.start();
+    assert.equal(quick.driver.readiness?.attempts, 1);
+    await quick.driver.dispose();
+
+    // The first launch never answers; the second does.
+    const clock = new FakeClock();
+    const slow = make({ clock, readinessTimeoutMs: 1_000 });
+    const began = clock.now();
+    slow.rpc.on('getHierarchy', () => {
+      if (clock.now() - began < 600) throw Object.assign(new Error('UNAVAILABLE'), { code: 14 });
+      return { success: true, hierarchy: slow.rpc.hierarchy, screenWidth: 1, screenHeight: 1 };
+    });
+    await slow.driver.start();
+    assert.equal(slow.driver.readiness?.attempts, 2);
+    assert.ok(slow.driver.readiness!.ms >= 600 && slow.driver.readiness!.ms <= 1_000, `took ${slow.driver.readiness!.ms} ms, both launches counted`);
+    await slow.driver.dispose();
+  }
+});
+
+/**
+ * An iOS simulator as on a slow host just after boot: `simctl launch` brings the runner up (it
+ * prints its first line) `launchMs` after it is asked, and the runner answers `answerMs` later.
+ */
+function slowIos(opts: { launchMs: number; answerMs: number; launchTimeoutMs?: number; hangMs?: number }) {
+  const clock = new FakeClock();
+  const made = makeIos({ clock, readinessTimeoutMs: 60_000, readinessPollMs: 1_000, ...(opts.launchTimeoutMs ? { launchTimeoutMs: opts.launchTimeoutMs } : {}) });
+  made.host.launchOutput = null;
+  const askedAt = new Map<FakeChild, number>();
+  const printed = new Set<FakeChild>();
+  made.rpc.on('getHierarchy', async () => {
+    const runner = made.host.spawned.at(-1)!;
+    if (!askedAt.has(runner)) askedAt.set(runner, clock.now());
+    const age = clock.now() - askedAt.get(runner)!;
+    if (age >= opts.launchMs && !printed.has(runner)) {
+      printed.add(runner);
+      runner.stderr.write("Test Suite 'All tests' started\n");
+      // The call in flight as the runner comes up may hang.
+      if (opts.hangMs) await clock.sleep(opts.hangMs);
+    }
+    if (age < opts.launchMs + opts.answerMs) throw Object.assign(new Error('UNAVAILABLE'), { code: 14 });
+    return { success: true, hierarchy: made.rpc.hierarchy, screenWidth: 390, screenHeight: 844 };
+  });
+  return { ...made, clock, runners: () => made.host.spawned.filter((c) => c.args.includes('--console')).length };
+}
+
+test('iOS: the time simctl takes to launch the runner does not count against the readiness budget', async () => {
+  const sim = slowIos({ launchMs: 100_000, answerMs: 5_000 });
+  await sim.driver.start();
+  assert.equal(sim.runners(), 1, 'the launch under way is waited for, not stopped and started again');
+  const { ms, launchMs, attempts } = sim.driver.readiness!;
+  assert.equal(attempts, 1);
+  assert.ok(launchMs! >= 100_000 && launchMs! <= 102_000, `launch took ${launchMs} ms`);
+  assert.ok(ms >= 105_000 && ms <= 107_000, `ready after ${ms} ms`);
+  await sim.driver.dispose();
+});
+
+test('iOS: a launched runner that never answers is restarted once and fails within the budget', async () => {
+  const sim = slowIos({ launchMs: 100_000, answerMs: Number.POSITIVE_INFINITY });
+  const began = sim.clock.now();
+  await assert.rejects(sim.driver.start(), { reason: 'grpc_unreachable', message: /within 30s of the driver starting/ });
+  assert.equal(sim.runners(), 2);
+  const answering = sim.clock.now() - began - 2 * 100_000;
+  assert.ok(answering <= 62_000, `the launched runners had ${answering} ms of a 60000 ms budget`);
+});
+
+test('iOS: a launch that never finishes fails on its own limit, without a second launch', async () => {
+  const sim = slowIos({ launchMs: Number.POSITIVE_INFINITY, answerMs: 0, launchTimeoutMs: 200_000 });
+  await assert.rejects(sim.driver.start(), { reason: 'timeout', message: /did not start within 200s/ });
+  assert.equal(sim.runners(), 1);
+});
+
+test('iOS: a runner that answers without printing anything is ready', async () => {
+  const sim = slowIos({ launchMs: Number.POSITIVE_INFINITY, answerMs: 0 });
+  sim.rpc.on('getHierarchy', () => ({ success: true, hierarchy: sim.rpc.hierarchy, screenWidth: 390, screenHeight: 844 }));
+  await sim.driver.start();
+  assert.equal(sim.driver.readiness?.launchMs, undefined);
+  await sim.driver.dispose();
+});
+
+test('iOS: the budget counts from when the runner printed, even if a call is hanging then', async () => {
+  const sim = slowIos({ launchMs: 100_000, answerMs: Number.POSITIVE_INFINITY, hangMs: 14_000 });
+  const began = sim.clock.now();
+  await assert.rejects(sim.driver.start(), { reason: 'grpc_unreachable' });
+  const running = sim.clock.now() - began - 2 * 100_000;
+  assert.ok(running <= 62_000, `the launched runners had ${running} ms of a 60000 ms budget`);
+});
+
+test('iOS: a runner that replies without printing anything counts as running', async () => {
+  const sim = slowIos({ launchMs: Number.POSITIVE_INFINITY, answerMs: 0 });
+  sim.rpc.on('getHierarchy', () => ({ success: false, message: 'no window yet', hierarchy: '', screenWidth: 390, screenHeight: 844 }));
+  const began = sim.clock.now();
+  await assert.rejects(sim.driver.start(), { reason: 'hierarchy_unavailable', message: /no window yet/ });
+  assert.equal(sim.runners(), 2, 'restarted once, as any runner that is up and never ready');
+  assert.ok(sim.clock.now() - began <= 62_000, `took ${sim.clock.now() - began} ms`);
+});
+
+test('a driver that is not ready in time names APOLLO_READINESS_TIMEOUT_MS and the value to set it above', async () => {
+  for (const make of [makeAndroid, makeIos]) {
+    const made = make({ clock: new FakeClock(), readinessTimeoutMs: 1_000 });
+    made.rpc.on('getHierarchy', () => ({ success: false, message: 'no window yet', hierarchy: '', screenWidth: 390, screenHeight: 844 }));
+    // The last attempt had less than the whole budget: the hint still names the whole of it.
+    await assert.rejects(made.driver.start(), { message: /\(set APOLLO_READINESS_TIMEOUT_MS above 1000 to wait longer\): no window yet/ });
+  }
+  const sim = slowIos({ launchMs: Number.POSITIVE_INFINITY, answerMs: 0, launchTimeoutMs: 200_000 });
+  await assert.rejects(sim.driver.start(), { message: /did not start within 200s \(set APOLLO_READINESS_TIMEOUT_MS above 200000 to wait longer\)/ });
 });

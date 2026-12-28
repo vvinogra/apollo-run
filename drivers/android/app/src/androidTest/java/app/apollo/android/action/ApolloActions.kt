@@ -274,10 +274,15 @@ object ApolloActions {
      */
     private fun awaitFieldText(field: AccessibilityNodeInfo, expected: String, timeoutMs: Long): String? {
         val deadline = now() + timeoutMs
+        // [field] was read before typing, so this is what it reads while empty.
+        val before = field.text?.toString() ?: ""
+        val tellsHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
         while (true) {
             val node = focusedTextField() ?: return null
             if (node != field || node.isPassword) return null
-            val actual = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText) "" else node.text?.toString() ?: ""
+            var actual = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText) "" else node.text?.toString() ?: ""
+            // Reading for "" is how an emptied field is checked.
+            if (expected.isEmpty() && readsAsEmpty(actual, before, tellsHint)) actual = ""
             if (actual == expected || now() >= deadline) return actual
             SystemClock.sleep(100)
         }

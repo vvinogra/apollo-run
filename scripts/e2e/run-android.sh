@@ -19,6 +19,8 @@ ARTIFACTS="$(cd "$ARTIFACTS" && pwd)"
 adb -s "$SERIAL" install -r -g "$SAMPLE_APK"
 
 # A free port: a fixed one can be taken, by a device test's port forward for one.
+# The file is made first: the stub's redirect may not be open yet when the loop reads it.
+: > "$ARTIFACTS/stub-llm.out"
 node "$ROOT/scripts/e2e/stub-llm.mjs" --port 0 > "$ARTIFACTS/stub-llm.out" 2> "$ARTIFACTS/stub-llm.log" &
 STUB_PID=$!
 trap 'kill "$STUB_PID" 2>/dev/null || true' EXIT

@@ -28,3 +28,12 @@ export function iosSystemAlerts(obs: Pick<Observation, 'hierarchy'>): UiNode[] {
 export function frontApp(obs: Pick<Observation, 'hierarchy' | 'foregroundApp'>): string {
   return iosSystemAlerts(obs).length > 0 ? SPRINGBOARD : obs.foregroundApp;
 }
+
+/**
+ * Installed app ids in the order the runner asks them whether they are in the foreground, taking the
+ * first that is: SpringBoard last, because it can say so while an app is open.
+ */
+export function foregroundLookupOrder(ids: readonly string[]): string[] {
+  const apps = ids.filter((id) => id !== SPRINGBOARD);
+  return apps.length < ids.length ? [...apps, SPRINGBOARD] : apps;
+}

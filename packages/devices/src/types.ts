@@ -241,8 +241,20 @@ export interface PerformResult {
   note?: string;
 }
 
+/** How long the on-device driver took to answer its first real hierarchy read. */
+export interface DriverReadiness {
+  /** From the first launch of the driver to that read, restarts included; installing it is not counted. */
+  ms: number;
+  /** How much of `ms` the system took to bring up the process that answered. Absent: not measured. */
+  launchMs?: number | undefined;
+  /** Launches it took: 1, or 2 after a restart. */
+  attempts: number;
+}
+
 export interface Driver {
   readonly device: DeviceInfo;
+  /** Set once the driver has started. Absent: the adapter does not measure it. */
+  readonly readiness?: DriverReadiness | undefined;
   observe(signal?: AbortSignal): Promise<Observation>;
   /**
    * One observation whose screenshot is taken at JPEG `quality` (1 to 100) instead of the driver's

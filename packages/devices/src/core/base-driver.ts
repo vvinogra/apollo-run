@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
-  DeviceInfo, DisposeOptions, Driver, DriverAction, Observation, PerformResult, PermissionState, RecordingStop, StableObservation, WaitForStableOptions,
+  DeviceInfo, DisposeOptions, Driver, DriverAction, DriverReadiness, Observation, PerformResult, PermissionState, RecordingStop, StableObservation, WaitForStableOptions,
 } from '../types.js';
 import { DeviceResetError, DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
 import type { Ack, DriverRpc, ObserveWhenStableResponse, RpcMap, RpcMethod, ScreenshotResponse } from '../grpc/messages.js';
@@ -82,6 +82,8 @@ export abstract class GrpcDriverBase implements Driver {
    * old driver and must not restart the new one.
    */
   private generation = 0;
+  /** The last start or restart of the on-device driver (see DriverReadiness). */
+  readiness: DriverReadiness | undefined;
   /** What the connected driver reported in GetDriverInfo (see verifyDriverIdentity). */
   private capabilities = new Set<string>();
   /** Apps launched through this driver; a reset (`dispose({ reset: true })`) stops them. */

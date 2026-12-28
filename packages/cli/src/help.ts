@@ -116,6 +116,9 @@ export const ENVIRONMENT_HELP = `Environment:
   APOLLO_BATCH_ACTIONS             Experimental: most actions per planner turn (1 to 4), over the
                                    models config's batch_actions
   APOLLO_LLM_TIMEOUT_MS            The default timeout of one model request, in milliseconds
+  APOLLO_READINESS_TIMEOUT_MS      How long the driver on the device has to get ready, in
+                                   milliseconds (60000; on a real iPhone or iPad 120000). An
+                                   iOS simulator's time to launch it is not counted
   APOLLO_TRUSTED_CREDENTIAL_ENVS   Env var names the workspace config may name as credentials
                                    (comma-separated)
   APOLLO_ANDROID_DRIVER_APK, APOLLO_ANDROID_TEST_APK, APOLLO_ANDROID_DRIVER_SHA256,

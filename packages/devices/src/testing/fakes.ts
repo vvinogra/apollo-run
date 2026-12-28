@@ -96,10 +96,15 @@ export class FakeHost {
     return ok('');
   };
 
+  /** What a runner started with `simctl launch --console` prints as it comes up. Null: nothing. */
+  launchOutput: string | null = "Test Suite 'All tests' started";
+
   readonly spawn = (file: string, args: readonly string[], opts?: { env?: NodeJS.ProcessEnv }): FakeChild => {
     const child = new FakeChild(file, [...args], opts?.env);
     this.spawned.push(child);
     if (args.includes('instrument')) { this.running.add('app.apollo.android'); this.running.add('app.apollo.android.test'); }
+    const line = this.launchOutput;
+    if (line !== null && args.includes('--console')) queueMicrotask(() => { if (!child.hasExited()) child.stderr.write(`${line}\n`); });
     return child;
   };
 

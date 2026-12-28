@@ -377,7 +377,8 @@ function readinessNote(lease: DriverLease): string {
     ? Object.entries(lease.devices).map(([role, d]) => [`${role} `, d.driver])
     : [['', lease.driver]];
   return drivers.map(([role, { readiness }]) => (readiness
-    ? `; ${role}ready ${formatMs(readiness.ms)} after launch${readiness.attempts > 1 ? ', on the second launch' : ''}`
+    ? `; ${role}ready ${formatMs(readiness.ms)} after launch${readiness.launchMs === undefined ? '' : ` (${formatMs(readiness.launchMs)} to start the process)`}`
+      + `${readiness.attempts > 1 ? ', on the second launch' : ''}`
     : '')).join('');
 }
 

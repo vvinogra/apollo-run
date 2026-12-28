@@ -245,6 +245,8 @@ export interface PerformResult {
 export interface DriverReadiness {
   /** From the first launch of the driver to that read, restarts included; installing it is not counted. */
   ms: number;
+  /** How much of `ms` the system took to bring up the process that answered. Absent: not measured. */
+  launchMs?: number | undefined;
   /** Launches it took: 1, or 2 after a restart. */
   attempts: number;
 }

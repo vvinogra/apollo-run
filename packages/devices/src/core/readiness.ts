@@ -29,6 +29,14 @@ export interface ReadinessOptions {
   timeoutMs?: number;
   pollMs?: number;
   signal?: AbortSignal;
+  /**
+   * Whether the driver process is up. When given, `timeoutMs` counts from the first time this is
+   * true, and until then the wait is bounded by `launchTimeoutMs`. Polling runs all along, so a
+   * driver that answers is ready whether or not this ever turned true.
+   */
+  launched?: () => boolean;
+  /** Longest wait for `launched`. Default: `timeoutMs`. */
+  launchTimeoutMs?: number;
   /** Returns a message when the driver host process has died; polling stops at once. */
   processExited?: () => string | null;
   /** Time source for the budget. Default: wall clock. */
@@ -41,8 +49,8 @@ export interface ReadinessOptions {
  * Ready means a real hierarchy read succeeded: GetHierarchy returned success
  * and a payload that parses to at least one node. A gRPC ping or a screenshot
  * alone is not enough, because the server answers long before UiAutomation is
- * bound. Fails within `timeoutMs` (default 60 s) with a
- * named cause.
+ * bound. Fails within `timeoutMs` (default 60 s), counted from the process
+ * being up when `launched` is given, with a named cause.
  */
 export async function awaitDriverReady(rpc: DriverRpc, opts: ReadinessOptions): Promise<void> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS;
@@ -50,13 +58,20 @@ export async function awaitDriverReady(rpc: DriverRpc, opts: ReadinessOptions): 
   const now = opts.now ?? Date.now;
   const wait = opts.sleep ?? sleep;
   const started = now();
+  const launchTimeoutMs = opts.launchTimeoutMs ?? timeoutMs;
+  let upAt: number | null = opts.launched ? null : started;
+  /** What is left to wait: of the launch until the process is up, then of the budget. */
+  const left = (): number => {
+    if (upAt === null && opts.launched?.()) upAt = now();
+    return (upAt === null ? started + launchTimeoutMs : upAt + timeoutMs) - now();
+  };
   let cause: ReadinessCause = 'timeout';
   let last = 'no response yet';
   for (;;) {
     if (opts.signal?.aborted) throw new DriverNotReadyError('aborted', 'setup was cancelled', { cause: opts.signal.reason });
     const exited = opts.processExited?.();
     if (exited) throw new DriverNotReadyError('process_exited', exited);
-    const remaining = timeoutMs - (now() - started);
+    const remaining = left();
     if (remaining <= 0) break;
     try {
       const res = await rpc.call('getHierarchy', {}, { timeoutMs: Math.min(READINESS_CALL_CAP_MS, Math.max(250, remaining)), signal: opts.signal });
@@ -86,13 +101,14 @@ export async function awaitDriverReady(rpc: DriverRpc, opts: ReadinessOptions): 
       }
       last = e instanceof Error ? e.message : String(e);
     }
-    const left = timeoutMs - (now() - started);
-    if (left <= 0) break;
+    const rest = left();
+    if (rest <= 0) break;
     try {
-      await wait(Math.min(pollMs, left), opts.signal);
+      await wait(Math.min(pollMs, rest), opts.signal);
     } catch {
       continue;
     }
   }
-  throw new DriverNotReadyError(cause, `no successful hierarchy read within ${Math.round(timeoutMs / 1000)}s: ${last}`);
+  if (upAt === null) throw new DriverNotReadyError('timeout', `the driver process did not start within ${Math.round(launchTimeoutMs / 1000)}s: ${last}`);
+  throw new DriverNotReadyError(cause, `no successful hierarchy read within ${Math.round(timeoutMs / 1000)}s${opts.launched ? ' of the driver starting' : ''}: ${last}`);
 }

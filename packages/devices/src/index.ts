@@ -33,7 +33,7 @@ export { GrpcDriverBase } from './core/base-driver.js';
 export { CleanupStack, SignalCleanup, sharedSignalCleanup } from './core/cleanup.js';
 export { PortAllocator, sharedPortAllocator } from './core/ports.js';
 export { pollUntilStable, hashScreenshot, DEFAULT_STABLE_CAP_MS, DEFAULT_STABLE_POLL_MS } from './core/stable.js';
-export { awaitDriverReady, DEFAULT_READINESS_TIMEOUT_MS } from './core/readiness.js';
+export { awaitDriverReady, DEFAULT_READINESS_TIMEOUT_MS, readinessTimeoutFromEnv } from './core/readiness.js';
 export { systemClock } from './core/clock.js';
 export type { Clock } from './core/clock.js';
 export { parseHierarchy } from './core/hierarchy.js';

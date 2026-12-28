@@ -499,7 +499,10 @@ it; `release_device { session }` gives it back.
   that holds a device). The device comes from the pool the runs use, so a run and the host session
   never hold one device at once: a device a run of this server leases is refused (`list_devices`
   marks it `inUse: run`), and acquire picks another matching device when one is free. A device
-  locked by another process is waited for, at most 180 s. A session ends on `release_device`,
+  locked by another process is waited for. `acquire_device` gives up after 180 s, or after 480 s when
+  it may lease an iOS simulator, whose driver waits up to 300 s for its runner to launch; what
+  `APOLLO_READINESS_TIMEOUT_MS` raises the driver's readiness budget above 60 s is added to both. It
+  sends no progress: a client with a shorter request timeout cancels it first. A session ends on `release_device`,
   after 10 minutes without a host tool call on the session (`save_as_test` alone does not count), or at shutdown (before the pool's release,
   which also waits for a session that was already being given back); a call on an ended session
   says why it ended, and `release_device` on one still being given back resolves once it is. One `observe_device` or `act_on_device` runs at a time per session,

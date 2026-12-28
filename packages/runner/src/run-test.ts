@@ -3,7 +3,7 @@ import type { Driver, Observation, Platform } from '@apollo-run/devices';
 import { UNKNOWN_APP_VERSION, stepKeys, type CacheScope, type CachedStep, type StepEntryInput } from '@apollo-run/replay';
 import { usdOver, usdReached, type CostMeter, type Role } from '@apollo-run/providers';
 import { addTiming, type PhaseTimings } from './timings.js';
-import { containsSecretPlaceholder, type Assertion, type CompiledTest, type DeviceStepAction, type ResolvedStep, type SecretVault, type SourceRef, testForPlatforms } from '@apollo-run/spec';
+import { containsSecretPlaceholder, type Assertion, type CompiledTest, type DeviceStepAction, type ResolvedStep, type SecretVault, type SourceRef, noStepLeft, testForPlatforms } from '@apollo-run/spec';
 import { checkAssertionDuration, createAssertionRunner, createTextReader, type AssertionDiff, type AssertionRunner, type TextReader } from './assertion-runner.js';
 import { MemoryError, redactDeep, TestMemory } from './memory.js';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
@@ -1406,11 +1406,15 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   // ---- Main sequence ----
   let outcome: Outcome = { status: 'passed', message: 'all steps passed' };
   // A multi-device test needs a driver for every role: never run a role's steps on another device.
-  const unsupported = missingRoles.length > 0;
+  // Devices that leave every step out are no pass either.
+  const emptied = missingRoles.length ? undefined : noStepLeft(input.test, test);
+  const unsupported = missingRoles.length > 0 || emptied !== undefined;
   if (unsupported) {
     outcome = {
       status: 'error', reason: 'infra',
-      message: `test ${test.id} declares devices: (${test.devices!.map((d) => d.role).join(', ')}) but has no device for ${missingRoles.join(', ')}`,
+      message: emptied !== undefined
+        ? `test ${test.id}: ${emptied}`
+        : `test ${test.id} declares devices: (${test.devices!.map((d) => d.role).join(', ')}) but has no device for ${missingRoles.join(', ')}`,
     };
   }
   // ---- Network capture: on the test's device (every role's), before the first step ----

@@ -226,6 +226,13 @@ export const ERROR_CODES = {
     hint: 'Set android_action on the push step to send it to the app, or limit the step with platform: ios.',
   },
 
+  load_warning: {
+    meaning: 'A warning: a test file loaded, but a step of it does less than it reads like, such as a flow call that checks nothing on a platform.',
+    exitCode: null,
+    retryable: false,
+    hint: 'Fix the step the message names; "apollo-run list" shows these without running anything.',
+  },
+
   // Teardown (kind `teardown`).
   teardown_failed: {
     meaning: 'A warning: a test\'s teardown did not pass; the test\'s own result stands.',

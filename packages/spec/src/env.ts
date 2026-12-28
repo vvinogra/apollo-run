@@ -84,13 +84,17 @@ export async function loadEnvFile(file: string, options: EnvLoadOptions & { name
   const variables: Record<string, string> = {};
   for (const [key, value] of Object.entries(env.variables)) {
     const text = source.scalarString(['variables', key], value);
-    const refs = [...text.matchAll(REFERENCE_PATTERN)].map((m) => m[0]);
+    // `\${variables.x}` and `\${params.x}` are literal text; a secret or memory reference cannot be.
+    const refs = [...text.matchAll(REFERENCE_PATTERN)]
+      .filter((m) => !(text[m.index - 1] === '\\' && (m[1] === 'variables' || m[1] === 'params')))
+      .map((m) => m[0]);
     if (refs.length) {
       issues.push(
         source.issue(['variables', key], `variable values cannot reference ${refs.join(', ')}; use the reference in the test instead (secrets belong under secrets:)`),
       );
     }
     for (const problem of misspelledReferences(text)) issues.push(source.issue(['variables', key], problem));
+    // Its escapes are removed where the value is inserted.
     variables[key] = text;
   }
 

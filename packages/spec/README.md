@@ -112,8 +112,10 @@ steps:
 
 A step limited to the other platform is left out of the run, and of its report. `platform:` on a
 `flow:` step limits every step of the flow. A step written in a test that its `platforms:` and
-`devices:` can never run is a load error; one that comes from a flow is left out, since flows are
-shared. Every platform a test can run on must keep at least one step of `steps`. A value that
+`devices:` can never run is a load error, and so is a `flow:` step with `platform:` that keeps no
+step it can run; a step that comes from a flow is left out, since flows are shared, with a warning
+when that leaves a `flow:` call doing nothing, or a flow with asserts checking nothing on one of
+its platforms. Every platform a test can run on must keep at least one step of `steps`. A value that
 `remember` stores in a limited step exists only on that platform, so loading fails when a step that
 also runs elsewhere uses it.
 
@@ -144,7 +146,9 @@ must exist when the test loads. What each platform supports is in
 `list` and `run --dry-run` report these, so they do not wait for the step that would meet them:
 
 - a near miss of a reference, which would be typed or matched as written: `${secret.password}`,
-  `${variable.user}`, `{secrets.x}`, `$secrets.x`. `description` is not checked;
+  `${variable.user}`, `{secrets.x}`, `$secrets.x`, `{secret.password`. A reference built around
+  another (`${secrets.otp_${memory.n}}`, `$secrets.${memory.n}`) is refused too, and no name is
+  suggested for its parts. `description` is not checked;
 - an empty or malformed selector in an `assert:` or a `remember`'s `text_of`;
 - push content no device accepts: an empty or multi-line `title` or `body`, a bad `data` key, a
   bad `android_action`;
@@ -152,6 +156,11 @@ must exist when the test loads. What each platform supports is in
   `android_action` or a payload over 4096 bytes on iOS, `data` without `android_action` on
   Android. A test or role with both platforms, and `teardown`, are left to the run;
 - an inbox a test's `otp: {email}` reads that is incomplete (a `mailpit` without `url`, say).
+
+They also warn, and `run` lists the warnings in its reports, about what loads but likely checks
+less than it says: a `flow:` call that does nothing or checks nothing on a platform (above), and a
+role under `not_visible` that no control has (`packages/assertions/README.md`, "Roles"). A warning
+changes neither what runs nor the exit code.
 
 ### Multi-device tests
 
@@ -211,6 +220,14 @@ their text as written: `zip: 01234` is `"01234"`, not `1234`.
 
 An error inside a flow names the call sites that led to it:
 `flows/inner.yaml:2:5: steps[0]: unknown variable ... (in flow "inner" called at flows/outer.yaml:3, flow "outer" called at tests/t.yaml:4)`.
+
+To type or match such text as written, put a backslash before it: `\${env.HOME}`, `\$vars.user`,
+`\{secrets.x}`, `\${variables.x}`. The backslash is removed, only where the text would otherwise
+be substituted or refused (elsewhere it stays), in tests, flows, params rows and env variables. A
+`description` is only shown, so an escape there stays as written, backslash and all.
+`${secrets.x}` and `${memory.x}` are filled in while the run goes, so they cannot be written
+literally. In a double-quoted YAML string the backslash is written twice (`"\\${env.HOME}"`);
+single-quoted and unquoted strings take it as is.
 
 YAML note: in a flow-style list (`[...]`) or map (`{...}`), quote values that contain `${...}`:
 `steps: ["Search ${params.q}"]`. Block lists (`- Search ${params.q}`) need no quotes.

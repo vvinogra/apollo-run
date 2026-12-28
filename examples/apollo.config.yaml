@@ -1,8 +1,8 @@
 # Marks the workspace root. This example keeps its files at the top level instead of the
 # default .apollo/{tests,flows,env,suites} layout.
 #
-# Its tests start from cleared app data, and one of them leaves the app, which the agent may do only
-# with your opt-in: apollo-run run --allow clear-state,leave-app (see flows/open-app.yaml).
+# Its tests start from cleared app data, which the agent may do only with your opt-in:
+# apollo-run run --allow clear-state (see flows/open-app.yaml).
 paths:
   tests: tests
   flows: flows

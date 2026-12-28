@@ -273,7 +273,8 @@ export async function replayStep(input: ReplayStepInput): Promise<ReplayStepOutc
       obs = await stable();
       input.onEvent({ type: 'observe', observation: obs, hash: screenshotHash(obs) });
       const changed = screenFingerprint(actedOn) !== screenFingerprint(obs) || (changesOnlyPixels(action) && before !== screenshotHash(obs));
-      input.onActionScreens?.({ before: actedOn, after: obs, changed });
+      // As in the live loop: a wait that changed nothing leaves the screens of the action before it.
+      if (changed || action.type !== 'wait') input.onActionScreens?.({ before: actedOn, after: obs, changed });
       const selector = node ? selectorOf(node, input.scrub) : undefined;
       actions.push({ action, ...(selector ? { selector } : {}), before, after: screenshotHash(obs) });
     }

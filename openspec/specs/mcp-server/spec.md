@@ -30,7 +30,7 @@ The MCP server SHALL expose tools to list the tests, start a run (`run_tests`, o
 
 #### Scenario: Agent stops a run
 - **WHEN** the agent calls stop_run for a running run
-- **THEN** the current step finishes, no other test starts, the reports are written and the run ends cancelled
+- **THEN** the current step is cut short, no other test starts, the reports are written and the run ends cancelled
 
 ### Requirement: Run limits
 Every run started from MCP SHALL have a run cost limit, by default the CLI's, and a call SHALL be refused when it asks for a higher limit than the user-level config allows. The server SHALL run one run at a time unless the user-level config allows more, SHALL share one device pool between runs, and at shutdown SHALL cancel its runs and release the pool.
@@ -864,7 +864,7 @@ What the server says SHALL fit the tools it exposes. The server instructions SHA
 - **THEN** the entry is removed
 
 ### Requirement: Batched host actions
-`act_on_device` SHALL accept a list of up to 10 actions instead of one and perform them in order in one call. Every action SHALL pass the placeholder and policy checks before any is performed. Each action after the first SHALL be judged on the stable observation after the one before it, with its element indices looked up in the observation the agent named them from. A refused action or a device error SHALL stop the batch, and the result SHALL say which action stopped it and how many ran through.
+`act_on_device` SHALL accept up to 10 actions in place of one and perform them in order in one call. Every action SHALL pass the placeholder, device and policy checks before any is performed. Each action after the first SHALL be judged on the stable observation after the one before it, with its element indices looked up in the observation the agent named them from. A refused action or a device error SHALL stop the batch, and the result SHALL say which action stopped it and how many ran through.
 
 #### Scenario: Filling a form in one call
 - **WHEN** the agent sends typing into two fields and a tap on Log in as one `act_on_device` call
@@ -987,3 +987,25 @@ The bundled skills SHALL include `apollo-explore-app`, which has the agent walk 
 #### Scenario: A check that would pass with the bug
 - **WHEN** the screen shows `Loading` and the check is `not_visible: Loading spinner`
 - **THEN** `assertsHold` says it holds, so the agent sees that the test would not fail
+
+### Requirement: The host is told what the device cannot do
+`acquire_device` SHALL list the kinds of action the leased device cannot do, and `act_on_device` SHALL refuse one of those, naming the device, before anything of the call is performed and whatever the session's opt-ins. `set_network` offline over a network serial is not listed: it fails when performed.
+
+#### Scenario: Real iPhone
+- **WHEN** a host session holds a real iPhone and asks for `set_network`
+- **THEN** the call is refused and nothing is performed
+
+#### Scenario: Batch
+- **WHEN** a batch holds `back` and then an action the device cannot do
+- **THEN** the whole call is refused and `back` is not performed
+
+### Requirement: The limit of acquire_device fits a slow driver start
+`acquire_device` SHALL wait for a device and its driver to start for at most 180 seconds, plus 300 seconds (or the readiness budget, if longer) when it may lease an iOS simulator, plus the amount by which `APOLLO_READINESS_TIMEOUT_MS` exceeds 60000 milliseconds.
+
+#### Scenario: A slow iOS simulator launch
+- **WHEN** `acquire_device` leases an iOS simulator whose runner takes 230 s to launch
+- **THEN** the session starts
+
+#### Scenario: A raised readiness budget
+- **WHEN** `APOLLO_READINESS_TIMEOUT_MS` is 400000 and `acquire_device` can lease only an Android device
+- **THEN** it waits up to 520 seconds

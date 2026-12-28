@@ -374,8 +374,8 @@ export function fitGrounderPrompt(input: GrounderPromptInput, ctx?: ContextOptio
   return { ok: false, tokens, budget, reason: `grounder prompt is over the context budget: about ${tokens} tokens after trimming elements, ${budgetNote(budget)}` };
 }
 
-export type VerifierPromptInput = Omit<VerifyInput, 'llm' | 'signal' | 'finishedScreenshot'>;
-export type VerifierFitted = Pick<VerifyInput, 'limits' | 'finishedScreenshot' | 'earlier'>;
+export type VerifierPromptInput = Omit<VerifyInput, 'llm' | 'signal' | 'finishedScreenshot' | 'lateScreenshot'>;
+export type VerifierFitted = Pick<VerifyInput, 'limits' | 'finishedScreenshot' | 'earlier' | 'late' | 'lateScreenshot'>;
 
 /**
  * Fit a verifier prompt to the budget. Its history is already capped (VERIFIER_HISTORY_LINES), so
@@ -388,9 +388,12 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
   const budget = budgetOf(ctx);
   const system = verifierSystemPrompt(input.platform);
   const trims = trimmedLimits(input.limits, VERIFIER_ELEMENTS);
-  type Candidate = { limits: ObservationLimits | undefined; shot: boolean; earlierSteps?: number; earlierKept?: number };
+  type Candidate = { limits: ObservationLimits | undefined; shot: boolean; earlierSteps?: number; earlierKept?: number; late?: boolean; lateShot?: boolean };
   const candidates: Candidate[] = [{ limits: input.limits, shot: true }, ...trims.map((limits) => ({ limits, shot: true }))];
-  if (input.finished) candidates.push({ limits: trims[trims.length - 1] ?? input.limits, shot: false });
+  // The screen after the last wait loses its screenshot before `finished` does.
+  const tight: Candidate = { limits: trims[trims.length - 1] ?? input.limits, shot: true, ...(input.late ? { lateShot: false } : {}) };
+  if (input.late) candidates.push({ ...tight });
+  if (input.finished) candidates.push({ ...tight, shot: false });
   const scrub = input.scrub ?? ((t: string) => t);
   const lean: Candidate = { ...candidates[candidates.length - 1]! };
   if (input.earlier?.steps.length) {
@@ -402,11 +405,15 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
     for (const max of NOTES_CUTS) if (earlierKept > max) candidates.push({ ...lean, earlierKept: max });
     candidates.push({ ...lean, earlierKept: 0 });
   }
+  // Last of all the screen after the last wait goes, rather than the check ending as an error.
+  if (input.late) candidates.push({ ...candidates[candidates.length - 1]!, late: false });
   let tokens = 0;
   for (const [i, c] of candidates.entries()) {
     const value: VerifierFitted = {
+      ...(c.late === false ? { late: undefined } : {}),
       ...(c.limits ? { limits: c.limits } : {}),
       ...(c.shot ? {} : { finishedScreenshot: false }),
+      ...(c.lateShot === false ? { lateScreenshot: false } : {}),
       ...(input.earlier ? { earlier: trimEarlier(input.earlier, scrub, c.earlierSteps ?? EARLIER_STEPS_MAX_CHARS, c.earlierKept ?? EARLIER_KEPT_MAX_CHARS) } : {}),
     };
     tokens = estimatePrompt(system, verifierMessage({ ...input, ...value }), VerifierVerdict, ctx?.imageTokens);
@@ -420,7 +427,7 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
           tokens,
           budget,
           ...(c.limits?.maxElements !== undefined && c.limits !== input.limits ? { maxElements: c.limits.maxElements } : {}),
-          ...(c.shot ? {} : { droppedScreenshot: true }),
+          ...(c.shot && c.lateShot !== false ? {} : { droppedScreenshot: true }),
           ...(c.earlierSteps === 0 ? { droppedEarlierSteps: true } : {}),
           ...(c.earlierKept === 0 ? { droppedEarlierKept: true } : c.earlierKept !== undefined ? { earlierKeptCutTo: c.earlierKept } : {}),
         },

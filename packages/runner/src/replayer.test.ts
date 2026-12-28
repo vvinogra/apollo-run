@@ -1470,6 +1470,59 @@ test('after a replayed step, the look at it and the check are shown what its act
   }
 });
 
+test('pro: the look at a replayed step gets its action\'s message and one that appears while it waits', async () => {
+  // "Saved" is up on the first look after the tap; "Synced" only on the look after the replayed look's wait.
+  const lateApp = () => {
+    const app = counterApp();
+    const main = app.screens.main!;
+    const next = main.render;
+    const toast = (key: string, text: string) => ({ key, className: 'android.widget.TextView', id: key, text, bounds: { x: 0, y: 2200, width: 1080, height: 80 } });
+    app.screens.main = {
+      render: (a) => [
+        ...next(a).map((n) => (n.key === 'next' ? { ...n, onTap: (x: FakeApp) => { x.data.looks = 0; } } : n)),
+        ...(a.data.looks === 1 ? [toast('saved', 'Saved')] : []),
+        ...(a.data.looks === 3 ? [toast('synced', 'Synced')] : []),
+      ],
+    };
+    return new FakeApp(app, { onStable: (a) => { if (a.data.looks !== undefined) a.data.looks = Number(a.data.looks) + 1; } });
+  };
+  const pass = reply({ verdict: 'pass', reason: 'ok', evidence: 'ok' });
+  const wait = reply({ ...base, decision: { status: 'act', action: { type: 'wait', seconds: 0.001 } } });
+  const tc = compiled([step('Tap Next')], { expected_state: [step('A "Saved" toast, then a "Synced" one')] });
+  const cache = { store: newStore(), appVersion: '1' };
+  assert.equal((await run(tc, [tapNext(), done()], { cache, profile: 'pro', verifier: [pass] }, lateApp())).res.status, 'passed');
+  const second = await run(tc, [wait, done()], { cache, profile: 'pro', verifier: [pass] }, lateApp());
+  assert.equal(second.res.status, 'passed', second.res.message);
+  assert.equal(second.res.cache!.hits, 1);
+  const judged = userText(second.requests.at(-1));
+  assert.match(judged, /Screen when the agent finished:\n[\s\S]*"Saved"[\s\S]*Screen after the last wait[\s\S]*"Synced"[\s\S]*Screen now:/);
+  assert.doesNotMatch(judged.split('Screen now:')[1]!, /"(Saved|Synced)"/);
+});
+
+test('a replayed wait that changed nothing leaves the check the message the tap showed', async () => {
+  // "Saved" is up on the first two looks after the tap: the tap's own and the one after the wait.
+  const slowToastApp = () => {
+    const app = counterApp();
+    const main = app.screens.main!;
+    const next = main.render;
+    app.screens.main = {
+      render: (a) => [
+        ...next(a).map((n) => (n.key === 'next' ? { ...n, onTap: (x: FakeApp) => { x.data.looks = 0; } } : n)),
+        ...(a.data.looks === 1 || a.data.looks === 2 ? [{ key: 'toast', className: 'android.widget.TextView', id: 'toast', text: 'Saved', bounds: { x: 0, y: 2200, width: 1080, height: 80 } }] : []),
+      ],
+    };
+    return new FakeApp(app, { onStable: (a) => { if (a.data.looks !== undefined) a.data.looks = Number(a.data.looks) + 1; } });
+  };
+  const wait = reply({ ...base, decision: { status: 'act', action: { type: 'wait', seconds: 0.001 } } });
+  const tc = compiled([step('Tap Next')], { expected_state: [step('A "Saved" toast')] });
+  const cache = { store: newStore(), appVersion: '1' };
+  assert.equal((await run(tc, [tapNext(), wait, done(), done()], { cache }, slowToastApp())).res.status, 'passed');
+  const second = await run(tc, [done()], { cache }, slowToastApp());
+  assert.equal(second.res.status, 'passed', second.res.message);
+  assert.equal(second.res.cache!.hits, 1);
+  assert.match(userText(second.requests[0]), /Screen that action ended on:\n[\s\S]*"Saved"[\s\S]*Current screen:/);
+});
+
 test('what the look at a replayed step writes down does not stop later steps replaying', async () => {
   const doneNow = (keep = ''): FakeStep => reply({ ...base, keep, decision: { status: 'done', reason: 'done', checks: 'now' } });
   const tc = compiled([step('Tap Next and check the count'), step('Tap Add ten')]);

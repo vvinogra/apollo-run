@@ -426,8 +426,8 @@ The agent:
                            off: do not read or write the cache (.apollo/cache)
   --allow <list>           Let the agent do what it may not by default, comma-separated (repeat to add):
                            ${wrapList(ALLOW_NAMES_HELP, ' '.repeat(27))}
-                           ${HOST_ONLY_ALLOW_NAMES.join(', ')} change nothing in a run:
-                           only the MCP server's host mode reads them
+                           leave-app, ${HOST_ONLY_ALLOW_NAMES.join(', ')}
+                           change nothing in a run: only the MCP server's host mode reads them
 
 Limits and retries:
   --retries <n>            Retry a failed test up to n times, at most 10 (overrides each test's

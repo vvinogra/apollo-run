@@ -17,9 +17,10 @@ Information-retrieval tasks (25 of the 116) expect a typed answer. The goal asks
 its `done` reason with `ANSWER: <answer>`; the harness reads that line from the run's artifacts and
 gives it to AndroidWorld, the way AndroidWorld's own agents use their `answer` action.
 
-The run lets the agent go home and move between apps and answer permission prompts
-(`--allow leave-app,set-permissions`). `launch_app` stays limited to a test's own app, and these
-tests have none, so the agent opens apps from the launcher, as a person would.
+The agent may go home, move between apps and answer permission prompts. The harness allows
+`leave-app` and `set-permissions`. An `apollo-run run` may leave the app without `leave-app`, which
+only the `claude_mcp` agent needs. `launch_app` stays limited to a test's own app, and these tests
+have none, so the agent opens apps from the launcher, as a person would.
 
 ## Run it on your machine
 

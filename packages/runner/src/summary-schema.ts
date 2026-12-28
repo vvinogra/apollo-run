@@ -232,7 +232,7 @@ export const RunSummary = z
       .optional()
       .describe(
         'In a `--last-failed` run narrowed by paths, a suite, tags or `--platform`: the tests of the previous run that did not pass and that this run did not rerun. '
-        + 'The next `apollo-run run --last-failed` still runs them. This run did not run them: they count in neither `totals` nor the exit code, and are not in `tests`, except that one skipped for `--platform` is also listed there as skipped. Absent when there are none.',
+        + 'The next `apollo-run run --last-failed` still runs them. This run did not run them: they count in neither `totals` nor the exit code, and are not in `tests`, except that one skipped for `--platform` is also listed there, and counted in `totals`, as skipped. Absent when there are none.',
       ),
     problems: z
       .array(Problem)

@@ -89,8 +89,21 @@
 //   runner/src/replayer.test.ts > self-heal (${profile}): with a step after the last action, its heal waits for the check-only step
 // Scenario: The check-only step acts
 //   runner/src/replayer.test.ts > a check-only step that asks to act does nothing, fails the test and heals nothing
+//   runner/src/run-test.test.ts > the check may only look: an action it wants fails the test, with or without actions left
 // Scenario: A failing check after replayed steps
 //   runner/src/replayer.test.ts > a failing check-only step after replayed steps suggests --cache update
+// Scenario: A check inside an action step
+//   runner/src/replayer.test.ts > a step that also asks to check something is looked at again after its replay
+// Scenario: A Verify step that only waited
+//   runner/src/replayer.test.ts > a Verify step that only waited is looked at again after its replay
+// Scenario: A check between two actions
+//   runner/src/replayer.test.ts > a check that could only be seen between actions keeps the step out of the cache
+// Scenario: A step that only acts
+//   runner/src/replayer.test.ts > second run of an unchanged passing test makes no model calls for its steps
+// Scenario: A toast from a replayed action
+//   runner/src/replayer.test.ts > after a replayed step, the look at it and the check are shown what its actions produced
+// Scenario: The look writes a value down
+//   runner/src/replayer.test.ts > what the look at a replayed step writes down does not stop later steps replaying
 //
 // Requirement text with no scenario of its own: `--cache off` and `--cache update`
 // (recorder.test.ts > without cache (--cache off) nothing is written; update mode (--cache update)

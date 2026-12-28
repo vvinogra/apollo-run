@@ -101,7 +101,7 @@ const ESCAPED_OR_REFERENCE = new RegExp(`${ESCAPED}|${REFERENCE_PATTERN.source}`
  * backslash an escape. `followed` says more text comes after it, which an unclosed `{` needs to know.
  */
 function needsEscape(token: string, followed: boolean): boolean {
-  return token.search(REFERENCE_PATTERN) !== -1 || misspelledReferences(followed ? `${token}x` : token).length > 0;
+  return token.search(REFERENCE_PATTERN) !== -1 || misspelledReferences(followed ? `${token} x` : token).length > 0;
 }
 
 /** `text` with each escape replaced by `keep` of the text it protects. */

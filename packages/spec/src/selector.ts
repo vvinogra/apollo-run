@@ -80,22 +80,25 @@ export function roleMatches(nodeRole: string, wanted: string): boolean {
   return (ALSO_FINDS[want]?.includes(has) ?? false) || SAME_CONTROL.some((names) => names.includes(want) && names.includes(has));
 }
 
-/**
- * Role names the drivers give: every iOS element type, and Android's common view classes. Android
- * names a role after the node's class, so there are more; these are what a typo is measured against.
- */
-export const KNOWN_ROLES: readonly string[] = [
+const IOS_ROLES: readonly string[] = [
   // iOS element types (`@apollo-run/devices` parseHierarchy).
   'other', 'application', 'group', 'window', 'alert', 'dialog', 'button', 'radio', 'checkbox', 'popup_button', 'combobox',
   'keyboard', 'key', 'navigation_bar', 'tab_bar', 'toolbar', 'table', 'table_row', 'collection', 'slider', 'page_indicator',
   'progress', 'activity_indicator', 'segmented', 'picker', 'picker_wheel', 'switch', 'toggle', 'link', 'image', 'icon',
   'search_field', 'scroll_view', 'text', 'text_field', 'secure_text_field', 'date_picker', 'text_view', 'menu', 'menu_item',
   'map', 'web_view', 'cell',
-  // Android view classes.
+];
+const ANDROID_CLASSES: readonly string[] = [
   'view', 'view_group', 'edit_text', 'image_button', 'image_view', 'check_box', 'radio_button', 'radio_group', 'toggle_button',
   'spinner', 'seek_bar', 'progress_bar', 'rating_bar', 'recycler_view', 'list_view', 'grid_view', 'horizontal_scroll_view',
   'linear_layout', 'relative_layout', 'frame_layout', 'view_pager', 'tab_widget', 'number_picker', 'time_picker', 'compose_view',
 ];
+
+/**
+ * Role names the drivers give: every iOS element type, and Android's common view classes. Android
+ * names a role after the node's class, so there are more; these are what a typo is measured against.
+ */
+export const KNOWN_ROLES: readonly string[] = [...IOS_ROLES, ...ANDROID_CLASSES];
 
 /** Android view classes beyond the ones a typo is measured against, and the iOS names Android also gives. */
 const MORE_ANDROID_ROLES: readonly string[] = [
@@ -105,8 +108,8 @@ const MORE_ANDROID_ROLES: readonly string[] = [
 ];
 
 const PLATFORM_ROLES: Readonly<Record<Platform, readonly string[]>> = {
-  ios: KNOWN_ROLES.slice(0, KNOWN_ROLES.indexOf('view')),
-  android: [...KNOWN_ROLES.slice(KNOWN_ROLES.indexOf('view')), ...MORE_ANDROID_ROLES],
+  ios: IOS_ROLES,
+  android: [...ANDROID_CLASSES, ...MORE_ANDROID_ROLES],
 };
 
 /** The platforms whose drivers give a role `role:<wanted>` finds; none for a custom or made-up name. */

@@ -117,7 +117,7 @@ test('a backslash keeps reference-like text as written', async () => {
 });
 
 test('a backslash that is not needed stays, and one in a description is left as written', async () => {
-  for (const text of [String.raw`C:\Users\ann`, String.raw`\${HOME}`, String.raw`\$5`, String.raw`a \{b} c`]) {
+  for (const text of [String.raw`C:\Users\ann`, String.raw`\${HOME}`, String.raw`\$5`, String.raw`a \{b} c`, String.raw`run(\{secret.password)`]) {
     assert.deepEqual(substitute(text, {}), { text, problems: [], secrets: [], memory: [] }, text);
   }
   const description = String.raw`Write \${env.HOME} in docs`;

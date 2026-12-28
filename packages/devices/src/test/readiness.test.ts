@@ -234,7 +234,7 @@ test('iOS: the budget counts from when the runner printed, even if a call is han
 
 test('iOS: a runner that replies without printing anything counts as running', async () => {
   const sim = slowIos({ launchMs: Number.POSITIVE_INFINITY, answerMs: 0 });
-  sim.rpc.on('getHierarchy', () => ({ success: false, message: 'no window yet' }));
+  sim.rpc.on('getHierarchy', () => ({ success: false, message: 'no window yet', hierarchy: '', screenWidth: 390, screenHeight: 844 }));
   const began = sim.clock.now();
   await assert.rejects(sim.driver.start(), { reason: 'hierarchy_unavailable', message: /no window yet/ });
   assert.equal(sim.runners(), 2, 'restarted once, as any runner that is up and never ready');

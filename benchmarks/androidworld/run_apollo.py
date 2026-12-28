@@ -131,7 +131,8 @@ _ANSWER_PLACEHOLDERS = ('<the answer>', '&lt;the answer&gt;')
 
 # What the agent may do beyond apollo's default policy. AndroidWorld tasks start on the home screen
 # and often span several apps, so the agent must be able to go home and move between apps (it opens
-# them from the launcher: launch_app only names a test's own app). Permission prompts may appear.
+# them from the launcher: launch_app only names a test's own app). `apollo-run run` may leave the app
+# anyway; leave-app is for the claude_mcp agent's host mode. Permission prompts may appear.
 ALLOW = ('leave-app', 'set-permissions')
 
 

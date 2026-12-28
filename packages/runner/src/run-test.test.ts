@@ -1125,7 +1125,7 @@ test('a wait that changed nothing leaves the check the message the last action s
 
 /** The part of a check's or a verifier's prompt that holds the screens from after the last action. */
 const sinceAction = (text: string): string => {
-  const from = text.search(/Screen (that action ended on|after your first wait|when the agent finished|seen while waiting)/);
+  const from = text.search(/Screen (that action ended on|after the first wait|when the agent finished|seen while waiting)/);
   return from < 0 ? '' : text.slice(from).split(/Current screen:|Screen now:/)[0]!;
 };
 

@@ -318,7 +318,7 @@ export interface FlashStepInput {
    * and the screen now differs from the one it produced.
    */
   ended?: ActionScreens;
-  /** Called after each turn of device actions, with the screens around it; not by an observe-only step. */
+  /** Called after each turn of device actions, with the screens around it; by an observe-only step only when `ended` was given. */
   onActionScreens?: (screens: ActionScreens) => void;
   /**
    * Without observeOnly: the screens around the actions already performed in this step (by a replay),
@@ -1338,8 +1338,9 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       // A check's first wait stands for an action when none came before it, changed or not.
       const wait = attempted.every((a) => a.action.type === 'wait');
       lastAct = screensAfter(lastAct, { wait, before: actOn, after: current, changed }, input.observeOnly || changed);
-      // An observe-only step's turns are waits: what a later check would look back on is another step's.
-      if (!input.observeOnly && lastAct) input.onActionScreens?.(lastAct);
+      // An observe-only step's turns are waits: it has screens to pass on only when it was given an
+      // action's (the look at a replayed step, which the check comes after), with its own added.
+      if (lastAct && (!input.observeOnly || input.ended)) input.onActionScreens?.(lastAct);
       stuck = guard?.record(attempted, changed);
       if (stuck) input.onEvent?.({ type: 'stuck', ...stuck });
       // A hostile screen, a wrong tap or kill_app can leave the app under test: from there only

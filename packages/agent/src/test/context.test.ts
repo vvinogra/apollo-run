@@ -195,6 +195,13 @@ test('the screens seen while waiting are the last thing the verifier prompt drop
   const newest = fitVerifierPrompt({ ...alone, waits: [screen(2, 40), screen(3)] }, cap(floor.tokens + 300));
   assert.ok(newest.ok);
   assert.deepEqual(newest.value.waits?.map((w) => w.screenshot), [screen(3).screenshot], 'the oldest goes first');
+  // An older screen seen while waiting goes before what an earlier step was told.
+  const told = { ...alone, earlier: { steps: [{ number: 1, text: 'open the form '.repeat(100) }], kept: [] } };
+  const one = fitVerifierPrompt({ ...told, waits: [screen(3)] }, cap(fitVerifierPrompt({ ...told, waits: [screen(3)] }).tokens - 500));
+  assert.ok(one.ok);
+  const two = fitVerifierPrompt({ ...told, waits: [screen(2, 200), screen(3)] }, cap(one.tokens + 50));
+  assert.ok(two.ok && two.reduced?.droppedWaitScreens === 1 && !two.reduced.droppedEarlierSteps);
+  assert.equal(two.value.waits?.length, 1);
 });
 
 test('default budget: an ordinary step is sent unchanged under DEFAULT_MAX_PROMPT_TOKENS', async () => {

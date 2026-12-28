@@ -431,7 +431,7 @@ export const MAX_OBSERVE_WAITS = 5;
 const OBSERVE_ONLY_RULE = `This step only checks: answer done or failed from the screen as it is. You may wait for it, at most ${MAX_OBSERVE_WAITS} times, up to 30 s each. Any other action (tapping, scrolling, typing, closing the keyboard) is not performed and fails the step.`;
 /** The verifier's rule for a short-lived message, said to a check that looks after the step that made it. */
 const ENDED_RULE = 'The screens below are from the last action performed before this check: the screen it was performed on, the screen it ended on and any seen while waiting since. A short-lived message (a toast, a snackbar) that may be gone now counts as shown only when it is on a screen from after that action was performed, was not on the screen before it, and nothing on the current screen contradicts it. Judge everything else from the current screen.';
-const WAITED_RULE = 'The screens below were seen while you waited in this check. A short-lived message (a toast, a snackbar) that may be gone now counts as shown only when it is on one of them, was not on the screen before your first wait, and nothing on the current screen contradicts it. Judge everything else from the current screen.';
+const WAITED_RULE = 'The screens below were seen while waiting, with no other action before the wait: the screen before the first wait and those seen after it. A short-lived message (a toast, a snackbar) that may be gone now counts as shown only when it is on one of the later ones, was not on the screen before the first wait, and nothing on the current screen contradicts it. Judge everything else from the current screen.';
 
 /**
  * The user message: goal, history, policy, the earlier steps and what they kept, the planner's last plan and
@@ -472,7 +472,7 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
     });
     const { waited } = input.ended;
     const [rule, was, end, endShot] = waited
-      ? [WAITED_RULE, 'Screen before your first wait', 'Screen after your first wait', 'Screenshot after your first wait']
+      ? [WAITED_RULE, 'Screen before the first wait', 'Screen after the first wait', 'Screenshot after the first wait']
       : [ENDED_RULE, 'Screen before that action', 'Screen that action ended on', 'Screenshot that action ended on'];
     const head = `${rule}\n\n${was} (element list only):\n${listed(input.ended.before).text}\n\n${end}:\n`;
     const after = listed(input.ended.after);

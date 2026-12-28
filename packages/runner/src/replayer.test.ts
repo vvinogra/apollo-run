@@ -1499,6 +1499,19 @@ test('pro: the look at a replayed step gets its action\'s message and one that a
   assert.doesNotMatch(judged.split('Screen now:')[1]!, /"(Saved|Synced)"/);
 });
 
+test('a message up only while the look at a replayed step waits reaches the check', async () => {
+  // "Saved" is up only on the look after the replayed look's wait: the third after the tap.
+  const wait = reply({ ...base, decision: { status: 'act', action: { type: 'wait', seconds: 0.001 } } });
+  const doneNow = reply({ ...base, decision: { status: 'done', reason: 'done', checks: 'now' } });
+  const tc = compiled([step('Tap Next and check the count')], { expected_state: [step('A "Saved" toast')] });
+  const cache = { store: newStore(), appVersion: '1' };
+  assert.equal((await run(tc, [tapNext(), doneNow, done()], { cache }, savedOn([]))).res.status, 'passed');
+  const second = await run(tc, [wait, done(), done()], { cache }, savedOn([3]));
+  assert.equal(second.res.status, 'passed', second.res.message);
+  assert.equal(second.res.cache!.hits, 1);
+  assert.match(userText(second.requests.at(-1)), /Screen seen while waiting since[^\n]*\n[\s\S]*"Saved"[\s\S]*Current screen:/);
+});
+
 test('a replayed wait that changed nothing leaves the check the message the tap showed', async () => {
   // "Saved" is up on the first two looks after the tap: the tap's own and the one after the wait.
   const slowToastApp = () => {

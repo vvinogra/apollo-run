@@ -206,6 +206,8 @@ export interface ContextReduction {
   droppedNotes?: boolean;
   /** Planner and verifier: the earlier steps' text was left out. */
   droppedEarlierSteps?: boolean;
+  /** Planner and verifier: how many screens seen while waiting were left out, the oldest first. */
+  droppedWaitScreens?: number;
   /** Planner and verifier: what earlier steps kept was left out. */
   droppedEarlierKept?: boolean;
   /** Planner and verifier: what earlier steps kept was cut to this many characters. */
@@ -275,6 +277,12 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
     lean.endedShot = false;
     candidates.push({ ...lean });
   }
+  // Older screens seen while waiting go before what earlier steps were told or kept.
+  const waits = input.ended?.waits?.length ?? 0;
+  if (waits > 1) {
+    lean.waits = 1;
+    candidates.push({ ...lean });
+  }
   if (input.earlier?.steps.length) {
     lean.earlierSteps = 0;
     candidates.push({ ...lean });
@@ -290,9 +298,9 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
     for (const max of NOTES_CUTS) if (earlierKept > max) candidates.push({ ...lean, earlierKept: max });
     candidates.push({ ...lean, earlierKept: 0 });
   }
-  // Then the screens seen while waiting, oldest first; last of all the rest: a check then judges the
-  // current screen, as a step without them does.
-  for (const max of [1, 0]) if ((input.ended?.waits?.length ?? 0) > max) candidates.push({ ...candidates[candidates.length - 1]!, waits: max });
+  // Then the newest of them; last of all the rest: a check then judges the current screen, as a step
+  // without them does.
+  if (waits) candidates.push({ ...candidates[candidates.length - 1]!, waits: 0 });
   if (input.ended) candidates.push({ ...candidates[candidates.length - 1]!, ended: false });
   let tokens = 0;
   for (const [i, c] of candidates.entries()) {
@@ -335,6 +343,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
         ...(notes && !c.notes ? { droppedNotes: true } : notes && c.notes < whole && notes.length > c.notes ? { notesCutTo: c.notes } : {}),
         ...(c.earlierSteps === 0 ? { droppedEarlierSteps: true } : {}),
         ...(c.earlierKept === 0 ? { droppedEarlierKept: true } : c.earlierKept !== undefined ? { earlierKeptCutTo: c.earlierKept } : {}),
+        ...(c.ended === false && waits ? { droppedWaitScreens: waits } : c.waits !== undefined ? { droppedWaitScreens: waits - c.waits } : {}),
       };
       return { ok: true, value, tokens, reduced };
     }
@@ -406,6 +415,11 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
   if (input.finished) candidates.push({ ...tight, shot: false });
   const scrub = input.scrub ?? ((t: string) => t);
   const lean: Candidate = { ...candidates[candidates.length - 1]! };
+  // Older screens seen while waiting go before what earlier steps were told or kept.
+  if (waits > 1) {
+    lean.waits = 1;
+    candidates.push({ ...lean });
+  }
   if (input.earlier?.steps.length) {
     lean.earlierSteps = 0;
     candidates.push({ ...lean });
@@ -415,8 +429,8 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
     for (const max of NOTES_CUTS) if (earlierKept > max) candidates.push({ ...lean, earlierKept: max });
     candidates.push({ ...lean, earlierKept: 0 });
   }
-  // Last of all the screens seen while waiting go, oldest first, rather than the check ending as an error.
-  for (const max of [1, 0]) if (waits > max) candidates.push({ ...candidates[candidates.length - 1]!, waits: max });
+  // Last of all the newest of them goes, rather than the check ending as an error.
+  if (waits) candidates.push({ ...candidates[candidates.length - 1]!, waits: 0 });
   let tokens = 0;
   for (const [i, c] of candidates.entries()) {
     const value: VerifierFitted = {
@@ -438,6 +452,7 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
           budget,
           ...(c.limits?.maxElements !== undefined && c.limits !== input.limits ? { maxElements: c.limits.maxElements } : {}),
           ...(c.shot && c.waitShot !== false ? {} : { droppedScreenshot: true }),
+          ...(c.waits !== undefined ? { droppedWaitScreens: waits - c.waits } : {}),
           ...(c.earlierSteps === 0 ? { droppedEarlierSteps: true } : {}),
           ...(c.earlierKept === 0 ? { droppedEarlierKept: true } : c.earlierKept !== undefined ? { earlierKeptCutTo: c.earlierKept } : {}),
         },

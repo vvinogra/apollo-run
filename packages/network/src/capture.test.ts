@@ -652,20 +652,30 @@ for d in (hello("a.example.com", ("10.0.0.1", 443)), hello(None, ("10.0.0.2", 84
 def connection(address):
     return types.SimpleNamespace(server=types.SimpleNamespace(id="c", address=address))
 
+def connect(c):
+    asyncio.run(addon.server_connect(c))
+
+assert asyncio.run(addon.addresses("127.0.0.1", 80))[:1] == ["127.0.0.1"]
+# Names are looked up on the computer; a stand-in, so the test needs no DNS.
+async def addresses(host, port):
+    return {"api.10.0.2.2.nip.io": ["10.0.2.2"], "example.com": ["93.184.215.14"], "gone.test": []}.get(host, [host])
+addon.addresses = addresses
+
 unset = connection(("10.0.2.2", 3000))
-addon.server_connect(unset)
+connect(unset)
 assert unset.server.address == ("10.0.2.2", 3000), "without apollo_host_alias nothing changes"
 options.apollo_host_alias = "10.0.2.2"
 for over in (addon.server_connected, addon.server_connect_error):
-    c = connection(("10.0.2.2", 3000))
-    addon.server_connect(c)
-    assert c.server.address == ("127.0.0.1", 3000), "connected to this computer"
-    over(c)
-    assert c.server.address == ("10.0.2.2", 3000), "the address the app used again, so the connection is reused"
+    for host in ("10.0.2.2", "api.10.0.2.2.nip.io"):
+        c = connection((host, 3000))
+        connect(c)
+        assert c.server.address == ("127.0.0.1", 3000), "connected to this computer"
+        over(c)
+        assert c.server.address == (host, 3000), "the address the app used again, so the connection is reused"
 # Another host, and the proxy's own port (it would connect to itself).
-for address in (("10.0.2.3", 3000), ("example.com", 80), ("10.0.2.2", 8080)):
+for address in (("10.0.2.3", 3000), ("example.com", 80), ("gone.test", 80), ("10.0.2.2", 8080)):
     c = connection(address)
-    addon.server_connect(c)
+    connect(c)
     addon.server_connected(c)
     assert c.server.address == address, address
 assert addon.aliased == {}

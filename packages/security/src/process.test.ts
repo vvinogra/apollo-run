@@ -63,7 +63,8 @@ const posix = { skip: process.platform === 'win32' };
 const withGrandchild = `
 const { spawn } = require('node:child_process');
 const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'inherit'] });
-if (process.argv[1]) require('node:fs').writeFileSync(process.argv[1], String(g.pid)); else console.log(g.pid);
+console.log(g.pid);
+if (process.argv[1]) require('node:fs').writeFileSync(process.argv[1], String(g.pid));
 setInterval(() => {}, 1000);`;
 
 function alive(pid: number): boolean {
@@ -112,6 +113,7 @@ test('timeout is bounded even when a grandchild holds stdout, and the grandchild
   const r = await running;
   t.mock.timers.reset();
   assert.equal(r.timedOut, true);
+  assert.equal(Number(r.stdout.trim()), grandchild, 'what it printed before the timeout is kept');
   assert.ok(await waitDead(grandchild), 'grandchild still running');
 });
 
@@ -119,12 +121,15 @@ test('a child that ignores SIGTERM is SIGKILLed after killGraceMs', { ...posix, 
   const ready = path.join(scratch(t), 'ready');
   const ignoresSigterm = `
 process.on('SIGTERM', () => {});
-require('node:fs').writeFileSync(process.argv[1], 'ready');
+require('node:fs').writeFileSync(process.argv[1], String(process.pid));
 setInterval(() => {}, 1000);`;
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const running = run(node, ['-e', ignoresSigterm, ready], { timeoutMs: 200, killGraceMs: 300 });
-  await written(ready);
+  const child = Number(await written(ready));
   t.mock.timers.tick(200);
+  // Time for a SIGKILL to land, had one been sent with the SIGTERM instead of after the grace.
+  await pause(200);
+  assert.ok(alive(child), 'still running: it ignores SIGTERM and the grace is not over');
   t.mock.timers.tick(300);
   const r = await running;
   assert.equal(r.timedOut, true);

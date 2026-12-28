@@ -11,8 +11,9 @@
   not trust mitmdump's CA (Android), so the app's HTTPS keeps working.
 
 - `apollo_host_alias` (an address; unset: off): the address the device uses for this computer (an
-  Android emulator's 10.0.2.2). Connections to it are made to 127.0.0.1, as the emulator itself
-  would; the request and what is recorded keep the address the app used.
+  Android emulator's 10.0.2.2). Connections to it, or to a name that resolves to it, are made to
+  127.0.0.1, as the emulator itself would; the request and what is recorded keep the address the
+  app used.
 
 It imports nothing but the standard library at load time, so it can be tested without mitmproxy.
 """
@@ -20,6 +21,7 @@ It imports nothing but the standard library at load time, so it can be tested wi
 import asyncio
 import json
 import os
+import socket
 import sys
 
 READY = "apollo-run: proxy listening on port %d\n"
@@ -45,15 +47,27 @@ class Capture:
         else:
             asyncio.get_running_loop().call_later(POLL_SECONDS, self.running)
 
-    def server_connect(self, data):
+    async def addresses(self, host, port):
+        """The addresses this computer resolves `host` to (none when it does not)."""
+        try:
+            infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except (OSError, UnicodeError):
+            return []
+        return [info[4][0] for info in infos]
+
+    async def server_connect(self, data):
         from mitmproxy import ctx
 
         alias = ctx.options.apollo_host_alias
         address = data.server.address
         # Not the proxy's own port: it would connect to itself.
-        if alias and address and address[0] == alias and address[1] != ctx.options.listen_port:
-            self.aliased[data.server.id] = address
-            data.server.address = ("127.0.0.1", address[1])
+        if not alias or not address or address[1] == ctx.options.listen_port:
+            return
+        # A name such as 10.0.2.2.nip.io means this computer to the emulator too.
+        if address[0] != alias and (await self.addresses(address[0], address[1]))[:1] != [alias]:
+            return
+        self.aliased[data.server.id] = address
+        data.server.address = ("127.0.0.1", address[1])
 
     def server_connected(self, data):
         # The connection gets back the address the app asked for: mitmproxy looks for an open one by

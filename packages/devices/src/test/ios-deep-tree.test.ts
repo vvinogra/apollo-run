@@ -15,13 +15,14 @@ const rule = join(root, 'drivers/ios/apollo-ios-test/DeepTree.swift');
 const front = join(root, 'drivers/ios/unit-tests/deep-tree/main.swift');
 
 /** [what, levels a read returns, reads allowed, chain length, fork depth, "<nodes> <depth> <reads>"] */
-const CASES: readonly (readonly [string, number, number, number, number, string])[] = [
-  ['a shallow tree is read once', 50, 200, 30, 0, '30 30 0'],
-  ['a view at the last level may be a leaf: one more read finds out', 50, 200, 50, 0, '50 50 1'],
-  ['the piece under the last level is put there', 50, 200, 70, 0, '70 70 1'],
-  ['and the piece under that one, as far down as it goes', 50, 200, 157, 0, '157 157 3'],
-  ['every branch that reaches the last level is read', 50, 200, 70, 40, '101 70 2'],
-  ['only so many pieces are read', 50, 2, 200, 0, '148 148 2'],
+const CASES: readonly (readonly [string, number, number, number, number, number, string])[] = [
+  ['a shallow tree is read once', 50, 200, 49, 0, 0, '49 49 0'],
+  ['a view at the last level may be a leaf: one more read finds out', 50, 200, 50, 0, 0, '50 50 1'],
+  ['however many views end at the last level, their branch is read once', 50, 200, 50, 0, 300, '350 50 1'],
+  ['what was under the last level is put there', 50, 200, 70, 0, 0, '70 70 1'],
+  ['and what was under that, as far down as it goes', 50, 200, 157, 0, 0, '157 157 5'],
+  ['every branch that reaches the last level is read', 50, 200, 70, 20, 0, '121 70 2'],
+  ['only so many pieces are read', 50, 2, 200, 0, 0, '100 100 2'],
 ];
 
 /** The built front end, or why it cannot be built on this machine. */
@@ -41,9 +42,9 @@ function build(t: TestContext): string | undefined {
 test('iOS deep tree: what a read cut off is read and put in its place', (t) => {
   const binary = build(t);
   if (!binary) return;
-  const args = CASES.flatMap(([, levels, reads, length, fork]) => [levels, reads, length, fork].map(String));
+  const args = CASES.flatMap(([, levels, reads, length, fork, leaves]) => [levels, reads, length, fork, leaves].map(String));
   const r = spawnSync(binary, args, { encoding: 'utf8', timeout: 60_000 });
   assert.equal(r.status, 0, r.stderr);
   const got = r.stdout.split('\n');
-  CASES.forEach(([what, , , , , want], i) => assert.equal(got[i], want, what));
+  CASES.forEach(([what, , , , , , want], i) => assert.equal(got[i], want, what));
 });

@@ -508,18 +508,6 @@ class XCViewHierarchyManager {
         return systemOverlays
     }
     
-    static private func findRecoveryElement(_ element: XCUIElement) throws -> XCUIElement {
-        if try element.snapshot().children.count > 1 {
-            return element
-        }
-        let firstOtherElement = element.children(matching: .other).firstMatch
-        if (firstOtherElement.exists) {
-            return try findRecoveryElement(firstOtherElement)
-        } else {
-            return element
-        }
-    }
-    
     static private func elementHierarchy(xcuiElement: XCUIElement) throws -> XCViewElement {
         let snapshotDictionary = try xcuiElement.snapshot().dictionaryRepresentation
         return XCViewElement(dict: snapshotDictionary)

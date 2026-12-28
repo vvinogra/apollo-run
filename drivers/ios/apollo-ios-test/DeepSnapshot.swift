@@ -5,7 +5,7 @@ import XCTest
 /// XCUIElement.snapshot() fails with kAXErrorIllegalArgument once an app's views are about 60 deep,
 /// and so does what finds an element through it. The accessibility server still answers a request
 /// that stops short of that, so the tree is asked for in pieces: `levels` of it from the app, then as
-/// many from each node where those end (DeepTree.swift). The request is private XCTest API, looked up
+/// many again from a node halfway down each branch that reaches the last of them (DeepTree.swift). The request is private XCTest API, looked up
 /// by name: where it is gone, the read is nil and the screen cannot be read, as without this.
 @MainActor
 enum DeepSnapshot {

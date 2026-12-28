@@ -242,7 +242,8 @@ test('iOS: a screen too deep for one snapshot is read in pieces and acted on, an
   assert.equal(server.match(/await performTouches\(/g)?.length, 3, 'swipe, drag and long press');
   // XCTest takes a touch where the screen has it: in an app drawn turned, the tree's points are not there.
   assert.match(server, /let point = screenPoint\(/, 'a tap');
-  assert.match(server, /let start = screenPoint\(from, of: app\), end = screenPoint\(to, of: app\)/);
+  assert.match(server, /let start = screenPoint\(inside\(from\), of: app\), end = screenPoint\(inside\(to\), of: app\)/);
+  assert.match(server, /settleMs: 0, intoScreen: true\)/, 'a swipe to the edge of the screen is still made');
   assert.doesNotMatch(server, /(screenSize = app|springboardApplication\))\.frame\.size/);
   // What still goes through an element says why it cannot, before touching one.
   assert.match(server, /canFindElements\(in: app\) else \{[\s\S]{0,200}Back not available: the screen is too deep/);

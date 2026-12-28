@@ -3,9 +3,10 @@
 
 enum DeepTree {
     /// The tree under `root`, which one read of `levels` levels returned (the root is level 1).
-    /// A node at the last level comes without children, whether or not it has any: the piece under
-    /// it is read, with the node as that piece's root, and so on down. At most `reads` pieces are
-    /// read; past that, and where a piece cannot be read, the tree ends.
+    /// A node at the last level comes without children, whether or not it has any. So a node halfway
+    /// down whose branch reaches the last level is read again, as the root of a piece of its own, and
+    /// so on down: one read for such a branch, however many nodes end at its last level. At most
+    /// `reads` pieces are read; past that, and where a piece cannot be read, the tree ends.
     static func assemble<Node, Tree>(
         _ root: Node, levels: Int, reads: Int,
         children: (Node) -> [Node],
@@ -13,10 +14,16 @@ enum DeepTree {
         make: (Node, [Tree]) -> Tree
     ) -> Tree {
         var left = reads
+        let halfway: Int = max(2, levels / 2 + 1)
+        /// Whether something under `node`, at `level` of its piece, is at the piece's last level.
+        func reachesEnd(_ node: Node, level: Int) -> Bool {
+            if level >= levels { return true }
+            return children(node).contains { reachesEnd($0, level: level + 1) }
+        }
         func walk(_ node: Node, level: Int) -> Tree {
             var below: [Node] = children(node)
             var next: Int = level + 1
-            if level >= levels, below.isEmpty, left > 0 {
+            if level == halfway, left > 0, reachesEnd(node, level: level) {
                 left -= 1
                 if let piece = read(node) {
                     below = children(piece)

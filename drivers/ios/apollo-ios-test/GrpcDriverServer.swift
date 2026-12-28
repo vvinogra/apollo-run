@@ -424,7 +424,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         logRpc("swipe", params: "(\(startX),\(startY)) -> (\(endX),\(endY)), duration=\(durationMs)ms")
         
         let success = await performTouches(from: CGPoint(x: startX, y: startY), to: CGPoint(x: endX, y: endY),
-                                           holdMs: 50, moveMs: max(100, durationMs), settleMs: 0)
+                                           holdMs: 50, moveMs: max(100, durationMs), settleMs: 0, intoScreen: true)
         
         var response = APActionResponse()
         response.success = success
@@ -1126,14 +1126,19 @@ private func performTapSync(x: Int, y: Int, repeats: Int32, delayMs: Int32) asyn
 // apollo-run: gestures are sent as touches at their screen points, as a tap is. An XCUICoordinate
 // needs XCTest to find the app first, and on a screen too deep for one snapshot that never ends.
 
-/// A press where `from` is `to`, else a drag. Refused off the screen.
+/// A press where `from` is `to`, else a drag. Refused off the screen, unless `intoScreen` brings the
+/// ends into it: a swipe to the very edge of the screen is meant, and used to be made.
 @MainActor
-private func performTouches(from: CGPoint, to: CGPoint, holdMs: Int, moveMs: Int, settleMs: Int) async -> Bool {
+private func performTouches(from: CGPoint, to: CGPoint, holdMs: Int, moveMs: Int, settleMs: Int,
+                            intoScreen: Bool = false) async -> Bool {
     let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds)
         ?? XCViewHierarchyManager.springboardApplication
     let screen = CGRect(origin: .zero, size: XCViewHierarchyManager.screenSize(of: app))
-    guard screen.contains(from), screen.contains(to) else { return false }
-    let start = screenPoint(from, of: app), end = screenPoint(to, of: app)
+    func inside(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: min(max(point.x, 0), screen.width - 1), y: min(max(point.y, 0), screen.height - 1))
+    }
+    guard intoScreen ? !screen.isEmpty : screen.contains(from) && screen.contains(to) else { return false }
+    let start = screenPoint(inside(from), of: app), end = screenPoint(inside(to), of: app)
     let eventRecord = EventRecord(orientation: getCurrentInterfaceOrientation())
     let hold = Double(holdMs) / 1000.0
     if from == to {

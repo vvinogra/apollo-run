@@ -218,7 +218,7 @@ test('iOS: input_text is typed through the check, and what the keyboard covers i
   assert.match(read(ios, 'Managers/XCViewHierarchyManager.swift'), /markCoveredByKeyboard\(&flattenedHierarchy, screenSize: screenSize\)/);
 });
 
-test('iOS: a text with a line break is never typed again, and re-fetched subtrees keep their parent', () => {
+test('iOS: a text with a line break is never typed again', () => {
   const server = read(ios, 'GrpcDriverServer.swift');
   const erase = server.indexOf('let erased = before.isEmpty');
   const lineBreak = server.indexOf('if text.contains(where: \\.isNewline) {');
@@ -226,7 +226,28 @@ test('iOS: a text with a line break is never typed again, and re-fetched subtree
   const taken = server.indexOf('if result.startTaken {');
   assert.ok(taken > 0 && taken < erase, 'so does the rule for a field that may have taken the start');
   assert.match(server, /value\.replacingOccurrences\(of: "\\r\\n", with: "\\n"\)/, 'CR LF is one return');
-  assert.match(read(ios, 'Managers/XCViewHierarchyManager.swift'), /xcChildren\?\[index\]\.parentUUID = hierarchy\.uuid/);
+});
+
+test('iOS: a screen too deep for one snapshot is read in pieces and acted on, and no XCTest failure ends the runner', () => {
+  // The test is the server: a failure XCTest records for it must not stop it.
+  const runner = read(ios, 'ApolloDriverTest.swift');
+  const record = /override func record\(_ issue: XCTIssue\) \{[\s\S]*?\n {4}}/.exec(runner)?.[0] ?? '';
+  assert.ok(record && !record.includes('super.record'), 'recorded failures are logged, not passed on');
+  const manager = read(ios, 'Managers/XCViewHierarchyManager.swift');
+  assert.match(manager, /catch let error \{\s*guard let hierarchy = DeepSnapshot\.read\(app\) else \{ throw error \}/);
+  assert.match(read(ios, 'XCView Models/XCViewElement.swift'), /below\[index\]\.parentUUID = id/, 'a piece keeps its parent');
+  // Gestures need no element (XCTest never stops looking for one it cannot find), nor does the screen size.
+  const server = read(ios, 'GrpcDriverServer.swift');
+  for (const source of [server, read(ios, 'ApolloActions.swift')]) assert.doesNotMatch(source, /coordinate\(withNormalizedOffset/);
+  assert.equal(server.match(/await performTouches\(/g)?.length, 3, 'swipe, drag and long press');
+  // XCTest takes a touch where the screen has it: in an app drawn turned, the tree's points are not there.
+  assert.match(server, /let point = screenPoint\(/, 'a tap');
+  assert.match(server, /let start = screenPoint\(inside\(from\), of: app\), end = screenPoint\(inside\(to\), of: app\)/);
+  assert.match(server, /settleMs: 0, intoScreen: true\)/, 'a swipe to the edge of the screen is still made');
+  assert.doesNotMatch(server, /(screenSize = app|springboardApplication\))\.frame\.size/);
+  // What still goes through an element says why it cannot, before touching one.
+  assert.match(server, /canFindElements\(in: app\) else \{[\s\S]{0,200}Back not available: the screen is too deep/);
+  assert.match(read(ios, 'ApolloActions.swift'), /canFindElements\(in: app\) else \{[\s\S]{0,200}cannot dismiss the keyboard/);
 });
 
 test("iOS: the runner accepts the host's keepalive pings, or a quiet call loses its connection", () => {

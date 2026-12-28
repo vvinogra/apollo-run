@@ -27,36 +27,13 @@ enum ApolloActions {
         XCViewHierarchyManager.availableAppIds.first { XCUIApplication(bundleIdentifier: $0).state == .runningForeground }
     }
 
-    private static func coordinate(_ app: XCUIApplication, _ point: CGPoint) -> XCUICoordinate? {
-        let size = app.frame.size
-        guard size.width > 0, size.height > 0,
-              point.x >= 0, point.y >= 0, point.x < size.width, point.y < size.height else { return nil }
-        return app.coordinate(withNormalizedOffset: CGVector(dx: point.x / size.width, dy: point.y / size.height))
-    }
-
-    static func longPress(at point: CGPoint, durationMs: Int) -> Bool {
-        let app = foregroundApp()
-        guard let c = coordinate(app, point) else { return false }
-        c.press(forDuration: Double(durationMs) / 1000.0)
-        return true
-    }
-
-    /// Press and hold at `from` so the item is picked up, then drag to `to` and release.
-    static func drag(from: CGPoint, to: CGPoint, durationMs: Int, holdMs: Int) -> Bool {
-        let app = foregroundApp()
-        guard let start = coordinate(app, from), let end = coordinate(app, to) else { return false }
-        let distance = hypot(to.x - from.x, to.y - from.y)
-        let velocity = distance / CGFloat(max(0.1, Double(durationMs) / 1000.0))
-        start.press(forDuration: Double(holdMs) / 1000.0, thenDragTo: end,
-                    withVelocity: XCUIGestureVelocity(velocity), thenHoldForDuration: 0.15)
-        return true
-    }
-
     /// XCUITest pinches an element, not a point: use the deepest common zoomable
     /// element containing `center`, falling back to the window.
     static func pinch(center: CGPoint, scale: Double, durationMs: Int) -> Bool {
         guard scale > 0, scale.isFinite else { return false }
         let app = foregroundApp()
+        // Too deep a screen for XCTest to find an element to pinch.
+        guard XCViewHierarchyManager.canFindElements(in: app) else { return false }
         let candidates: [XCUIElementQuery] = [
             app.descendants(matching: .map), app.descendants(matching: .webView),
             app.descendants(matching: .image), app.descendants(matching: .scrollView),
@@ -84,6 +61,9 @@ enum ApolloActions {
         let app = foregroundApp()
         let keyboard = app.keyboards.firstMatch
         guard keyboard.exists else { return (true, "") }
+        guard XCViewHierarchyManager.canFindElements(in: app) else {
+            return (false, "cannot dismiss the keyboard: the screen is too deep for XCTest to find its keys")
+        }
         for label in ["Hide keyboard", "Dismiss keyboard", "Dismiss"] {
             let key = keyboard.buttons[label]
             if key.exists && key.isHittable {

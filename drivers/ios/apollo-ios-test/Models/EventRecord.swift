@@ -47,6 +47,19 @@ final class EventRecord: NSObject {
         return add(path)
     }
 
+    /// apollo-run: a finger that goes down at `start`, rests `hold` seconds, reaches `end` `move`
+    /// seconds later, rests `settle` seconds there and lifts.
+    func addDragEvent(start: CGPoint, end: CGPoint, hold: TimeInterval, move: TimeInterval, settle: TimeInterval) -> Self {
+        var path = PointerEventPath.pathForTouch(at: start)
+        path.offset += hold
+        path.moveTo(point: start)
+        path.offset += move
+        path.moveTo(point: end)
+        path.offset += settle
+        path.liftUp()
+        return add(path)
+    }
+
     func add(_ path: PointerEventPath) -> Self {
         let selector = NSSelectorFromString("addPointerEventPath:")
         let imp = eventRecord.method(for: selector)

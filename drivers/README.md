@@ -171,7 +171,7 @@ Android:
 
 iOS:
 
-- New RPCs: `Drag` (`press(forDuration:thenDragTo:withVelocity:thenHoldForDuration:)`),
+- New RPCs: `Drag` (press, hold, move, rest, release),
   `Pinch` (`pinch(withScale:velocity:)` on the zoomable element under the
   centre, else the window), `LongPress`, `SetOrientation`, `OpenDeepLink`
   (`XCUIDevice.system.open`), `SetAppearance` (`XCUIDevice.appearance`),
@@ -211,6 +211,16 @@ iOS:
 - `SetOrientation` and `SetAppearance` with `UNSPECIFIED` put back what was there
   before the runner first changed it; the host sends them when it releases the
   device.
+- A screen whose views are about 60 deep or more is one XCTest cannot read: its snapshot, and anything it
+  finds through one, fails with `kAXErrorIllegalArgument`, and the failure ended the runner. The tree is
+  then asked for 50 levels at a time and put together (`DeepSnapshot.swift`, `DeepTree.swift`; the request
+  is private XCTest API, looked up by name), and a recorded XCTest failure no longer ends the runner.
+  Swipes, drags and long presses are sent as touches at their points on every screen, as taps are. On such a
+  screen `Back`, `Pinch` and `HideKeyboard` report that they cannot find their element, and typed text
+  may go unchecked.
+- Taps, swipes, drags and long presses in an app drawn turned (landscape) are converted to the screen's own
+  points (`ScreenPoint.swift`), by the orientation XCTest reports for the app (private, looked up by name).
+  XCTest takes a touch there, whatever orientation the event record names, so a tap used to miss.
 - Streaming fps uses floating-point division.
 - Empty hierarchy or missing screenshot is a failure (see Android).
 - The gRPC server binds 127.0.0.1 (was 0.0.0.0) and checks the session token.

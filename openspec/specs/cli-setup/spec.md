@@ -478,7 +478,7 @@ With the same paths, `--suite`, `--tag`, `--exclude-tag` and `--env`, `apollo-ru
 `apollo-run list` with no paths, `--suite`, `--tag`, `--exclude-tag` or `--platform` SHALL also report every suite file that does not load or names no test, every flow file that does not load and every env file that does not load, and SHALL show each suite's name and description.
 
 #### Scenario: A broken suite, flow and env file
-- **WHEN** a suite file, a flow no test uses and an env file other than the one listed are broken
+- **WHEN** a suite file, a flow no test uses and an env file other than the one listed are broken, each in a folder of its own kind
 - **THEN** `apollo-run list` reports each of them once and exits 2
 
 #### Scenario: Suite names
@@ -559,3 +559,14 @@ When mitmdump is installed in a usable version, `doctor` SHALL start and stop it
 #### Scenario: Installed but cannot start
 - **WHEN** `mitmdump --version` answers but mitmdump does not become ready
 - **THEN** the mitmdump check is a warning that says it did not start and why
+
+### Requirement: A listing accepts shared folders
+`apollo-run list` SHALL NOT report a file as a broken flow, env or suite file only because its folder also holds another kind of file: the workspace root, or a folder configured for two of tests, flows, env and suites. In such a folder it SHALL NOT check flow or env files on their own, and SHALL check as suites only the files with a `tests:` key.
+
+#### Scenario: Flows with the tests
+- **WHEN** `paths.flows` and `paths.tests` are one folder, or `paths.flows` is the workspace root, and `apollo-run list` runs without a selection
+- **THEN** no test or unrelated YAML file is reported as a broken flow, and the exit code is 0 as for `run`
+
+#### Scenario: A broken suite in a shared folder
+- **WHEN** a file with a `tests:` key in a shared suites folder does not load as a suite
+- **THEN** it is reported once

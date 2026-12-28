@@ -282,6 +282,10 @@ export interface SummaryTest {
 
 export interface RunSummary {
   suiteName: string;
+  /** The run's `--suite` as its file describes itself; absent without one. */
+  suite?: { name: string; description: string };
+  /** The flows the run's tests call that have a name or a description; absent when none does. */
+  flows?: { flow: string; name: string; description: string }[];
   /** ISO 8601, or null. */
   startedAt: string | null;
   durationMs: number | null;
@@ -370,6 +374,16 @@ function parseSummaryTest(t: unknown): SummaryTest | undefined {
   };
 }
 
+function parseAbout(v: Rec): Pick<RunSummary, 'suite' | 'flows'> {
+  const text = (x: unknown): string => (str(x) ?? '').trim();
+  const suite = isRec(v.suite) ? { name: text(v.suite.name), description: text(v.suite.description) } : undefined;
+  const flows = (Array.isArray(v.flows) ? v.flows : []).flatMap((f: unknown) => {
+    const flow = isRec(f) ? { flow: text(f.flow), name: text(f.name), description: text(f.description) } : undefined;
+    return flow?.flow && (flow.name || flow.description) ? [flow] : [];
+  });
+  return { ...(suite?.name ? { suite } : {}), ...(flows.length ? { flows } : {}) };
+}
+
 /**
  * summary.json (schemaVersion 1 or 2) as the viewer uses it, or undefined when it is not one. Fields an
  * older runner did not write (cost, budget, cache, attempts) are null.
@@ -378,6 +392,7 @@ export function parseSummary(value: unknown): RunSummary | undefined {
   if (!isRec(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2) || !Array.isArray(value.tests)) return undefined;
   return {
     suiteName: str(value.suiteName) ?? '',
+    ...parseAbout(value),
     startedAt: str(value.startedAt) ?? null,
     durationMs: num(value.durationMs) ?? null,
     totals: parseTotals(value.totals),

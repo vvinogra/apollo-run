@@ -31,6 +31,7 @@ import { ImageStage } from '../core/image.js';
 import { Simctl, SIMCTL_PRIVACY } from './simctl.js';
 import { AppMetadataError, validateIosApp } from './app-metadata.js';
 import { foregroundLookupOrder } from './springboard.js';
+import { launchFailure } from './launch-failure.js';
 
 export const IOS_DRIVER_RUNNER_BUNDLE_ID = 'app.apollo.iosUITests.xctrunner';
 
@@ -215,6 +216,14 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     // The runner tells apps apart by the installed ids; it must know the new one.
     await this.syncAppIds(signal);
     return { appId: meta.bundleId, version: meta.version, build: meta.build };
+  }
+
+  protected override launchError(e: unknown, appId: string, signal: AbortSignal | undefined): Promise<unknown> {
+    return launchFailure(e, appId, {
+      installedApps: () => this.simctl.listAppIds(this.udid),
+      endApp: () => this.simctl.terminate(this.udid, appId),
+      restartRunner: () => this.restartOnce(signal),
+    }, signal);
   }
 
   override async perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void> {

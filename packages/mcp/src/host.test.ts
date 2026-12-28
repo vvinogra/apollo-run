@@ -596,6 +596,22 @@ test('host-agent: a call that does not finish in time is cancelled; the next wai
   finish2();
 });
 
+test('host-agent: a call that launches an app is given longer than the launch itself, so the driver can recover', async (t) => {
+  const w = await world(t, {}, { host: { callTimeoutMs: 100, pendingWaitMs: 50 } });
+  const session = await acquire(w);
+  await call(w, 'observe_device', { session, includeScreenshot: false });
+  const app = w.drivers[0]!;
+  const perform = app.perform.bind(app);
+  // As a driver whose own launch limit has to pass before it can stop the app and restart.
+  app.perform = async (action, signal) => {
+    if (action.type === 'launch_app') await new Promise((resolve) => setTimeout(resolve, 300));
+    return perform(action, signal);
+  };
+  const launched = await call<Acted>(w, 'act_on_device', { session, action: { type: 'launch_app', appId: SHOP_APP } });
+  assert.deepEqual(launched.out.performed, [`launch_app appId="${SHOP_APP}"`]);
+  await call(w, 'release_device', { session });
+});
+
 test('host-agent: an acquire cancelled while the device is being leased gives the device back', async (t) => {
   let entered!: () => void;
   const leasing = new Promise<void>((resolve) => (entered = resolve));

@@ -274,6 +274,13 @@ test('iOS: a call XCTest fails without throwing is answered as a failure', () =>
   assert.match(server, /actionResponse\(result\.0, "Pinch"\)\s*if !result\.1\.isEmpty \{ response\.message = result\.1 \}/);
 });
 
+test('iOS: what a restart of the runner must not lose is kept for its session', () => {
+  const actions = read(ios, 'ApolloActions.swift');
+  for (const name of ['locale', 'appearance', 'orientation']) assert.match(actions, new RegExp(`set \\{ session\\["${name}"\\] = `), name);
+  assert.match(read(ios, 'ApolloDriverTest.swift'), /ApolloActions\.session = SessionState\(token: token, stored: UserDefaults/);
+  assert.match(read(root, 'drivers/ios/apollo-ios.xcodeproj/project.pbxproj'), /SessionState\.swift in Sources/);
+});
+
 test("iOS: the runner accepts the host's keepalive pings, or a quiet call loses its connection", () => {
   const every = Number(/'grpc\.keepalive_time_ms': ([\d_]+)/.exec(read(root, 'packages/devices/src/grpc/client.ts'))?.[1]?.replaceAll('_', ''));
   const allowed = Number(/minPingIntervalWithoutCalls = \.seconds\((\d+)\)/.exec(read(ios, 'GrpcDriverServer.swift'))?.[1]);

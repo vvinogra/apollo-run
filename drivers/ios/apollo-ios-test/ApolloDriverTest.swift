@@ -52,6 +52,11 @@ class ApolloDriverTest: XCTestCase {
         // SIMCTL_CHILD_apolloToken arrives as "apolloToken".
         let token = ProcessInfo.processInfo.environment["apolloToken"]
             ?? ProcessInfo.processInfo.environment["TEST_RUNNER_apolloToken"]
+        // What an earlier runner of this session was told, or saw before it changed it.
+        let key = "app.apollo.session"
+        ApolloActions.session = SessionState(token: token, stored: UserDefaults.standard.dictionary(forKey: key)) { (values: [String: Any]) in
+            UserDefaults.standard.set(values, forKey: key)
+        }
         let server = GrpcDriverServer(port: port, token: token)
         
         do {

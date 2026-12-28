@@ -32,6 +32,7 @@
 		A9A9A9A9000000000000B003 /* TypedText.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A9A9A9000000000000F003 /* TypedText.swift */; };
 		A9A9A9A9000000000000B006 /* DeepTree.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A9A9A9000000000000F006 /* DeepTree.swift */; };
 		A9A9A9A9000000000000B007 /* ScreenPoint.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A9A9A9000000000000F007 /* ScreenPoint.swift */; };
+		A9A9A9A9000000000000B008 /* SessionState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A9A9A9000000000000F008 /* SessionState.swift */; };
 		A9A9A9A9000000000000B005 /* DeepSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A9A9A9000000000000F005 /* DeepSnapshot.swift */; };
 		A9A9A9A9000000000000B004 /* KeyboardCover.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A9A9A9000000000000F004 /* KeyboardCover.swift */; };
 		A1GRPC00002D28243A00000021 /* GRPCCore in Frameworks */ = {isa = PBXBuildFile; productRef = A1GRPC00002D28243A00000011 /* GRPCCore */; };
@@ -81,6 +82,7 @@
 		A9A9A9A9000000000000F003 /* TypedText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypedText.swift; sourceTree = "<group>"; };
 		A9A9A9A9000000000000F006 /* DeepTree.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepTree.swift; sourceTree = "<group>"; };
 		A9A9A9A9000000000000F007 /* ScreenPoint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenPoint.swift; sourceTree = "<group>"; };
+		A9A9A9A9000000000000F008 /* SessionState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionState.swift; sourceTree = "<group>"; };
 		A9A9A9A9000000000000F005 /* DeepSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepSnapshot.swift; sourceTree = "<group>"; };
 		A9A9A9A9000000000000F004 /* KeyboardCover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardCover.swift; sourceTree = "<group>"; };
 		A1GRPC00002D28243A00000031 /* GrpcDriverServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrpcDriverServer.swift; sourceTree = "<group>"; };
@@ -152,6 +154,7 @@
 				A9A9A9A9000000000000F003 /* TypedText.swift */,
 				A9A9A9A9000000000000F006 /* DeepTree.swift */,
 				A9A9A9A9000000000000F007 /* ScreenPoint.swift */,
+				A9A9A9A9000000000000F008 /* SessionState.swift */,
 				A9A9A9A9000000000000F005 /* DeepSnapshot.swift */,
 				A9A9A9A9000000000000F004 /* KeyboardCover.swift */,
 				A1GRPC00002D28243A00000040 /* Generated */,
@@ -353,6 +356,7 @@
 				A9A9A9A9000000000000B003 /* TypedText.swift in Sources */,
 				A9A9A9A9000000000000B006 /* DeepTree.swift in Sources */,
 				A9A9A9A9000000000000B007 /* ScreenPoint.swift in Sources */,
+				A9A9A9A9000000000000B008 /* SessionState.swift in Sources */,
 				A9A9A9A9000000000000B005 /* DeepSnapshot.swift in Sources */,
 				A9A9A9A9000000000000B004 /* KeyboardCover.swift in Sources */,
 				0C66DCB92B7515C000BFA060 /* XCViewElement.swift in Sources */,

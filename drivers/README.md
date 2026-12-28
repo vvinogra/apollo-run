@@ -220,6 +220,10 @@ iOS:
   Swipes, drags and long presses are sent as touches at their points on every screen, as taps are. On such a
   screen `Back`, `Pinch` and `HideKeyboard` report that they cannot find their element, and typed text
   may go unchecked.
+- A runner ends with XCTest's failed launch, and a launch that never returns (an app that hangs as it starts)
+  keeps it busy. The host then says which app is not installed, or stops the app and replaces the runner
+  (`launch-failure.ts`). What a replaced runner must still know (the locale, and the appearance and orientation
+  from before) it keeps for its session (`SessionState.swift`).
 - Many XCTest calls do not throw: they record a failure and return as if done. The runner makes those
   through `ApolloActions.failure(of:)` and answers with XCTest's reason: launching and switching apps,
   `Home`, rotating, `Back`, `Pinch`, deep links, appearance and location.

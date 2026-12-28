@@ -625,7 +625,7 @@ export function screensAfter(
 ): ActionScreens | undefined {
   const { wait, before, after, changed } = turn;
   if (!wait) return { before, after, changed };
-  if (!last) return starts ? { before, after, changed } : undefined;
+  if (!last) return starts ? { before, after, changed, waited: true } : undefined;
   let waits = last.waits ?? [];
   for (const seen of [before, after]) {
     if (screenFingerprint(seen) !== screenFingerprint(waits.at(-1) ?? last.after)) waits = [...waits, seen].slice(-MAX_WAIT_SCREENS);
@@ -1014,11 +1014,11 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
    */
   const lookBack = (now: Observation): ActionScreens | undefined => {
     if (!lastAct) return undefined;
-    const { before, after, changed } = lastAct;
+    const { before, after, changed, waited } = lastAct;
     const waits: Observation[] = [];
     for (const seen of lastAct.waits ?? []) if ([before, after, now, ...waits].every((o) => differs(seen, o))) waits.push(seen);
     if (input.observeOnly && !waits.length && !(changed && differs(after, now))) return undefined;
-    return { before, after, changed, waits };
+    return { before, after, changed, waits, ...(waited ? { waited } : {}) };
   };
   try {
     signal.throwIfAborted();

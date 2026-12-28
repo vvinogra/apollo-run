@@ -1125,7 +1125,7 @@ test('a wait that changed nothing leaves the check the message the last action s
 
 /** The part of a check's or a verifier's prompt that holds the screens from after the last action. */
 const sinceAction = (text: string): string => {
-  const from = text.search(/Screen (that action ended on|when the agent finished|seen while waiting)/);
+  const from = text.search(/Screen (that action ended on|after your first wait|when the agent finished|seen while waiting)/);
   return from < 0 ? '' : text.slice(from).split(/Current screen:|Screen now:/)[0]!;
 };
 
@@ -1160,6 +1160,8 @@ test('a message up only during an earlier wait of a check still reaches it', asy
       const res = await runTest({ test: t, driver: new ToastDriver({ 3: 'Saved' }), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected, assertions: async () => ({ passed: true, message: 'ok' }) });
       assert.equal(res.status, 'passed', `${name}: ${res.message}`);
       assert.match(sinceAction(userText(s.calls[4]!)), /TextView "Saved"/, `${name}: the planner`);
+      // With no action of an earlier step to show, the planner is not told of one.
+      if (name === 'after an assert') assert.doesNotMatch(userText(s.calls[4]!), /that action/, name);
       if (verifyExpected) assert.match(sinceAction(userText(s.calls[5]!)), /TextView "Saved"/, `${name}: the verifier`);
     }
   }

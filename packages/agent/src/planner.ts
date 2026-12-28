@@ -327,6 +327,8 @@ export interface ActionScreens {
   changed: boolean;
   /** The screens seen around the waits that followed it, oldest first, where the elements changed. */
   waits?: readonly Observation[];
+  /** No action came first: `before` and `after` are those of a check's first wait. */
+  waited?: boolean;
 }
 
 export interface PlanInput {
@@ -353,7 +355,7 @@ export interface PlanInput {
   /** The turn only checks the screen (FlashStepInput.observeOnly); the planner is told so. */
   observeOnly?: boolean;
   /** With observeOnly: the screens around the last action of the step before (FlashStepInput.ended). */
-  ended?: Pick<ActionScreens, 'before' | 'after' | 'waits'>;
+  ended?: Pick<ActionScreens, 'before' | 'after' | 'waits' | 'waited'>;
   /**
    * Whether `ended.after` is shown with its screenshot (default true). False: its element list only,
    * which the context budget falls back to when the prompt would not fit otherwise.
@@ -429,6 +431,7 @@ export const MAX_OBSERVE_WAITS = 5;
 const OBSERVE_ONLY_RULE = `This step only checks: answer done or failed from the screen as it is. You may wait for it, at most ${MAX_OBSERVE_WAITS} times, up to 30 s each. Any other action (tapping, scrolling, typing, closing the keyboard) is not performed and fails the step.`;
 /** The verifier's rule for a short-lived message, said to a check that looks after the step that made it. */
 const ENDED_RULE = 'The screens below are from the last action performed before this check: the screen it was performed on, the screen it ended on and any seen while waiting since. A short-lived message (a toast, a snackbar) that may be gone now counts as shown only when it is on a screen from after that action was performed, was not on the screen before it, and nothing on the current screen contradicts it. Judge everything else from the current screen.';
+const WAITED_RULE = 'The screens below were seen while you waited in this check. A short-lived message (a toast, a snackbar) that may be gone now counts as shown only when it is on one of them, was not on the screen before your first wait, and nothing on the current screen contradicts it. Judge everything else from the current screen.';
 
 /**
  * The user message: goal, history, policy, the earlier steps and what they kept, the planner's last plan and
@@ -467,10 +470,14 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
       ...(input.limits ? { limits: input.limits } : {}),
       ...(input.platform ? { platform: input.platform } : {}),
     });
-    const head = `${ENDED_RULE}\n\nScreen before that action (element list only):\n${listed(input.ended.before).text}\n\nScreen that action ended on:\n`;
+    const { waited } = input.ended;
+    const [rule, was, end, endShot] = waited
+      ? [WAITED_RULE, 'Screen before your first wait', 'Screen after your first wait', 'Screenshot after your first wait']
+      : [ENDED_RULE, 'Screen before that action', 'Screen that action ended on', 'Screenshot that action ended on'];
+    const head = `${rule}\n\n${was} (element list only):\n${listed(input.ended.before).text}\n\n${end}:\n`;
     const after = listed(input.ended.after);
     if (input.endedScreenshot === false) parts.push({ type: 'text', text: `${head}${after.text}` });
-    else parts.push({ type: 'text', text: `${head}${after.text}\n\nScreenshot that action ended on:` }, after.image);
+    else parts.push({ type: 'text', text: `${head}${after.text}\n\n${endShot}:` }, after.image);
     const waits = (input.ended.waits ?? []).map((w) => `Screen seen while waiting since (element list only):\n${listed(w).text}`);
     if (waits.length) parts.push({ type: 'text', text: waits.join('\n\n') });
   }

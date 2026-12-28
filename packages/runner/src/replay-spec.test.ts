@@ -102,6 +102,8 @@
 //   runner/src/replayer.test.ts > second run of an unchanged passing test makes no model calls for its steps
 // Scenario: A toast from a replayed action
 //   runner/src/replayer.test.ts > after a replayed step, the look at it and the check are shown what its actions produced
+// Scenario: A wait after the replay stopped
+//   runner/src/replayer.test.ts > a wait made live after a replay took over keeps the replayed tap's message
 // Scenario: The look writes a value down
 //   runner/src/replayer.test.ts > what the look at a replayed step writes down does not stop later steps replaying
 //

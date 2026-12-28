@@ -85,6 +85,12 @@
 //   runner/src/step-memory.test.ts > a step that keeps a value, and every step given one, runs live and is not cached
 // Scenario: The value changes between runs
 //   runner/src/step-memory.test.ts > a step that keeps a value, and every step given one, runs live and is not cached
+// Scenario: A wrong action caught by the check-only step
+//   runner/src/replayer.test.ts > self-heal (${profile}): with a step after the last action, its heal waits for the check-only step
+// Scenario: The check-only step acts
+//   runner/src/replayer.test.ts > a check-only step that acts leaves the last action step out of the cache; a wait does not
+// Scenario: A failing check after replayed steps
+//   runner/src/replayer.test.ts > a failing check-only step after replayed steps suggests --cache update
 //
 // Requirement text with no scenario of its own: `--cache off` and `--cache update`
 // (recorder.test.ts > without cache (--cache off) nothing is written; update mode (--cache update)

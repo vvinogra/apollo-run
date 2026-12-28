@@ -68,7 +68,8 @@ async function inputLog(): Promise<string> {
   return [
     // Not the polling: the screen reads that follow a lost tap would push the tap out of the lines kept.
     await read(['logcat', '-d', '-v', 'threadtime'], /Processing (LaunchApp|CheckAppInForeground|Tap|EnterText|HideKeyboard|Back)|awaitTextInputReady|ActivityTaskManager: (START|Displayed)|ImeTracker|InputDispatcher/, 60),
-    await read(['logcat', '-d', '-b', 'events', '-v', 'threadtime', '-s', 'input_focus'], /input_focus/, 15),
+    // A configuration change relaunches the app, which then loses what the tap changed.
+    await read(['logcat', '-d', '-b', 'events', '-v', 'threadtime'], /input_focus|configuration_changed|wm_relaunch/, 20),
     await read(['shell', 'dumpsys', 'window'], /mCurrentFocus|mFocusedApp/, 5),
     await read(['shell', 'dumpsys', 'input_method'], /mInputShown|mShowRequested/, 5),
   ].join('\n---\n');

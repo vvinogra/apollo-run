@@ -983,3 +983,25 @@ test('the check-only step runs when the steps before it used up the action budge
   assert.equal(res.status, 'passed', res.message);
   assert.deepEqual(res.steps.map((r) => [r.kind, r.status]), [['action', 'passed'], ['device', 'passed'], ['action', 'passed']]);
 });
+
+test('a check-only step judges with no actions left, but does not act', async () => {
+  const offline: ResolvedStep = { kind: 'device', action: { type: 'network', mode: 'offline' }, source };
+  const t = compiled(['Tap Refresh'], { steps: [action('Tap Refresh'), offline], expected_state: [action('The offline banner is shown')] });
+  const s = setup([tap(), done(), tap()], { test: t, config: { caps: { maxActionsPerTest: 1 } } });
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
+  assert.equal(res.status, 'error', res.message);
+  assert.equal(res.reason, 'budget');
+  assert.equal(res.budgetScope, 'actions');
+  assert.equal(res.actionsUsed, 1);
+  assert.equal(res.steps.at(-1)!.actionsUsed, 0);
+});
+
+test('a check-only step with no actions left may still wait for the screen', async () => {
+  const offline: ResolvedStep = { kind: 'device', action: { type: 'network', mode: 'offline' }, source };
+  const t = compiled(['Tap Refresh'], { steps: [action('Tap Refresh'), offline], expected_state: [action('The offline banner is shown')] });
+  const wait = reply({ plan: '[→ step]', think: 'loading', decision: { status: 'act', action: { type: 'wait', seconds: 0.001 } } });
+  const s = setup([tap(), done(), wait, done()], { test: t, config: { caps: { maxActionsPerTest: 1 } } });
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
+  assert.equal(res.status, 'passed', res.message);
+  assert.equal(res.actionsUsed, 1);
+});

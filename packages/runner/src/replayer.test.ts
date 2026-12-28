@@ -1100,6 +1100,71 @@ test('self-heal: the step carrying the expected-state check heals only once the 
   assert.deepEqual(atKey(), [['Plus ten']]);
 });
 
+for (const profile of ['flash', 'pro'] as const) {
+  test(`self-heal (${profile}): with a step after the last action, its heal waits for the check-only step`, async () => {
+    const store = newStore();
+    const cache = { store, appVersion: '1' };
+    const expected = 'The count is 11';
+    const after: ResolvedStep = { kind: 'assert', assert: { visible: 'Next' }, source };
+    const tc = compiled([step('Tap Next'), step('Tap Add ten'), after], { expected_state: [step(expected)] });
+    const pass = reply({ verdict: 'pass', reason: 'as expected', evidence: 'Count: 11' });
+    // A new list per run: the fake takes replies out of it.
+    const verifier = (): FakeStep[] => (profile === 'pro' ? [pass, pass, pass] : []);
+    const first = await run(tc, [tapNext(), done(), tapTen(), done(), done()], { cache, profile, verifier: verifier() });
+    assert.equal(first.res.status, 'passed', first.res.message);
+    const key = stepKeys(SCOPE, [cacheStepText(step('Tap Next')), cacheStepText(step('Tap Add ten'))])[1];
+    const atKey = (): (string | undefined)[][] => cachedSteps(store).filter((e) => e.key === key).map((e) => e.actions.map((a) => a.selector?.text));
+    assert.deepEqual(atKey(), [['Add ten']]);
+    const renamed = (): FakeApp => new FakeApp(counterApp({ doneText: 'Plus ten' }));
+
+    // The button was renamed; the live run taps the wrong one and says done. The check is what catches it.
+    const fails = reply({ ...base, decision: { status: 'failed', reason: 'the count is 2' } });
+    const wrong = await run(tc, [tapNext(), done(), fails], { cache, profile, verifier: verifier() }, renamed());
+    assert.deepEqual(wrong.res.steps.map((s) => s.status), ['passed', 'passed', 'passed', 'failed'], wrong.res.message);
+    assert.deepEqual(wrong.res.cache, { hits: 1, misses: 1, healQueued: 0, healed: 0 });
+    assert.deepEqual(atKey(), [['Add ten']], 'the old entry stays');
+
+    const right = await run(tc, [tapTen(), done(), done()], { cache, profile, verifier: verifier() }, renamed());
+    assert.equal(right.res.status, 'passed', right.res.message);
+    assert.deepEqual(right.res.cache, { hits: 1, misses: 1, healQueued: 1, healed: 1 });
+    const tail = right.events.filter((e) => e.type === 'step-end' || (e.type === 'replay' && e.status === 'heal-queued'))
+      .map((e) => (e.type === 'step-end' ? `end:${e.step.index}` : e.type === 'replay' ? `heal:${e.index}` : ''));
+    assert.deepEqual(tail, ['end:0', 'end:1', 'end:2', 'end:3', 'heal:1'], 'queued only once the check passed');
+    assert.deepEqual(atKey(), [['Plus ten']]);
+  });
+}
+
+test('a check-only step that acts leaves the last action step out of the cache; a wait does not', async () => {
+  const tc = compiled([step('Tap Next'), step('Tap Add ten'), { kind: 'assert', assert: { visible: 'Next' }, source }], { expected_state: [step('The count is 12')] });
+  const stored = async (check: FakeStep[]): Promise<number[]> => {
+    const store = newStore();
+    const r = await run(tc, [tapNext(), done(), tapTen(), done(), ...check], { cache: { store, appVersion: '1' } });
+    assert.equal(r.res.status, 'passed', r.res.message);
+    return cachedSteps(store).map((e) => e.index).sort();
+  };
+  assert.deepEqual(await stored([tapNext(), done()]), [0]);
+  assert.deepEqual(await stored([act({ type: 'wait', seconds: 0.001 }), done()]), [0, 1]);
+
+  // The same for a self-heal: the check finished the step's work, so the healed actions are not the path.
+  const store = newStore();
+  const cache = { store, appVersion: '1' };
+  assert.equal((await run(tc, [tapNext(), done(), tapTen(), done(), done()], { cache })).res.status, 'passed');
+  const r = await run(tc, [tapTen(), done(), tapNext(), done()], { cache }, new FakeApp(counterApp({ doneText: 'Plus ten' })));
+  assert.equal(r.res.status, 'passed', r.res.message);
+  assert.deepEqual(r.res.cache, { hits: 1, misses: 1, healQueued: 0, healed: 0 });
+});
+
+test('a failing check-only step after replayed steps suggests --cache update', async () => {
+  const store = newStore();
+  const cache = { store, appVersion: '1' };
+  const tc = compiled([step('Tap Next'), { kind: 'assert', assert: { visible: 'Next' }, source }], { expected_state: [step('The count is 1')] });
+  const first = await run(tc, [tapNext(), done(), done()], { cache });
+  assert.equal(first.res.status, 'passed', first.res.message);
+  const r = await run(tc, [reply({ ...base, decision: { status: 'failed', reason: 'the count is 0' } })], { cache });
+  assert.equal(r.res.status, 'failed');
+  assert.match(r.res.message, /the count is 0 .*replayed from the replay cache.*--cache update/);
+});
+
 /** A code field and a Go button whose text can change. */
 function formApp(goText = 'Go'): FakeAppSpec {
   return {

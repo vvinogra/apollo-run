@@ -1,6 +1,6 @@
 ## ADDED Requirements
 
-### Requirement: acquire_device waits as long as the driver may take to start
+### Requirement: The limit of acquire_device fits a slow driver start
 The time limit of `acquire_device` SHALL be 180 seconds, plus 300 seconds (or the readiness budget, if longer) when it may lease an iOS simulator, plus what `APOLLO_READINESS_TIMEOUT_MS` raises the readiness budget above 60 seconds.
 
 #### Scenario: A slow iOS simulator launch

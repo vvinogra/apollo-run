@@ -1866,27 +1866,29 @@ test('host-agent: acquire_device waits as long as a driver of the device may tak
   const devices: DeviceInfo[] = [
     { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' },
     { id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' },
+    { id: 'phone-1', platform: 'ios', kind: 'physical', name: 'iPhone', osVersion: '18.2', state: 'ready' },
   ];
   const files = { '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n' };
   // Every limit anything sets, so the acquire's own can be found among them.
   const limits: number[] = [];
   const timeout = AbortSignal.timeout.bind(AbortSignal);
   t.mock.method(AbortSignal, 'timeout', (ms: number) => (limits.push(ms), timeout(ms)));
-  const acquiring = async (w: Awaited<ReturnType<typeof world>>, platform: 'android' | 'ios'): Promise<number> => {
+  const acquiring = async (w: Awaited<ReturnType<typeof world>>, device: 'emulator-5554' | 'sim-1' | 'phone-1'): Promise<number> => {
     limits.length = 0;
-    const session = await acquire(w, { app: SHOP_APP, platform });
+    const session = await acquire(w, { app: SHOP_APP, device });
     const longest = Math.max(...limits);
     await call(w, 'release_device', { session });
     return longest;
   };
   const byDefault = await world(t, files, { devices, env: { PATH: process.env.PATH ?? '' } });
-  assert.equal(await acquiring(byDefault, 'android'), 180_000);
+  assert.equal(await acquiring(byDefault, 'emulator-5554'), 180_000);
   // 180 s and the 300 s the simulator driver waits for simctl to launch its runner.
-  assert.equal(await acquiring(byDefault, 'ios'), 480_000);
+  assert.equal(await acquiring(byDefault, 'sim-1'), 480_000);
+  assert.equal(await acquiring(byDefault, 'phone-1'), 180_000, 'a real iPhone launches no simulator runner');
   const slow = await world(t, files, { devices, env: { PATH: process.env.PATH ?? '', APOLLO_READINESS_TIMEOUT_MS: '400000' } });
-  assert.equal(await acquiring(slow, 'android'), 520_000);
-  assert.equal(await acquiring(slow, 'ios'), 920_000);
+  assert.equal(await acquiring(slow, 'emulator-5554'), 520_000);
+  assert.equal(await acquiring(slow, 'sim-1'), 920_000);
   // A budget no timer can hold is cut to the longest one can, not turned into an immediate refusal.
   const endless = await world(t, files, { devices, env: { PATH: process.env.PATH ?? '', APOLLO_READINESS_TIMEOUT_MS: '99999999999' } });
-  assert.equal(await acquiring(endless, 'ios'), 2_147_483_647);
+  assert.equal(await acquiring(endless, 'sim-1'), 2_147_483_647);
 });

@@ -135,7 +135,8 @@ const MAX_TIMER_MS = 2_147_483_647;
 /**
  * Longest acquire_device waits when it may lease one of `devices`: HOST_ACQUIRE_TIMEOUT_MS, plus
  * what `APOLLO_READINESS_TIMEOUT_MS` raises the driver's readiness budget by, plus, for an iOS
- * simulator, the wait for its runner to launch, which that budget does not count.
+ * simulator, the wait for its runner to launch, which that budget does not count. One launch: a
+ * restart that is as slow again does not fit.
  */
 function hostAcquireTimeoutMs(devices: readonly Pick<DeviceInfo, 'platform' | 'kind'>[], env: Env): number {
   const readiness = readinessTimeoutFromEnv(env);

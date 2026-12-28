@@ -1258,6 +1258,13 @@ private func typeCheckedSync(_ text: String) -> (Bool, String) {
     else { return (true, "") }
     let result = field.compare(before: before, typed: text, after: first)
     guard result.outcome == .missing || result.outcome == .reordered else { return (true, "") }
+    // A newline sends or submits in many fields: typing it again could repeat that. Only a text the
+    // field cut short fails; anything else is left as it is.
+    if text.contains("\n") {
+        return result.cutOff
+            ? (false, "the field kept only the first \(result.arrived) of the \(text.count) characters typed")
+            : (true, "")
+    }
 
     let short = "only \(result.arrived) of \(text.count) characters arrived"
     let swapped = "the \(text.count) characters typed arrived in the wrong order"

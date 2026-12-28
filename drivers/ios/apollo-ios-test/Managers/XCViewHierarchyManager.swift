@@ -430,6 +430,12 @@ class XCViewHierarchyManager {
                     hierarchy.xcChildren?.append(keyboard)
                 }
             }
+            // apollo-run: what was fetched again belongs to this element; the keyboard rule and the
+            // host both follow these links.
+            for index in (hierarchy.xcChildren ?? []).indices {
+                hierarchy.xcChildren?[index].parentUUID = hierarchy.uuid
+            }
+            hierarchy.children = (hierarchy.xcChildren ?? []).compactMap(\.uuid)
             return hierarchy
         } catch _ {
             // In apps with bigger view hierarchys, calling

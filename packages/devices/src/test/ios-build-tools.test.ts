@@ -81,12 +81,22 @@ test('build script: a Swift code generator that does not match the pins stops th
   assert.equal(newer.code, 1);
   assert.match(newer.err, /protoc-gen-swift is 1\.38\.1, and the driver needs 1\.33\.x/);
   assert.match(newer.err, /--branch 1\.33\.3 https:\/\/github\.com\/apple\/swift-protobuf\.git/);
+  // The plugin's own dependencies come from the driver's pins: without them it writes code that does not compile.
+  assert.match(newer.err, /cp ".*Package\.resolved" grpc-swift-protobuf\/Package\.resolved\n\s+swift build/);
   assert.equal(run({ APOLLO_IOS_ANY_CODEGEN: '1' }).code, 7, 'the override builds with what is installed');
   generators('1.33.3', '2.4.4');
   assert.match(run().err, /protoc-gen-grpc-swift-2 is 2\.4\.4, and the driver needs 2\.1\.x/);
   // A plugin too old to know --version reads a request from stdin: it gets none, and nothing to wait for.
   tool('protoc-gen-swift', 'cat');
   assert.match(run({}, 'from-stdin 1.33.3\n').err, /protoc-gen-swift is of an unknown version/);
+  // A plugin of the pinned version built against a newer grpc-swift-2: told apart by what it writes.
+  generators('1.33.3', '2.1.2');
+  const writes = (line: string): void => tool('protoc',
+    `for a in "$@"; do case "$a" in --swift_out=*) d="\${a#*=}/apollo"; mkdir -p "$d"; : > "$d/driver.pb.swift"; echo '${line}' > "$d/driver.grpc.swift";; esac; done`);
+  writes('    type: .unary');
+  assert.match(run().err, /built against a newer grpc-swift-2/);
+  writes('    method: "Tap"');
+  assert.doesNotMatch(run().err, /newer grpc-swift-2/);
 });
 
 test('build script: App Store Connect API key options are all-or-nothing and validated', () => {

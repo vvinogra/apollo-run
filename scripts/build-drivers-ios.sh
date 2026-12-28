@@ -143,6 +143,7 @@ Build the pinned generators, then put both .build/release directories first on P
   git clone --depth 1 --recurse-submodules --shallow-submodules --branch $SWIFT_PROTOBUF_PIN https://github.com/apple/swift-protobuf.git
   swift build -c release --package-path swift-protobuf --product protoc-gen-swift
   git clone --depth 1 --branch $GRPC_SWIFT_PROTOBUF_PIN https://github.com/grpc/grpc-swift-protobuf.git
+  cp "$RESOLVED" grpc-swift-protobuf/Package.resolved
   swift build -c release --package-path grpc-swift-protobuf --product protoc-gen-grpc-swift-2
 APOLLO_IOS_ANY_CODEGEN=1 skips this check.
 HINT
@@ -160,6 +161,17 @@ protoc \
 # Xcode project expects Generated/apollo/driver.pb.swift and driver.grpc.swift.
 test -f "$GENERATED/apollo/driver.pb.swift"
 test -f "$GENERATED/apollo/driver.grpc.swift"
+# A plugin built against a newer grpc-swift-2 than the driver pins prints the same version, and writes
+# a `type:` argument the pinned runtime does not have.
+if [[ "${APOLLO_IOS_ANY_CODEGEN:-}" != 1 ]] && grep -qE '^[[:space:]]*type: \.' "$GENERATED/apollo/driver.grpc.swift"; then
+  cat >&2 <<HINT
+protoc-gen-grpc-swift-2 was built against a newer grpc-swift-2 than the driver pins: the generated code would not compile.
+Build it again with the driver's versions:
+  cp "$RESOLVED" grpc-swift-protobuf/Package.resolved
+  swift build -c release --package-path grpc-swift-protobuf --product protoc-gen-grpc-swift-2
+HINT
+  exit 1
+fi
 
 # Xcode 27 and later, on top of the project's settings (Xcode 16, as in CI, gets none of these):
 # - swift-async-algorithms 1.1.1 (pinned by the gRPC packages) fails Swift 6 region isolation

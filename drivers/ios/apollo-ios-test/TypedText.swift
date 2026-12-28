@@ -51,6 +51,11 @@ extension TypedText {
             }
         }
 
+        // An app may take the start of the text as it is typed (a message sent on return, a tag made
+        // at a comma or a space) and hold only the rest. That is its doing: typing the text again
+        // would send or add the first part twice. Keys lost up to a separator look the same.
+        if isAfterSeparator(now, of: text) { return TypedComparison(outcome: .changed) }
+
         // Otherwise the reading that keeps the most of the old text: a selection is the rarer case.
         let most = min(old.count, now.count, prefix + suffix)
         let least = max(0, now.count - text.count)
@@ -83,6 +88,20 @@ extension TypedText {
         if after >= typed { return TypedComparison(outcome: .whole) }
         if after == 0 || after == before { return TypedComparison(outcome: .changed) }
         return TypedComparison(outcome: .missing, arrived: after)
+    }
+
+    /// Whether `value` is the end of `typed` from just after a newline, a space or a comma. Spaces
+    /// at either end of the two do not count.
+    private static func isAfterSeparator(_ value: [String], of typed: [String]) -> Bool {
+        func trimmed(_ characters: [String]) -> [String] {
+            var result = characters
+            while result.last?.allSatisfy(\.isWhitespace) == true { result.removeLast() }
+            return result
+        }
+        let value = trimmed(value), typed = trimmed(typed)
+        guard !value.isEmpty, value.count < typed.count, Array(typed.suffix(value.count)) == value else { return false }
+        let before = typed[typed.count - value.count - 1]
+        return before == "," || before.allSatisfy(\.isWhitespace)
     }
 
     private static func kept(_ value: String, _ start: Int, _ end: Int) -> String {

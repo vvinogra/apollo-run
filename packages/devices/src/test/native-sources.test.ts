@@ -211,6 +211,13 @@ test('iOS: input_text is typed through the check, and what the keyboard covers i
   assert.match(read(ios, 'Managers/XCViewHierarchyManager.swift'), /markCoveredByKeyboard\(&flattenedHierarchy, screenSize: screenSize\)/);
 });
 
+test('iOS: a text with a newline is never typed again, and re-fetched subtrees keep their parent', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  const newline = server.indexOf('if text.contains("\\n") {');
+  assert.ok(newline > 0 && newline < server.indexOf('let erased = before.isEmpty'), 'the newline rule comes before anything is deleted');
+  assert.match(read(ios, 'Managers/XCViewHierarchyManager.swift'), /xcChildren\?\[index\]\.parentUUID = hierarchy\.uuid/);
+});
+
 test("iOS: the runner accepts the host's keepalive pings, or a quiet call loses its connection", () => {
   const every = Number(/'grpc\.keepalive_time_ms': ([\d_]+)/.exec(read(root, 'packages/devices/src/grpc/client.ts'))?.[1]?.replaceAll('_', ''));
   const allowed = Number(/minPingIntervalWithoutCalls = \.seconds\((\d+)\)/.exec(read(ios, 'GrpcDriverServer.swift'))?.[1]);

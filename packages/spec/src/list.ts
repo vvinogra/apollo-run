@@ -1,10 +1,12 @@
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { listEnvNames, loadEnvFile, resolveEnv, type LoadedEnv } from './env.js';
 import { formatIssue } from './errors.js';
 import { FLOW_NAME, FlowLibrary } from './flows.js';
 import { normalizeSelectors, selectTestFiles } from './selection.js';
 import { duplicateIdIssues, loadSelected, loadSuite, selectForRun, type LoadedSuite } from './suite.js';
-import { isWithin, isYamlFile, listTestFiles, listYamlFiles, toPosix, type Workspace } from './workspace.js';
+import { isWithin, isYamlFile, listTestFiles, listYamlFiles, realpathOr, toPosix, type Workspace } from './workspace.js';
+import { YamlSource } from './yamlSource.js';
 
 export interface ListTestsQuery {
   /** Only these files, directories or globs (relative to the tests dir or the workspace root). */
@@ -109,8 +111,9 @@ export async function listWorkspaceTests(ws: Workspace, query: ListTestsQuery = 
   const full = !query.suite && normalizeSelectors(query.tests).length === 0 && !query.tags?.length && !query.excludeTags?.length && !query.platform;
   const { suites, suiteDetails } = await listSuites(ws, full ? problems : undefined, query.signal);
   if (full) {
-    await checkFlows(ws, flows, problems, query.signal);
-    await checkEnvs(ws, problems, query.signal);
+    const flowsShared = await sharing(ws, 'flowsDir');
+    if (flowsShared !== 'all') await checkFlows(ws, flows, problems, query.signal, flowsShared === 'top');
+    if ((await sharing(ws, 'envDir')) === 'none') await checkEnvs(ws, problems, query.signal);
   }
   const tests = selected.slice(0, query.limit ?? selected.length).map((t) => ({
     id: t.id,
@@ -137,8 +140,37 @@ export async function listWorkspaceTests(ws: Workspace, query: ListTestsQuery = 
 }
 
 /**
- * The suites in the suites dir, each loaded as `--suite <name>` loads it. With `problems`, a suite
- * that does not load, or whose `tests` name no test, is reported there.
+ * Which files of one of the workspace's folders may be of another kind. `all`: it is the workspace
+ * root (or above it), or also the tests or flows folder, which are read at any depth. `top`: only the
+ * suites or env folder is the same one, and both are read without their subfolders. `none`: it holds
+ * its own kind. Nothing says which kind a shared file is, and `run` reads it only when something
+ * names it, so the listing does not judge it on its own.
+ */
+async function sharing(ws: Workspace, own: 'flowsDir' | 'envDir' | 'suitesDir'): Promise<'all' | 'top' | 'none'> {
+  const real = await realpathOr(ws[own]);
+  if (isWithin(real, await realpathOr(ws.root))) return 'all';
+  const same: string[] = [];
+  for (const other of ['testsDir', 'flowsDir', 'envDir', 'suitesDir'] as const) {
+    if (other !== own && (await realpathOr(ws[other])) === real) same.push(other);
+  }
+  if (same.includes('testsDir') || same.includes('flowsDir')) return 'all';
+  return same.length ? 'top' : 'none';
+}
+
+/** Whether a file has the key its kind always has (a suite `tests`, a flow `steps`); one that does not parse is searched as text. */
+async function hasKey(file: string, key: 'tests' | 'steps'): Promise<boolean> {
+  try {
+    const { data } = await YamlSource.read(file);
+    return typeof data === 'object' && data !== null && key in data;
+  } catch {
+    return new RegExp(`^${key}[ \\t]*:`, 'm').test(await readFile(file, 'utf8').catch(() => ''));
+  }
+}
+
+/**
+ * The suites in the suites dir, each loaded as `--suite <name>` loads it; in a shared folder only a
+ * file with a `tests:` key is one. With `problems`, a suite that does not load, or whose `tests` name
+ * no test, is reported there.
  */
 async function listSuites(
   ws: Workspace,
@@ -148,12 +180,15 @@ async function listSuites(
   const files = (await listYamlFiles(ws.suitesDir, { within: ws.root, exclude: ws.configPath ? [ws.configPath] : [] }))
     .filter((f) => path.dirname(f) === path.resolve(ws.suitesDir));
   const nameOf = (file: string): string => path.basename(file).replace(/\.ya?ml$/i, '');
-  const suites = [...new Set(files.map(nameOf))].sort();
+  const shared = (await sharing(ws, 'suitesDir')) !== 'none';
+  const suites: string[] = [];
   const suiteDetails: ListedSuite[] = [];
-  for (const id of suites) {
+  for (const id of [...new Set(files.map(nameOf))].sort()) {
     signal?.throwIfAborted();
     // The `.yaml` of the name before its `.yml`, as loadSuite picks them.
     const file = files.filter((f) => nameOf(f) === id).sort()[0]!;
+    if (shared && !(await hasKey(file, 'tests'))) continue;
+    suites.push(id);
     try {
       const suite = await loadSuite(ws, SUITE_NAME.test(id) && !isYamlFile(id) ? id : file);
       suiteDetails.push({ id, file: toPosix(path.relative(ws.root, suite.file)), name: suite.name, description: suite.description ?? null });
@@ -165,8 +200,12 @@ async function listSuites(
   return { suites, suiteDetails };
 }
 
-/** Load every flow a `flow:` value can name; one that a test's problem already names is not repeated. */
-async function checkFlows(ws: Workspace, flows: FlowLibrary, problems: TestListing['problems'], signal: AbortSignal | undefined): Promise<void> {
+/**
+ * Load every flow a `flow:` value can name; one that a test's problem already names is not repeated.
+ * With `belowTop` the folder also holds suites or env files: only a file in a subfolder with a `steps:`
+ * key is a flow on its own, since `--suite <path>` and `--env <path>` read theirs from anywhere.
+ */
+async function checkFlows(ws: Workspace, flows: FlowLibrary, problems: TestListing['problems'], signal: AbortSignal | undefined, belowTop: boolean): Promise<void> {
   // Other folders under the flows dir are not flows; one the flows dir sits in is no reason to skip it.
   const exclude = [ws.envDir, ws.suitesDir, ws.testsDir, ...(ws.configPath ? [ws.configPath] : [])].filter((p) => !isWithin(p, ws.flowsDir));
   // One file per name, the one the library loads: `x.yaml` before `x.yml`.
@@ -177,7 +216,7 @@ async function checkFlows(ws: Workspace, flows: FlowLibrary, problems: TestListi
   }
   for (const [name, file] of byName) {
     signal?.throwIfAborted();
-    if (!FLOW_NAME.test(name)) continue;
+    if (!FLOW_NAME.test(name) || (belowTop && !(name.includes('/') && (await hasKey(file, 'steps'))))) continue;
     try {
       await flows.load(name);
     } catch (err) {

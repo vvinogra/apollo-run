@@ -545,7 +545,10 @@ Runs nothing, takes no device or model, and reads no secret.
 
 A test file that does not compile is listed with its error, and so are two files with one test id.
 With no paths, --suite, --tag, --exclude-tag or --platform, every suite, flow and env file is
-checked too.
+checked too. In a folder that holds more than one kind of file (the workspace root, or one folder
+for two of tests, flows, env and suites), only a file with a tests: key is a suite and env files
+are not checked on their own. Flows are checked there only in the subfolders of a folder shared
+just with suites or env files, and only the files with a steps: key.
 
   --suite <name|file>     Only what a run of this suite runs: a name in the suites dir, or a suite
                           file path relative to the current directory; paths and tags narrow it
@@ -563,7 +566,7 @@ checked too.
   -h, --help              Show this help
 
 Examples:
-  apollo-run list                                     Every test and suite, all files checked
+  apollo-run list                                     Every test and suite, with file checks
   apollo-run list auth --tag smoke                    The smoke tests under auth/
   apollo-run list --suite smoke --exclude-tag slow    What that run would run
   apollo-run list --platform ios --json               What can run on iOS, as JSON

@@ -7,6 +7,14 @@ Loading a test or an env variable SHALL fail when text holds a near miss of a `$
 - **WHEN** a step types `${secret.password}`
 - **THEN** `list` and `run` fail at load, naming the step and suggesting `${secrets.password}`
 
+#### Scenario: Next to a reference
+- **WHEN** a step types `${secret.password}${secrets.pin}`
+- **THEN** loading fails and suggests `${secrets.password}`
+
+#### Scenario: Alias without braces or dollar sign
+- **WHEN** a step holds `$vars.user` or `{secret.password}`
+- **THEN** loading fails and suggests the reference meant
+
 #### Scenario: Missing dollar sign
 - **WHEN** a step holds `{secrets.password}`
 - **THEN** loading fails and suggests `${secrets.password}`

@@ -273,8 +273,8 @@ test('list checks one file per flow name, and a blank path is no selection', asy
 
 test('run --allow with a host-mode name warns that it changes nothing in a run', async (t) => {
   const w = await world(t);
-  assert.equal(await w.cli(['run', '--dry-run', '--allow', 'other-apps,biometrics,leave-app', '--allow', 'ios-network-capture']), 0, w.stderr.text);
-  assert.match(w.stderr.text, /^warning: --allow leave-app, other-apps, ios-network-capture changes nothing in a run: only the MCP server's host mode reads it$/m);
-  assert.equal(await w.cli(['run', '--dry-run', '--allow', 'biometrics']), 0, w.stderr.text);
+  assert.equal(await w.cli(['run', '--dry-run', '--allow', 'other-apps,biometrics', '--allow', 'ios-network-capture']), 0, w.stderr.text);
+  assert.match(w.stderr.text, /^warning: --allow other-apps, ios-network-capture changes nothing in a run: only the MCP server's host mode reads it$/m);
+  assert.equal(await w.cli(['run', '--dry-run', '--allow', 'biometrics,leave-app']), 0, w.stderr.text);
   assert.doesNotMatch(w.stderr.text, /changes nothing/);
 });

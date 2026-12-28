@@ -390,7 +390,7 @@ test('Environment: the public variables of docs/how-it-works.md, the provider ke
 
 test('the lists the help copies from other packages match them', () => {
   assert.deepEqual([...ALLOW_NAMES_HELP], Object.keys(ALLOW_NAMES));
-  assert.deepEqual([...HOST_ONLY_ALLOW_NAMES], Object.entries(ALLOW_NAMES).filter(([name, field]) => field === null || name === 'leave-app').map(([name]) => name));
+  assert.deepEqual([...HOST_ONLY_ALLOW_NAMES], Object.entries(ALLOW_NAMES).filter(([, field]) => field === null).map(([name]) => name));
   assert.equal(ALLOW_NAMES_HELP.join(', '), ALLOW_FLAG_NAMES);
   for (const name of ALLOW_NAMES_HELP) {
     assert.ok(RUN_USAGE.includes(name), `run --help names ${name}`);

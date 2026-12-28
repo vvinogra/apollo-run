@@ -9,8 +9,8 @@
 export const DOCS_URL = 'https://github.com/vvinogra/apollo-run/blob/main/docs/how-it-works.md';
 export const ISSUES_URL = 'https://github.com/vvinogra/apollo-run/issues';
 
-/** The `--allow` names only the MCP server's host mode reads: a run gets nothing from them (null in ALLOW_NAMES, and `leave-app`: a run's tests may leave the app without it). */
-export const HOST_ONLY_ALLOW_NAMES = ['leave-app', 'other-apps', 'network-faults', 'ios-network-capture'] as const;
+/** The `--allow` names only the MCP server's host mode reads: a run gets nothing from them (null in ALLOW_NAMES). */
+export const HOST_ONLY_ALLOW_NAMES = ['other-apps', 'network-faults', 'ios-network-capture'] as const;
 
 /** `--allow`'s names, in ALLOW_NAMES order (@apollo-run/runner). */
 export const ALLOW_NAMES_HELP = ['clear-state', 'device-settings', 'biometrics', 'deep-links', 'set-permissions', 'leave-app', 'other-apps', 'network-faults', 'ios-network-capture'] as const;

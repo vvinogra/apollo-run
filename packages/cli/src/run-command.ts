@@ -5,6 +5,7 @@
 import { SignalCleanup } from '@apollo-run/devices';
 import path from 'node:path';
 import {
+  ALLOW_NAMES,
   LastFailedError,
   MAX_SHARDS,
   codedError,
@@ -24,7 +25,6 @@ import {
   type RunProblem,
 } from '@apollo-run/runner';
 import { MAX_RETRIES } from '@apollo-run/spec';
-import { HOST_ONLY_ALLOW_NAMES } from './help.js';
 import { parseAllowFlag } from './allow.js';
 import { EXIT_USAGE, UsageError, codeLine, commandError, errorText, nonEmpty, parseFlags, tagList, type CodedShownError } from './args.js';
 import type { CliDeps, CliPool } from './main.js';
@@ -219,7 +219,7 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
   const output = createRunOutput({ stdout: text, stderr: deps.stderr, env, ...(opts.quiet ? { quiet: true } : {}), ...(debug ? { debug: true } : {}) });
   const { stdout, stderr } = output;
   // Names only the MCP server's host mode reads: given to a run, they grant nothing.
-  const hostOnly = (opts.allow ?? []).filter((name) => (HOST_ONLY_ALLOW_NAMES as readonly string[]).includes(name));
+  const hostOnly = (opts.allow ?? []).filter((name) => ALLOW_NAMES[name] === null);
   if (hostOnly.length) stderr.write(`warning: --allow ${hostOnly.join(', ')} changes nothing in a run: only the MCP server's host mode reads it\n`);
   const createPool = deps.createPool ?? defaultCreatePool;
   const controller = new AbortController();

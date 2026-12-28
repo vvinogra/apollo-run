@@ -241,8 +241,8 @@ prompts (`biometrics`), open deep links (`deep-links`) or set permissions itself
 (`set-permissions`). A test may leave the app without an opt-in (tap Allow on a permission dialog,
 open Settings, go to the home screen) unless its file has `stay_in_app: true`. `leave-app`,
 `other-apps` (a session for an app no env names), `network-faults` and `ios-network-capture` are for
-the MCP server's host mode only: they change nothing for a run, and `--allow` with one of them says so
-in a warning. An unknown name is a usage error that lists
+the MCP server's host mode only and change nothing for a run; `--allow` with one of the last three says
+so in a warning. An unknown name is a usage error that lists
 the valid ones. The user-level config can grant them too, with a top-level `allow:` list (or comma-separated string);
 it is merged with `--allow`, and the run prints the result (`allow: ...`). The workspace
 `apollo.config.yaml` arrives through pull requests and cannot grant them: an `allow:` there, or in

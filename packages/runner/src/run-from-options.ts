@@ -9,6 +9,7 @@ import {
   findWorkspace,
   loadSuite,
   planRun,
+  printable,
   resolveEnv,
   stepWarnings,
   toPosix,
@@ -815,7 +816,7 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
   for (const note of buildNotes) stderr.write(`warning: ${scrub(note)}\n`);
   // Before anything runs, and in a dry run: steps that will pass but do less than they read like.
   if (plan && workspace) {
-    for (const w of stepWarnings(plan.selected, workspace.root, platform)) stderr.write(`warning: ${scrub(`${w.file}: ${w.message}`)}\n`);
+    for (const w of stepWarnings(plan.selected, workspace.root, platform)) stderr.write(`warning: ${scrub(printable(`${w.file}: ${w.message}`))}\n`);
   }
   if (plan && workspace) deps.onPlan?.(plan, workspace);
   for (const s of plan?.skipped ?? []) info(scrub(`skipped ${s.test.id}: ${s.reason}\n`));
@@ -1207,7 +1208,15 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     strict: opts.strict,
     ...(opts.retries !== undefined ? { retries: opts.retries } : {}),
     ...(opts.shards !== undefined ? { shards: opts.shards } : {}),
-    problems,
+    // The load warnings join only here, past everything a problem would stop: in the reports, never
+    // in the exit code.
+    problems: [
+      ...problems,
+      ...tests.flatMap((t) => (t.warnings ?? []).map(({ source, message }): RunProblem => ({
+        kind: 'spec', code: 'load_warning', testId: t.id, warning: true,
+        message: `${workspace ? toPosix(path.relative(workspace.root, source.file)) : source.file}: ${source.line === undefined ? '' : `line ${source.line}: `}${message}`,
+      }))),
+    ],
     ...(workspace ? { filePathPrefix: toPosix(path.relative(workspace.root, workspace.testsDir)) } : {}),
     testOptions: {
       profile: opts.profile,

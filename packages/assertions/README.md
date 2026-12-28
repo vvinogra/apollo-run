@@ -53,7 +53,6 @@ These names find the same kind of control on both platforms, in either spelling:
 | --- | --- | --- | --- |
 | `checkbox` | `check_box` | `check_box` | `checkbox` |
 | `radio` | `radio_button` | `radio_button` | `radio` |
-| `text` | `text_view` | `text_view` | `text`, `text_view` |
 | `image` | `image_view` | `image_view` | `image` |
 | `slider` | `seek_bar` | `seek_bar` | `slider` |
 | `progress` | `progress_bar` | `progress_bar` | `progress` |
@@ -61,13 +60,19 @@ These names find the same kind of control on both platforms, in either spelling:
 | `toggle` | `toggle_button` | `toggle_button` | `toggle` |
 
 `role:button` also finds an Android `image_button`; `role:image_button` finds only that.
+`role:text` finds a label on both platforms (and an Android `text_view`). `role:text_view` is
+narrower: an Android `TextView`, or on iOS a multi-line input or text area, never a label. That
+iOS element has no edit flag, so `role:text_field` does not find it.
 `button`, `switch` and `cell` are spelled the same, but not every list row is a `cell` on Android,
-and an iOS password field is a `secure_text_field` while Android's is a `text_field`. Where a
-role differs, use `id:`, or limit the step with `platform:`.
+and a password field is a `secure_text_field` on iOS. An Android password field keeps the role
+`text_field` and is also found by `role:secure_text_field`. Where a role differs, use `id:`, or
+limit the step with `platform:`.
 
 A role no element has matches nothing, so `not_visible: role:...` passes on it. Loading a test
 fails on a name one typo from a known role (`role:checkbx`); any other unknown name is accepted,
-since it may be a custom Android view.
+since it may be a custom Android view. Under `not_visible`, loading warns about a name no platform
+is known to have, and about a role one of the test's platforms does not have
+(`role:image_button` in a test that also runs on iOS).
 
 ## Assertions
 

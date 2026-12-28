@@ -31,7 +31,10 @@ test('the Android spelling of a role finds the control on iOS', () => {
   const one = (role: string) => found('ios', nodes, role);
   assert.deepEqual(one('check_box'), ['t12']);
   assert.deepEqual(one('radio_button'), ['t10']);
-  assert.deepEqual(one('text_view'), ['t48']);
+  // `text_view` is not every label: on iOS it is the multi-line element, and `text` finds that too.
+  assert.deepEqual(one('text_view'), []);
+  assert.deepEqual(found('ios', ios(48, 52), 'text_view'), ['t52']);
+  assert.deepEqual(found('ios', ios(48, 52), 'text'), ['t48', 't52']);
   assert.deepEqual(one('image_view'), ['t43']);
   assert.deepEqual(one('seek_bar'), ['t33']);
   assert.deepEqual(one('progress_bar'), ['t35']);
@@ -48,4 +51,13 @@ test('a field a test can type into and a toggle go by the same name on both plat
   assert.deepEqual(found('android', nodes, 'toggle'), ['mute']);
   assert.deepEqual(found('ios', ios(49, 41), 'edit_text'), ['t49']);
   assert.deepEqual(found('ios', ios(49, 41), 'toggle_button'), ['t41']);
+});
+
+test('an Android password field is found as the secure_text_field it is on iOS', () => {
+  const nodes = parseHierarchy(JSON.stringify([
+    { uuid: 'a0', text: 'email', class: 'android.widget.EditText', is_editable: true, is_password: false, bounds: [0, 0, 100, 40] },
+    { uuid: 'a1', text: 'pin', class: 'android.widget.EditText', is_editable: true, is_password: true, bounds: [0, 50, 100, 90] },
+  ]), 'android');
+  assert.deepEqual(found('android', nodes, 'secure_text_field'), ['pin']);
+  assert.deepEqual(found('android', nodes, 'text_field'), ['email', 'pin']);
 });

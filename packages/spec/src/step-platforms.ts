@@ -22,3 +22,12 @@ export function testForPlatforms(test: CompiledTest, platformOf: (role: string |
   const out = { ...test, setup: keep(test.setup), steps: keep(test.steps), expected_state: keep(test.expected_state), teardown: keep(test.teardown) };
   return dropped ? out : test;
 }
+
+/**
+ * Why `planned` (testForPlatforms of `test`) must not run, if it must not: the devices it got leave
+ * no step of `steps`, as when roles without `platform:` get devices every step is limited away from.
+ */
+export function noStepLeft(test: CompiledTest, planned: CompiledTest): string | undefined {
+  if (!test.steps?.length || planned.steps?.length) return undefined;
+  return 'no step is left to run on the devices it got, since every step is limited to another platform; give each role its platform: or pass --platform';
+}

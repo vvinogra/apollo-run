@@ -45,6 +45,8 @@ test('stepOf words each action and makes device steps for network and biometrics
   assert.match(ph.warnings.at(-1)!, /left out/);
   // Text a test would refuse to load, as a near miss of a reference, is left out too.
   assert.equal(stepOf(rec({ type: 'input_text', text: '{secrets.password}', target: null })).step, undefined);
+  // So is text whose backslash loading would drop as an escape.
+  assert.equal(stepOf(rec({ type: 'input_text', text: 'C:\\{secrets.password}', target: null })).step, undefined);
   assert.equal(stepOf(rec({ type: 'swipe', direction: 'up', target: null })).step, 'Swipe up');
   assert.equal(stepOf(rec({ type: 'launch_app', appId: 'a.b', clearState: true })).step, 'Launch the app with its data cleared');
   assert.deepEqual(stepOf(rec({ type: 'set_network', mode: 'offline' })).step, { device: { network: 'offline' } });

@@ -102,7 +102,10 @@ export function resolveAndroidArtifacts(env: NodeJS.ProcessEnv = process.env): A
 }
 
 export class AndroidDriver extends GrpcDriverBase {
-  /** Fingerprint simulation is an emulator console command. */
+  /**
+   * Fingerprint simulation is an emulator console command. Over a network serial (`adb connect`,
+   * wireless debugging) there is no network switch to offer: going offline would cut the connection.
+   */
   readonly unsupportedActions: readonly DriverAction['type'][];
   private readonly baseAdb: Adb;
   private adb: Adb;
@@ -133,7 +136,10 @@ export class AndroidDriver extends GrpcDriverBase {
   constructor(opts: AndroidDriverOptions) {
     if (opts.device.platform !== 'android') throw new TypeError('AndroidDriver needs an android device');
     super({ ...opts, rpc: opts.rpc ?? new GrpcDriverClient() });
-    this.unsupportedActions = isEmulatorSerial(opts.device.id) ? [] : ['biometric'];
+    this.unsupportedActions = [
+      ...(isWirelessAdbSerial(opts.device.id) ? ['set_network' as const] : []),
+      ...(isEmulatorSerial(opts.device.id) ? [] : ['biometric' as const]),
+    ];
     this.baseAdb = opts.adb ?? new Adb();
     this.adb = this.baseAdb;
     this.spawn = opts.spawn ?? defaultSpawner;

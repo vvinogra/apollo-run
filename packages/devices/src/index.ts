@@ -4,7 +4,7 @@
  * pool with per-device leases.
  */
 export * from './types.js';
-export { AndroidDriver, ANDROID_DRIVER_PACKAGE, ANDROID_TEST_PACKAGE, resolveAndroidArtifacts } from './android/AndroidDriver.js';
+export { AndroidDriver, ANDROID_DRIVER_PACKAGE, ANDROID_TEST_PACKAGE, resolveAndroidArtifacts, isWirelessAdbSerial } from './android/AndroidDriver.js';
 export type { AndroidDriverOptions, AndroidDriverArtifacts } from './android/AndroidDriver.js';
 export { Adb, parseAdbDevices, resolveAdbPath, ANDROID_HELPER_PACKAGES } from './android/adb.js';
 export type { AdbOptions, AdbDevice } from './android/adb.js';

@@ -12,7 +12,9 @@ Fixes for runs that could report success for work they did not do:
 - A failing teardown step no longer skips the rest of teardown, and a failed teardown is a warning
   on stderr and in `summary.json` and `junit.xml`.
 - `expected_state` text is now judged after all of `steps`, also when they end with `device:`,
-  `assert:` or `remember:`. Such a test makes one more model call on a live run.
+  `assert:` or `remember:`. Such a test makes one more model call on a live run. A check that fails
+  keeps the last action step's cached actions from being replaced, and with no actions left it
+  judges without acting.
 - `--dry-run` is not ready (exit 3) when an app build cannot be installed or the artifacts
   directory cannot be written.
 - A `remember` selector may name a secret. Editing a `device:` step invalidates the replay cache of

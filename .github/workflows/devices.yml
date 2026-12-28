@@ -20,6 +20,7 @@ on:
       - packages/replay/**
       - packages/devices/**
       - packages/security/**
+      - packages/network/**
       # The multi-device job runs the spec compiler, agent loop, runner and assertions against two emulators.
       - packages/spec/**
       - packages/providers/**
@@ -42,6 +43,7 @@ on:
       - packages/replay/**
       - packages/devices/**
       - packages/security/**
+      - packages/network/**
       # The multi-device job runs the spec compiler, agent loop, runner and assertions against two emulators.
       - packages/spec/**
       - packages/providers/**
@@ -119,13 +121,24 @@ jobs:
         with:
           name: android-driver
           path: resources/android
+      # mitmproxy, pinned as in ci.yml, for the network capture test.
+      - name: Install mitmproxy
+        run: |
+          python3 -m venv "$RUNNER_TEMP/mitm"
+          "$RUNNER_TEMP/mitm/bin/pip" install --quiet mitmproxy==12.3.1
+          "$RUNNER_TEMP/mitm/bin/mitmdump" --version
+          echo "$RUNNER_TEMP/mitm/bin" >> "$GITHUB_PATH"
       # Hardware acceleration for the emulator on Linux runners.
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      # Device tests, then one end-to-end `apollo-run run` of examples/e2e-android with the stub LLM.
+      # Device tests, one end-to-end `apollo-run run` of examples/e2e-android with the stub LLM, then
+      # one request of the sample app through network capture.
+      # The script waits a minute first: a freshly booted emulator still changes its configuration for a
+      # while (seen up to 43 s after boot), which relaunches the app in front. The app then loses what
+      # a tap just changed and shows a hidden keyboard again.
       - name: Smoke tests on the emulator
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
@@ -134,6 +147,7 @@ jobs:
           # Naming the device is consent to install the driver helpers on this throwaway emulator.
           APOLLO_SMOKE_ANDROID: emulator-5554
           APOLLO_SAMPLE_APK: ${{ github.workspace }}/resources/android/sample-debug.apk
+          APOLLO_CAPTURE_ANDROID: emulator-5554
         with:
           api-level: ${{ matrix.api-level }}
           target: google_apis
@@ -143,8 +157,10 @@ jobs:
           script: |
             mkdir -p device-artifacts
             adb logcat -c || true
-            node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 'packages/devices/dist/test/*.device.test.js'; status=$?; adb logcat -d > device-artifacts/logcat.txt; if [ $status -ne 0 ]; then echo '--- driver log (tail) ---'; grep -iE 'apollo|AndroidRuntime|TestRunner' device-artifacts/logcat.txt | tail -200; echo '--- focus, launches and ANRs ---'; adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true; grep -hE 'ANR in|not responding|ActivityTaskManager: (START|Displayed)|ActivityManager: (Start proc|Killing|Force stopping)' device-artifacts/logcat.txt | tail -60 || true; echo '--- sample app deaths, whole run ---'; grep -hE 'Destroy timeout|Killing .*app\.apollo\.sample|app\.apollo\.sample.* has died|Process: app\.apollo\.sample' device-artifacts/logcat.txt | grep -vE 'due to (from pid|clear data|installPackageLI)' | tail -40 || true; fi; exit $status
+            sleep 60
+            node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 'packages/devices/dist/test/*.device.test.js'; status=$?; adb logcat -d > device-artifacts/logcat.txt; adb logcat -d -b events > device-artifacts/events.txt; echo '--- configuration changes and activity relaunches since boot ---'; grep -hE 'configuration_changed|wm_relaunch' device-artifacts/events.txt | head -40 || true; if [ $status -ne 0 ]; then echo '--- driver log (tail) ---'; grep -iE 'apollo|AndroidRuntime|TestRunner' device-artifacts/logcat.txt | tail -200; echo '--- focus, launches and ANRs ---'; adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true; grep -hE 'ANR in|not responding|ActivityTaskManager: (START|Displayed)|ActivityManager: (Start proc|Killing|Force stopping)' device-artifacts/logcat.txt | tail -60 || true; echo '--- sample app deaths, whole run ---'; grep -hE 'Destroy timeout|Killing .*app\.apollo\.sample|app\.apollo\.sample.* has died|Process: app\.apollo\.sample' device-artifacts/logcat.txt | grep -vE 'due to (from pid|clear data|installPackageLI)' | tail -40 || true; fi; exit $status
             scripts/e2e/run-android.sh emulator-5554 "$APOLLO_SAMPLE_APK" device-artifacts/e2e
+            node --test --test-reporter=spec --test-timeout=600000 packages/runner/dist/network-capture.device.test.js
       - name: Upload device logs
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

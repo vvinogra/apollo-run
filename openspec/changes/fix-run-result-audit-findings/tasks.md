@@ -19,3 +19,8 @@ Bead: `appolo-n2y.1` (every group).
 - [x] 3.2 Mask credentials in a base URL; keep artifact paths under the directory as given
 - [x] 3.3 Help, README, docs, schemas and changeset
 - [x] 3.4 Tests: dry run, debug line, symlinked artifacts directory, exit-code help
+
+## 4. Follow-up (`appolo-noa`)
+
+- [x] 4.1 Hold the last action step's self-heal until the expected state was checked
+- [x] 4.2 Let the check-only step judge, not act, when no actions are left

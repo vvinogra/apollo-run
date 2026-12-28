@@ -15,6 +15,12 @@ const android = join(root, 'drivers/android/app/src/androidTest/java/app/apollo/
 const ios = join(root, 'drivers/ios/apollo-ios-test');
 const read = (...p: string[]): string => readFileSync(join(...p), 'utf8');
 
+test("Android: the driver accepts the host's keepalive pings, or a quiet call loses its connection", () => {
+  const every = Number(/'grpc\.keepalive_time_ms': ([\d_]+)/.exec(read(root, 'packages/devices/src/grpc/client.ts'))?.[1]?.replaceAll('_', ''));
+  const allowed = Number(/\.permitKeepAliveTime\((\d+), TimeUnit\.SECONDS\)/.exec(read(android, 'grpc/GrpcDriverServer.kt'))?.[1]);
+  assert.ok(allowed * 1000 <= every, `the host pings every ${every} ms, the driver allows one every ${allowed} s`);
+});
+
 test('Android: no java.time (API 26+) in a driver with minSdk 23', () => {
   const minSdk = /minSdk\s*=\s*(\d+)/.exec(read(root, 'drivers/android/app/build.gradle.kts'))?.[1];
   assert.equal(minSdk, '23');

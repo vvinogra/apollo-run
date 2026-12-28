@@ -134,6 +134,9 @@ Android:
 - `input text` fast path also refuses control characters (newline could
   previously reach the command line).
 - Session-token interceptor and `GetDriverInfo.device_id` (see above).
+- The server allows the host's keepalive pings (the host sends one every 10 s while
+  a call runs); with grpc-java's default a call with no data for half a minute
+  lost its connection.
 - `EnterText` with `should_erase_text` and no count clears the field with one
   `ACTION_SET_TEXT ""` instead of 100 `input keyevent 67` commands. The field is
   the text field with input focus (the system's input-focus lookup); nodes in the

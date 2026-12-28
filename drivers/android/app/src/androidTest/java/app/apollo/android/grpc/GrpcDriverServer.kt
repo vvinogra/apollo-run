@@ -89,7 +89,10 @@ class GrpcDriverServer(private val port: Int, private val token: String?) {
             }
 
             // Use Grpc.newServerBuilderForPort for OkHttp provider compatibility
+            // apollo-run: the host pings every 10 s while a call runs. The default allows one ping in
+            // 5 minutes, so a call that stayed quiet for half a minute lost its connection.
             server = Grpc.newServerBuilderForPort(port, InsecureServerCredentials.create())
+                .permitKeepAliveTime(5, TimeUnit.SECONDS)
                 .addService(definition)
                 .build()
                 .start()

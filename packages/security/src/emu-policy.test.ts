@@ -10,6 +10,8 @@ test('allows the fixed console shapes on emulators', () => {
     ['network', 'status'],
     ['virtualscene-image', 'wall', '/tmp/qr.png'], ['virtualscene-image', 'table', '/home/ci/a_b-c.JPG'],
     ['virtualscene-image', 'wall', 'C:\\work\\qr.jpeg'],
+    // No path: the default image again.
+    ['virtualscene-image', 'wall'],
   ]) {
     assert.deepEqual(emuConsoleArgs('emulator-5554', args), ['emu', ...args], args.join(' '));
   }
@@ -20,6 +22,7 @@ test('refuses other console commands and operands', () => {
     [], ['kill'], ['avd', 'snapshot', 'save', 'x'], ['finger', 'touch', '0'], ['finger', 'touch', '11'], ['finger', 'touch', '1', '2'],
     ['finger', 'touch', '1; kill'], ['network', 'speed', '14.4'], ['network', 'speed', 'lte', 'extra'], ['network', 'delay', 'lte'],
     ['network', 'capture', 'start', '/tmp/x'], ['virtualscene-image', 'ceiling', '/tmp/qr.png'],
+    ['virtualscene-image'], ['virtualscene-image', 'table'], ['virtualscene-image', 'ceiling'], ['virtualscene-image', 'wall', ''],
     ['virtualscene-image', 'wall', 'qr.png'], ['virtualscene-image', 'wall', '/tmp/my qr.png'], ['virtualscene-image', 'wall', '/tmp/qr.gif'],
     ['virtualscene-image', 'wall', '/tmp/../etc/qr.png'], ['virtualscene-image', 'wall', '/tmp/q"r.png'],
     ['virtualscene-image', 'wall', '/tmp/qr.png\nkill'],

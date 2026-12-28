@@ -1785,6 +1785,19 @@ test('debug: model calls are logged from the run\'s meter, and no listener is at
   assert.ok(retried.some((line) => /^test r: attempt 2 of 2 starts on /.test(line)));
 });
 
+test('a push only the shell posted is a warning of the run and its summary; verdict and exit code stay', async (t) => {
+  const h = await harness(['a']);
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  h.input.tests = [{ ...compiled('a'), steps: [{ kind: 'device', action: { type: 'push', title: 'Hi', body: 'There' }, source }] }];
+  const out = await runSuite(h.input);
+  assert.equal(out.exitCode, 0);
+  assert.equal(out.results[0]!.status, 'passed', out.results[0]!.message);
+  assert.deepEqual(out.problems.map((p) => [p.kind, p.code, p.testId, p.warning]), [['spec', 'push_not_delivered', 'a', true]]);
+  const json = await summary(out);
+  assert.deepEqual(json.problems.map((p) => [p.kind, p.testId, p.warning]), [['spec', 'a', true]]);
+  assert.match(json.problems[0]!.message, /^test a: a push step passed, but .+ never received the push/);
+});
+
 test('a failed teardown is reported in summary.json, junit.xml and the problems; verdict and exit code stay', async (t) => {
   const h = await harness(['a'], { a: [tap(), done(), failed(), done()] });
   t.after(() => rm(h.dir, { recursive: true, force: true }));

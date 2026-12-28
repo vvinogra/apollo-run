@@ -50,6 +50,7 @@ max_actions: 60                          # actions for the whole test (clamped b
 max_actions_per_step: 40                 # actions one step may use (default as above; clamped by the runner's cap)
 assert_timeout_s: 20                     # how long an assert: or a remember: waits (default 5, at most 600)
 teardown_timeout_s: 90                   # time for the whole teardown (default 30, at most 600, and at most --timeout-s)
+teardown_max_cost_usd: 0.10              # LLM budget for the whole teardown (default max_cost_usd, and at most --max-cost-usd)
 retries: 1                               # extra attempts after a failure (integer 0 to 10)
 params:                                  # optional: one test case per row
   - { user: ann }
@@ -122,7 +123,8 @@ also runs elsewhere uses it.
 
 A `device:` step runs one action on the device without the model; it takes exactly one key.
 `push` and `image` are only available here: the agent never chooses them. On Android, a `push`
-without `android_action` is posted by the shell, not delivered to the app; the report says which.
+without `android_action` is posted by the shell, not delivered to the app, although the step passes:
+`apollo-run list` and a run warn about such a step, and the run's summary says when it happened.
 
 ```yaml
 - device: { biometric: match }          # enroll | match | no_match

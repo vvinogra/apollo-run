@@ -90,6 +90,7 @@ export interface CompiledTest {
   /** The test's own waits and per-step cap (see the schema); unset keeps the run's defaults. */
   assert_timeout_s?: number;
   teardown_timeout_s?: number;
+  teardown_max_cost_usd?: number;
   max_actions_per_step?: number;
   /** The params row this case runs with, and its index in the file. */
   params?: Record<string, string>;
@@ -102,11 +103,8 @@ export interface CompiledTest {
   flows?: CompiledFlow[];
   /** Names of the secrets this case references (runtime secrets included). */
   secrets: string[];
-  /**
-   * What loads but likely checks less than it says (`file:line: message`): a flow call that does
-   * nothing, a `not_visible` role no control has. Undefined when there is nothing to say.
-   */
-  warnings?: string[];
+  /** What loading found the test likely does not check (testWarnings lists them with the rest). */
+  warnings?: StepWarning[];
   /**
    * Secrets this case sets itself while it runs (`save_as:` of `device: {otp}` steps), sorted;
    * undefined when it has none. Scope the vault with `vault.forTest(test.secrets, { runtime })`.
@@ -227,6 +225,7 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
       retries: test.retries,
       ...(test.assert_timeout_s !== undefined ? { assert_timeout_s: test.assert_timeout_s } : {}),
       ...(test.teardown_timeout_s !== undefined ? { teardown_timeout_s: test.teardown_timeout_s } : {}),
+      ...(test.teardown_max_cost_usd !== undefined ? { teardown_max_cost_usd: test.teardown_max_cost_usd } : {}),
       ...(test.max_actions_per_step !== undefined ? { max_actions_per_step: test.max_actions_per_step } : {}),
       params: row,
       paramsRow: row ? index : undefined,
@@ -240,11 +239,13 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
     if (ctx.usedFlows.size) compiled.flows = [...ctx.usedFlows.values()].sort((a, b) => a.flow.localeCompare(b.flow));
     if (ctx.runtime.size) compiled.runtimeSecrets = [...ctx.runtime].sort();
     if (ctx.deviceSecrets.size) compiled.deviceSecrets = [...ctx.deviceSecrets].sort();
-    const warnings = new Set<string>();
-    const warn = (issue: SpecIssue): void => { warnings.add(formatIssue(issue)); };
+    const warnings = new Map<string, StepWarning>();
+    const warn = ({ file, line, message }: SpecIssue): void => {
+      warnings.set(`${file}:${line}:${message}`, { source: { file, ...(line !== undefined ? { line } : {}), flows: [] }, message });
+    };
     checkPlatformLimits(compiled, ctx.flowCalls, leftOut, source, report, warn);
     checkSteps(compiled, report, warn);
-    if (warnings.size) compiled.warnings = [...warnings];
+    if (warnings.size) compiled.warnings = [...warnings.values()];
     const memory = checkMemory(compiled, report);
     if (memory.length) compiled.memory = memory;
     out.push(compiled);
@@ -320,6 +321,43 @@ const phasesOf = (test: CompiledTest): (readonly [string, ResolvedStep[]])[] =>
   [['setup', test.setup], ['steps', test.steps], ['expected_state', test.expected_state], ['teardown', test.teardown]];
 
 const BOTH: readonly Platform[] = ['android', 'ios'];
+
+export interface StepWarning {
+  source: SourceRef;
+  message: string;
+}
+
+/**
+ * Steps that load and pass but do less than they read like. They are shown when tests are listed
+ * and before a run, and fail neither. `platform` is the one of the run, when it names one.
+ */
+export function testWarnings(test: CompiledTest, platform?: Platform): StepWarning[] {
+  const warnings: StepWarning[] = [...(test.warnings ?? [])];
+  for (const [, steps] of phasesOf(test)) {
+    for (const step of steps) {
+      if (step.kind !== 'device' || step.action.type !== 'push' || step.action.androidAction !== undefined) continue;
+      // A role that names its platform keeps it whatever the run's platform is.
+      const role = test.devices?.find((d) => d.role === step.device)?.platform;
+      const runsOn = stepPlatforms(test, step).filter((p) => role !== undefined || platform === undefined || p === platform);
+      if (!runsOn.includes('android')) continue;
+      warnings.push({
+        source: step.source,
+        message: 'push without android_action: on Android the step passes, but the app never receives the push (the shell only posts a notification); set android_action, or limit the step with platform: ios',
+      });
+    }
+  }
+  return warnings;
+}
+
+/** `testWarnings` of several tests, each step once (a flow serves many tests), its file relative to `root`. */
+export function stepWarnings(tests: readonly CompiledTest[], root: string, platform?: Platform): { file: string; message: string }[] {
+  const byStep = new Map<string, { file: string; message: string }>();
+  for (const { source, message } of tests.flatMap((t) => testWarnings(t, platform))) {
+    const file = toPosix(path.relative(root, source.file));
+    byStep.set(`${file}:${source.line}:${message}`, { file, message: source.line === undefined ? message : `line ${source.line}: ${message}` });
+  }
+  return [...byStep.values()];
+}
 
 /** The platforms the step's device can have: its role names one, or the test's `platforms` do. */
 function devicePlatforms(test: Pick<CompiledTest, 'devices' | 'platforms'>, step: { device?: string | undefined }): readonly Platform[] {

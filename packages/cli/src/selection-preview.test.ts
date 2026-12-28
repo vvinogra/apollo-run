@@ -107,6 +107,16 @@ test('list --suite and --exclude-tag list what run would run with the same flags
   assert.deepEqual((await w.list(['--suite', 'quick'])).ids, ['login', 'cart']);
 });
 
+test('list warns about a push the app never receives, on stderr and in the JSON, and still exits 0', async (t) => {
+  const w = await world(t, { ...WORKSPACE, '.apollo/tests/push.yaml': 'name: Push\nsteps:\n  - device: { push: { title: Hi, body: There } }\n' });
+  const listed = await w.list();
+  assert.equal(listed.code, 0, w.stderr.text);
+  assert.match(w.stderr.text, /^warning: \.apollo\/tests\/push\.yaml: line 3: push without android_action/m);
+  assert.deepEqual((listed as unknown as { warnings: { file: string }[] }).warnings.map((x) => x.file), ['.apollo/tests/push.yaml']);
+  await w.list(['--platform', 'ios']);
+  assert.doesNotMatch(w.stderr.text, /android_action/);
+});
+
 test('list takes a params row as run does, alone and narrowing a suite', async (t) => {
   const w = await world(t, {
     ...WORKSPACE,
@@ -354,8 +364,8 @@ test('list prints the load warnings on stderr and lists them in --json', async (
     '.apollo/tests/warned.yaml': "name: Warned\nsteps:\n  - Tap\n  - { assert: { not_visible: 'role:password' } }\n",
   });
   assert.equal(await w.cli(['list']), 0, w.stderr.text);
-  assert.match(w.stderr.text, /^warning: .*warned\.yaml:4: assert not_visible: no control is known to have the role "password"/m);
-  const doc = await w.list() as unknown as { code: number; warnings: string[] };
+  assert.match(w.stderr.text, /^warning: .*warned\.yaml: line 4: assert not_visible: no control is known to have the role "password"/m);
+  const doc = await w.list() as unknown as { code: number; warnings: { file: string; message: string }[] };
   assert.equal(doc.code, 0);
-  assert.equal(doc.warnings.length, 1, doc.warnings.join('; '));
+  assert.deepEqual(doc.warnings.map((x) => x.file), ['.apollo/tests/warned.yaml']);
 });

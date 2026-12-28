@@ -75,8 +75,14 @@ const mobileData = async (): Promise<string> => /^mobile_data\d*=(\d)/m.exec(awa
 /** The emulator console's current network speed and delay. */
 const emuNetwork = async (): Promise<string> => adb('emu', 'network', 'status');
 const httpProxy = async (): Promise<string> => shell('settings', 'get', 'global', 'http_proxy');
+/** The GPS provider's block of `dumpsys location`; its header says `[mock]` while a test provider is in place. */
+const gpsProvider = async (): Promise<string> => /^ *gps provider[^\n]*:\n(?:[^\n]*\n){0,3}/m.exec(await shell('dumpsys', 'location'))?.[0] ?? '';
+const mockAppOp = async (): Promise<string> => shell('appops', 'get', 'app.apollo.android', 'android:mock_location');
+const galleryEntry = async (name: string): Promise<string> =>
+  shell('content', 'query', '--uri', 'content://media/external/images/media', '--projection', '_display_name', '--where', `"_display_name='${name}'"`);
 
 test('environment actions on an Android emulator', { skip }, async (t) => {
+  let pushed = '';
   const driver = await new AndroidDriver({
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
     helperInstall: {},
@@ -116,9 +122,24 @@ test('environment actions on an Android emulator', { skip }, async (t) => {
       await driver.perform({ type: 'inject_image', path: file, to: 'gallery' });
       // The driver names the copy after its content (ImageStage): look for exactly this image.
       const name = `apollo-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.png`;
+      pushed = name;
       const listed = await shell('content', 'query', '--uri', 'content://media/external/images/media', '--projection', '_display_name:relative_path', '--where', `"_display_name='${name}'"`);
       assert.match(listed, new RegExp(`_display_name=${name.replace('.', '\\.')}`), `indexed: ${listed}`);
       assert.match(listed, /relative_path=Pictures\/apollo\//, 'the image sits in Pictures/apollo/');
+    });
+
+    await t.test('inject_image to the camera sets the virtual scene image; dispose takes it away', async () => {
+      const file = path.join(dir, 'scene.png');
+      writeFileSync(file, png(Date.now() + 1));
+      // The console refuses (KO) what it cannot do; dispose below would fail the same way.
+      await driver.perform({ type: 'inject_image', path: file, to: 'camera' });
+    });
+
+    await t.test('set_location mocks the GPS provider', async () => {
+      // A known mode for dispose to put back; the driver reads it on the first set_location.
+      await shell('appops', 'set', 'app.apollo.android', 'android:mock_location', 'deny');
+      await driver.perform({ type: 'set_location', lat: 50.45, lon: 30.52 });
+      await until(gpsProvider, (v) => v.includes('[mock]') && v.includes('50.450000,30.520000'), 'the mocked fix is on the GPS provider');
     });
 
     await t.test('biometric without an enrolled finger fails with the enrolment hint', async () => {
@@ -161,4 +182,8 @@ test('environment actions on an Android emulator', { skip }, async (t) => {
   await until(httpProxy, (v) => v === ':0' || v === 'null' || v === '', 'dispose reset the proxy');
   await until(wifiOn, (v) => v !== '0', 'dispose turned wifi back on');
   await until(mobileData, (v) => v !== '0', 'dispose turned data back on');
+  await until(gpsProvider, (v) => v !== '' && !v.includes('[mock]') && !v.includes('50.450000'), 'dispose removed the mock GPS provider');
+  assert.match(await mockAppOp(), /MOCK_LOCATION: deny/, 'dispose put the mock location app-op back');
+  await until(() => galleryEntry(pushed), (v) => v.includes('No result found'), 'dispose deleted the pushed image');
+  assert.doesNotMatch(await shell('ls', '/sdcard/Pictures/apollo/'), new RegExp(pushed.replace('.', '\\.')));
 });

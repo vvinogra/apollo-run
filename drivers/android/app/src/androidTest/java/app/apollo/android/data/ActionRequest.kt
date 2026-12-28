@@ -38,8 +38,6 @@ data class SingleArgument(
     JsonSubTypes.Type(value = TapPercentAction::class, name = Action.TAP_PERCENT),
     JsonSubTypes.Type(value = EnterTextAction::class, name = Action.ENTER_TEXT),
     JsonSubTypes.Type(value = EraseTextAction::class, name = Action.ERASE_TEXT),
-    JsonSubTypes.Type(value = CopyTextAction::class, name = Action.COPY_TEXT),
-    JsonSubTypes.Type(value = PasteTextAction::class, name = Action.PASTE_TEXT),
     JsonSubTypes.Type(value = BackAction::class, name = Action.BACK),
     JsonSubTypes.Type(value = HomeAction::class, name = Action.HOME),
     JsonSubTypes.Type(value = RotateAction::class, name = Action.ROTATE),
@@ -59,8 +57,6 @@ sealed class Action(@JsonProperty("requestId") open val requestId: String) {
         const val TAP_PERCENT = "tapPercent"
         const val ENTER_TEXT = "enterText"
         const val ERASE_TEXT = "eraseText"
-        const val COPY_TEXT = "copyText"
-        const val PASTE_TEXT = "pasteText"
         const val BACK = "back"
         const val HOME = "home"
         const val ROTATE = "rotate"
@@ -84,20 +80,6 @@ sealed class Action(@JsonProperty("requestId") open val requestId: String) {
 }
 
 // ----- Action Subclasses -----
-
-@JsonTypeName(Action.COPY_TEXT)
-data class CopyTextAction(
-    @JsonProperty("requestId") override val requestId: String
-) : Action(requestId) {
-    override val type: String = COPY_TEXT
-}
-
-@JsonTypeName(Action.PASTE_TEXT)
-data class PasteTextAction(
-    @JsonProperty("requestId") override val requestId: String
-) : Action(requestId) {
-    override val type: String = PASTE_TEXT
-}
 
 @JsonTypeName(Action.TAP)
 data class TapAction(

@@ -237,6 +237,22 @@ test('the exact appops and am instrument shapes the Android driver uses are allo
   assert.doesNotThrow(() => assertAllowedAdbShell(instrument));
   assert.doesNotThrow(() => assertAllowedAdbShell(['appops', 'set', 'app.apollo.android', 'android:mock_location', 'allow']));
   assert.doesNotThrow(() => assertAllowedAdbShell(['appops', 'get', 'app.apollo.android', 'android:mock_location']));
+  // Putting the app-op back, and deleting what a session pushed to the gallery.
+  for (const mode of ['deny', 'ignore', 'default', 'foreground']) assert.doesNotThrow(() => assertAllowedAdbShell(['appops', 'set', 'app.apollo.android', 'android:mock_location', mode]));
+  const images = 'content://media/external/images/media';
+  const pushed = 'apollo-0123456789abcdef.jpg';
+  assert.doesNotThrow(() => assertAllowedAdbShell(['content', 'delete', '--uri', images, '--where', `_display_name='${pushed}'`]));
+  assert.doesNotThrow(() => assertAllowedAdbShell(['rm', '-f', `/sdcard/Pictures/apollo/${pushed}`]));
+  for (const v of [
+    ['content', 'delete', '--uri', images, '--where', "_display_name='holiday.jpg'"],
+    ['content', 'delete', '--uri', images, '--where', `_display_name='${pushed}' OR 1=1`],
+    ['content', 'delete', '--uri', images],
+    ['rm', '-f', '/sdcard/Pictures/apollo/holiday.jpg'],
+    ['rm', '-f', `/sdcard/Pictures/${pushed}`],
+    ['rm', '-f', `/sdcard/Pictures/apollo/../${pushed}`],
+    ['rm', '-rf', '/sdcard/Pictures/apollo'],
+    ['appops', 'set', 'app.apollo.android', 'android:mock_location', 'allow;id'],
+  ]) assert.throws(() => assertAllowedAdbShell(v), CommandNotAllowed, v.join(' '));
   const variants: string[][] = [
     instrument.slice(0, -1),
     [...instrument.slice(0, -1), 'com.evil/androidx.test.runner.AndroidJUnitRunner'],

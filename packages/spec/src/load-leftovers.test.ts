@@ -35,7 +35,8 @@ async function rejected(lines: string[], extra: Record<string, string> = {}): Pr
   return err.message;
 }
 
-const warnings = async (lines: string[], extra: Record<string, string> = {}): Promise<string[]> => (await compile(lines, extra))[0]!.warnings ?? [];
+const warnings = async (lines: string[], extra: Record<string, string> = {}): Promise<string[]> =>
+  ((await compile(lines, extra))[0]!.warnings ?? []).map((w) => `${w.source.file}:${w.source.line}: ${w.message}`);
 
 const flow = (...steps: string[]): Record<string, string> => ({ '.apollo/flows/f.yaml': yaml('name: F', 'steps:', ...steps.map((s) => `  - ${s}`)) });
 const IOS_ASSERT = '{ assert: { visible: "Face ID" }, platform: ios }';
@@ -108,8 +109,8 @@ test('list gives the warnings of the tests it lists, once each', async () => {
   );
   const listing = await listWorkspaceTests(workspaceAt(root), {});
   assert.deepEqual(listing.problems, []);
-  assert.equal(listing.warnings.length, 1, listing.warnings.join('; '));
-  assert.match(listing.warnings[0]!, /role "password"/);
+  assert.equal(listing.warnings.length, 1, JSON.stringify(listing.warnings));
+  assert.match(listing.warnings[0]!.message, /role "password"/);
 });
 
 test('a backslash keeps reference-like text as written', async () => {

@@ -25,7 +25,8 @@ class IosSimulator implements Driver {
 
 test('an action the device cannot do is in neither the catalog nor the reply schema', () => {
   const system = plannerSystemPrompt('ios', 1, ['set_network', 'biometric']);
-  assert.doesNotMatch(system, /^\* `(set_network|biometric)`/m);
+  // Nowhere: not in the catalog, and not in the prompt's own text.
+  assert.doesNotMatch(system, /set_network|biometric\b/);
   assert.match(system, /^\* `tap`/m);
   assert.match(plannerSystemPrompt('ios'), /^\* `set_network`/m, 'a driver that lists nothing gets every action');
   for (const batch of [1, 4]) {

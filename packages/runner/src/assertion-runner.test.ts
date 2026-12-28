@@ -7,6 +7,7 @@ import type { Driver, StableObservation, UiNode } from '@apollo-run/devices';
 import type { Assertion } from '@apollo-run/spec';
 import { assertionDiff, createAssertionRunner, type AssertionOutcome, type AssertionRunnerOptions } from './assertion-runner.js';
 import type { Clock } from './budget.js';
+import { driveClock } from './testing/drive-clock.js';
 
 /** Deterministic clock: timers fire only on `advance`. */
 class FakeClock implements Clock {
@@ -50,13 +51,7 @@ async function check(a: Assertion, driver: Driver, opts: AssertionRunnerOptions 
   const pending = createAssertionRunner({ timeoutMs: 1_000, ...opts })(a, {
     driver, clock, signal: new AbortController().signal, source: { file: 't.yaml', flows: [] },
   });
-  let settled = false;
-  void pending.then(() => { settled = true; }, () => { settled = true; });
-  for (let i = 0; i < 1_000 && !settled; i++) {
-    await new Promise((r) => setImmediate(r));
-    if (!settled) clock.advance(100);
-  }
-  return pending;
+  return driveClock(clock, pending, 100);
 }
 
 test('a pass on an unstable frame is accepted only after a confirming reading', async () => {

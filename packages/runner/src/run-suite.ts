@@ -32,8 +32,10 @@ import {
   type ReportNotFinished,
   type ReportNotStarted,
   type ReportOptions,
+  type ReportFlow,
   type ReportRun,
   type ReportSkipped,
+  type ReportSuite,
   type ReportTest,
   type RunSummaryJson,
 } from './reports.js';
@@ -214,6 +216,8 @@ export type RunSkippedTest = SkippedTest & { noDevice?: boolean };
 export interface RunSuiteInput {
   /** The JUnit suite name and summary heading. */
   suiteName: string;
+  /** The `--suite` the tests came from, for the reports. */
+  suite?: ReportSuite;
   tests: readonly CompiledTest[];
   /**
    * Tests skipped for the run's platform (planRun's `skipped`): never run, listed in the reports as
@@ -606,6 +610,15 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
   const startedAt = clock.now();
   const { signal, testOptions = {} } = input;
   const scrub = (text: string): string => (testOptions.vault ? testOptions.vault.scrub(text) : text);
+  /** A suite's or a flow's own words, with secret values masked like every report text. */
+  const scrubTexts = <T extends { name?: string; description?: string }>(of: T): T => ({
+    ...of,
+    ...(of.name !== undefined ? { name: scrub(of.name) } : {}),
+    ...(of.description !== undefined ? { description: scrub(of.description) } : {}),
+  });
+  const flows: ReportFlow[] = [...new Map(input.tests.flatMap((t) => t.flows ?? []).map((f) => [f.flow, f])).values()]
+    .sort((a, b) => a.flow.localeCompare(b.flow))
+    .map(scrubTexts);
   /** The run's own problems (the caller's, config); each test's go in its slot. */
   const suiteProblems: RunProblem[] = [...(input.problems ?? [])];
   /** Per test, in suite order: what it reported. Workers fill their own slots, so order holds. */
@@ -665,6 +678,8 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
     };
     const reportRun = {
       suiteName: input.suiteName,
+      ...(input.suite ? { suite: scrubTexts(input.suite) } : {}),
+      ...(flows.length ? { flows } : {}),
       tests: entries.map((e): ReportTest => ({ ...e.result, ...where(e.test), ...(e.artifacts ? { artifacts: e.artifacts } : {}) })),
       notStarted,
       skipped,

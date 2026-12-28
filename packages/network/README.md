@@ -47,6 +47,13 @@ With `passthroughTls` the same addon forwards every TLS connection unchanged
 whenever it made the CA itself: no device trusts that CA, so decrypting would
 only break the app's HTTPS. With a `confdir` the caller keeps (iOS host capture,
 where the CA is installed) TLS is decrypted.
+
+For an Android emulator `RunNetworkCapture` also sets `hostAlias` (`10.0.2.2`):
+the emulator's address for this computer means nothing to a proxy running on it,
+so the addon connects to `127.0.0.1` instead, for that address and for a name
+that resolves to it. The request, the HAR and `passedThrough` keep what the app
+used.
+
 Cleanup is registered before the process is spawned and runs on failure, abort
 and SIGINT/SIGTERM (through `@apollo-run/devices` `SignalCleanup`).
 

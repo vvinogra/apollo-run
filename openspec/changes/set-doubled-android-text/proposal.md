@@ -5,7 +5,7 @@ On a heavily loaded API 34 emulator, `input_text` of `qa@example.com` left `qa@q
 ## What Changes
 
 - Android waits for a field to stop changing before it judges what arrived.
-- A field that holds keys of the text before the whole text is set to the text, or the action fails.
+- A field that holds keys of the text before or after the whole text is set to the text, or the action fails.
 
 ## Capabilities
 

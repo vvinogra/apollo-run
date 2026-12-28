@@ -50,7 +50,10 @@ class TypedTextTest {
         val stuck: Int = 0,
         /** A typing shows only as the next one is typed; the last one during a later wait for another text. */
         val behind: Boolean = false,
+        /** What the app makes of a second typing a moment after it showed. */
+        val afterwards: ((String) -> String)? = null,
     ) : TypedField {
+        private var changedSince = false
         private var pending: String? = null
         private var queued = ""
         private var typed = 0
@@ -71,6 +74,12 @@ class TypedTextTest {
         override fun read(expected: String): String? {
             // As on a device, a wait ends at once when the field already reads what is expected.
             if (behind && typed > 1 && now() != expected) arriveAll()
+            if (afterwards != null && !changedSince && typed > 1 && now() != expected) {
+                changedSince = true
+                text = afterwards.invoke(text)
+                from = text.length
+                to = from
+            }
             return now()
         }
 
@@ -463,6 +472,25 @@ class TypedTextTest {
         field.arriveAll()
         assertEquals(email, field.text)
         assertEquals(listOf("type $email", "type $email", "set $email"), field.done)
+    }
+
+    @Test
+    fun aTextTheAppCutsAfterItShowedWholeIsNotTypedAThirdTime() {
+        for (first in listOf("", "q@example.com")) {
+            val field = FakeField(first, email, afterwards = { it.dropLast(4) })
+            field.typeIn(email)
+            assertEquals(email.dropLast(4), field.text)
+            assertEquals(2, field.done.count { it.startsWith("type") })
+            assertFalse(field.done.contains("set $email"))
+        }
+    }
+
+    @Test
+    fun keysThatArrivedAgainAfterTheTextAreSetRight() {
+        val field = FakeField(onTyped = { "${it}qa@" })
+        field.typeIn(email)
+        assertEquals(email, field.text)
+        assertEquals(listOf("type $email", "set $email"), field.done)
     }
 
     @Test

@@ -161,7 +161,7 @@ fun typeIntoClearedField(field: TypedField, value: String, log: (String) -> Unit
  * missing is then set.
  *
  * Nothing is judged while the field still changes, so keys that are late are not typed again. A field
- * that holds keys of the text before the whole text got them twice, and is set to the text.
+ * that holds keys of the text before or after the whole text got them twice, and is set to the text.
  *
  * A text with a line break is never typed again, as the break may have sent what came before it. It goes
  * in in one go (pasted or set), so no key is lost, and what the field made of it is left so. A field that
@@ -309,11 +309,15 @@ private class Typing(
      * What the field reads after a wait for the text to show twice. The field can read whole once the
      * first try arrives after all, with the second one still on its way.
      */
-    private fun lookForBoth(): String? = look(field.read(head + value + value + tail))
+    private fun lookForBoth(): String? {
+        val later = look(field.read(head + value + value + tail)) ?: return null
+        // Only more text says the first try came in after all: a field that took the text may cut or empty it.
+        return if (later.length > whole.length) later else whole
+    }
 
     /**
-     * Whether [part] is the text with keys of its own before it, cut at the field's length limit if it has
-     * one: they arrived twice, as when a try that was taken for lost arrives after all. Not asked of a
+     * Whether [part] is the text with keys of its own before or after it, cut at the field's length limit
+     * if it has one: they arrived twice, as when a try that was taken for lost arrives after all. Not asked of a
      * password, which shows only a length, nor of a text with a line break, which is never typed again.
      */
     private fun arrivedTwice(part: String): Boolean {
@@ -324,7 +328,7 @@ private class Typing(
             // Cut at the limit, at least as much of the text follows as stands before it: less could be anything.
             val there = rest == value || (part.length == limit && rest.length >= at && value.startsWith(rest))
             there && isSubsequence(part.take(at), value)
-        }
+        } || (part.startsWith(value) && isSubsequence(part.substring(value.length), value))
     }
 
     /** Sets the text over one that has keys of it twice; the field reads [full] by now. */

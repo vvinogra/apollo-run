@@ -143,8 +143,8 @@ Android:
   on-screen keyboard's window are never used, even when one of them is focused.
 - `EnterText` reads the focused field back (`TypedText.kt`). It waits for the field
   to stop changing before it types again, so keys that are late on a busy device are
-  not typed twice; a field that holds keys of the text before the whole text is set
-  to the text, or the call fails. Password fields show only a length, so that is not
+  not typed twice; a field that holds keys of the text before or after the whole text
+  is set to the text, or the call fails. Password fields show only a length, so that is not
   asked of them.
 - `SetLocale` borrows the shell's `WRITE_SETTINGS` as well as
   `CHANGE_CONFIGURATION` (Android 14 refuses the change without it), and takes a

@@ -180,7 +180,7 @@ The order is the one `tools/list` uses: the two always-on tools, then the `tests
 | `run_tests` | tests | Start a run of a suite by name, of tests (files, ids, directories or globs), or of every test; with both `suite` and `tests`, `tests` narrows the suite. Returns its run id at once | destructive, open-world |
 | `get_run` | tests | A run's state, progress, per-test verdicts, cost, problems, artifacts dir and log; `waitS` waits for it to end | read-only, idempotent, closed-world |
 | `answer_run` | tests | Answer the question a run waits on when the calling agent is its model; returns the next question or the end | destructive, open-world |
-| `stop_run` | tests | Cancel a run gracefully (current step ends, reports are written) | not destructive, idempotent, closed-world |
+| `stop_run` | tests | Cancel a run gracefully (current step is cut short, reports are written) | not destructive, idempotent, closed-world |
 | `inspect_trace` | tests | One test attempt of a run, step by step: verdicts and their source, actions, cache use, cost, the screen a step saw, its screenshot (optionally inline) | read-only, idempotent, closed-world |
 | `list_devices` | device | Android devices and emulators, iOS simulators and devices: state, why not ready, and whether a run or the host session uses them | read-only, idempotent, closed-world |
 | `acquire_device` | device | Host-agent mode: lease a device for `observe_device` / `act_on_device` (from the runs' pool); returns a session id | destructive (the device log buffer, the device proxy), closed-world |
@@ -370,8 +370,9 @@ tests by paths that stay inside the tests directory.
   it, as `apollo-run run` does, with a reason that says what to do (a quarantined device: check it,
   then restart the server).
   `stop_run` also cancels the run while it lists the devices before its first lease.
-- **Stop and shutdown.** `stop_run` aborts the run's signal: the current step finishes, no other
-  test starts, the reports are written, the outcome is `stopped` (exit code 4). Server shutdown does the same
+- **Stop and shutdown.** `stop_run` aborts the run's signal: the current step is cut short, no other
+  test starts, no teardown runs (one under way is stopped), the reports are written, the outcome is
+  `stopped` (exit code 4). Server shutdown does the same
   to every run and ends the host session (its device is released first), waits for them to end,
   then releases the device pool. The runs and the pool
   release are tracked like tool calls, so this happens within the shutdown's 5 s bound (after it
@@ -768,8 +769,9 @@ it; `release_device { session }` gives it back.
   but that reaches out of it is acted on at the middle of its part outside the bars, when a touch
   there lands on it or inside it (the last element in hierarchy order under the point); another
   element over that part makes it a refusal. The foreground app of the fresh observation is judged
-  as the live loop does: outside the session's app, only `back` or `launch_app` of the app is
-  performed until it is back (the observation's `leftApp` says so). Permission and install prompts
+  too: outside the session's app, only `back` or `launch_app` of the app is performed until it is
+  back (the observation's `leftApp` says so), unless the user allows `leave-app`. A run differs: its
+  tests may leave the app unless they set `stay_in_app: true`. Permission and install prompts
   and system dialogs (`android`) are inside (`HOST_SYSTEM_PACKAGES`), but only `tap` and `back` are
   performed on them; on a permission prompt only `back` (which dismisses it, denying the
   permission) unless the user allows `set-permissions`, since a tap may grant it. The `android`

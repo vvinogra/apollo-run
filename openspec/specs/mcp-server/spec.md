@@ -30,7 +30,7 @@ The MCP server SHALL expose tools to list the tests, start a run (`run_tests`, o
 
 #### Scenario: Agent stops a run
 - **WHEN** the agent calls stop_run for a running run
-- **THEN** the current step finishes, no other test starts, the reports are written and the run ends cancelled
+- **THEN** the current step is cut short, no other test starts, the reports are written and the run ends cancelled
 
 ### Requirement: Run limits
 Every run started from MCP SHALL have a run cost limit, by default the CLI's, and a call SHALL be refused when it asks for a higher limit than the user-level config allows. The server SHALL run one run at a time unless the user-level config allows more, SHALL share one device pool between runs, and at shutdown SHALL cancel its runs and release the pool.

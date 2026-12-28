@@ -198,7 +198,7 @@ const TestVerdict = z.object({
 /** What run_tests, get_run and stop_run return. */
 export const RunStatus = z.object({
   runId: z.string(),
-  /** `stopping`: cancelled, finishing the current step and writing the reports. */
+  /** `stopping`: cancelled, cutting the current step short and writing the reports. */
   state: z.enum(['running', 'stopping', 'done']),
   /**
    * Once done, as `apollo-run run`'s exit code says: passed (0), failed (1), config_error (2: the
@@ -792,7 +792,7 @@ export class RunService {
     return [...this.#runs.values()].at(-1);
   }
 
-  /** Cancel a run gracefully: its current step finishes, no other test starts, the reports are written. */
+  /** Cancel a run gracefully: its current step is cut short, no other test starts, the reports are written. */
   stop(run: Run, reason = 'stopped by stop_run'): void {
     if (run.ended || run.controller.signal.aborted) return;
     run.controller.abort(new Error(reason));

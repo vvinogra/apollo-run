@@ -1495,7 +1495,7 @@ test('pro: the look at a replayed step gets its action\'s message and one that a
   assert.equal(second.res.status, 'passed', second.res.message);
   assert.equal(second.res.cache!.hits, 1);
   const judged = userText(second.requests.at(-1));
-  assert.match(judged, /Screen when the agent finished:\n[\s\S]*"Saved"[\s\S]*Screen after the last wait[\s\S]*"Synced"[\s\S]*Screen now:/);
+  assert.match(judged, /Screen when the agent finished:\n[\s\S]*"Saved"[\s\S]*Screen seen while waiting[\s\S]*"Synced"[\s\S]*Screen now:/);
   assert.doesNotMatch(judged.split('Screen now:')[1]!, /"(Saved|Synced)"/);
 });
 
@@ -1521,6 +1521,46 @@ test('a replayed wait that changed nothing leaves the check the message the tap 
   assert.equal(second.res.status, 'passed', second.res.message);
   assert.equal(second.res.cache!.hits, 1);
   assert.match(userText(second.requests[0]), /Screen that action ended on:\n[\s\S]*"Saved"[\s\S]*Current screen:/);
+});
+
+/** The counter app with a "Saved" toast on the looks named, counted from a tap on Next (the first is 1). */
+function savedOn(looks: number[], opts: { noTen?: boolean } = {}): FakeApp {
+  const app = counterApp();
+  const main = app.screens.main!;
+  const next = main.render;
+  app.screens.main = {
+    render: (a) => [
+      ...next(a)
+        .filter((n) => !(opts.noTen && n.key === 'ten'))
+        .map((n) => (n.key === 'next' ? { ...n, onTap: (x: FakeApp) => { x.data.looks = 0; } } : n)),
+      ...(looks.includes(Number(a.data.looks)) ? [{ key: 'toast', className: 'android.widget.TextView', id: 'toast', text: 'Saved', bounds: { x: 0, y: 2200, width: 1080, height: 80 } }] : []),
+    ],
+  };
+  return new FakeApp(app, { onStable: (a) => { if (a.data.looks !== undefined) a.data.looks = Number(a.data.looks) + 1; } });
+}
+
+test('a message gone during a replayed wait still reaches the check', async () => {
+  const wait = reply({ ...base, decision: { status: 'act', action: { type: 'wait', seconds: 0.001 } } });
+  const tc = compiled([step('Tap Next')], { expected_state: [step('A "Saved" toast')] });
+  const cache = { store: newStore(), appVersion: '1' };
+  assert.equal((await run(tc, [tapNext(), wait, done(), done()], { cache }, savedOn([1]))).res.status, 'passed');
+  const second = await run(tc, [done()], { cache }, savedOn([1]));
+  assert.equal(second.res.status, 'passed', second.res.message);
+  assert.equal(second.res.cache!.hits, 1);
+  assert.match(userText(second.requests[0]), /Screen that action ended on:\n[\s\S]*"Saved"[\s\S]*Current screen:/);
+});
+
+test('a wait made live after a replay took over keeps the replayed tap\'s message', async () => {
+  const wait = reply({ ...base, decision: { status: 'act', action: { type: 'wait', seconds: 0.001 } } });
+  const tc = compiled([step('Tap Next then Add ten')], { expected_state: [step('A "Saved" toast')] });
+  const cache = { store: newStore(), appVersion: '1' };
+  assert.equal((await run(tc, [tapNext(), tapTen(), done(), done()], { cache }, savedOn([1]))).res.status, 'passed');
+  // "Add ten" is gone, so the replay misses after its tap; the toast is up for the live turn's first look only.
+  const second = await run(tc, [wait, done(), done()], { cache }, savedOn([1, 2], { noTen: true }));
+  assert.equal(second.res.status, 'passed', second.res.message);
+  assert.equal(second.res.cache!.misses, 1);
+  assert.match(userText(second.requests.at(-1)), /Screen before that action[\s\S]*Screen that action ended on:\n[\s\S]*"Saved"[\s\S]*Current screen:/);
+  assert.doesNotMatch(userText(second.requests.at(-1)).split('Screen before that action')[1]!.split('Screen that action ended on:')[0]!, /text_view "Saved"/);
 });
 
 test('what the look at a replayed step writes down does not stop later steps replaying', async () => {

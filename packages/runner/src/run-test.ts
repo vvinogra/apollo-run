@@ -1334,6 +1334,8 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         // The look after this step's replayed actions, and the check right after the last step, are
         // shown what that step's last action produced; no other look follows its action step.
         ...((check !== undefined || planned.sees) && ended ? { ended } : {}),
+        // What a replay performed before this turn took over: a wait in it adds to those screens.
+        ...(performed?.length && check === undefined && ended ? { acted: ended } : {}),
         onActionScreens,
         ...(filled.expected !== undefined ? { expected: filled.expected } : {}),
         ...(behind.length || earlier.kept.length ? { earlier: { steps: behind, kept: [...earlier.kept] } } : {}),

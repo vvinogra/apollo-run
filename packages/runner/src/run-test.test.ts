@@ -1096,21 +1096,21 @@ test('the verifier of a waiting check gets the last step\'s message and one that
   // Looks after the tap: the step's own, the check's first, the one after its wait, the verifier's.
   const both = await judged({ 1: 'Saved', 3: 'Synced' });
   const [before, after] = both.split('Screen when the agent finished:') as [string, string];
-  const [finished, rest] = after.split('Screen after the last wait') as [string, string];
+  const [finished, rest] = after.split('Screen seen while waiting') as [string, string];
   const [late, now] = rest.split('Screen now:') as [string, string];
   assert.match(finished, /TextView "Saved"/);
   assert.match(late, /TextView "Synced"/);
   for (const screen of [before, now]) assert.doesNotMatch(screen, /TextView "(Saved|Synced)"/);
 
-  assert.match(late, /Screenshot after the last wait:/);
+  assert.match(rest, /Screenshot seen while waiting:/);
 
   // A toast that is only in the pixels, drawn as the loading line goes.
   const drawn = await judged({ 1: 'Saved', 2: 'Loading', 3: '' });
-  assert.match(drawn, /Screenshot after the last wait:/);
+  assert.match(drawn, /Screenshot seen while waiting:/);
 
   const quiet = await judged({ 1: 'Saved' });
   assert.match(quiet, /Screen when the agent finished:\n[\s\S]*TextView "Saved"/);
-  assert.doesNotMatch(quiet, /Screen after the last wait/);
+  assert.doesNotMatch(quiet, /Screen seen while waiting/);
 });
 
 test('a wait that changed nothing leaves the check the message the last action showed', async () => {
@@ -1121,4 +1121,55 @@ test('a wait that changed nothing leaves the check the message the last action s
   const [earlier, now] = userText(s.calls[3]!).split('Current screen:') as [string, string];
   assert.match(earlier, /Screen that action ended on:\n[\s\S]*TextView "Saved"/);
   assert.doesNotMatch(now, /TextView "Saved"/);
+});
+
+/** The part of a check's or a verifier's prompt that holds the screens from after the last action. */
+const sinceAction = (text: string): string => {
+  const from = text.search(/Screen (that action ended on|when the agent finished|seen while waiting)/);
+  return from < 0 ? '' : text.slice(from).split(/Current screen:|Screen now:/)[0]!;
+};
+
+test('a message gone during the last step\'s own wait still reaches the check', async () => {
+  const t = compiled(['Tap Next'], { expected_state: [action('A "Saved" toast')] });
+  // On the screen the tap ended on, gone after the wait; or up between two waits only.
+  const cases: [string, Record<number, string>, number][] = [['before the wait', { 1: 'Saved' }, 1], ['between two waits', { 2: 'Saved' }, 2]];
+  for (const [name, toasts, waits] of cases) {
+    for (const [mode, verifyExpected, profile] of [['flash', false, 'flash'], ['verify-expected', true, 'flash'], ['pro', false, 'pro']] as const) {
+      const step = [tap(), ...Array.from({ length: waits }, wait), done()];
+      const s = setup([...step, ...(mode === 'pro' ? [verdictPass()] : [done()]), ...(mode === 'verify-expected' ? [verdictPass()] : [])], { test: t });
+      const res = await runTest({ test: t, driver: new ToastDriver(toasts), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected, profile });
+      assert.equal(res.status, 'passed', `${name}, ${mode}: ${res.message}`);
+      const judged = userText(s.calls.at(-1)!);
+      assert.match(sinceAction(judged), /TextView "Saved"/, `${name}, ${mode}`);
+      assert.doesNotMatch(judged.slice(0, judged.indexOf(sinceAction(judged))), /TextView "Saved"/, `${name}, ${mode}: not there before the tap`);
+    }
+  }
+});
+
+test('a message up only during an earlier wait of a check still reaches it', async () => {
+  const assertStep: ResolvedStep = { kind: 'assert', assert: { visible: 'Next' }, source };
+  const expected = { expected_state: [action('A "Saved" toast')] };
+  const cases: [string, CompiledTest][] = [
+    ['after an action step', compiled(['Tap Next'], expected)],
+    ['after an assert', compiled([], { steps: [action('Tap Next'), assertStep], ...expected })],
+  ];
+  for (const [name, t] of cases) {
+    for (const verifyExpected of [false, true]) {
+      // Looks after the tap: the step's own, the check's first, one after each wait.
+      const s = setup([tap(), done(), wait(), wait(), done(), ...(verifyExpected ? [verdictPass()] : [])], { test: t });
+      const res = await runTest({ test: t, driver: new ToastDriver({ 3: 'Saved' }), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected, assertions: async () => ({ passed: true, message: 'ok' }) });
+      assert.equal(res.status, 'passed', `${name}: ${res.message}`);
+      assert.match(sinceAction(userText(s.calls[4]!)), /TextView "Saved"/, `${name}: the planner`);
+      if (verifyExpected) assert.match(sinceAction(userText(s.calls[5]!)), /TextView "Saved"/, `${name}: the verifier`);
+    }
+  }
+});
+
+test('a message an earlier step showed does not count as new, however long the waits', async () => {
+  const t = compiled(['Tap Next', 'Tap Next again'], { expected_state: [action('A "Saved" toast')] });
+  // The first tap's toast is still up when the second step starts, and gone after its tap.
+  const s = setup([tap(), done(), tap(), wait(), done(), wait(), wait(), done(), verdictPass()], { test: t });
+  const res = await runTest({ test: t, driver: new ToastDriver({ 1: 'Saved', 2: 'Saved' }), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected: true });
+  assert.equal(res.status, 'passed', res.message);
+  for (const call of s.calls.slice(5)) assert.doesNotMatch(sinceAction(userText(call)), /TextView "Saved"/);
 });

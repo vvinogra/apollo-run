@@ -115,6 +115,7 @@ export {
   intentToAction,
   permissionsAction,
   runFlashStep,
+  screensAfter,
   screenshotHash,
   selectorOf,
   swipePoints,

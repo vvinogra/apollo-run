@@ -327,7 +327,7 @@ A video holds every frame of the attempt and cannot be scrubbed:
 
 ## `apollo-run mcp serve | install | uninstall`
 
-`apollo-run mcp serve [--workspace <dir>] [--tools <groups>]` runs the MCP server (`@apollo-run/mcp`) on stdio: what a coding
+`apollo-run mcp serve [--workspace <dir> | --choose-workspace] [--tools <groups>]` runs the MCP server (`@apollo-run/mcp`) on stdio: what a coding
 agent starts. `apollo-run mcp install --client <claude-code|codex|cursor|vscode|windsurf|gemini>
 [--scope user|project] [--tools <groups>] [--dry-run] [--with-skills]` adds it to that agent's MCP config (user scope
 by default: the entry holds this machine's absolute node and checkout paths), keeping every other

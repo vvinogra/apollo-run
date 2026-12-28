@@ -88,11 +88,22 @@ export function printable(text: string): string {
   return text.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, '?');
 }
 
+/** Where a word starts: at the start of the text, or after a space, a quote or backtick, an opening bracket or `=`. */
+const AT_WORD_START = '(?<![^\\s"\'`\u2018\u201c\u201e\u00ab([{<=])';
+const ESCAPE_AT_END = new RegExp(String.raw`${AT_WORD_START}\\$`);
+
+/** Whether the reference at `at` in `text` has a backslash that keeps it as written. */
+export function isEscaped(text: string, at: number): boolean {
+  return ESCAPE_AT_END.test(text.slice(0, at));
+}
+
 /**
  * Reference-like text after a backslash, which keeps it as written: `\${env.HOME}`, `\{secrets.x}`,
- * `\$vars.user`. Not `$$`, which is a dollar before a value.
+ * `\$vars.user`. Not `$$`, which is a dollar before a value. Before a real reference a backslash is
+ * one only where a word starts: in `DOMAIN\${variables.user}` or `C:\logs\${params.file}` it is a
+ * plain backslash and the reference is filled in.
  */
-const ESCAPED = String.raw`\\(\$\{[^{}\n$\\]*\}?|\{\s*[A-Za-z]+\s*\.\s*[A-Za-z0-9_-]+\s*\}?|\$[A-Za-z]+\.[A-Za-z0-9_-]+)`;
+const ESCAPED = String.raw`(?:${AT_WORD_START}|(?!\\\$\{(?:variables|secrets|params|memory)\.[A-Za-z0-9_-]+\}))\\(\$\{[^{}\n$\\]*\}?|\{\s*[A-Za-z]+\s*\.\s*[A-Za-z0-9_-]+\s*\}?|\$[A-Za-z]+\.[A-Za-z0-9_-]+)`;
 const ESCAPED_PATTERN = new RegExp(ESCAPED, 'g');
 const ESCAPED_OR_REFERENCE = new RegExp(`${ESCAPED}|${REFERENCE_PATTERN.source}`, 'g');
 

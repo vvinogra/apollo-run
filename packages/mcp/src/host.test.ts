@@ -129,6 +129,13 @@ test('host-agent: with no provider key or models config, acquire_device, observe
   await refused(w, 'observe_device', { session }, /^not_found: host session \S+ has ended \(released by release_device\)/);
 });
 
+test('host-agent: a driver that sees only the apps it is told about is told the session\'s app', async (t) => {
+  const told: (readonly string[])[] = [];
+  const w = await world(t, {}, { driver: (app) => { Object.assign(app, { expectApps: async (ids: readonly string[]) => { told.push(ids); } }); } });
+  await acquire(w);
+  assert.deepEqual(told, [[SHOP_APP]]);
+});
+
 test('host-agent: an index must be listed in the last observation and still be on the screen', async (t) => {
   const w = await world(t);
   const session = await acquire(w);

@@ -741,7 +741,7 @@ class Expander {
       const platform = own ?? limit;
       // A step no run can reach (`platform:` its device never is) needs no secrets.
       const never = platform !== undefined && this.deviceContext.platforms?.(device).includes(platform) === false;
-      const needed = never ? { secrets: new Set(this.secrets), device: new Set(this.deviceSecrets) } : undefined;
+      let needed = never ? { secrets: new Set(this.secrets), device: new Set(this.deviceSecrets) } : undefined;
       const on = { ...(device !== undefined ? { device } : {}), ...(platform ? { platform } : {}) };
       if (typeof item === 'string') {
         out.push({ kind: 'action', text: this.text(item, at, bindings, source, stack), source: ref(), ...on });
@@ -768,6 +768,8 @@ class Expander {
           this.flowCalls.push({ source: ref(), flow: item.flow, platform: own, device, steps: inner, contradicted: this.contradicted - contradicted, asserts: this.#asserts > asserts });
         }
         out.push(...inner);
+        // A step of the flow may run on another role: then what the call reads is needed after all.
+        if (inner.some((s) => !s.platform || this.deviceContext.platforms?.(s.device).includes(s.platform) !== false)) needed = undefined;
       }
       if (needed) {
         for (const name of this.secrets) if (!needed.secrets.has(name)) this.secrets.delete(name);

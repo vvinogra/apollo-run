@@ -391,7 +391,8 @@ export abstract class GrpcDriverBase implements Driver {
         await this.write('longPress', { point: round(action.target), durationMs: action.durationMs ?? 1000 }, signal);
         return;
       case 'input_text':
-        await this.write('enterText', { value: action.text, shouldEraseText: action.clear ?? false }, signal);
+        // The driver types a text a second time when characters went missing: a long one needs longer.
+        await this.write('enterText', { value: action.text, shouldEraseText: action.clear ?? false }, signal, 30_000 + action.text.length * 50);
         return;
       case 'erase_text':
         await this.write('eraseText', action.count !== undefined ? { count: action.count } : {}, signal);

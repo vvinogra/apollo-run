@@ -9,7 +9,7 @@ the model, and CI output.
 | --- | --- | --- | --- | --- |
 | How you write a test | YAML: plain-English steps plus `assert:` and `device:` steps | YAML flows of commands that target elements by text or id | Code (Java, Python, JS and more) with element locators | Natural-language goals, from a CLI or Python |
 | Who finds the elements | An LLM agent, every step | Your selectors | Your locators | An LLM agent |
-| Model use | Every step on the first run; passing steps replay with no model call | Optional, experimental `assertWithAI` | None | Every step |
+| Model use | Every step on the first run; passing steps replay with no model call, a written check still looked at once | Optional, experimental `assertWithAI` | None | Every step |
 | What decides pass or fail | Deterministic asserts first; the model only where you wrote no assert | Your asserts | Your asserts | The agent |
 | CI output | JUnit, summary files, exit codes, retries, shards, cost caps | Yes | Through your test framework | Not a focus |
 | Platforms | Android, iOS simulators, iPhones and iPads on iOS 18+ | Android, iOS | Android, iOS and more | Android, iOS |

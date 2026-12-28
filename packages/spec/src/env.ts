@@ -7,7 +7,7 @@ import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { inboxConfigProblem } from '@apollo-run/otp';
 import { SpecError, type SpecIssue } from './errors.js';
-import { REFERENCE_PATTERN, misspelledReferences } from './placeholders.js';
+import { REFERENCE_PATTERN, isEscaped, misspelledReferences } from './placeholders.js';
 import { EnvFile } from './schema.js';
 import { MIN_SCRUBBABLE_SECRET_LENGTH, SecretVault, ShortSecretError } from './secrets.js';
 import { assertRealWithin, isYamlFile, type Workspace } from './workspace.js';
@@ -86,7 +86,7 @@ export async function loadEnvFile(file: string, options: EnvLoadOptions & { name
     const text = source.scalarString(['variables', key], value);
     // `\${variables.x}` and `\${params.x}` are literal text; a secret or memory reference cannot be.
     const refs = [...text.matchAll(REFERENCE_PATTERN)]
-      .filter((m) => !(text[m.index - 1] === '\\' && (m[1] === 'variables' || m[1] === 'params')))
+      .filter((m) => !(isEscaped(text, m.index) && (m[1] === 'variables' || m[1] === 'params')))
       .map((m) => m[0]);
     if (refs.length) {
       issues.push(

@@ -279,7 +279,7 @@ Replay-cache counts of action steps; whole numbers, 0 or more.
 
 | Field | What |
 | --- | --- |
-| `hits` | Action steps replayed from the cache, with no model call. |
+| `hits` | Action steps replayed from the cache. They take no model call, except the one look at a step that asks to check something. |
 | `misses` | Action steps that ran live. |
 | `healQueued` | Of the misses, steps queued to self-heal: to be stored in the cache again. |
 | `healed` | Of the queued steps, those the write after the test stored. |

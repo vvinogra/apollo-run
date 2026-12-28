@@ -14,3 +14,16 @@ The text entries of `expected_state` SHALL be judged after every step of `steps`
 #### Scenario: Waiting with no actions left
 - **WHEN** the steps used every action of the test and the check waits for the screen
 - **THEN** it waits, the wait is not counted, and the check is judged; at most five waits are made, and asking for a sixth fails the test
+
+## ADDED Requirements
+
+### Requirement: The check is shown what the last action produced
+When the check-only step comes right after a plain-language step, it SHALL also be shown the screen before and after that step's last device action. A short-lived message that action produced SHALL count, though gone since, only when it was not on the screen before the action and nothing on the current screen contradicts it.
+
+#### Scenario: A toast from the last step
+- **WHEN** the last step's last action shows a toast that is gone when the check looks, and `expected_state` asks for it
+- **THEN** the check is shown the screen with the toast
+
+#### Scenario: Another kind of step comes last
+- **WHEN** `steps` ends with a `device:`, `assert:` or `remember:` step
+- **THEN** the check is shown only the current screen

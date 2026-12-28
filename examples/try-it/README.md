@@ -21,4 +21,4 @@ it prints.
 
 Runs here always call the model: the replay cache is read only when the env file names your app
 build (`app_file:`), and the Settings app has none. With your own app, set `app_file:` and a rerun
-replays the steps that passed with no model call (see the main README).
+replays the steps that passed with no model call (see the main README; a step that asks to check something is still looked at once).

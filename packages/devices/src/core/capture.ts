@@ -20,13 +20,18 @@ export class CaptureProcess {
   /** The stop in progress or done, shared by every stop() call until the next start. */
   private stopping: Promise<boolean> | null = null;
   readonly diagnostics = new LineRing(20);
+  /** Why the last stop was not clean, for the error message. */
+  ending = '';
 
   constructor(private readonly spawn: Spawner, readonly label: string) {}
 
   get running(): boolean { return this.child !== null && !this.child.hasExited(); }
 
-  /** Start the process. With `pipeStdoutTo`, stdout goes to that file. */
-  async start(file: string, args: readonly string[], opts: { env?: NodeJS.ProcessEnv; pipeStdoutTo?: string; settleMs?: number } = {}): Promise<void> {
+  /**
+   * Start the process. With `pipeStdoutTo`, stdout goes to that file. With `readyText`, the start
+   * waits until the process prints it, at most `readyTimeoutMs`, instead of `settleMs`.
+   */
+  async start(file: string, args: readonly string[], opts: { env?: NodeJS.ProcessEnv; pipeStdoutTo?: string; settleMs?: number; readyText?: string; readyTimeoutMs?: number } = {}): Promise<void> {
     if (this.child) throw new Error(`${this.label} already running`);
     this.outError = null;
     this.stopping = null;
@@ -65,11 +70,14 @@ export class CaptureProcess {
       attachRing(child, this.diagnostics);
     }
     // A recorder that dies immediately (missing tool, bad device) must fail start, not stop.
-    const settle = opts.settleMs ?? 300;
+    const settle = opts.readyText === undefined ? opts.settleMs ?? 300 : opts.readyTimeoutMs ?? READY_TIMEOUT_MS;
     let timer: NodeJS.Timeout | undefined;
     const early = await Promise.race([
       child.exited.then(() => true),
-      new Promise<boolean>((r) => { timer = setTimeout(() => r(false), settle); }),
+      new Promise<boolean>((r) => {
+        timer = setTimeout(() => r(false), settle);
+        if (opts.readyText !== undefined) whenPrinted(child, opts.readyText, () => r(false));
+      }),
     ]);
     clearTimeout(timer);
     if (early) {
@@ -97,6 +105,12 @@ export class CaptureProcess {
     this.child = null;
     this.stopping = (async () => {
       const end = await endChild(child, { signal: 'SIGINT', graceMs });
+      const code = child.exitCode();
+      this.ending = end === 'killed' || end === 'stuck' ? `it had to be killed ${graceMs} ms after SIGINT`
+        : code === null || code === undefined ? 'the stop signal ended it before it could finish'
+          : `it ${end === 'already-exited' ? 'had already ended' : 'ended'} with code ${code}`;
+      const said = this.diagnostics.recent(3).join(' | ');
+      if (said) this.ending += `; it said: ${said}`;
       await this.finishOutput();
       const err = this.outError;
       this.outError = null;
@@ -113,6 +127,20 @@ export class CaptureProcess {
     if (!out.writableEnded) out.end();
     try { await finished(out); } catch { /* already reported by the writer */ }
   }
+}
+
+/** How long a recorder with a `readyText` is waited for; under the runner's limit for a start. */
+const READY_TIMEOUT_MS = 8_000;
+
+/** Call `ready` once the process has printed `text`, on either stream. */
+function whenPrinted(child: ChildHandle, text: string, ready: () => void): void {
+  let seen = '';
+  const look = (data: Buffer): void => {
+    seen = (seen + data.toString()).slice(-1_000);
+    if (seen.includes(text)) ready();
+  };
+  child.stdout?.on('data', look);
+  child.stderr?.on('data', look);
 }
 
 /**
@@ -138,11 +166,11 @@ export class ScreenRecording {
   /** Settles as the start does: rejects with its error. */
   readonly started: Promise<void>;
 
-  constructor(opts: { spawn: Spawner; label: string; cleanup: CleanupStack; file: string; args: readonly string[]; stopGraceMs?: number }) {
+  constructor(opts: { spawn: Spawner; label: string; cleanup: CleanupStack; file: string; args: readonly string[]; stopGraceMs?: number; readyText?: string }) {
     this.rec = new CaptureProcess(opts.spawn, opts.label);
     this.stopGraceMs = opts.stopGraceMs;
     this.unregister = opts.cleanup.add('recording', () => this.stopRecorder().then(() => undefined));
-    this.started = this.rec.start(opts.file, opts.args);
+    this.started = this.rec.start(opts.file, opts.args, { readyText: opts.readyText });
     this.started.then(
       () => { this.pending = false; },
       () => {
@@ -173,7 +201,7 @@ export class ScreenRecording {
     }
     this.unregister();
     if (!(await this.stopRecorder())) {
-      throw new DriverActionError('stopRecording', `${this.rec.label} did not stop cleanly (it had to be killed, or had already ended with an error): the video may be cut short or unplayable`);
+      throw new DriverActionError('stopRecording', `${this.rec.label} did not stop cleanly (${this.rec.ending}): the video may be cut short or unplayable`);
     }
     return this.stopSentAt === undefined ? {} : { stopSentAt: this.stopSentAt };
   }

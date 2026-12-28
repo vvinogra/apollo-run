@@ -1,7 +1,7 @@
 # @apollo-run/replay
 
 The replay cache: a passing test's resolved actions are stored per step, and later runs replay them
-on the device with no model call. Requirements: `openspec/specs/replay-cache/spec.md`. The runner
+on the device with no model call (a step that asks to check something is still looked at once). Requirements: `openspec/specs/replay-cache/spec.md`. The runner
 wires it in (`src/recorder.ts` and `src/replayer.ts` in `@apollo-run/runner`); this package holds the
 keys, the file format, the store and the re-find logic.
 

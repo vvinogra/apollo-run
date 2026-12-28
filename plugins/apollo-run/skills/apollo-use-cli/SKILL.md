@@ -259,7 +259,7 @@ prompt, a screenshot or a secret.
   each device it leases, Android and iOS, before that device's first test), or install it yourself
   and run with `--no-install` / `install: false`.
 - **Replay cache:** cached steps replay without a model call only when the env names the build
-  (`app_file`). If the app changed and replays fail, rerun with `--cache update` /
+  (`app_file`); a step that asks to check something is still looked at once. If the app changed and replays fail, rerun with `--cache update` /
   `cache: "update"`; to rule the cache out, `--cache off` / `cache: "off"`.
 - **Budget stops:** raise the test's `max_cost_usd` / `timeout_s` / `max_actions` only when the flow
   really needs it; a step that loops is usually a test or app problem.

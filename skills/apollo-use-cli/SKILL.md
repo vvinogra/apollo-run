@@ -42,7 +42,8 @@ assume they are.
 
 ## Core workflow
 
-1. Find the workspace and confirm the tool: `get_server_info` (it shows the workspace the server found) or
+1. If the server has a `set_workspace` tool, call it first with the absolute path of the project you
+   work in. Then find the workspace and confirm the tool: `get_server_info` (it shows the workspace the server found) or
    `apollo-run --help`.
 2. Validate: `list_tests` lists the tests and every file that does not compile, with
    `file:line:column: field: message` errors. Without MCP, `apollo-run list` does the same (it runs

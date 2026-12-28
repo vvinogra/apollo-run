@@ -63,6 +63,8 @@ export interface WorldOptions {
   runs?: Partial<RunServiceOptions>;
   /** The tool groups the server exposes (default: every group). */
   toolGroups?: readonly ToolGroup[];
+  /** The agent names the project (`--choose-workspace`); the server starts in the home directory. */
+  chooseWorkspace?: boolean;
 }
 
 export const DEV_ENV = 'app:\n  android: com.example.shop\nsecrets:\n  password: ${APP_PASSWORD}\n  unset: ${NOT_SET_HERE}\n';
@@ -124,7 +126,7 @@ export async function world(t: { after(fn: () => Promise<void>): void }, files: 
     },
   };
   const server = createServer(
-    { cwd: root, home, env: opts.env ?? {}, stderr: { write: (s: string) => stderr.push(s) }, shutdown: shutdown.signal, inflight },
+    { cwd: opts.chooseWorkspace ? home : root, ...(opts.chooseWorkspace ? { chooseWorkspace: true } : {}), home, env: opts.env ?? {}, stderr: { write: (s: string) => stderr.push(s) }, shutdown: shutdown.signal, inflight },
     {
       runs: {
         createPool: () => pool,

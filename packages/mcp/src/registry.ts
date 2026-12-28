@@ -86,8 +86,8 @@ export interface ToolContext {
   /** Aborted when the client cancels the call or the server shuts down. Pass it to long-running work. */
   readonly signal: AbortSignal;
   /**
-   * The apollo workspace, found upward from the server's working directory the way `apollo-run run`
-   * finds it. Rejects when there is none or its config is invalid. Nothing in it is executed.
+   * The apollo workspace, found upward from the server's working directory (or the project `set_workspace`
+   * named) the way `apollo-run run` finds it. Rejects when there is none or its config is invalid. Nothing in it is executed.
    */
   workspace(): Promise<Workspace>;
   /** Masks secret values; apply it to any free text a tool returns. */

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
-  DeviceInfo, DisposeOptions, Driver, DriverAction, Observation, PerformResult, PermissionState, RecordingStop, StableObservation, WaitForStableOptions,
+  DeviceInfo, DisposeOptions, Driver, DriverAction, DriverReadiness, Observation, PerformResult, PermissionState, RecordingStop, StableObservation, WaitForStableOptions,
 } from '../types.js';
 import { DeviceResetError, DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
 import type { Ack, DriverRpc, ObserveWhenStableResponse, RpcMap, RpcMethod, ScreenshotResponse } from '../grpc/messages.js';
@@ -80,6 +80,8 @@ export abstract class GrpcDriverBase implements Driver {
    * old driver and must not restart the new one.
    */
   private generation = 0;
+  /** The last start or restart of the on-device driver (see DriverReadiness). */
+  readiness: DriverReadiness | undefined;
   /** What the connected driver reported in GetDriverInfo (see verifyDriverIdentity). */
   private capabilities = new Set<string>();
   /** Apps launched through this driver; a reset (`dispose({ reset: true })`) stops them. */
@@ -425,7 +427,7 @@ export abstract class GrpcDriverBase implements Driver {
         await this.write('launchApp', {
           appUpload: { packageName: action.appId },
           allowAllPermissions: false,
-          arguments: Object.fromEntries(Object.entries(action.args ?? {}).map(([k, v]) => [k, { type: 'string', value: v }])),
+          arguments: toProtoArguments(action.args),
           permissions: toProtoPermissions(action.permissions ?? {}),
           shouldUninstallBeforeLaunch: false,
         }, signal, 60_000);
@@ -570,6 +572,11 @@ export abstract class GrpcDriverBase implements Driver {
 
 function round(p: { x: number; y: number }): { x: number; y: number } {
   return { x: Math.round(p.x), y: Math.round(p.y) };
+}
+
+/** `launch_app` arguments on the wire. The Android driver matches the type name exactly, and fails on one it does not know. */
+export function toProtoArguments(args: Record<string, string> = {}): Record<string, { type: 'String'; value: string }> {
+  return Object.fromEntries(Object.entries(args).map(([k, value]) => [k, { type: 'String' as const, value }]));
 }
 
 /** The driver protocol's permission values: "allow", "deny" or "unset" (proto/apollo/driver.proto). */

@@ -23,6 +23,8 @@ interface Box {
   stdout: Capture;
   stderr: Capture;
   served: string[];
+  /** Whether each served server lets the agent name the project. */
+  choosing: boolean[];
   /** The tool groups each served server was started with. */
   groups: string[][];
   deps: Partial<CliDeps>;
@@ -38,6 +40,7 @@ function box(t: { after(fn: () => void): void }): Box {
   const stdout = new Capture();
   const stderr = new Capture();
   const served: string[] = [];
+  const choosing: boolean[] = [];
   const groups: string[][] = [];
   return {
     proj,
@@ -45,6 +48,7 @@ function box(t: { after(fn: () => void): void }): Box {
     stdout,
     stderr,
     served,
+    choosing,
     groups,
     deps: {
       cwd: proj,
@@ -54,8 +58,9 @@ function box(t: { after(fn: () => void): void }): Box {
       stderr,
       platform: 'linux',
       nodePath: '/usr/local/bin/node',
-      serveMcp: (cwd, toolGroups) => {
+      serveMcp: (cwd, toolGroups, chooseWorkspace) => {
         served.push(cwd);
+        choosing.push(chooseWorkspace);
         groups.push([...toolGroups]);
         return Promise.resolve(0);
       },
@@ -203,6 +208,16 @@ test('serve hands over to the server with the workspace dir', async (t) => {
   assert.equal(await main(['mcp', 'serve', '--workspace', path.join(b.home, 'missing')], b.deps), 2);
   assert.match(b.stderr.text, /is not a directory/);
   assert.equal(b.served.length, 4);
+});
+
+test('serve --choose-workspace lets the agent name the project, and excludes --workspace', async (t) => {
+  const b = box(t);
+  assert.equal(await main(['mcp', 'serve'], b.deps), 0);
+  assert.equal(await main(['mcp', 'serve', '--choose-workspace'], b.deps), 0);
+  assert.deepEqual(b.choosing, [false, true]);
+  assert.equal(await main(['mcp', 'serve', '--choose-workspace', '--workspace', b.home], b.deps), 2);
+  assert.match(b.stderr.text, /--choose-workspace and --workspace exclude each other/);
+  assert.equal(b.served.length, 2);
 });
 
 const ALL_GROUPS = ['tests', 'device', 'debug'];

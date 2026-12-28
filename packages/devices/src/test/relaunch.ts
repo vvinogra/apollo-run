@@ -14,8 +14,8 @@ export type DeviceAdb = (...args: string[]) => Promise<string>;
 /**
  * The line of the event log (`logcat -b events -v epoch`) where the system's configuration changed and
  * `appId` was relaunched for it, at or after `since` (device seconds); undefined when it was not.
- * Starting the app again (`launch_app`) is a `wm_create_activity`, and an activity that asks to be
- * relaunched has no configuration change before it: neither counts.
+ * Starting the app again (`launch_app`) is a `wm_create_activity`, which does not count, and neither
+ * does any relaunch while the configuration did not change.
  */
 export function systemRelaunch(events: string, appId: string, since: number): string | undefined {
   let changed = false;

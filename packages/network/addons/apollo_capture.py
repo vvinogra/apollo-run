@@ -10,6 +10,10 @@
   `host` is the client's SNI, else the address it asked the proxy for. Used when the device does
   not trust mitmdump's CA (Android), so the app's HTTPS keeps working.
 
+- `apollo_host_alias` (an address; unset: off): the address the device uses for this computer (an
+  Android emulator's 10.0.2.2). Connections to it are made to 127.0.0.1, as the emulator itself
+  would; the request and what is recorded keep the address the app used.
+
 It imports nothing but the standard library at load time, so it can be tested without mitmproxy.
 """
 
@@ -23,8 +27,13 @@ POLL_SECONDS = 0.05
 
 
 class Capture:
+    def __init__(self):
+        # Connections being made to 127.0.0.1 for the alias: id -> the address the app asked for.
+        self.aliased = {}
+
     def load(self, loader):
         loader.add_option("apollo_passthrough", str, "", "Do not decrypt TLS; append each connection's server to this file.")
+        loader.add_option("apollo_host_alias", str, "", "The device's address for this computer: connect to 127.0.0.1 instead.")
 
     def running(self):
         from mitmproxy import ctx
@@ -35,6 +44,26 @@ class Capture:
             sys.stderr.flush()
         else:
             asyncio.get_running_loop().call_later(POLL_SECONDS, self.running)
+
+    def server_connect(self, data):
+        from mitmproxy import ctx
+
+        alias = ctx.options.apollo_host_alias
+        address = data.server.address
+        # Not the proxy's own port: it would connect to itself.
+        if alias and address and address[0] == alias and address[1] != ctx.options.listen_port:
+            self.aliased[data.server.id] = address
+            data.server.address = ("127.0.0.1", address[1])
+
+    def server_connected(self, data):
+        # The connection gets back the address the app asked for: mitmproxy looks for an open one by
+        # that address, and would otherwise open another for every request and stall at its limit of
+        # five. mitmproxy refuses to assign it on an open connection, so it is set past that check.
+        address = self.aliased.pop(data.server.id, None)
+        if address:
+            object.__setattr__(data.server, "address", address)
+
+    server_connect_error = server_connected
 
     def tls_clienthello(self, data):
         from mitmproxy import ctx

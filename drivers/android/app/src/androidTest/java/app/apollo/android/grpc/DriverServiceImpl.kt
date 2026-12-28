@@ -135,7 +135,13 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
      */
     private fun typeChecked(value: String, cleared: Boolean) {
         if (value.isEmpty()) return
-        val field = ApolloActions.focusedField() ?: return DeviceActions.enterText(value, false, 0)
+        val field = ApolloActions.focusedField()
+        if (field == null) {
+            // No field to check against, as in a game or a terminal; a key may give one focus on the way.
+            DeviceActions.enterText(value, false, 0)
+            ApolloActions.checkWhatTookFocus(value)
+            return
+        }
         // Also how a second try goes in: a long text is then not pasted, so it stays off the clipboard.
         ApolloActions.typeChecked(field, value, cleared) { text, replacesAll ->
             if (replacesAll && text.length > DeviceActions.INPUT_TEXT_MAX_CHARS) {

@@ -343,6 +343,73 @@ test('sample app on Android: a lost key is put right in a field that holds text,
   }
 });
 
+test('sample app on Android: input_text with clear keeps the first key over a prefix or a default put back', { skip }, async (t) => {
+  const driver = await sampleDriver();
+  const cleared = async (text: string, shown: string, ...extras: string[]): Promise<void> => {
+    await tapField(driver, 'email', ...extras);
+    await driver.perform({ type: 'input_text', text, clear: true });
+    await assertText(driver, 'email', shown);
+  };
+  try {
+    await t.test('a prefix whose field formats what follows', () => cleared('5551234567', '+1 (555) 123-4567', 'prefix', 'mask'));
+    await t.test('a text that starts with the prefix', () => cleared('+1 5551234', '+1 5551234', 'prefix'));
+    await t.test('a default that rejects the first key is typed over, not after', () => cleared('25', '105', 'minimum'));
+    await t.test('a default that cannot be selected, in a field that upper-cases', async () => {
+      await tapField(driver, 'email', 'refill', 'no_select', 'all_caps');
+      await assert.rejects(driver.perform({ type: 'input_text', text: 'abc', clear: true }), /the text was typed next to it/);
+    });
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('sample app on Android: input_text does not send a message or make a tag twice', { skip }, async (t) => {
+  const driver = await sampleDriver();
+  try {
+    await t.test('a field that sends at a line break', async () => {
+      await tapField(driver, 'email', 'composer');
+      await driver.perform({ type: 'input_text', text: 'hello\nworld' });
+      await assertText(driver, 'email', 'world');
+      await assertText(driver, 'status', 'Sent 1');
+    });
+    await t.test('a field that makes a tag at a comma', async () => {
+      await tapField(driver, 'email', 'tags');
+      await driver.perform({ type: 'input_text', text: 'red,green' });
+      await assertText(driver, 'email', 'green');
+      await assertText(driver, 'status', 'Tags: 1');
+    });
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('sample app on Android: a field that strips spaces keeps its text after a lost key', { skip }, async () => {
+  const driver = await sampleDriver();
+  try {
+    await tapField(driver, 'email', 'no_spaces', 'lose_a_key');
+    await driver.perform({ type: 'input_text', text: '4111 1111 1111' });
+    await assertText(driver, 'email', '411111111111');
+    await assertText(driver, 'status', 'A key was lost');
+  } finally {
+    await driver.dispose();
+  }
+});
+
+// The first key gives the first field focus, and that field then loses the next one.
+test('sample app on Android: input_text with no field focused is checked in the field that takes focus', { skip }, async () => {
+  const driver = await sampleDriver();
+  try {
+    // A touch puts the device in touch mode, where a screen that opens gives no field focus by itself.
+    await tapField(driver, 'status', 'lose_a_key');
+    await startSampleWith('lose_a_key');
+    const obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
+    assert.ok(!byId(obs, 'email').focused, 'no field has focus before typing');
+    await assert.rejects(driver.perform({ type: 'input_text', text: 'qa@example.com' }), /in a field that took focus while they were typed/);
+  } finally {
+    await driver.dispose();
+  }
+});
+
 test('sample app on Android: input_text fails when a field that lost a key cannot be cleared', { skip }, async () => {
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({

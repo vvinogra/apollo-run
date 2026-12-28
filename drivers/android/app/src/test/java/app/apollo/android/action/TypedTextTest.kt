@@ -188,7 +188,7 @@ class TypedTextTest {
         // The field says yes to every set and keeps what it had.
         val field = FakeField("q@example.com", ignores = { true })
         assertEquals("13 of the 14 characters arrived, and the field did not take a change", failure { field.typeIn(email) })
-        assertEquals(listOf("type $email", "set ", "set $email"), field.done)
+        assertEquals(listOf("type $email", "set ", "set $email", "set "), field.done)
     }
 
     @Test
@@ -315,7 +315,7 @@ class TypedTextTest {
                 onSet = { if (it.startsWith("+1 ")) it else "+1 " },
             )
             field.typeCleared("5551234")
-            assertEquals(listOf("select 0-3", "type 5551234", "set 5", "set +1 ", "type 5551234"), field.done)
+            assertEquals(listOf("select 0-3", "type 5551234", "set 5551234", "set +1 ", "type 5551234"), field.done)
             assertEquals("+1 5551234", field.text)
         }
     }
@@ -324,7 +324,7 @@ class TypedTextTest {
     fun aDefaultThatComesBackForARejectedTextIsNotTakenForAPrefix() {
         val field = FakeField(text = "1", onTyped = { "1" })
         field.typeCleared("200")
-        assertEquals(listOf("select 0-1", "type 200", "set 2", "set 1"), field.done)
+        assertEquals(listOf("select 0-1", "type 200", "set 200", "set 1"), field.done)
         assertEquals("1", field.text)
     }
 
@@ -566,5 +566,204 @@ class TypedTextTest {
         field.typeIn("s3cret-password")
         assertTrue(field.logged.isNotEmpty())
         assertFalse(field.logged.any { "s3cr" in it })
+    }
+
+    /** A field that puts [prefix] back when it is removed, and shows what follows it as [format] does. */
+    private fun prefixed(prefix: String, format: (String) -> String = { it }): FakeField {
+        var typings = 0
+        return FakeField(
+            text = prefix,
+            // The first typing is over the whole prefix: its first key brings the prefix back and is gone.
+            onTyped = { prefix + format(if (typings++ == 0) it.drop(1) else it.removePrefix(prefix)) },
+            onSet = { if (it.startsWith(prefix)) it else prefix },
+        )
+    }
+
+    @Test
+    fun aPrefixIsTypedAfterWhenTheFieldFormatsWhatFollows() {
+        val phone = { d: String -> "(${d.take(3)}) ${d.drop(3).take(3)}-${d.drop(6)}" }
+        for ((field, value, shown) in listOf(
+            Triple(prefixed("+1 ", phone), "5551234567", "+1 (555) 123-4567"),
+            Triple(prefixed("$") { "${it.dropLast(3)},${it.takeLast(3)}" }, "12345", "$12,345"),
+        )) {
+            field.typeCleared(value)
+            assertEquals(shown, field.text)
+        }
+    }
+
+    @Test
+    fun aTextThatStartsWithThePrefixHasOnlyTheRestTyped() {
+        for ((prefix, value) in listOf("https://" to "https://example.org", "+1 " to "+1 5551234567")) {
+            val field = prefixed(prefix)
+            field.typeCleared(value)
+            assertEquals(value, field.text)
+            assertEquals("type ${value.removePrefix(prefix)}", field.done.last())
+        }
+    }
+
+    @Test
+    fun aTextThatIsThePrefixTypesNothingMore() {
+        val field = prefixed("https://")
+        field.typeCleared("https://")
+        assertEquals("https://", field.text)
+        assertEquals("set https://", field.done.last())
+    }
+
+    @Test
+    fun aDefaultThatRejectsTheFirstKeyIsNotTakenForAPrefix() {
+        // A default of 10, put back over anything below it: the first key of "25" is rejected.
+        val field = FakeField(text = "10", onTyped = { "105" }, onSet = { if ((it.toIntOrNull() ?: 0) < 10) "10" else it })
+        field.typeCleared("25")
+        assertEquals(listOf("select 0-2", "type 25", "set 25", "set 105"), field.done)
+        assertEquals("105", field.text)
+    }
+
+    @Test
+    fun aDefaultThatCannotBeRestoredAfterTheProbeFails() {
+        val field = FakeField(text = "$", onTyped = { "$1,000" }, onSet = { if (it == "$1,000") "$1" else it })
+        assertEquals("what the field made of the text could not be restored after asking whether it keeps a prefix", failure { field.typeCleared("1000") })
+    }
+
+    @Test
+    fun aFieldThatStripsCharactersKeepsItsTextAfterALostKey() {
+        val strip = { text: String -> text.replace(" ", "") }
+        for ((value, lost, field) in listOf(
+            Triple("4111 1111 1111", "41111111111", "411111111111"),
+            Triple("Ann Lee Poe", "AnnLePoe", "AnnLeePoe"),
+        )) {
+            val typed = FakeField(lost, field, onSet = strip)
+            typed.typeIn(value)
+            assertEquals(field, typed.text)
+        }
+    }
+
+    @Test
+    fun beforeApi26ALostKeyInsideTextIsSeen() {
+        for ((held, range, typed) in listOf(
+            Triple("ae", 1 to 1, "bd" to "bcd"),
+            Triple("me@.com", 3 to 3, "exmple" to "example"),
+            Triple("an old one", 3 to 6, "nw" to "new"),
+        )) {
+            val field = FakeField(typed.first, typed.second, text = held, from = range.first, to = range.second, tellsHint = false)
+            field.typeIn(typed.second)
+            assertEquals(held.substring(0, range.first) + typed.second + held.substring(range.second), field.text)
+        }
+    }
+
+    @Test
+    fun aDefaultThatCannotBeSelectedFailsNextToAFormattedTextToo() {
+        for ((kept, value, shown) in listOf(
+            Triple("x", "abc", "XABC"),
+            Triple("x", "abc", "xABC"),
+            Triple("0", "1500", "01,500"),
+        )) {
+            val field = FakeField(text = kept, selectable = false, onTyped = { shown })
+            assertEquals("the field put a value back when cleared, and the text was typed next to it", failure { field.typeCleared(value) })
+        }
+        FakeField(text = "0", selectable = false, onTyped = { "1,500" }).typeCleared("1500")
+    }
+
+    @Test
+    fun whatFollowedASeparatorIsNotTypedAgain() {
+        // A tag made at a comma or a space, a message sent at a line break.
+        for ((value, rest) in listOf("red,green" to "green", "red, green" to "green", "foo bar " to "bar ", "hello\nworld" to "world")) {
+            val field = FakeField(rest)
+            field.typeIn(value)
+            assertEquals(listOf("type $value"), field.done)
+        }
+    }
+
+    @Test
+    fun aPasswordThatIsShortIsTypedAgainWhateverItsSeparators() {
+        val field = FakeField("ab", "ab ab", masked = true)
+        field.typeIn("ab ab")
+        assertEquals(listOf("type ab ab", "set ", "type ab ab"), field.done)
+    }
+
+    @Test
+    fun aTextWithALineBreakIsNeverTypedAgain() {
+        val field = FakeField("hello\nwrld")
+        assertEquals("10 of the 11 characters arrived, and a text with a line break is not typed again", failure { field.typeIn("hello\nworld") })
+        assertEquals(listOf("type hello\nworld"), field.done)
+    }
+
+    @Test
+    fun aLineBreakTheFieldUsedIsNotMissed() {
+        for ((value, shown) in listOf("search\n" to "search", "one\ntwo" to "onetwo")) {
+            val field = FakeField(shown)
+            field.typeIn(value)
+            assertEquals(listOf("type $value"), field.done)
+        }
+    }
+
+    @Test
+    fun aLineBreakThatBringsNothingIsNotPressedTwice() {
+        val field = FakeField("", text = "abc")
+        field.typeIn("\n")
+        assertEquals(listOf("type \n"), field.done)
+        val deaf = FakeField("")
+        assertEquals("none of the 3 characters typed reached the field", failure { deaf.typeIn("ab\n") })
+        assertEquals(listOf("type ab\n"), deaf.done)
+    }
+
+    @Test
+    fun aPrefixIsNotTypedAfterWithALineBreak() {
+        val field = prefixed("+1 ")
+        assertEquals("the field put its prefix back over the first keys, and a text with a line break is not typed again", failure { field.typeCleared("555\n") })
+    }
+
+    @Test
+    fun aLineBreakThatSubmitsIsNotMissedInAFullOrNewlyFocusedField() {
+        FakeField("123456", maxLength = 6).typeIn("123456\n")
+        val field = FakeField(text = "query")
+        checkBlindTyping(field, "query\n") { field.logged.add(it) }
+        assertTrue(field.done.isEmpty())
+    }
+
+    /** Typing started with no field focused; [field] has focus by now. */
+    private fun blind(field: FakeField, value: String = email) = checkBlindTyping(field, value) { field.logged.add(it) }
+
+    @Test
+    fun blindKeysOutOfOrderAreSet() {
+        val field = FakeField(text = "q@aexample.com")
+        blind(field)
+        assertEquals(listOf("set $email"), field.done)
+        assertEquals(email, field.text)
+    }
+
+    @Test
+    fun blindKeysPartlyLostFail() {
+        for (field in listOf(FakeField(text = "@example.com"), FakeField(text = "q@example.com"), FakeField(text = "1234567", masked = true))) {
+            val error = failure { blind(field) }!!
+            assertTrue(error, error.endsWith("of the 14 characters arrived in a field that took focus while they were typed"))
+            assertTrue(field.done.isEmpty())
+        }
+    }
+
+    @Test
+    fun blindTypingThatCannotBeJudgedIsLeftAlone() {
+        for (field in listOf(
+            FakeField(),
+            FakeField(text = email),
+            FakeField(text = "QA@EXAMPLE.COM"),
+            FakeField(text = "12345678901234", masked = true),
+            FakeField(tellsHint = false, hint = "example"),
+        )) {
+            blind(field)
+            assertTrue(field.done.isEmpty())
+        }
+        blind(FakeField(text = "green"), "red,green")
+    }
+
+    @Test
+    fun blindKeysTheFieldsLimitCutFail() {
+        val field = FakeField(text = "123456", maxLength = 6)
+        assertEquals("the field kept only the first 6 of the 10 characters typed (it allows 6)", failure { blind(field, "1234567890") })
+    }
+
+    @Test
+    fun blindKeysOutOfOrderThatCannotBeSetFail() {
+        val field = FakeField(text = "q@aexample.com", ignores = { true })
+        assertEquals("14 of the 14 characters arrived out of order, and the field did not take the text set", failure { blind(field) })
     }
 }

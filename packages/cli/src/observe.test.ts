@@ -132,7 +132,7 @@ function screen(chunks: readonly string[]): { lines: string[]; current: string }
   return { lines, current };
 }
 
-const summary = (w: World): { state?: string; outcome: string | null; exitCode: number | null; tests: { id: string; status: string; type: string | null }[]; totals: Record<string, number> } =>
+const summary = (w: World): { state?: string; outcome: string | null; exitCode: number | null; tests: { id: string; status: string; type: string | null }[]; totals: Record<string, number>; notRerun?: { id: string; status: string }[] } =>
   JSON.parse(readFileSync(path.join(w.artifacts, 'summary.json'), 'utf8'));
 
 // ---- 1. Progress on stderr, and --quiet ----
@@ -444,6 +444,38 @@ test('--last-failed is narrowed by paths, --tag and --exclude-tag; a test that i
   assert.match(w.stderr.text, /^apollo-run run: --last-failed: none of the 4 tests that did not pass in the previous run \(artifacts\/summary\.json\) is left to run: /m);
   assert.match(w.stdout.text, /^reports: none \(the run did not start, so nothing was written\)\n$/m);
   assert.deepEqual(untouched(w.artifacts), before);
+});
+
+test('--last-failed narrowed by paths, tags or --platform keeps the failures it did not rerun for the next one', async (t) => {
+  const w = await world(t, {
+    '.apollo/tests/a.yaml': TEST_YAML('a'),
+    '.apollo/tests/b.yaml': TEST_YAML('b', 'tags: [checkout]\n'),
+  });
+  w.scripts.a = [[failed()]];
+  w.scripts.b = [[failed()]];
+  assert.equal(await w.run(), 1);
+  const previous = readFileSync(path.join(w.artifacts, 'summary.json'), 'utf8');
+  for (const narrow of [['a.yaml'], ['--exclude-tag', 'checkout']]) {
+    await writeFile(path.join(w.artifacts, 'summary.json'), previous);
+    delete w.scripts.a;
+    w.ran.splice(0);
+    assert.equal(await w.run('--last-failed', ...narrow), 0, w.stderr.text);
+    assert.deepEqual(w.ran.splice(0), ['a'], narrow.join(' '));
+    // b is no part of this run, and is listed for the next one.
+    assert.deepEqual(summary(w).tests.map((x) => [x.id, x.status]), [['a', 'passed']]);
+    assert.deepEqual(summary(w).totals.tests, 1);
+    assert.deepEqual(summary(w).notRerun?.map((x) => [x.id, x.status]), [['b', 'failed']], narrow.join(' '));
+  }
+  // The next rerun runs it, and then nothing is left.
+  assert.equal(await w.run('--last-failed'), 1, w.stderr.text);
+  assert.deepEqual(w.ran.splice(0), ['b']);
+  assert.equal(summary(w).notRerun, undefined);
+  delete w.scripts.b;
+  assert.equal(await w.run('--last-failed'), 0, w.stderr.text);
+  assert.deepEqual(w.ran.splice(0), ['b']);
+  w.stdout.clear();
+  assert.equal(await w.run('--last-failed'), 0);
+  assert.match(w.stdout.text, /nothing to run/);
 });
 
 test('--last-failed with no usable summary is an error that names the file, with a hint that says what to do, and nothing is written', async (t) => {

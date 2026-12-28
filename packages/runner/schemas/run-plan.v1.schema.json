@@ -21,7 +21,7 @@
     },
     "ready": {
       "type": "boolean",
-      "description": "Whether a run of the same command could start its tests now: `exitCode` is 0."
+      "description": "`exitCode` is 0: a run of the same command could start its tests now and, with `--fail-on-no-device`, would skip none for lack of a device."
     },
     "exitCode": {
       "type": "number",
@@ -190,7 +190,7 @@
           "reason"
         ]
       },
-      "description": "The tests the run would list as skipped for their platform. They never change the exit code."
+      "description": "The tests the run would list as skipped for their platform. They change the exit code only with `--fail-on-no-device`."
     },
     "excludedByTags": {
       "type": "integer",

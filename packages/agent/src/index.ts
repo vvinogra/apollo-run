@@ -16,6 +16,11 @@ export interface StepResult {
    * action needed more than were left); the runner uses it to tell a step's own cap from the test's.
    */
   cause?: 'stuck' | 'verifier' | 'max-actions';
+  /**
+   * For a passed step: its goal asks to check something, not only to act, so its actions alone do
+   * not prove it again. `now`: the final screen shows it; `earlier`: only a screen between actions did.
+   */
+  checks?: 'now' | 'earlier';
   actions: ResolvedAction[];
   /**
    * Actions the step used, counted as for `maxActions` (actionCost: each tap of a repeat, waits,

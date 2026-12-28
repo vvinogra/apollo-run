@@ -31,7 +31,8 @@ test('planner returns done and failed verdicts with reasons', async () => {
     ],
   });
   const done = await plan({ llm, goal: 'Sign in', observation: screen, signal: signal() });
-  assert.deepEqual(done.decision.decision, { status: 'done', reason: 'Home screen shows "Hi, Ana".' });
+  // A reply without `checks` reads as a goal of actions only.
+  assert.deepEqual(done.decision.decision, { status: 'done', reason: 'Home screen shows "Hi, Ana".', checks: 'none' });
   const failed = await plan({ llm, goal: 'Sign in', observation: screen, signal: signal() });
   assert.equal(failed.decision.decision.status, 'failed');
   assert.equal(failed.decision.decision.status === 'failed' && failed.decision.decision.severity, 'critical');
@@ -115,6 +116,16 @@ test('policy: a planner reply that launches another app is refused with a typed 
   });
   // The model is told the limits up front.
   assert.match(promptOf(calls[0]!), /Allowed outside the current screen:\\n\* launch_app \/ kill_app \/ set_permissions: com\.example\.app\\n\* deep_link: no/);
+});
+
+test('policy: without clear-state the planner is told to fail a goal that needs cleared app data', async () => {
+  for (const allowClearState of [false, true]) {
+    const { llm, calls } = fakeLlm({ planner: [reply({ ...base, decision: { status: 'done', reason: 'ok' } })] });
+    await plan({ llm, goal: 'Launch the app with cleared state', observation: screen, signal: signal(), policy: { appIds: ['com.example.app'], allowClearState } });
+    const sent = promptOf(calls[0]!);
+    if (allowClearState) assert.doesNotMatch(sent, /--allow clear-state/);
+    else assert.match(sent, /clearState: no \(when the Goal asks you to launch the app with cleared state.*answer failed and say the run needs --allow clear-state\. Clearing or resetting data through the app's own screens is an ordinary goal\)/);
+  }
 });
 
 test('policy rules: app ids, deep links, permissions, clearState, allowed actions; no policy means no check', async () => {

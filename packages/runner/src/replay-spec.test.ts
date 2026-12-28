@@ -88,7 +88,7 @@
 // Scenario: A wrong action caught by the check-only step
 //   runner/src/replayer.test.ts > self-heal (${profile}): with a step after the last action, its heal waits for the check-only step
 // Scenario: The check-only step acts
-//   runner/src/replayer.test.ts > a check-only step that acts leaves the last action step out of the cache; a wait does not
+//   runner/src/replayer.test.ts > a check-only step that asks to act does nothing, fails the test and heals nothing
 // Scenario: A failing check after replayed steps
 //   runner/src/replayer.test.ts > a failing check-only step after replayed steps suggests --cache update
 //

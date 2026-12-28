@@ -333,6 +333,9 @@ test('run --dry-run with no device connected: exit 3 with no_usable_device, and 
   assert.equal(await w.cli('run', '--dry-run'), 3);
   assert.match(w.stdout.text, /^a +\.apollo\/tests\/a\.yaml .* none: no device connected; connect or boot one$/m);
   assert.match(w.stdout.text, /\na run could not start: 1 problem to fix\n$/);
+  // Nothing would run, so the list is not headed as if it would.
+  assert.match(w.stdout.text, /^3 tests selected:$/m);
+  assert.doesNotMatch(w.stdout.text, /would run/);
   assert.equal(
     w.stderr.text,
     'apollo-run run: no test can run: no usable device is connected for any of the 3 selected tests (no device connected; connect or boot one)\n'

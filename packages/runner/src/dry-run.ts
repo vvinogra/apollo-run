@@ -171,9 +171,12 @@ export async function dryRunFromOptions(opts: RunFromOptions, deps: RunFromOptio
   if (cancelled) coded.push({ ...codedError('cancelled_by_signal', 'the dry run was cancelled'), testId: null, warning: false });
   const withoutDevice = planned.filter((t) => !t.device.usable).length;
   const skipped = plan?.skipped ?? [];
-  const message = exitCode === EXIT_OK
-    ? `${count(planned.length, 'test')} would run${skipped.length ? `, ${skipped.length} skipped` : ''}${withoutDevice ? `; ${withoutDevice} of them ${withoutDevice === 1 ? 'has' : 'have'} no usable device now` : ''}`
-    : `a run could not start: ${count(coded.filter((p) => !p.warning).length, 'problem')} to fix`;
+  const errors = coded.filter((p) => !p.warning).length;
+  const wouldRun = `${count(planned.length, 'test')} would run${skipped.length ? `, ${skipped.length} skipped` : ''}${withoutDevice ? `; ${withoutDevice} of them ${withoutDevice === 1 ? 'has' : 'have'} no usable device now` : ''}`;
+  // With --fail-on-no-device as the only error, the run would start and then end with its exit code.
+  const message = exitCode === EXIT_OK ? wouldRun
+    : r.noDeviceFailure && errors === 1 ? `${wouldRun}; the run would exit ${exitCode}, as --fail-on-no-device is given`
+      : `a run could not start: ${count(errors, 'problem')} to fix`;
 
   return {
     exitCode,

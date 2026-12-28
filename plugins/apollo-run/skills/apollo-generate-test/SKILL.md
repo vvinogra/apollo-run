@@ -203,9 +203,10 @@ under the tests directory without the extension (`auth/login`).
 | `- device: { ... }` | One deterministic device action, no model call (below) |
 | `- flow: login` + `with: { ... }` | Inlines `flows/login.yaml` with its params |
 
-`expected_state` takes text (judged against the final screen by a model: the planner in the
-default `flash` profile, an independent verifier in `pro`) or `assert:` entries. Keep `expected_state` for the final screen; check intermediate states with
-`assert:` steps (or a "Verify ..." text step) inside `steps`.
+`expected_state` takes text (judged against the final screen by a model: the planner in the default
+`flash` profile, an independent verifier in `pro` or with `--verify-expected`) or `assert:` entries.
+Keep `expected_state` for the final screen; check intermediate states with `assert:` steps inside
+`steps` (a "Verify ..." text step works too, and costs one model call on a replayed run).
 
 ### What the agent can and cannot do
 

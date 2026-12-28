@@ -10,7 +10,7 @@ import type { TestCase } from '@apollo-run/spec';
  * Precedence for each per-test value (`resolveTestBudget`):
  *
  *   1. the test file (`timeout_s`, `max_cost_usd`, `max_actions` for the per-test action total), else
- *   2. the run's defaults (`RunBudgetConfig.defaults`, from `apollo.config.yaml`), else
+ *   2. the run's defaults (`RunBudgetConfig.defaults`: apollo-run itself sets none; an embedder may), else
  *   3. the built-in `DEFAULT_BUDGETS`;
  *
  * then clamped down to the run's caps (`RunBudgetConfig.caps`, from CLI flags), so a cap can only

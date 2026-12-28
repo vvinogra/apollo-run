@@ -8,6 +8,7 @@ import { ActionIntent } from '../intents.js';
 import { GroundingError } from '../grounding-converter.js';
 import { NOTES_MAX_CHARS, PLAN_MAX_CHARS } from '../planner.js';
 import { fakeLlm, node, observation, reply } from '../testing/support.js';
+import type { FakeStep } from '../testing/index.js';
 
 const shot = (n: number) => new Uint8Array([0x89, 0x50, 0x4e, 0x47, n]);
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -120,23 +121,35 @@ test('max actions: the planner judges the last screen, and wanting more fails th
   assert.equal(res.cause, 'max-actions');
   assert.equal(driver.performed.length, 2);
   assert.equal(calls.length, 3);
-  await assert.rejects(runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: -1 }), RangeError);
+  await assert.rejects(runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 0 }), RangeError);
 });
 
-test('max actions 0: the planner judges the screen, and an action it sends is not performed', async () => {
+test('observe only: the planner may wait and judge, and any other action fails the step unperformed', async () => {
   const signal = new AbortController().signal;
   const driver = new FakeDriver([login()]);
-  const judged = fakeLlm({ planner: [done()] });
-  assert.equal((await runFlashStep({ goal: 'Look', driver, llm: judged.llm, signal, maxActions: 0 })).status, 'passed');
-  const acting = await runFlashStep({ goal: 'Look', driver, llm: fakeLlm({ planner: [act({ type: 'back' })] }).llm, signal, maxActions: 0 });
-  assert.deepEqual([acting.status, acting.cause, acting.actionsUsed], ['failed', 'max-actions', 0]);
-  // Waiting for the screen touches nothing: allowed, and not counted, but only a few times.
+  const look = (planner: FakeStep[]) => runFlashStep({ goal: 'Look', driver, llm: fakeLlm({ planner }).llm, signal, maxActions: 5, observeOnly: true });
+  assert.equal((await look([done()])).status, 'passed');
+  for (const action of [{ type: 'back' }, { type: 'tap', target: { description: 'Sign in', index: 4 } }, { type: 'swipe', direction: 'up' }]) {
+    const res = await look([act(action), done()]);
+    assert.deepEqual([res.status, res.cause, res.actionsUsed], ['failed', undefined, 0]);
+    assert.match(res.reason, new RegExp(`may only look, and the model tried to act \\(${action.type}\\)`));
+  }
+  // Waiting for the screen touches nothing: not counted, but bounded.
   const wait = act({ type: 'wait', seconds: 0.001 });
-  const waited = await runFlashStep({ goal: 'Look', driver, llm: fakeLlm({ planner: [wait, done()] }).llm, signal, maxActions: 0 });
+  const waited = await look([wait, done()]);
   assert.deepEqual([waited.status, waited.actionsUsed], ['passed', 0]);
-  const forever = await runFlashStep({ goal: 'Look', driver, llm: fakeLlm({ planner: [wait, wait, wait, wait] }).llm, signal, maxActions: 0 });
-  assert.deepEqual([forever.status, forever.cause, forever.actionsUsed], ['failed', 'max-actions', 0]);
+  const forever = await look([wait, wait, wait, wait, wait, wait]);
+  assert.equal(forever.status, 'failed');
+  assert.match(forever.reason, /still waiting after 5 waits/);
   assert.deepEqual(driver.performed, []);
+  // The planner is told, so it does not scroll or close a keyboard out of habit.
+  const told = async (observeOnly: boolean): Promise<string> => {
+    const { llm, calls } = fakeLlm({ planner: [done()] });
+    await runFlashStep({ goal: 'Look', driver, llm, signal, maxActions: 5, observeOnly });
+    return JSON.stringify(calls[0]!.options.prompt);
+  };
+  assert.match(await told(true), /This step only checks: answer done or failed/);
+  assert.doesNotMatch(await told(false), /This step only checks/);
 });
 
 test('the grounder is skipped when the planner gives a listed index or the intent has no target', async () => {

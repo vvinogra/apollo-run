@@ -7,6 +7,8 @@ import type { ParseArgsConfig } from 'node:util';
 export const RUN_FLAGS = {
   profile: { type: 'string' },
   strict: { type: 'boolean' },
+  'verify-expected': { type: 'boolean' },
+  'fail-on-no-device': { type: 'boolean' },
   retries: { type: 'string' },
   shards: { type: 'string' },
   suite: { type: 'string' },

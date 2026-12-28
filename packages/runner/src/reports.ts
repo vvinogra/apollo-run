@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { LastFailedTest } from './last-failed.js';
 import { constants as fsConstants } from 'node:fs';
 import { mkdir, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -121,6 +122,8 @@ export interface ReportRun {
   notStarted?: readonly ReportNotStarted[];
   /** Tests skipped for the run's platform; listed after the tests that did not start. */
   skipped?: readonly ReportSkipped[];
+  /** `--last-failed`: what the previous run left failed and this run did not rerun (summary.json's `notRerun`). */
+  notRerun?: readonly LastFailedTest[];
   /**
    * `running`: the run is still going, and this is what is known so far (summary.json's `state`;
    * `exitCode` is then left out). Default `done`.
@@ -623,6 +626,12 @@ export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): R
     cache: cacheTotals(run.tests),
     timings: mergeTimings(run.tests.map((t) => t.timings)) ?? null,
     tests,
+    ...(run.notRerun?.length ? {
+      notRerun: run.notRerun.map((t) => ({
+        id: t.id, file: t.file, params: t.params ? { ...t.params } : null, status: t.status, type: t.type,
+        ...(t.noDevice ? { noDevice: true } : {}),
+      })),
+    } : {}),
     problems: (run.problems ?? []).map((p) => ({ kind: p.kind, testId: p.testId ?? null, message: p.message, warning: p.warning ?? false })),
     ...(run.budget ? {
       budget: {

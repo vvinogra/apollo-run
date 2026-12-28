@@ -12,27 +12,37 @@ SERIAL="${1:?serial}"
 SAMPLE_APK="${2:?sample apk}"
 ARTIFACTS="${3:?artifacts dir}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-PORT=41234
 mkdir -p "$ARTIFACTS"
+# Absolute: the run below starts in the workspace folder.
+ARTIFACTS="$(cd "$ARTIFACTS" && pwd)"
 
 adb -s "$SERIAL" install -r -g "$SAMPLE_APK"
 
-node "$ROOT/scripts/e2e/stub-llm.mjs" --port "$PORT" 2> "$ARTIFACTS/stub-llm.log" &
+# A free port: a fixed one can be taken, by a device test's port forward for one.
+# The file is made first: the stub's redirect may not be open yet when the loop reads it.
+: > "$ARTIFACTS/stub-llm.out"
+node "$ROOT/scripts/e2e/stub-llm.mjs" --port 0 > "$ARTIFACTS/stub-llm.out" 2> "$ARTIFACTS/stub-llm.log" &
 STUB_PID=$!
 trap 'kill "$STUB_PID" 2>/dev/null || true' EXIT
+PORT=
 for _ in $(seq 1 50); do
-  if curl -fsS "http://127.0.0.1:$PORT/health" > /dev/null 2>&1; then break; fi
+  PORT="$(sed -n 's#^stub-llm listening on http://127\.0\.0\.1:\([0-9]*\)/v1$#\1#p' "$ARTIFACTS/stub-llm.out")"
+  if [ -n "$PORT" ] || ! kill -0 "$STUB_PID" 2>/dev/null; then break; fi
   sleep 0.2
 done
-# Our stub, not some other listener on the port: it must still be running.
-kill -0 "$STUB_PID"
-curl -fsS "http://127.0.0.1:$PORT/health" > /dev/null
+if [ -z "$PORT" ] || ! curl -fsS "http://127.0.0.1:$PORT/health" > /dev/null; then
+  echo "--- the stub LLM did not come up ---"
+  cat "$ARTIFACTS/stub-llm.log" || true
+  exit 1
+fi
+# The models config, pointing at the port the stub got.
+sed "s#127\.0\.0\.1:41234#127.0.0.1:$PORT#" "$ROOT/scripts/e2e/models.yaml" > "$ARTIFACTS/models.yaml"
 
 status=0
 (
   cd "$ROOT/examples/e2e-android"
   node "$ROOT/packages/cli/dist/bin.js" run \
-    --models "$ROOT/scripts/e2e/models.yaml" \
+    --models "$ARTIFACTS/models.yaml" \
     --artifacts "$ARTIFACTS/run" \
     --device "$SERIAL" --platform android \
     --profile flash --cache off \

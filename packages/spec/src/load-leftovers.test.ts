@@ -88,6 +88,10 @@ test('a not_visible role no control has on a platform it runs on is warned about
   }
   assert.match((await warnings(step(undefined, 'role:image_button'))).join(';'), /on ios no control has the role "image_button"/);
   assert.match((await warnings(step('[android]', 'role:navigation_bar'))).join(';'), /on android no control has the role "navigation_bar"/);
+  // Both spellings of every control the assertions README lists for the two platforms.
+  for (const role of ['checkbox', 'check_box', 'radio', 'radio_button', 'text', 'text_view', 'image', 'image_view', 'slider', 'seek_bar', 'progress', 'progress_bar', 'text_field', 'edit_text', 'toggle', 'toggle_button', 'button', 'switch']) {
+    assert.deepEqual(await warnings(step(undefined, `role:${role}`)), [], role);
+  }
   for (const [platforms, selector] of [
     [undefined, 'role:button'], [undefined, 'role:checkbox'], [undefined, 'role:radio'], [undefined, 'role:secure_text_field'],
     [undefined, 'role:switch "Wi-Fi"'], ['[android]', 'role:image_button'], ['[ios]', 'role:navigation_bar'], [undefined, 'id:password'],

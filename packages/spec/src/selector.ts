@@ -104,7 +104,7 @@ export const KNOWN_ROLES: readonly string[] = [...IOS_ROLES, ...ANDROID_CLASSES]
 
 /** Android view classes beyond the ones a typo is measured against, and the iOS names Android also gives. */
 const MORE_ANDROID_ROLES: readonly string[] = [
-  'button', 'switch', 'text_field', 'secure_text_field', 'scroll_view', 'web_view', 'toolbar', 'date_picker', 'dialog',
+  'button', 'switch', 'text_view', 'text_field', 'secure_text_field', 'scroll_view', 'web_view', 'toolbar', 'date_picker', 'dialog',
   'table_row', 'table_layout', 'checked_text_view', 'search_view', 'calendar_view', 'video_view', 'view_flipper',
   'drawer_layout', 'coordinator_layout',
 ];

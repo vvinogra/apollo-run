@@ -284,6 +284,10 @@ export function secureConfdir(dir: string): void {
   }
 }
 
+/** Tries for a port the device has free: it is picked on this computer, which cannot see the device's. */
+const MAX_ATTACH_ATTEMPTS = 3;
+const PORT_TAKEN = /address already in use/i;
+
 /** One device of a session: its mitmdump, and whether its proxy points at it. */
 interface Tap {
   /** The multi-device test's role; absent for a one-device test. */
@@ -357,8 +361,10 @@ async function startSession(
   const routable = (d: CaptureDriver): boolean => external || (d.device.platform === 'android' && d.attachProxy !== undefined && d.detachProxy !== undefined);
   const first = devices[0]!.driver;
   if (!devices.some((d) => routable(d.driver))) {
+    const why = first.device.kind === 'simulator' ? 'an iOS simulator shares the host\'s network, so its requests would not reach the proxy'
+      : 'the requests of this iOS device would not reach the proxy';
     throw new Error(first.device.platform === 'ios'
-      ? 'network capture routes device traffic on Android only: an iOS simulator shares the host\'s network, so its requests would not reach the proxy'
+      ? `network capture routes device traffic on Android only: ${why}`
       : `the driver for ${first.device.id} cannot set a capture proxy`);
   }
   // A role whose device cannot be routed is named in the summary, not silently left out.
@@ -370,9 +376,20 @@ async function startSession(
       if (!routable(driver) || taps.some((t) => t.driver.device.id === driver.device.id)) continue;
       const tap: Tap = { ...(role !== undefined ? { role } : {}), driver, capture: newCapture(driver.device), attached: false };
       taps.push(tap);
-      const { port } = await tap.capture.start({ signal, ...(route.port !== undefined ? { port: route.port } : {}) });
-      // AndroidDriver rolls a failed attach back itself.
-      if (!external) await driver.attachProxy!({ port, caCertPath }, signal);
+      for (let attempt = 1; ; attempt++) {
+        const { port } = await tap.capture.start({ signal, ...(route.port !== undefined ? { port: route.port } : {}) });
+        if (external) break;
+        try {
+          // AndroidDriver rolls a failed attach back itself.
+          await driver.attachProxy!({ port, caCertPath }, signal);
+          break;
+        } catch (err) {
+          if (route.port !== undefined || attempt >= MAX_ATTACH_ATTEMPTS || signal.aborted || !PORT_TAKEN.test(String(err))) throw err;
+          // mitmdump moves too: the device reaches it on the port it listens on.
+          await release(tap.capture);
+          tap.capture = newCapture(driver.device);
+        }
+      }
       tap.attached = true;
     }
   } catch (err) {

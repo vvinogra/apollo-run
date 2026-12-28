@@ -5,7 +5,10 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
-    <application android:label="Apollo Sample" android:allowBackup="false">
+    <!-- The capture smoke test's request (MainActivity), plain HTTP to a server on the test's host. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application android:label="Apollo Sample" android:allowBackup="false" android:usesCleartextTraffic="true">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

@@ -412,8 +412,11 @@ function resolveHeaders(provider: string, settings: ProviderSettings, env: Env):
 }
 
 /** The keys of a models config file, in their file (snake_case) spelling, per level. */
+/** The keys a models config takes at its top level, as a file writes them. */
+export const MODELS_FILE_KEYS: readonly string[] = ['default', 'speed', 'batch_actions', 'timeout_ms', 'roles', 'providers', 'pricing', 'retry'];
+
 const FILE_KEYS = {
-  top: ['default', 'speed', 'batch_actions', 'timeout_ms', 'roles', 'providers', 'pricing', 'retry'],
+  top: MODELS_FILE_KEYS,
   role: ['model', 'reasoning_effort', 'timeout_ms', 'max_output_tokens', 'temperature'],
   provider: ['type', 'base_url', 'headers', 'headers_env', 'api_key_env', 'api', 'project', 'location', 'region', 'prompt_cache', 'structured_outputs', 'json_tool'],
   price: ['input', 'output', 'cached_input', 'cache_write', 'long_context'],

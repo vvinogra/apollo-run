@@ -538,6 +538,66 @@
 // Scenario: Uninstall
 //   packages/cli/src/mcp-command.test.ts > install --tools writes the groups into the entry of every client; another list updates it, none removes it; uninstall finds the entry whatever its --tools
 //   packages/mcp/src/install/install.test.ts > ${client}: an entry with --tools is written as given, updated to another selection with every other byte kept, and uninstalled whatever its --tools
+// Requirement: Batched host actions
+// Scenario: Filling a form in one call
+//   packages/mcp/src/host-batch.test.ts > act actions: a whole sign-in form in one call; indices from the observation before it
+// Scenario: A later target is gone
+//   packages/mcp/src/host-batch.test.ts > act actions: an action whose element is gone stops the batch; earlier ones stay done
+// Scenario: One action breaks the policy
+//   packages/mcp/src/host-batch.test.ts > act actions: refused as a whole when one breaks the policy or holds a secret; action and actions are exclusive
+// Requirement: Runs answered by the calling agent
+// Scenario: No key
+//   packages/mcp/src/e2e.test.ts > stdio e2e: with no model and no API key the calling agent answers: tests pass, fail and type a secret it never sees
+//   packages/mcp/src/runs.test.ts > model: without a configured model or its key the calling agent decides; a model that can be called is used unless the call says host
+// Scenario: An answer that does not fit
+//   packages/mcp/src/e2e.test.ts > stdio e2e: with no model and no API key the calling agent answers: tests pass, fail and type a secret it never sees
+//   packages/mcp/src/host-model.test.ts > an answer that does not fit names the field of the variant it chose, not every variant
+// Requirement: Questions keep secrets
+// Scenario: A secret on the screen
+//   packages/mcp/src/e2e.test.ts > stdio e2e: with no model and no API key the calling agent answers: tests pass, fail and type a secret it never sees
+// Requirement: Waiting for the calling agent
+// Scenario: A slow answer
+//   packages/runner/src/run-test.test.ts > a model client can pause the test's timeout while it waits for an answer from outside the run
+// Scenario: Nobody answers
+//   packages/mcp/src/runs.test.ts > model host: a question nobody answers stops the run and gives the device back
+// Requirement: Points in later batched host actions are checked
+// Scenario: Point on an element that is still there
+//   packages/mcp/src/host-batch.test.ts > act actions: a point of a later action runs while the element it named is still there
+// Scenario: Point picked on a screen that is gone
+//   packages/mcp/src/host-batch.test.ts > act actions: a point of a later action is refused once the screen changed under it
+// Scenario: Repeated swipe on a scrolling list
+//   packages/mcp/src/host-batch.test.ts > act actions: a later swipe at a point runs while its scroll container is in place; a tap on the moved row does not
+// Scenario: Swipe after the window was laid out again
+//   packages/mcp/src/host-batch.test.ts > act actions: a later swipe runs on a root view that was laid out again; a tap there does not
+// Requirement: Host capture on Android records plain HTTP
+// Scenario: HTTPS in a captured session
+//   packages/mcp/src/host.test.ts > get_network_requests: a captureNetwork session lists the requests since the last act_on_device call, redacted; the proxy is reset at release; off without it
+// Scenario: A rule for HTTPS
+//   packages/mcp/src/host-network-fault.test.ts > set_network_faults: refused without the network-faults opt-in (naming it), without capture, and for invalid rules
+// Scenario: A rule without a scheme for an HTTPS server
+//   packages/mcp/src/host-network-fault.test.ts > set_network_faults: on Android a rule for a server seen only over HTTPS is refused; http:// is always taken
+// Scenario: A bug report of a session with HTTPS traffic
+//   packages/mcp/src/host-report.test.ts > export_bug_report: a captureNetwork session lists its failed requests, redacted
+// Scenario: Waiting for an HTTPS request
+//   packages/mcp/src/host.test.ts > get_network_requests: a captureNetwork session lists the requests since the last act_on_device call, redacted; the proxy is reset at release; off without it
+// Requirement: Exploration skill
+// Scenario: Seen once
+//   packages/mcp/src/install/install.test.ts > apollo-explore-app states its rules: a bug is confirmed from a fresh start, no harm, no test that would pass
+// Requirement: Explored bugs become failing tests
+// Scenario: A crash is found
+//   packages/mcp/src/install/install.test.ts > apollo-explore-app states its rules: a bug is confirmed from a fresh start, no harm, no test that would pass
+//   packages/mcp/src/host-record.test.ts > stepsOf: stopping an app and launching it again right after is one step, else each act is its own
+// Scenario: A bug no test can check
+//   packages/mcp/src/install/install.test.ts > apollo-explore-app states its rules: a bug is confirmed from a fresh start, no harm, no test that would pass
+// Requirement: Exploration does no harm
+// Scenario: An irreversible action
+//   packages/mcp/src/install/install.test.ts > apollo-explore-app states its rules: a bug is confirmed from a fresh start, no harm, no test that would pass
+// Requirement: Saved restart is one step
+// Scenario: Restart recorded
+//   packages/mcp/src/host-record.test.ts > stepsOf: stopping an app and launching it again right after is one step, else each act is its own
+// Requirement: Saved checks are tried on the screen
+// Scenario: A check that would pass with the bug
+//   packages/mcp/src/host.test.ts > save_as_test: the session\'s steps become a compiling YAML test in the tests dir; masked values, paths and overwrites are guarded
 //
 // Requirement text with no scenario of its own: SIGHUP and SIGINT (stdio.test.ts > ${signal} shuts the
 // server down gracefully), no secret value in results (runs.test.ts > secrets: env secret values never

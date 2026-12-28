@@ -11,6 +11,7 @@ export {
   SECRET_HEADER_NAMES,
   loadProvidersConfig,
   modelsConfigFromFile,
+  MODELS_FILE_KEYS,
   fileSpelling,
   parseModelId,
   resolveRoleModel,

@@ -62,7 +62,8 @@ function textValues(node: UiNode): string[] {
 
 function matchesExceptPlain(node: UiNode, sel: Selector): boolean {
   if (sel.id !== undefined && !idMatches(node.id, sel.id)) return false;
-  if (sel.role !== undefined && !roleMatches(node.role, sel.role)) return false;
+  // An Android password field keeps the role `text_field`, and is what iOS calls a secure one.
+  if (sel.role !== undefined && !roleMatches(node.role, sel.role) && !(node.password && sel.role.toLowerCase() === 'secure_text_field')) return false;
   if (sel.text !== undefined && !textValues(node).includes(norm(sel.text)!)) return false;
   if (sel.contains !== undefined) {
     const want = norm(sel.contains)!.toLowerCase();

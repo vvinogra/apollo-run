@@ -388,7 +388,7 @@ Once a run of `apollo-run run` is past configuration, `summary.json` SHALL be wr
 - **THEN** `junit.xml`, `summary.md` and `summary.json` are written as before
 
 ### Requirement: Rerun the tests that did not pass
-`apollo-run run --last-failed` SHALL run only the tests that did not pass in the previous run, read from `summary.json` in the artifacts directory (`--artifacts`): those with status `failed` or `error`, `flaky` when `--strict` is given, and `skipped` with a type other than `platform` (not finished, or not started). Paths, `--suite`, `--tag` and `--exclude-tag` SHALL narrow that set further. The rerun SHALL write its reports as any run does.
+`apollo-run run --last-failed` SHALL run only the tests that did not pass in the previous run, read from `summary.json` in the artifacts directory (`--artifacts`): `failed` or `error`, `flaky` with `--strict`, and `skipped` except for the platform asked for (not finished, not started, or `noDevice`). Paths, `--suite`, `--tag` and `--exclude-tag` SHALL narrow that set further. The rerun SHALL write its reports as any run does.
 
 #### Scenario: Two failures
 - **WHEN** the previous run had ten tests of which two failed, and `apollo-run run --last-failed` is run
@@ -425,6 +425,10 @@ Once a run of `apollo-run run` is past configuration, `summary.json` SHALL be wr
 #### Scenario: Nothing left after narrowing
 - **WHEN** no test that did not pass is in the selection
 - **THEN** the run is a configuration error: exit 2, and nothing is written
+
+#### Scenario: Skipped for lack of a device
+- **WHEN** a run skipped an iOS test because no iOS device was connected, and `--last-failed` runs with none connected
+- **THEN** that test is selected, no test runs, and the command exits 3
 
 ### Requirement: Result of a run as JSON
 `apollo-run run --json` SHALL write exactly one JSON document to stdout, when the run ends, and nothing else to stdout: everything the run prints for a person SHALL go to stderr. The document SHALL be a concise result with a `schemaVersion`: the outcome and exit code, totals, duration and cost, the tests that did not pass, the run's problems, the report paths and what to do next. Passed tests SHALL be counted, not listed.
@@ -529,3 +533,50 @@ After a run that did not pass and wrote its reports, `apollo-run run` SHALL writ
 #### Scenario: The MCP run log
 - **WHEN** a run started by `run_tests` ends
 - **THEN** `get_run`'s `log` has the lines it had before, `exit code <n>` and `problem (<kind>): ...` among them
+
+### Requirement: Time per action phase
+The agent and the replay cache SHALL report how long each phase of an action took (`plan`, `ground`, `validate`, `perform`, `settle`, `verify`), the runner SHALL sum them per test, and the run summary (Markdown and `summary.json`) SHALL show, per phase, how often it ran, its average, longest and total time, and for `settle` how much of it was waiting and how many settles hit the cap. Timings SHALL hold numbers only.
+
+#### Scenario: Slow settles are visible
+- **WHEN** a run's settles hit their cap on a screen that keeps changing
+- **THEN** the summary's `settle` line counts them as hitting the cap
+
+### Requirement: Skips for lack of a device are marked
+A test skipped because no usable device of its platform is connected SHALL be listed in `summary.json` with status `skipped`, type `platform` and `noDevice: true`. A test skipped for the platform the run asked for SHALL NOT have the field.
+
+#### Scenario: Both kinds of skip
+- **WHEN** one run skips a test for lack of an iOS device and another run skips it for `--platform android`
+- **THEN** only the first run's `summary.json` marks it `noDevice: true`
+
+### Requirement: A rerun does not skip a test that had not passed
+Under `--last-failed`, a test listed for any other reason than a missing device SHALL NOT be skipped for one: it SHALL end as an error with reason `infra` that says no device was there.
+
+#### Scenario: A failed test whose device is gone
+- **WHEN** an Android test and an iOS test failed, and `--last-failed` runs with only an Android device connected
+- **THEN** the Android test runs, the iOS test ends as not run for lack of a device, and the command exits 3
+
+### Requirement: A rerun finds params rows by their values
+`--last-failed` SHALL find a params row by its values, not by its position. When no row has the values it had, the rows the previous run did not list SHALL run instead, with a warning; with none, the row is one that no longer exists.
+
+#### Scenario: Reordered params rows
+- **WHEN** the second of three params rows failed and the rows are then reordered
+- **THEN** `--last-failed` runs the row with the failed row's values
+
+#### Scenario: Edited params row
+- **WHEN** the values of the failed row are edited
+- **THEN** a warning says so and the edited row runs
+
+### Requirement: Reports name the suite and the flows
+The reports of a run SHALL carry the `name` and `description` of the suite it ran with `--suite` and of the flows its tests call, without changing what any existing field means: `suiteName` SHALL stay the name of the workspace directory. Secret values in these texts SHALL be masked.
+
+#### Scenario: A run of a suite
+- **WHEN** `apollo-run run --suite nightly` ends
+- **THEN** `summary.json` has `suite` with the file's `name` and `description`, `summary.md` shows them under its heading, `junit.xml` has them as `suite.name` and `suite.description` properties of its testsuite, and `suiteName` is the workspace directory's name
+
+#### Scenario: A run without a suite
+- **WHEN** a run takes no `--suite`
+- **THEN** `summary.json` has no `suite` key
+
+#### Scenario: Flows
+- **WHEN** the run's tests call a flow, directly or through another flow
+- **THEN** `summary.json` lists it once in `flows` with its `flow` id, `name` and `description` (null where the file has none), and `summary.md` and `junit.xml` show those that have a name or a description

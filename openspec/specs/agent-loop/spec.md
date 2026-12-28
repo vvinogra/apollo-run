@@ -7,7 +7,7 @@ The agent loop runs one test step on a device: it observes the screen, plans an 
 ## Requirements
 
 ### Requirement: Two profiles
-The agent SHALL support `flash` and `pro` profiles selectable per run and per test.
+The agent SHALL support `flash` and `pro` profiles, selectable per run.
 
 #### Scenario: Fast smoke run
 - **WHEN** a run uses `--profile flash`
@@ -57,7 +57,7 @@ The planner's and the verifier's element lists SHALL show an editable field's te
 - **THEN** the editor's text is cut to 1,000 characters, ending with an ellipsis
 
 ### Requirement: Planner keeps notes across turns
-On each later turn of a step, the planner SHALL be shown the plan it wrote on its last turn and its notes, which new text replaces and blank or "nothing new" text keeps. Both SHALL be scrubbed, then cut (plan 2,000, notes 4,000 characters), shown as JSON strings labelled as data, not instructions, and never shown to the verifier. Over the budget, the plan SHALL go before the element list is trimmed, and the notes SHALL be cut, then left out, only after every other reduction.
+On each later turn of a step, the planner SHALL be shown its last plan and its notes, which new text replaces and blank or "nothing new" text keeps. Both SHALL be scrubbed, cut (plan 2,000, notes 4,000 characters), shown as JSON strings labelled as data, and never shown to that step's verifier. Over the budget, the plan SHALL go before the element list is trimmed, and the notes after every other reduction but the cut of earlier steps' kept values.
 
 #### Scenario: Value read before leaving the app
 - **WHEN** the planner writes the recipes it read in a file into its notes and then opens another app
@@ -81,3 +81,68 @@ With a docked on-screen keyboard shown, a swipe SHALL start and end above its to
 #### Scenario: No keyboard
 - **WHEN** no keyboard is shown
 - **THEN** the swipe runs over the whole target region, as before
+
+### Requirement: Later steps know the earlier ones
+Each action step, teardown included, SHALL be shown what the action and device steps of the attempt that ran before it were told to do, failed ones marked, and what their planners kept for later. The planner SHALL get both, and in `pro` the verifier too. A step that never started SHALL NOT be listed. Each attempt SHALL start with none.
+
+#### Scenario: Value compared later
+- **WHEN** one step is asked to remember a time shown on screen and a later step to verify an answer quotes it
+- **THEN** the later step's prompts hold the kept time
+
+#### Scenario: Teardown after a failure
+- **WHEN** a step fails after an earlier one kept the name of the item it added
+- **THEN** the teardown step is told both steps, the second marked failed, and the kept name
+
+#### Scenario: Retry
+- **WHEN** an attempt fails and the test is retried
+- **THEN** the first step of the new attempt is told nothing of earlier steps
+
+### Requirement: Steps keep values for later ones
+A planner reply's `keep` SHALL add to what its step keeps, blanks and "nothing new" or "nothing to keep" text adding nothing, and a repeated text becoming the latest one. Only that SHALL reach later steps: a step's notes and plan SHALL NOT.
+
+#### Scenario: Scratch notes stay in their step
+- **WHEN** a step writes notes and keeps nothing
+- **THEN** later steps are shown none of them
+
+### Requirement: Earlier steps are bounded data
+What a step is told of earlier ones SHALL be scrubbed, then cut: 6,000 characters of steps, the oldest lines first, and 4,000 of kept values, the longest first. Kept values SHALL be shown as JSON strings labelled as data. Over the prompt budget, the steps' text SHALL go before the current step's notes are cut, and the kept values after them.
+
+#### Scenario: A short value among long ones
+- **WHEN** an early step kept a time and later steps kept more than 4,000 characters
+- **THEN** the time is still shown whole
+
+### Requirement: Batched actions
+With `batch_actions` above 1 (models config, or `APOLLO_BATCH_ACTIONS`), a planner turn MAY give up to that many actions, and the loop SHALL perform them in order with no planner turn in between, each counting against the step's action budget as usual. With `batch_actions` 1 (the default) nothing SHALL change.
+
+#### Scenario: A form filled in one turn
+- **WHEN** `batch_actions` is 3 and the planner gives typing into two fields of the current screen and a tap on Save, each with its index
+- **THEN** the three actions run with no planner or grounder call in between, and the next planner turn sees one history line for each
+
+### Requirement: A batch stops when the screen is not as planned
+The loop SHALL perform a later action of a batch only when the action before it went through and, unless it was a tap, changed the screen, the app under test is in front, and each of its targets, named by an element index of the planning turn, is still on screen as that turn showed it and above the keyboard. Otherwise it SHALL drop the rest, count none of it, tell the planner on its next turn, and plan again.
+
+#### Scenario: The screen changed under the batch
+- **WHEN** a later action's element is no longer on screen as the planning turn showed it
+- **THEN** that action and the rest are not performed, a `batch-dropped` event says why, and the planner gets a turn
+
+### Requirement: The policy covers the whole batch
+The action policy SHALL be checked on every action of a batch before any of them runs.
+
+#### Scenario: A policy violation in a batch
+- **WHEN** any action of a batch is one the policy refuses
+- **THEN** no action of the turn is performed and the step ends as for a single refused action
+
+### Requirement: Only actions the device can do
+The planner SHALL NOT be offered an action the step's device cannot do, whatever the run's opt-ins: the action SHALL be left out of the action catalog and the reply schema, and the policy lines of the prompt SHALL NOT say it is allowed.
+
+#### Scenario: iOS simulator
+- **WHEN** a step runs on an iOS simulator with device settings allowed
+- **THEN** `set_network` is not in the planner's actions, and `biometric` and `set_permissions` are
+
+#### Scenario: Real iOS device
+- **WHEN** a step runs on a real iOS device
+- **THEN** `set_network`, `biometric` and `set_permissions` are not in the planner's actions
+
+#### Scenario: Physical Android device
+- **WHEN** a step runs on a physical Android device
+- **THEN** `biometric` is not in the planner's actions and `set_network` is

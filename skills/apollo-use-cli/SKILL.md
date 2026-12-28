@@ -97,7 +97,7 @@ apollo-run run --suite smoke --dry-run --json     # what would run, and whether 
 apollo-run run --suite smoke --quiet --json       # stdout: one JSON document, the result
 apollo-run list --json                            # the tests and suites, without running anything
 apollo-run devices --json                         # the devices this machine can test on
-apollo-run report                                 # open the last run's reports in the local viewer
+apollo-run report                                 # serve the last run's reports; prints a URL, Ctrl-C stops
 ```
 
 | Flag | Meaning |
@@ -118,6 +118,9 @@ apollo-run report                                 # open the last run's reports 
 | `--models <file>` | Models config (trusted unless it is inside the workspace or its git checkout) |
 | `--cache replay\|update\|off` | Replay cache mode: `off` skips it, `update` runs every step live and rewrites it |
 | `--no-install` | Do not install the env's `app_file` (the app is already installed) |
+| `--allow <list>` | Let the agent do what it may not by default, comma-separated: `clear-state`, `device-settings`, `biometrics`, `deep-links`, `set-permissions`, `leave-app` (added to the user config's `allow:`) |
+| `--record-video` | Record each device's screen per test attempt, for the report viewer |
+| `--capture-network` | Record each test's plain HTTP traffic (Android; HTTPS passes through unrecorded) into a redacted `network.har`; needs `mitmdump` |
 | `--last-failed` | Only the tests that did not pass in the previous run (read from `summary.json` in the artifacts dir); paths, `--suite` and tags narrow it |
 | `--dry-run` | Resolve and print the plan; lease, install, call and write nothing |
 | `--json` | stdout is one JSON document when the command ends; everything else goes to stderr |
@@ -197,7 +200,8 @@ Read before you summarize:
    `<artifacts>/tests/<test id>/`, the id's `/` as subdirectories; one JSON event per line: steps,
    actions, assertions, verdicts) and the screenshots next to it; retries are under
    `<artifacts>/attempts/<n>/<test id>/`. MCP runs write to `artifacts/mcp/<run id>/` in the
-   workspace. `apollo-run report [dir]` opens the same files in the local viewer.
+   workspace. `apollo-run report [dir]` serves the same files in the local viewer: it prints a URL and
+   runs until Ctrl-C.
 
 Then explain what the test tried to do, where it failed, what the screen showed, and whether the
 app, the test or the environment is at fault (see **apollo-test-and-fix**). Do not ask the user to
@@ -206,8 +210,8 @@ find artifact files: the paths are in the results.
 | Verdict source | Means |
 | --- | --- |
 | `assertion` | an `assert:` failed (or could not be evaluated): deterministic, the screen did not match |
-| `verifier` | the verifier model judged an expected state false |
-| `step` | the agent could not complete a step: element not found, stuck, the step's action cap, a refused action, a model or device error |
+| `verifier` | the verifier model (`pro` profile) judged an expected state false |
+| `step` | the agent could not complete a step: element not found, stuck, the step's action cap, a refused action, a model or device error. In the default `flash` profile also a false expected state |
 | `replay` | a step replayed from the cache with no model call |
 | `budget` | a time, cost or action limit was reached, or the run was cancelled |
 | `infra` | no device, a driver, install or config failure |
@@ -219,10 +223,10 @@ Safe without asking: `apollo-run --help`, `apollo-run list`, `apollo-run devices
 `inspect_trace`, reading artifacts, `stop_run` on a run you started.
 
 Ask first: `apollo-run run` (`--last-failed` included), `run_tests` (a real device, and model spend when a model is configured),
-and anything that installs the app or changes the user's config.
+anything that installs the app or changes the user's config, and any `--allow` opt-in (say which, and why).
 
-Never: print or write secret values, change the user-level config's limits, or work around a cost
-limit.
+Never: print or write secret values, change the user-level config's limits or `allow:` list, or work
+around a cost limit.
 
 ## Troubleshooting
 

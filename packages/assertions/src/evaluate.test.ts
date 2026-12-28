@@ -383,7 +383,7 @@ const controls = obs([
 const stateCases: Array<[string, Assertion, boolean, RegExp]> = [
   ['unchecked passes when off', { unchecked: 'id:news' }, true, /is unchecked/],
   ['unchecked fails when on', { unchecked: 'id:remember' }, false, /is checked/],
-  ['unchecked fails on a control without the state', { unchecked: 'id:terms' }, false, /is not a checkbox or switch/],
+  ['unchecked fails on a control without the state', { unchecked: 'id:terms' }, false, /is not a checkbox, switch or radio button/],
   ['unchecked fails when missing', { unchecked: 'id:nope' }, false, /is not visible/],
   ['enabled passes', { enabled: 'id:back' }, true, /is enabled/],
   ['enabled fails when disabled', { enabled: 'id:pay' }, false, /is disabled/],

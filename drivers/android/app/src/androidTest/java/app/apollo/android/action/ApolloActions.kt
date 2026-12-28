@@ -240,7 +240,27 @@ object ApolloActions {
      * checked once focus has moved to another field (auto-advance).
      */
     fun typeChecked(field: AccessibilityNodeInfo, value: String, cleared: Boolean, type: (text: String, replacesAll: Boolean) -> Unit) {
-        val typed = object : TypedField {
+        val typed = typedField(field, type)
+        if (cleared) {
+            // A default comes back once the app has seen the field emptied.
+            awaitQuiet()
+            typeIntoClearedField(typed, value, ::debugLog)
+        } else {
+            typeIntoField(typed, value, ::debugLog)
+        }
+    }
+
+    /**
+     * After typing with no field focused: checks the one that has focus by now, if any (a key can give a
+     * field focus), with [app.apollo.android.action.checkBlindTyping].
+     */
+    fun checkWhatTookFocus(value: String) {
+        val field = focusedTextField() ?: return
+        checkBlindTyping(typedField(field) { _, _ -> }, value, ::debugLog)
+    }
+
+    private fun typedField(field: AccessibilityNodeInfo, type: (text: String, replacesAll: Boolean) -> Unit): TypedField =
+        object : TypedField {
             override val maxLength get() = field.maxTextLength // -1: none declared (TextView reports its LengthFilter)
             override val masked = field.isPassword
             override val tellsHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
@@ -265,14 +285,6 @@ object ApolloActions {
 
             override fun type(text: String, replacesAll: Boolean) = reportsChange(field) { type(text, replacesAll) }
         }
-        if (cleared) {
-            // A default comes back once the app has seen the field emptied.
-            awaitQuiet()
-            typeIntoClearedField(typed, value, ::debugLog)
-        } else {
-            typeIntoField(typed, value, ::debugLog)
-        }
-    }
 
     /** What [node] reads; "" while it shows its hint, where Android tells (API 26). */
     private fun shownText(node: AccessibilityNodeInfo): String =

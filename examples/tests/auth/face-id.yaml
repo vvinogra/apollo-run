@@ -1,3 +1,6 @@
+# Needs two opt-ins: clear-state (the open-app flow) and leave-app (sending the app to the
+# background): apollo-run run auth/face-id.yaml --allow clear-state,leave-app
+# The `device:` steps need none.
 name: Unlock with Face ID
 tags: [auth]
 platforms: [ios]          # skipped, with a reason, when the device is Android

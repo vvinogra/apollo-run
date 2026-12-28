@@ -161,13 +161,28 @@ export class Adb {
     await this.checked(serial, ['reverse', `tcp:${port}`, `tcp:${port}`], { signal, timeoutMs: 15_000 });
   }
 
-  /** Remove one reverse forward. A missing one is fine. */
-  async removeReverse(serial: string, port: number, signal?: AbortSignal): Promise<void> {
+  /**
+   * Remove one reverse forward, from the device's `port` to `hostPort` (the same one, as `reverse`
+   * makes it). A missing one is fine.
+   *
+   * The adb server stops allowing the device to connect to the host port as soon as it reads the
+   * request, before the device has closed its listener. A connection made in between aborts the
+   * whole server (`handle_packet disallowed connect`, seen here as "protocol fault"), and with it
+   * every forward and reverse of every device. So a second reverse, which nothing connects to,
+   * names the same host port until the first is gone.
+   */
+  async removeReverse(serial: string, port: number, signal?: AbortSignal, hostPort = port): Promise<void> {
     assertPort(port);
+    assertPort(hostPort);
+    const keeper = `localabstract:apollo-keep-${port}`;
+    const kept = await this.run(serial, ['reverse', keeper, `tcp:${hostPort}`], { signal, timeoutMs: 15_000 }).catch(() => undefined);
     const r = await this.run(serial, ['reverse', '--remove', `tcp:${port}`], { signal, timeoutMs: 15_000 });
     if (r.code !== 0 && !/not found|no devices|offline/i.test(r.stderr + r.stdout)) {
+      // The listener may still be there: leave the second reverse, so that it cannot abort the server.
       throw new Error(`adb reverse --remove tcp:${port} failed: ${r.stderr.trim()}`);
     }
+    // Not on `signal`: the first is gone, so this is only clean-up. A failure leaves a harmless entry.
+    if (kept?.code === 0) await this.run(serial, ['reverse', '--remove', keeper], { timeoutMs: 15_000 }).catch(() => undefined);
   }
 
   async devices(opts?: RunOptions): Promise<AdbDevice[]> {

@@ -125,15 +125,27 @@ test('media push and reverse forwards use fixed argument shapes', async () => {
   }
   await adb.reverse('S', 8080);
   assert.deepEqual(host.calls.at(-1)!.args, ['-s', 'S', 'reverse', 'tcp:8080', 'tcp:8080']);
+  // The second reverse names the same host port while the first goes, or the adb server can abort.
+  const before = host.calls.length;
   await adb.removeReverse('S', 8080);
-  assert.deepEqual(host.calls.at(-1)!.args, ['-s', 'S', 'reverse', '--remove', 'tcp:8080']);
+  assert.deepEqual(host.calls.slice(before).map((c) => c.args), [
+    ['-s', 'S', 'reverse', 'localabstract:apollo-keep-8080', 'tcp:8080'],
+    ['-s', 'S', 'reverse', '--remove', 'tcp:8080'],
+    ['-s', 'S', 'reverse', '--remove', 'localabstract:apollo-keep-8080'],
+  ]);
+  // The host port may differ from the device's: that is the one to keep allowed.
+  const other = host.calls.length;
+  await adb.removeReverse('S', 8080, undefined, 9090);
+  assert.deepEqual(host.calls[other]!.args, ['-s', 'S', 'reverse', 'localabstract:apollo-keep-8080', 'tcp:9090']);
   await assert.rejects(adb.reverse('S', 0), /invalid port/);
   host.hooks.unshift((c) => (c.args.join(' ') === '-s L reverse --list' ? { code: 0, stdout: 'UsbFfs tcp:7777 tcp:7777\nhost-19 tcp:3000 tcp:8081\n(reverse) localabstract:x tcp:5000\n\n', stderr: '' } : undefined));
   assert.deepEqual(await adb.reverses('L'), [{ device: 7777, host: 7777 }, { device: 3000, host: 8081 }]);
   assert.equal(await adb.hasReverse('L', 7777), true);
   assert.equal(await adb.hasReverse('L', 3000), false);
   host.hooks.push((c) => (c.args.includes('reverse') ? { code: 1, stdout: '', stderr: 'error: closed' } : undefined));
+  const failing = host.calls.length;
   await assert.rejects(adb.removeReverse('S', 8080), /closed/);
+  assert.ok(!host.calls.slice(failing).some((c) => c.args.join(' ') === '-s S reverse --remove localabstract:apollo-keep-8080'), 'a failed removal keeps the second reverse');
   host.hooks.push((c) => (c.args.includes('emu') ? { code: 1, stdout: '', stderr: 'error: no emulator' } : undefined));
   await assert.rejects(adb.emu('emulator-5554', ['network', 'status']), /no emulator/);
   assert.equal(adb.remoteServer, false);

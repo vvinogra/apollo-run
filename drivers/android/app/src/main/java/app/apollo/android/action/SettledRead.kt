@@ -66,7 +66,9 @@ class SettledRead<F : Any, T, S>(private val screen: SettledScreen<F, T, S>) {
                 val firstTaken = screen.now()
                 val tree = screen.readTree()
                 val treeMs = screen.now() - firstTaken
-                if (treeMs < pollMs) screen.sleep(pollMs - treeMs)
+                // No longer than the time left: a long poll must not carry the wait past the cap.
+                val pause = min(pollMs - treeMs, capMs - elapsed())
+                if (pause > 0) screen.sleep(pause)
 
                 val secondSince = screen.now()
                 val second = screen.capture() ?: break

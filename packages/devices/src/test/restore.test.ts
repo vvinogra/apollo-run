@@ -284,7 +284,8 @@ function mockLocationDevice(before: string, capabilities = ['reset_location'], u
   host.hooks.push((c) => {
     const line = c.args.join(' ');
     const uidLine = uidMode === undefined ? '' : `Uid mode: MOCK_LOCATION: ${uidMode}\n`;
-    if (line.includes('appops get app.apollo.android android:mock_location')) return ok(uidLine + (mode === 'unset' ? 'No operations.\n' : `MOCK_LOCATION: ${mode}; time=+1s ago\n`));
+    // Without an entry of its own the package is in the op's default mode, which API 34 names.
+    if (line.includes('appops get app.apollo.android android:mock_location')) return ok(uidLine + (mode === 'unset' ? 'No operations.\nDefault mode: deny\n' : mode === 'bare' ? 'No operations.\n' : `MOCK_LOCATION: ${mode}; time=+1s ago\n`));
     const set = /appops set app\.apollo\.android android:mock_location (\w+)$/.exec(line);
     if (!set) return undefined;
     mode = set[1]!;
@@ -302,7 +303,7 @@ function mockLocationDevice(before: string, capabilities = ['reset_location'], u
 }
 
 test('android: a mocked location is reset on release, then the mock location app-op is put back', async () => {
-  for (const [before, after] of [['deny', 'deny'], ['unset', 'default'], ['allow', 'allow']] as const) {
+  for (const [before, after] of [['deny', 'deny'], ['unset', 'deny'], ['bare', 'deny'], ['allow', 'allow']] as const) {
     const { driver, rpc, mode, resets } = mockLocationDevice(before);
     await driver.start();
     await driver.perform({ type: 'set_location', lat: 50.45, lon: 30.52 });
@@ -350,7 +351,7 @@ test('android: a phone that refuses appops set reports no release failure, as no
 });
 
 test('android: an appops read that fails at release still puts the app-op back', async () => {
-  for (const [before, after] of [['deny', 'deny'], ['unset', 'default'], ['allow', 'allow']] as const) {
+  for (const [before, after] of [['deny', 'deny'], ['unset', 'deny'], ['bare', 'deny'], ['allow', 'allow']] as const) {
     const { driver, host, mode, resets } = mockLocationDevice(before);
     await driver.start();
     await driver.perform({ type: 'set_location', lat: 50.45, lon: 30.52 });

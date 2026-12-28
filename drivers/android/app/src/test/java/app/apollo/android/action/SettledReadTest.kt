@@ -61,8 +61,8 @@ class SettledReadTest {
         }
     }
 
-    private fun observe(screen: FakeScreen, capMs: Long = 5_000): SettledRead.Result<String, String> {
-        val result = SettledRead(screen).run(100, capMs)
+    private fun observe(screen: FakeScreen, capMs: Long = 5_000, pollMs: Long = 100): SettledRead.Result<String, String> {
+        val result = SettledRead(screen).run(pollMs, capMs)
         assertTrue("every frame is released", screen.frames.all { it.released })
         return result
     }
@@ -121,6 +121,15 @@ class SettledReadTest {
         val r = observe(screen, capMs = 1_000)
         assertFalse(r.stable)
         assertTrue("took ${screen.clock} ms", screen.clock < 1_500)
+    }
+
+    @Test
+    fun aPollLongerThanTheCapDoesNotCarryTheWaitPastIt() {
+        for (pixels in listOf<(Long) -> String>({ "home" }, { "frame $it" })) {
+            val screen = FakeScreen(pixels)
+            observe(screen, capMs = 1_000, pollMs = 60_000)
+            assertTrue("took ${screen.clock} ms", screen.clock < 1_500)
+        }
     }
 
     @Test

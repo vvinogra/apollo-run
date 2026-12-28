@@ -2,6 +2,7 @@
 
 package app.apollo.android.action
 
+import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -66,8 +67,9 @@ class SettledRead<F : Any, T, S>(private val screen: SettledScreen<F, T, S>) {
                 val firstTaken = screen.now()
                 val tree = screen.readTree()
                 val treeMs = screen.now() - firstTaken
-                // No longer than the time left: a long poll must not carry the wait past the cap.
-                val pause = min(pollMs - treeMs, capMs - elapsed())
+                // No longer than the time left, so a long poll does not carry the wait past the cap. But
+                // not nothing once that is used up: two frames taken back to back match while changing.
+                val pause = min(pollMs - treeMs, max(capMs - elapsed(), MIN_PAUSE_MS))
                 if (pause > 0) screen.sleep(pause)
 
                 val secondSince = screen.now()
@@ -115,6 +117,7 @@ class SettledRead<F : Any, T, S>(private val screen: SettledScreen<F, T, S>) {
     companion object {
         const val IDLE_MS = 200L
         const val MAX_EVENT_REJECTIONS = 3
+        const val MIN_PAUSE_MS = 100L
 
         /** Limit of a repeated idle wait, so a screen that starts animating does not use up the whole cap. */
         const val REIDLE_CAP_MS = 1_000L

@@ -1047,8 +1047,8 @@ test('the check after the last step is shown a message that step produced and th
     assert.equal(res.status, 'passed', res.message);
     const look = userText(s.calls[2]!);
     const [earlier, now] = look.split('Current screen:') as [string, string];
-    assert.match(earlier, /Screen that step ended on:\n[\s\S]*"Saved"/);
-    assert.doesNotMatch(earlier.split('Screen that step ended on:')[0]!, /TextView "Saved"/, 'it was not there before the tap');
+    assert.match(earlier, /Screen that action ended on:\n[\s\S]*"Saved"/);
+    assert.doesNotMatch(earlier.split('Screen that action ended on:')[0]!, /TextView "Saved"/, 'it was not there before the tap');
     assert.doesNotMatch(now, /TextView "Saved"/, 'it is gone from the screen now');
     assert.match(look, /at most 5 times, up to 30 s each/);
     if (verifyExpected) assert.match(userText(s.calls[3]!), /Screen when the agent finished:\n[\s\S]*"Saved"[\s\S]*Screen now:/);
@@ -1066,6 +1066,6 @@ test('the check is shown no earlier screen unless the step right before it acted
     const s = setup(script, { test: t });
     const res = await runTest({ test: t, driver: new ToastDriver(), llm: s.factory, budget: s.budget, sink: s.sink, assertions: async () => ({ passed: true, message: 'ok' }) });
     assert.equal(res.status, 'passed', `${name}: ${res.message}`);
-    assert.doesNotMatch(userText(s.calls.at(-1)!), /that step ended on/, name);
+    assert.doesNotMatch(userText(s.calls.at(-1)!), /that action ended on/, name);
   }
 });

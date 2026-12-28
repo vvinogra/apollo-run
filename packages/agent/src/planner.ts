@@ -426,7 +426,7 @@ export const MAX_OBSERVE_WAITS = 5;
 
 const OBSERVE_ONLY_RULE = `This step only checks: answer done or failed from the screen as it is. You may wait for it, at most ${MAX_OBSERVE_WAITS} times, up to 30 s each. Any other action (tapping, scrolling, typing, closing the keyboard) is not performed and fails the step.`;
 /** The verifier's rule for a short-lived message, said to a check that looks after the step that made it. */
-const ENDED_RULE = 'The step before this one ended with the screens below. A short-lived message (a toast, a snackbar) that may be gone now counts as shown only when it is on the screen that step ended on, was not on the screen before its last action, and nothing on the current screen contradicts it. Judge everything else from the current screen.';
+const ENDED_RULE = 'The screens below are from the last action performed before this check: the screen it was performed on and the screen it ended on. A short-lived message (a toast, a snackbar) that may be gone now counts as shown only when it is on the screen that action ended on, was not on the screen before the action, and nothing on the current screen contradicts it. Judge everything else from the current screen.';
 
 /**
  * The user message: goal, history, policy, the earlier steps and what they kept, the planner's last plan and
@@ -465,10 +465,10 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
       ...(input.limits ? { limits: input.limits } : {}),
       ...(input.platform ? { platform: input.platform } : {}),
     });
-    const head = `${ENDED_RULE}\n\nScreen before the last action of that step (element list only):\n${listed(input.ended.before).text}\n\nScreen that step ended on:\n`;
+    const head = `${ENDED_RULE}\n\nScreen before that action (element list only):\n${listed(input.ended.before).text}\n\nScreen that action ended on:\n`;
     const after = listed(input.ended.after);
     if (input.endedScreenshot === false) parts.push({ type: 'text', text: `${head}${after.text}` });
-    else parts.push({ type: 'text', text: `${head}${after.text}\n\nScreenshot that step ended on:` }, after.image);
+    else parts.push({ type: 'text', text: `${head}${after.text}\n\nScreenshot that action ended on:` }, after.image);
   }
   if (input.previousObservation) {
     parts.push({ type: 'text', text: 'Previous screenshot (before your last action):' });

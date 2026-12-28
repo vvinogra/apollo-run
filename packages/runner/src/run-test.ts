@@ -1122,7 +1122,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     // asks to check, and (pro) the expected state.
     const asked = [
       ...(planned.expected !== undefined ? [memory.fill(planned.expected)] : []),
-      ...(entry.checks ? [`what this step asks to check holds on the current screen. Its actions are already done: ${text}`] : []),
+      ...(entry.checks ? [`what this step asks to check holds once its actions are done. They are already done: ${text}`] : []),
     ].join('\nAlso: ');
     emit({ type: 'replay', index, status: 'attempt' });
     attempted.add(index);

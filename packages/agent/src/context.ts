@@ -253,7 +253,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
   }
   const smallest = keeps[keeps.length - 1]!;
   /** `notes`: the most characters of the notes shown, 0 when they are left out. */
-  type Candidate = { keep: number; limits: ObservationLimits | undefined; previous: boolean; cut?: boolean; plan: boolean; notes: number; earlierSteps?: number; earlierKept?: number; endedShot?: boolean };
+  type Candidate = { keep: number; limits: ObservationLimits | undefined; previous: boolean; cut?: boolean; plan: boolean; notes: number; earlierSteps?: number; earlierKept?: number; endedShot?: boolean; ended?: boolean };
   const scrub = input.scrub ?? ((t: string) => t);
   const lastPlan = input.lastPlan ? cutText(scrub(input.lastPlan), PLAN_MAX_CHARS) : undefined;
   const notes = input.notes ? scrub(input.notes) : undefined;
@@ -289,6 +289,8 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
     for (const max of NOTES_CUTS) if (earlierKept > max) candidates.push({ ...lean, earlierKept: max });
     candidates.push({ ...lean, earlierKept: 0 });
   }
+  // Last of all the earlier screens go: a check then judges the current one, as a step without them does.
+  if (input.ended) candidates.push({ ...candidates[candidates.length - 1]!, ended: false });
   let tokens = 0;
   for (const [i, c] of candidates.entries()) {
     const h = compactHistory(c.cut ? shortTurns : turns, c.keep);
@@ -301,7 +303,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
       ...(h.summary ? { historySummary: h.summary } : {}),
       ...(c.limits ? { limits: c.limits } : {}),
       ...(c.previous && input.previousObservation ? { previousObservation: input.previousObservation } : {}),
-      ...(input.ended ? { ended: input.ended, ...(c.endedShot === false ? { endedScreenshot: false } : {}) } : {}),
+      ...(input.ended && c.ended !== false ? { ended: input.ended, ...(c.endedShot === false ? { endedScreenshot: false } : {}) } : {}),
       ...(c.plan && lastPlan ? { lastPlan } : {}),
       ...(notes && c.notes ? { notes: cutText(notes, c.notes) } : {}),
       ...(earlier && (earlier.steps.length || earlier.kept.length) ? { earlier } : {}),
@@ -311,6 +313,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
     if (!value.lastPlan) delete message.lastPlan;
     if (!value.notes) delete message.notes;
     if (!value.earlier) delete message.earlier;
+    if (!value.ended) delete message.ended;
     tokens = estimatePrompt(system, plannerMessage(message), schema, ctx?.imageTokens);
     if (tokens <= budget) {
       if (i === 0) return { ok: true, value, tokens };

@@ -1419,7 +1419,8 @@ test('after a replayed step, the look at it and the check are shown what its act
     assert.equal(second.res.status, 'passed', `${name}: ${second.res.message}`);
     assert.equal(second.res.cache!.hits, 1, name);
     assert.equal(prompts.length, 1, name);
-    assert.match(prompts[0]!, /Screen that step ended on:\n[\s\S]*"Saved"[\s\S]*Current screen:/, name);
+    assert.match(prompts[0]!, /Screen that action ended on:\n[\s\S]*"Saved"[\s\S]*Current screen:/, name);
+    assert.doesNotMatch(prompts[0]!.split('History:')[0]!, /current screen/, 'the goal must not rule the gone message out');
   }
 });
 

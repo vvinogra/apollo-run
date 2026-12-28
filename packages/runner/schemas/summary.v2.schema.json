@@ -539,7 +539,7 @@
         },
         "warning": {
           "type": "boolean",
-          "description": "true: the run recovered (a device set aside after its reset failed) or the test's result stands (a failed teardown), and the exit code did not change for it. false: it is counted in the exit code."
+          "description": "true: the run recovered (a device set aside after its reset failed) or the test's result stands (a failed teardown, a push that only the shell posted), and the exit code did not change for it. false: it is counted in the exit code."
         }
       },
       "required": [

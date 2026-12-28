@@ -449,6 +449,7 @@ plan, with three more fields:
 | `reports_write_failed` | The reports (junit.xml, summary.md, summary.json) could not be written. | 3 | no |
 | `network_capture_incomplete` | A test's network capture is incomplete or missing; the test's own result stands. | 3 | yes |
 | `retry_incomplete` | A retry of a failed test ended in an error, not a verdict, so the failed result stands. Exit 4 when the retry was stopped with the run. | 3 | yes |
+| `push_not_delivered` | A warning: a push step without android_action passed on Android, but only the shell posted a notification; the app never received the push. | none (a warning) | no |
 | `teardown_failed` | A warning: a test's teardown did not pass; the test's own result stands. | none (a warning) | no |
 | `cancelled_by_signal` | The run was cancelled (Ctrl-C or SIGTERM) before it finished. | 4 | yes |
 | `cost_limit_reached` | The run reached its cost limit before it finished. | 4 | no |
@@ -519,7 +520,8 @@ The tests and suites `run` would select, without running anything or reading a s
   "suiteDetails": [
     { "id": "smoke", "file": ".apollo/suites/smoke.yaml", "name": "Smoke", "description": null }
   ],
-  "problems": []
+  "problems": [],
+  "warnings": []
 }
 ```
 
@@ -533,7 +535,9 @@ holds more than one kind of file (the workspace root, or one folder for two of t
 and suites), only a file with a `tests:` key is a suite and env files are not checked on their
 own. Flows are checked there only in the subfolders of a folder shared just with suites or env
 files, and only the files with a `steps:` key. With any problem the listing is still printed and the
-command exits 2.
+command exits 2. `warnings` (`file`, `message`) names steps of the listed tests that pass but do
+less than they read like, such as a `push` without `android_action`; they do not change the exit
+code, and are also written to stderr.
 
 ### `devices --json`
 

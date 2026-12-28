@@ -10,6 +10,7 @@ export { Adb, parseAdbDevices, resolveAdbPath, ANDROID_HELPER_PACKAGES } from '.
 export type { AdbOptions, AdbDevice } from './android/adb.js';
 export { IosSimulatorDriver, IOS_DRIVER_RUNNER_BUNDLE_ID, IOS_LAUNCH_TIMEOUT_MS, resolveIosArtifacts } from './ios/IosSimulatorDriver.js';
 export type { IosSimulatorDriverOptions, IosDriverArtifacts } from './ios/IosSimulatorDriver.js';
+export { IOS_SYSTEM_ALERT_ROLE, SPRINGBOARD, frontApp, iosSystemAlerts } from './ios/springboard.js';
 export { Simctl, parseSimctlList } from './ios/simctl.js';
 export { IosDeviceDriver, isRunnerBundleId, runnerBundleIdFromXctestrun, resolveIosDeviceArtifacts, xcodebuildHint, DEFAULT_DEVICE_READINESS_TIMEOUT_MS, DEVICE_PORT_RANGE } from './ios/IosDeviceDriver.js';
 export type { IosDeviceDriverOptions, IosDeviceArtifacts } from './ios/IosDeviceDriver.js';

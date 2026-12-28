@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { LlmError, type Usage } from '@apollo-run/providers';
-import { DriverNotReadyError, type Driver, type DriverAction, type Observation, type PermissionState, type Platform, type Point, type UiNode } from '@apollo-run/devices';
+import { DriverNotReadyError, frontApp, type Driver, type DriverAction, type Observation, type PermissionState, type Platform, type Point, type UiNode } from '@apollo-run/devices';
 import type { Profile, ResolvedAction, Selector, StepResult, StepAction } from './index.js';
 import { targetsOf, type ActionIntent, type TargetRef } from './intents.js';
 import { formatObservation, screenSize, type ObservationLimits, type Scrub } from './observation.js';
@@ -899,13 +899,17 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
     if (policy.allowLeaveApp || allowedApps.length === 0) return undefined;
     // iOS reports "" for any app it was not told about (SpringBoard included), Android when it cannot tell.
     if (!obs.foregroundApp) return `foreground app unknown ${when} (allowed: ${allowedApps.join(', ')})`;
-    if (allowedApps.includes(obs.foregroundApp)) return undefined;
-    return `outside the app under test: ${JSON.stringify(obs.foregroundApp)} is in the foreground ${when} (allowed: ${allowedApps.join(', ')})`;
+    const front = frontApp(obs);
+    if (allowedApps.includes(front)) return undefined;
+    return `outside the app under test: ${JSON.stringify(front)} is in the foreground ${when} (allowed: ${allowedApps.join(', ')})`;
   };
   /** With `allowLeaveApp`: says that another app is in front, or undefined when one of the test's is (or it has none). */
   const otherApp = (obs: Observation): string | undefined => {
-    if (!policy.allowLeaveApp || allowedApps.length === 0 || allowedApps.includes(obs.foregroundApp)) return undefined;
-    return `${obs.foregroundApp ? `${JSON.stringify(obs.foregroundApp)} is` : 'an unknown app is'} in the foreground, not the app under test (${allowedApps.join(', ')})`;
+    const front = frontApp(obs);
+    if (!policy.allowLeaveApp || allowedApps.length === 0 || allowedApps.includes(front)) return undefined;
+    // iOS: the app is still there, under the alert; naming SpringBoard would read as if it had closed.
+    if (front !== obs.foregroundApp && allowedApps.includes(obs.foregroundApp)) return 'a system alert is in front of the app under test';
+    return `${front ? `${JSON.stringify(front)} is` : 'an unknown app is'} in the foreground, not the app under test (${allowedApps.join(', ')})`;
   };
   /** Added to that note when this step's action brought the other app up and the test goes on without an agent. */
   const answerFirst = (obs: Observation): string => (

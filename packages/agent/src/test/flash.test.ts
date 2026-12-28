@@ -477,6 +477,31 @@ test('needsApp: a prompt the step itself opened is to be answered before done, w
   assert.equal((await step({ performed: [{ action: { type: 'tap', target: { x: 1, y: 1 } }, before: 'a', after: 'b' }] }, [dialog(), home()])).told[0], true);
 });
 
+test('iOS: a system alert over the app counts as another app in front, though the driver still reports the app', async () => {
+  const alert = (): Observation => {
+    const app = login();
+    const box = { x: 60, y: 300, width: 270, height: 220 };
+    return { ...app, screenshot: shot(9), hierarchy: [...app.hierarchy, node({ index: 90, role: 'alert', text: '"Shop" Would Like to Access the Camera', bounds: box, children: [91] }), node({ index: 91, role: 'button', text: 'Allow', bounds: { ...box, y: 470, height: 50 } })] };
+  };
+  const step = async (allowLeaveApp: boolean) => {
+    const { llm, calls } = fakeLlm({ planner: [act({ type: 'tap', target: { description: 'Take photo', index: 4 } }), act({ type: 'tap', target: { description: 'Allow', index: 91 } }), done('ok')] });
+    const driver = new FakeDriver([login(), alert(), home()]);
+    const res = await runFlashStep({
+      goal: 'Tap Take photo', driver, llm, signal: new AbortController().signal, maxActions: 5,
+      appIds: ['com.example.app'], allow: { allowLeaveApp }, needsApp: () => true, platform: 'ios',
+    });
+    return { res, prompts: calls.map(userText), taps: driver.performed.length };
+  };
+  const free = await step(true);
+  assert.equal(free.res.status, 'passed', free.res.reason);
+  assert.equal(free.taps, 2);
+  assert.ok(free.prompts[1]!.includes('a system alert is in front of the app under test; if it is a permission prompt, answer it before `done`'), free.prompts[1]);
+  assert.ok(!free.prompts[0]!.includes('system alert'));
+  const stays = await step(false);
+  assert.equal(stays.res.status, 'failed');
+  assert.equal(stays.taps, 1, 'stay_in_app: Allow is not tapped');
+});
+
 test('a step that starts outside the app may only launch it first', async () => {
   for (const foregroundApp of ['com.android.chrome', '']) {
     {

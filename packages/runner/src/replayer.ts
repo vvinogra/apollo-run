@@ -14,7 +14,7 @@ import {
   type ResolvedAction,
   type StepAction,
 } from '@apollo-run/agent';
-import type { Driver, DriverAction, Observation, Point, StableObservation, UiNode } from '@apollo-run/devices';
+import { frontApp, type Driver, type DriverAction, type Observation, type Point, type StableObservation, type UiNode } from '@apollo-run/devices';
 import { refind, sameScreen, scalePoint, type CachedAction, type CachedStep, type Screen } from '@apollo-run/replay';
 import { containsSecretPlaceholder } from '@apollo-run/spec';
 
@@ -196,7 +196,7 @@ export async function replayStep(input: ReplayStepInput): Promise<ReplayStepOutc
     });
     return obs;
   };
-  const outside = (obs: Observation): boolean => allowed.length > 0 && !allowed.includes(obs.foregroundApp);
+  const outside = (obs: Observation): boolean => allowed.length > 0 && !allowed.includes(frontApp(obs));
   try {
     const needed = actionsCost(entry.actions.map((a) => a.action));
     if (needed > input.maxActions) throw new Miss(`the cached step needs ${needed} action(s) and ${input.maxActions} are left`);
@@ -207,7 +207,7 @@ export async function replayStep(input: ReplayStepInput): Promise<ReplayStepOutc
       signal.throwIfAborted();
       const what = `action ${i + 1} (${cached.action.type})`;
       if (outside(obs) && !(cached.action.type === 'launch_app' && allowed.includes(cached.action.appId))) {
-        const app = `the foreground app ${JSON.stringify(obs.foregroundApp)} is not a test app`;
+        const app = `the foreground app ${JSON.stringify(frontApp(obs))} is not a test app`;
         if (!input.leaveApp) throw new Miss(`${what}: ${app}`);
         if (POINTED.has(cached.action.type) && !cached.selector) throw new Miss(`${what}: ${app} and the action has no selector`);
       }
@@ -269,7 +269,7 @@ export async function replayStep(input: ReplayStepInput): Promise<ReplayStepOutc
       const selector = node ? selectorOf(node, input.scrub) : undefined;
       actions.push({ action, ...(selector ? { selector } : {}), before, after: screenshotHash(obs) });
     }
-    if (outside(obs)) throw new Miss(`the step ended outside the app under test (${JSON.stringify(obs.foregroundApp)} in the foreground)`);
+    if (outside(obs)) throw new Miss(`the step ended outside the app under test (${JSON.stringify(frontApp(obs))} in the foreground)`);
     return { kind: 'hit', actions, used };
   } catch (err) {
     if (signal.aborted) return { kind: 'aborted', actions, used };

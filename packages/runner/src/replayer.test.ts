@@ -886,6 +886,14 @@ test('a replayed test may answer a permission dialog, by selector only, and neve
   assert.match(away.reason, /the step ended outside the app under test/);
 });
 
+test('iOS: a replay that ends with a system alert over the app is a miss', async () => {
+  const { driver } = stubDriver([button(1, { text: 'Take photo' }), { ...button(2, { text: 'Would Like to Access the Camera' }), role: 'alert' }]);
+  const wait = { action: { type: 'wait' as const, ms: 1 }, before: 'a', after: 'b' };
+  const out = await replayStep({ entry: entryOf([wait]), signal: new AbortController().signal, maxActions: 10, appIds: [SHOP_APP], leaveApp: true, onEvent: () => {}, driver: { ...driver, waitForStable: async (o) => ({ ...(await driver.waitForStable(o)), foregroundApp: SHOP_APP }) } });
+  assert.equal(out.kind, 'miss');
+  assert.match(out.kind === 'miss' ? out.reason : '', /ended outside the app under test \("com\.apple\.springboard"/);
+});
+
 test('a live check that acts after a replay hit marks the step detoured: its entry is dropped', async () => {
   const store = newStore();
   const cache = { store, appVersion: '1' };

@@ -6,3 +6,4 @@
 - [x] 1.5 Checked on an Android 14 emulator with a real permission dialog, and an app that closes or crashes
 - [x] 1.6 After a partial replay the live planner is told what was already done (found in 1.5)
 - [x] 1.7 A dialog a step opened is answered before an assert that needs the app (found when 1.5 was repeated)
+- [x] 1.8 The same on iOS, where the app stays the foreground app under a system alert (found on an iOS 18.6 simulator)

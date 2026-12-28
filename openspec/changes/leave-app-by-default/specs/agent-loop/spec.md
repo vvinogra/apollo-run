@@ -15,6 +15,10 @@ In a test run the agent SHALL be able to act outside the app under test, unless 
 - **WHEN** the next step on the device is an action step such as `Tap "Don't allow"`, or the checks before it hold with the dialog open
 - **THEN** the planner is told only that another app is in front, and may leave the dialog open
 
+#### Scenario: Alert on iOS
+- **WHEN** an iOS system alert lies over the app, which the driver still reports as the foreground app
+- **THEN** it counts as another app in front, for the planner's note, for `stay_in_app` and for a replay
+
 #### Scenario: Test that stays in its app
 - **WHEN** a test with `stay_in_app: true` has another app in the foreground and the planner taps in it
 - **THEN** the tap is not performed and the step fails

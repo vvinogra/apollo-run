@@ -1,4 +1,4 @@
-import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type ActionPolicy, type EarlierSteps, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@apollo-run/agent';
+import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type ActionPolicy, type ActionScreens, type EarlierSteps, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@apollo-run/agent';
 import type { Driver, Observation, Platform } from '@apollo-run/devices';
 import { UNKNOWN_APP_VERSION, stepKeys, type CacheScope, type CachedStep, type StepEntryInput } from '@apollo-run/replay';
 import { usdOver, usdReached, type CostMeter, type Role } from '@apollo-run/providers';
@@ -786,6 +786,8 @@ interface Planned {
   expected?: string;
   /** Flash: the expected_state text the step's cache key holds, as pro's does; a later step checks it. */
   keyExpected?: string;
+  /** The check-only step right after an action step: it is shown what that step's last action produced. */
+  sees?: true;
 }
 
 interface StepRun {
@@ -1134,6 +1136,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       ...(first ? { first } : {}),
       ...(input.stable ? { stable: input.stable } : {}),
       onEvent: input.vault ? scrubEvents(onEvent, scrub)! : onEvent,
+      onActionScreens,
     });
     const used = outcome.used;
     if (outcome.kind === 'aborted') {
@@ -1148,7 +1151,9 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       }
       // It only looks: its waits are no part of the step's path, and what it was asked is no part of
       // the step's own text, so only the entry's own flag is carried on.
-      const { checks: _looked, ...check } = await live(maxActions - used, `Verify (observe only): ${asked}`);
+      // What a look writes down is no value the step was given: the step kept none when it was recorded,
+      // and a `keep` here would make every later step run live.
+      const { checks: _looked, keep: _kept, ...check } = await live(maxActions - used, `Verify (observe only): ${asked}`);
       const reason = check.status === 'passed'
         ? check.reason
         : `${check.reason} (the step's actions were replayed from the replay cache without the model, then this check ran live; if the app or the step changed, rerun with --cache update to record the step live again)`;
@@ -1166,6 +1171,13 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     const rest = await live(maxActions - used);
     return { ...rest, actions: [...outcome.actions, ...rest.actions], actionsUsed: used + (rest.actionsUsed ?? rest.actions.length) };
   };
+
+  /**
+   * The screens around the latest action step's last device action, for a look made after it: a
+   * short-lived message it produced (a toast, a snackbar) may be gone by the time the look is made.
+   */
+  let ended: ActionScreens | undefined;
+  const onActionScreens = (screens: ActionScreens): void => { ended = screens; };
 
   const runStep = async (
     planned: Planned,
@@ -1299,6 +1311,10 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         return runFlashStep({
         goal: check ?? goal,
         ...(check !== undefined || planned.phase === 'check' ? { observeOnly: true } : {}),
+        // The look after this step's replayed actions, and the check right after the last step, are
+        // shown what that step's last action produced; no other look follows its action step.
+        ...((check !== undefined || planned.sees) && ended ? { ended } : {}),
+        onActionScreens,
         ...(filled.expected !== undefined ? { expected: filled.expected } : {}),
         ...(behind.length || earlier.kept.length ? { earlier: { steps: behind, kept: [...earlier.kept] } } : {}),
         driver: dev.driver,
@@ -1321,6 +1337,8 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         },
       });
       };
+      // What an earlier step's action produced is no part of what this step is judged by.
+      if (planned.phase !== 'check') ended = undefined;
       // A replay cannot use what earlier steps kept, so a step that was given something runs live.
       const cacheable = cacheReads && planned.phase !== 'check' && planned.phase !== 'teardown';
       const replays = cacheable && !earlier.kept.length;
@@ -1395,7 +1413,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     const first = test.expected_state.find((s) => s.kind === 'action')!;
     // On the device of the last action, as when that step judged it.
     const on = test.steps.findLast((s) => s.kind === 'action')?.device;
-    plan.push({ step: { kind: 'action', text: expected, source: first.source, ...(on !== undefined ? { device: on } : {}) }, phase: 'check', goal: `Verify (observe only): ${expected}`, expected });
+    plan.push({ step: { kind: 'action', text: expected, source: first.source, ...(on !== undefined ? { device: on } : {}) }, phase: 'check', goal: `Verify (observe only): ${expected}`, expected, ...(last >= 0 ? { sees: true as const } : {}) });
   }
   plan.push(...test.expected_state.filter((s) => s.kind === 'assert').map((step): Planned => ({ step, phase: 'expected' })));
   // With expected-state text, the last action step's heal waits until everything after it has passed:

@@ -79,7 +79,7 @@ function compiled(steps: ResolvedStep[], extra: Partial<CompiledTest> = {}): Com
   };
 }
 
-interface Run { res: TestResult; calls: number; events: TestEvent[]; app: FakeApp; /** What `sink.finish` got. */ finished?: TestResult }
+interface Run { res: TestResult; calls: number; requests: unknown[]; events: TestEvent[]; app: FakeApp; /** What `sink.finish` got. */ finished?: TestResult }
 
 /** Run `t` on `app`, advancing the fake clock whenever the test is idle; counts model calls. */
 async function run(
@@ -92,6 +92,7 @@ async function run(
   const { budgetConfig, runSignal, verifier, trace, ...rest } = input;
   const budget = new RunBudget({ clock, ...(budgetConfig ? { config: budgetConfig } : {}), ...(runSignal ? { signal: runSignal } : {}) }).startTest(t);
   let calls = 0;
+  const requests: unknown[] = [];
   const llm = (meter: CostMeter) => {
     const fake = fakeLlm({ planner, verifier: verifier ?? [] }, { meter });
     return new Proxy(fake.llm, {
@@ -100,6 +101,7 @@ async function run(
         if (typeof v !== 'function') return v;
         return (...args: unknown[]) => {
           calls++;
+          requests.push(args[0]);
           return (v as (...a: unknown[]) => unknown).apply(target, args);
         };
       },
@@ -111,7 +113,7 @@ async function run(
     test: t, driver: app, llm, budget, sink: { onEvent: (e) => events.push(e), finish: (r) => { finished = r; trace?.push('finish'); } }, appIds: [SHOP_APP], platform: 'android', graceMs: 50, ...rest,
   });
   const res = await driveClock(clock, pending, 100);
-  return { res, calls, events, app, ...(finished ? { finished } : {}) };
+  return { res, calls, requests, events, app, ...(finished ? { finished } : {}) };
 }
 
 const newStore = (): MemoryReplayCache => new MemoryReplayCache({ warn: () => {} });
@@ -1381,4 +1383,53 @@ test('healEntry: only a step the store would keep heals', () => {
   const typed = { action: { type: 'input_text' as const, text: 'hunter2-secret' }, before: 'a', after: 'b' };
   assert.ok(healEntry({ step: recorded({ actions: [typed] }), key, profile: 'flash' }), 'no redactor: nothing to refuse');
   assert.equal(healEntry({ step: recorded({ actions: [typed] }), key, profile: 'flash', redact }), undefined, 'the store would refuse it as a secret');
+});
+
+/** The counter app, with a "Saved" toast after Next that lasts for one look. */
+function toastApp(): FakeApp {
+  const app = counterApp();
+  const [main] = [app.screens.main!];
+  const next = main.render;
+  app.screens.main = {
+    render: (a) => [
+      ...next(a).map((n) => (n.key === 'next' ? { ...n, onTap: (x: FakeApp) => { x.data.toast = 2; } } : n)),
+      ...(Number(a.data.toast ?? 0) > 0 ? [{ key: 'toast', className: 'android.widget.TextView', id: 'toast', text: 'Saved', bounds: { x: 0, y: 2200, width: 1080, height: 80 } }] : []),
+    ],
+  };
+  return new FakeApp(app, { onStable: (a) => { a.data.toast = Number(a.data.toast ?? 0) - 1; } });
+}
+
+const userText = (request: unknown): string =>
+  (request as { messages: { role: string; content: string | { type: string; text?: string }[] }[] }).messages
+    .filter((m) => m.role === 'user')
+    .flatMap((m) => (typeof m.content === 'string' ? [m.content] : m.content.map((p) => p.text ?? '')))
+    .join('\n');
+
+test('after a replayed step, the look at it and the check are shown what its actions produced', async () => {
+  const doneNow = (): FakeStep => reply({ ...base, decision: { status: 'done', reason: 'done', checks: 'now' } });
+  for (const [name, tc, record, replayed] of [
+    ['expected_state', compiled([step('Tap Next')], { expected_state: [step('A "Saved" toast')] }), [tapNext(), done(), done()], [done()]],
+    ['the step\'s own check', compiled([step('Tap Next and check a "Saved" toast')]), [tapNext(), doneNow()], [done()]],
+  ] as const) {
+    const cache = { store: newStore(), appVersion: '1' };
+    const first = await run(tc, [...record], { cache }, toastApp());
+    assert.equal(first.res.status, 'passed', `${name}: ${first.res.message}`);
+    const second = await run(tc, [...replayed], { cache }, toastApp());
+    const prompts = second.requests.map(userText);
+    assert.equal(second.res.status, 'passed', `${name}: ${second.res.message}`);
+    assert.equal(second.res.cache!.hits, 1, name);
+    assert.equal(prompts.length, 1, name);
+    assert.match(prompts[0]!, /Screen that step ended on:\n[\s\S]*"Saved"[\s\S]*Current screen:/, name);
+  }
+});
+
+test('what the look at a replayed step writes down does not stop later steps replaying', async () => {
+  const doneNow = (keep = ''): FakeStep => reply({ ...base, keep, decision: { status: 'done', reason: 'done', checks: 'now' } });
+  const tc = compiled([step('Tap Next and check the count'), step('Tap Add ten')]);
+  const cache = { store: newStore(), appVersion: '1' };
+  assert.equal((await run(tc, [tapNext(), doneNow(), tapTen(), done()], { cache })).res.status, 'passed');
+  const second = await run(tc, [doneNow('count: 1')], { cache });
+  assert.equal(second.res.status, 'passed', second.res.message);
+  assert.equal(second.calls, 1);
+  assert.deepEqual(second.res.cache, { hits: 2, misses: 0, healQueued: 0, healed: 0 });
 });

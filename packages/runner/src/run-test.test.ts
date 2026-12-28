@@ -1019,3 +1019,53 @@ test('the check may wait five times, however many actions the test has left', as
     assert.match(more.message, /still waiting after 5 waits/);
   }
 });
+
+/** A "Saved" toast that is on the screen for the first look after a tap, then gone. */
+class ToastDriver extends FakeDriver {
+  private looks = 0;
+  override async observe(): Promise<Observation> {
+    const obs = await super.observe();
+    if (!this.performed.length || this.looks++ > 0) return obs;
+    const toast: UiNode = { index: 2, role: 'android.widget.TextView', text: 'Saved', bounds: { x: 100, y: 2200, width: 400, height: 80 }, enabled: true, children: [] };
+    return { ...obs, screenshot: shot(100), hierarchy: [button, toast] };
+  }
+}
+
+/** The text of a model call's user message, images left out. */
+const userText = (call: { options: { prompt: unknown } }): string =>
+  (call.options.prompt as { role: string; content: string | { type: string; text?: string }[] }[])
+    .filter((m) => m.role === 'user')
+    .flatMap((m) => (typeof m.content === 'string' ? [m.content] : m.content.map((p) => p.text ?? '')))
+    .join('\n');
+
+test('the check after the last step is shown a message that step produced and that is gone since', async () => {
+  const t = compiled(['Tap Next'], { expected_state: [action('A "Saved" toast')] });
+  const pass = reply({ verdict: 'pass', reason: 'the toast was shown', evidence: 'Saved' });
+  for (const verifyExpected of [false, true]) {
+    const s = setup([tap(), done(), done(), ...(verifyExpected ? [pass] : [])], { test: t });
+    const res = await runTest({ test: t, driver: new ToastDriver(), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected });
+    assert.equal(res.status, 'passed', res.message);
+    const look = userText(s.calls[2]!);
+    const [earlier, now] = look.split('Current screen:') as [string, string];
+    assert.match(earlier, /Screen that step ended on:\n[\s\S]*"Saved"/);
+    assert.doesNotMatch(earlier.split('Screen that step ended on:')[0]!, /TextView "Saved"/, 'it was not there before the tap');
+    assert.doesNotMatch(now, /TextView "Saved"/, 'it is gone from the screen now');
+    assert.match(look, /at most 5 times, up to 30 s each/);
+    if (verifyExpected) assert.match(userText(s.calls[3]!), /Screen when the agent finished:\n[\s\S]*"Saved"[\s\S]*Screen now:/);
+  }
+});
+
+test('the check is shown no earlier screen unless the step right before it acted', async () => {
+  const assertStep: ResolvedStep = { kind: 'assert', assert: { visible: 'Next' }, source };
+  const expected = { expected_state: [action('A "Saved" toast')] };
+  const cases: [string, CompiledTest, FakeStep[]][] = [
+    ['an assert comes last', compiled([], { steps: [action('Tap Next'), assertStep], ...expected }), [tap(), done(), done()]],
+    ['the last step took no action', compiled(['Tap Next', 'Look'], expected), [tap(), done(), done(), done()]],
+  ];
+  for (const [name, t, script] of cases) {
+    const s = setup(script, { test: t });
+    const res = await runTest({ test: t, driver: new ToastDriver(), llm: s.factory, budget: s.budget, sink: s.sink, assertions: async () => ({ passed: true, message: 'ok' }) });
+    assert.equal(res.status, 'passed', `${name}: ${res.message}`);
+    assert.doesNotMatch(userText(s.calls.at(-1)!), /that step ended on/, name);
+  }
+});

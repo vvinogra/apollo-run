@@ -220,7 +220,7 @@ const budgetOf = (ctx: ContextOptions | undefined): number => (ctx?.maxPromptTok
 const budgetNote = (budget: number): string => `budget ${budget} (maxPromptTokens less ${REPAIR_RESERVE} kept for a repair retry)`;
 
 export type PlannerPromptInput = Omit<PlanInput, 'llm' | 'signal' | 'history' | 'historyStart' | 'historySummary'>;
-export type PlannerFitted = Pick<PlanInput, 'history' | 'historyStart' | 'historySummary' | 'limits' | 'previousObservation' | 'lastPlan' | 'notes' | 'earlier'>;
+export type PlannerFitted = Pick<PlanInput, 'history' | 'historyStart' | 'historySummary' | 'limits' | 'previousObservation' | 'lastPlan' | 'notes' | 'earlier' | 'ended' | 'endedScreenshot'>;
 
 /**
  * Fit a planner prompt to the budget (`maxPromptTokens` less REPAIR_RESERVE). Tries, in order,
@@ -253,7 +253,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
   }
   const smallest = keeps[keeps.length - 1]!;
   /** `notes`: the most characters of the notes shown, 0 when they are left out. */
-  type Candidate = { keep: number; limits: ObservationLimits | undefined; previous: boolean; cut?: boolean; plan: boolean; notes: number; earlierSteps?: number; earlierKept?: number };
+  type Candidate = { keep: number; limits: ObservationLimits | undefined; previous: boolean; cut?: boolean; plan: boolean; notes: number; earlierSteps?: number; earlierKept?: number; endedShot?: boolean };
   const scrub = input.scrub ?? ((t: string) => t);
   const lastPlan = input.lastPlan ? cutText(scrub(input.lastPlan), PLAN_MAX_CHARS) : undefined;
   const notes = input.notes ? scrub(input.notes) : undefined;
@@ -270,6 +270,10 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
   if (shortened) candidates.push({ keep: smallest, limits: leanest, previous: false, cut: true, plan: false, notes: whole });
   /** The leanest prompt so far, which the candidates below narrow further. */
   const lean: Candidate = { keep: smallest, limits: leanest, previous: false, cut: true, plan: false, notes: whole };
+  if (input.ended) {
+    lean.endedShot = false;
+    candidates.push({ ...lean });
+  }
   if (input.earlier?.steps.length) {
     lean.earlierSteps = 0;
     candidates.push({ ...lean });
@@ -297,6 +301,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
       ...(h.summary ? { historySummary: h.summary } : {}),
       ...(c.limits ? { limits: c.limits } : {}),
       ...(c.previous && input.previousObservation ? { previousObservation: input.previousObservation } : {}),
+      ...(input.ended ? { ended: input.ended, ...(c.endedShot === false ? { endedScreenshot: false } : {}) } : {}),
       ...(c.plan && lastPlan ? { lastPlan } : {}),
       ...(notes && c.notes ? { notes: cutText(notes, c.notes) } : {}),
       ...(earlier && (earlier.steps.length || earlier.kept.length) ? { earlier } : {}),
@@ -315,7 +320,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
         summarised: turns.length - h.recent.length,
         kept: h.recent.length,
         ...(c.limits !== input.limits && c.limits?.maxElements !== undefined ? { maxElements: c.limits.maxElements } : {}),
-        ...(input.previousObservation && !c.previous ? { droppedScreenshot: true } : {}),
+        ...((input.previousObservation && !c.previous) || (input.ended && c.endedShot === false) ? { droppedScreenshot: true } : {}),
         ...(c.cut && shortened ? { shortened } : {}),
         ...(lastPlan && !c.plan ? { droppedPlan: true } : {}),
         ...(notes && !c.notes ? { droppedNotes: true } : notes && c.notes < whole && notes.length > c.notes ? { notesCutTo: c.notes } : {}),

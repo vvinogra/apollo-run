@@ -317,6 +317,16 @@ export function earlierSections(earlier: EarlierSteps | undefined, scrub: Scrub 
   ];
 }
 
+/** The screens around a device action a step performed (FlashStepInput.onActionScreens). */
+export interface ActionScreens {
+  /** The screen the action was performed on. */
+  before: Observation;
+  /** The screen it produced, after the app settled. */
+  after: Observation;
+  /** Whether the action changed the screen. */
+  changed: boolean;
+}
+
 export interface PlanInput {
   llm: StructuredLlm;
   goal: string;
@@ -340,6 +350,13 @@ export interface PlanInput {
   unsupported?: readonly DriverAction['type'][];
   /** The turn only checks the screen (FlashStepInput.observeOnly); the planner is told so. */
   observeOnly?: boolean;
+  /** With observeOnly: the screens around the last action of the step before (FlashStepInput.ended). */
+  ended?: Pick<ActionScreens, 'before' | 'after'>;
+  /**
+   * Whether `ended.after` is shown with its screenshot (default true). False: its element list only,
+   * which the context budget falls back to when the prompt would not fit otherwise.
+   */
+  endedScreenshot?: boolean;
   signal: AbortSignal;
   /** Replaces secret values with their placeholders before anything reaches the prompt. */
   scrub?: Scrub;
@@ -404,7 +421,12 @@ export function checkMaxBatch(maxBatch: number | undefined): number {
   return n;
 }
 
-const OBSERVE_ONLY_RULE = 'This step only checks: answer done or failed from the screen as it is. You may wait for it. Any other action (tapping, scrolling, typing, closing the keyboard) is not performed and fails the step.';
+/** How often an observe-only step may wait before it has to judge. */
+export const MAX_OBSERVE_WAITS = 5;
+
+const OBSERVE_ONLY_RULE = `This step only checks: answer done or failed from the screen as it is. You may wait for it, at most ${MAX_OBSERVE_WAITS} times, up to 30 s each. Any other action (tapping, scrolling, typing, closing the keyboard) is not performed and fails the step.`;
+/** The verifier's rule for a short-lived message, said to a check that looks after the step that made it. */
+const ENDED_RULE = 'The step before this one ended with the screens below. A short-lived message (a toast, a snackbar) that may be gone now counts as shown only when it is on the screen that step ended on, was not on the screen before its last action, and nothing on the current screen contradicts it. Judge everything else from the current screen.';
 
 /**
  * The user message: goal, history, policy, the earlier steps and what they kept, the planner's last plan and
@@ -435,6 +457,19 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
   // Every action is still in the reply schema, so the message says which ones this turn takes.
   const looking = input.observeOnly ? `\n\n${OBSERVE_ONLY_RULE}` : '';
   const parts: MessagePart[] = [{ type: 'text', text: `Goal:\n${scrub(input.goal)}\n\nHistory:\n${history}${policy}${looking}${memory}` }];
+  if (input.ended) {
+    // Every element with text, as the verifier gets them: a toast is no interactive element.
+    const listed = (obs: Observation) => formatObservation(obs, {
+      mode: 'grounder',
+      scrub,
+      ...(input.limits ? { limits: input.limits } : {}),
+      ...(input.platform ? { platform: input.platform } : {}),
+    });
+    const head = `${ENDED_RULE}\n\nScreen before the last action of that step (element list only):\n${listed(input.ended.before).text}\n\nScreen that step ended on:\n`;
+    const after = listed(input.ended.after);
+    if (input.endedScreenshot === false) parts.push({ type: 'text', text: `${head}${after.text}` });
+    else parts.push({ type: 'text', text: `${head}${after.text}\n\nScreenshot that step ended on:` }, after.image);
+  }
   if (input.previousObservation) {
     parts.push({ type: 'text', text: 'Previous screenshot (before your last action):' });
     parts.push(formatObservation(input.previousObservation, { mode: 'planner' }).image);

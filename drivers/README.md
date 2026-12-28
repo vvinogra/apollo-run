@@ -214,10 +214,15 @@ iOS:
 - A screen whose views are about 60 deep or more is one XCTest cannot read: its snapshot, and anything it
   finds through one, fails with `kAXErrorIllegalArgument`, and the failure ended the runner. The tree is
   then asked for 50 levels at a time and put together (`DeepSnapshot.swift`, `DeepTree.swift`; the request
-  is private XCTest API, looked up by name), and a recorded XCTest failure no longer ends the runner.
+  is private XCTest API, looked up by name), and a recorded XCTest failure no longer ends the runner,
+  except during a launch or a switch of app: XCTest waits for ever for an app it could not open, so
+  there the runner ends and the host starts it again.
   Swipes, drags and long presses are sent as touches at their points on every screen, as taps are. On such a
   screen `Back`, `Pinch` and `HideKeyboard` report that they cannot find their element, and typed text
   may go unchecked.
+- Many XCTest calls do not throw: they record a failure and return as if done. The runner makes those
+  through `ApolloActions.failure(of:)` and answers with XCTest's reason: launching and switching apps,
+  `Home`, rotating, `Back`, `Pinch`, deep links, appearance and location.
 - Taps, swipes, drags and long presses in an app drawn turned (landscape) are converted to the screen's own
   points (`ScreenPoint.swift`), by the orientation XCTest reports for the app (private, looked up by name).
   XCTest takes a touch there, whatever orientation the event record names, so a tap used to miss.

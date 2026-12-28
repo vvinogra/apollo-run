@@ -596,7 +596,7 @@ A run SHALL print the load warnings of the tests it takes and list them in `summ
 - **THEN** `summary.json` lists a problem marked `warning` for that test and a passing run exits 0
 
 ### Requirement: A narrowed rerun keeps what it left out
-When `--last-failed` is narrowed by paths, a suite, tags or `--platform`, `summary.json` SHALL list under `notRerun` the previous run's tests that did not pass and are not rerun. They SHALL NOT affect the exit code or be part of its tests or totals, except that one skipped for `--platform` is also listed in `tests` as skipped. The next `--last-failed` SHALL run them with its own.
+When `--last-failed` is narrowed by paths, a suite, tags or `--platform`, `summary.json` SHALL list under `notRerun` the previous run's tests that did not pass and are not rerun. They SHALL NOT affect the exit code or be part of its tests or totals, except that one skipped for `--platform` is also listed in `tests` and counted in `totals` as skipped. The next `--last-failed` SHALL run them with its own.
 
 #### Scenario: Two failures, one rerun
 - **WHEN** `a` and `b` failed, and `apollo-run run --last-failed a.yaml` passes `a`

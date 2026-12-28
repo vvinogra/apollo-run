@@ -357,7 +357,7 @@ export function testWarnings(test: CompiledTest, platform?: Platform): StepWarni
       const [on] = runsOn;
       if (platform === undefined || on === undefined) continue;
       const other = on === 'ios' ? 'android' : 'ios';
-      const hint = devicePlatforms(test, step).includes(other) ? `; limit it with platform: ${other}` : '';
+      const hint = step.platform === undefined && devicePlatforms(test, step).includes(other) ? `; limit it with platform: ${other}` : '';
       for (const problem of platformProblems(step, on)) {
         warnings.push({ source: step.source, message: `this step fails on ${on === 'ios' ? 'iOS' : 'Android'} (${problem})${hint}` });
       }

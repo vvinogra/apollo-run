@@ -219,6 +219,11 @@ test('a teardown step the only platform refuses is warned about for that run pla
   assert.deepEqual(testWarnings(test, 'android'), []);
 });
 
+test('a step that names its platform is not told to limit itself to the other', async () => {
+  const test = await compile(steps('Open').concat('teardown:', '  - { device: { network: offline }, platform: ios }'));
+  assert.deepEqual(testWarnings(test, 'ios').map((w) => w.message), ['this step fails on iOS (device network: iOS devices cannot change the network (Android only))']);
+});
+
 test('a push with data is warned about once for an Android run', async () => {
   const test = await compile(steps('{ device: { push: { title: Hi, body: There, data: { id: 7 } } } }'));
   assert.equal(testWarnings(test, 'android').length, 1);

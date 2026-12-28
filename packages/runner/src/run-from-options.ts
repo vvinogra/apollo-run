@@ -31,7 +31,7 @@ import { formatBudgetSummary } from './budget-report.js';
 import { debugEventLine, debugLine, type DebugLog } from './debug.js';
 import { loaderError, type LoadStage } from './error-codes.js';
 import type { RunProblem } from './exit-codes.js';
-import type { LastFailed } from './last-failed.js';
+import type { LastFailed, LastFailedTest } from './last-failed.js';
 import { defaultUserConfigPath, loadModelsConfig, type ModelsConfigSource } from './models-config.js';
 import { progressReporter, type ProgressOutput } from './progress.js';
 import { runSuite, type DriverLease, type ReleaseOutcome, type RunSkippedTest, type RunSuiteResult, type SuiteTestOptions } from './run-suite.js';
@@ -117,6 +117,13 @@ export interface RunFromOptions {
   profile: Profile;
   /** Flaky tests count as failed. */
   strict: boolean;
+  /** `--verify-expected`: in flash, the verifier judges `expected_state` text too (RunTestInput). */
+  verifyExpected?: boolean;
+  /**
+   * `--fail-on-no-device`: a test skipped because no usable device of its platform is connected makes
+   * the run end 3. The other tests still run; a `--platform` skip never counts.
+   */
+  failOnNoDevice?: boolean;
   /** Overrides every test's own `retries`. */
   retries?: number;
   /** Tests run at once, each on its own leased device (1 to MAX_SHARDS). */
@@ -459,6 +466,8 @@ interface KeptPlan {
   edited: string[];
   /** The tests that must run: they did not pass for another reason than a missing device. */
   required: ReadonlySet<CompiledTest>;
+  /** Tests of the previous run that this run does not rerun (left out by the selection or the platform). */
+  notRerun: LastFailedTest[];
 }
 
 /**
@@ -473,6 +482,8 @@ function keepLastFailed(plan: RunPlan, workspace: Workspace, last: LastFailed): 
   const listed = last.rows ?? last.tests.flatMap((t) => (t.params ? [{ id: t.id, params: t.params }] : []));
   const want = new Set<CompiledTest>();
   const required = new Set<CompiledTest>();
+  const notRerun: LastFailedTest[] = [];
+  const running = new Set(plan.selected);
   const gone: string[] = [];
   const edited: string[] = [];
   let covered = 0;
@@ -501,12 +512,17 @@ function keepLastFailed(plan: RunPlan, workspace: Workspace, last: LastFailed): 
       }
       if (found.every((c) => plan.excluded.includes(c))) outside++;
       else covered++;
+      // Left out by the tags, or skipped for --platform: it still has not passed.
+      if (!found.some((c) => running.has(c))) notRerun.push(t);
       continue;
     }
     const stem = path.join(workspace.testsDir, ...rowsOf(t.id).split('/'));
     const files = t.file !== null ? [path.resolve(workspace.root, t.file)] : [`${stem}.yaml`, `${stem}.yml`];
     if (files.some((f) => compiledFiles.has(f)) || !files.some((f) => existsSync(f))) gone.push(t.id);
-    else outside++;
+    else {
+      outside++;
+      notRerun.push(t);
+    }
   }
   return {
     plan: { ...plan, selected: plan.selected.filter((t) => want.has(t)), skipped: plan.skipped.filter((s) => want.has(s.test)) },
@@ -515,6 +531,7 @@ function keepLastFailed(plan: RunPlan, workspace: Workspace, last: LastFailed): 
     outside,
     edited,
     required,
+    notRerun,
   };
 }
 
@@ -548,8 +565,12 @@ export interface ResolvedRun {
   allow: AllowName[];
   /** The tests the run starts: the plan's selection, or none when there is a problem. */
   tests: readonly CompiledTest[];
+  /** `--last-failed`: what the previous run left failed and this run does not rerun. */
+  notRerun: readonly LastFailedTest[];
   /** The run's problems so far; with any of kind `spec` or `config`, nothing runs. */
   problems: RunProblem[];
+  /** `--fail-on-no-device`'s problem, also in `problems`. */
+  noDeviceFailure?: RunProblem;
   /** The devices the pool listed, when it was asked and could. */
   listed?: ListedDevices;
   /** Why the pool could not list its devices, when it was asked and could not. */
@@ -720,11 +741,13 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
 
   // --last-failed: of the planned tests, only those that did not pass in the previous run.
   let required: ReadonlySet<CompiledTest> = new Set();
+  let notRerun: readonly LastFailedTest[] = [];
   if (plan && workspace && opts.lastFailed) {
     const last = opts.lastFailed;
     const kept = keepLastFailed(plan, workspace, last);
     plan = kept.plan;
     required = kept.required;
+    notRerun = kept.notRerun;
     for (const id of kept.edited.slice(0, MAX_GONE_NAMED)) {
       stderr.write(`warning: ${scrub(`--last-failed: no row of ${id} has the values it had in the previous run; running the rows that run did not have`)}\n`);
     }
@@ -788,6 +811,7 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
   if (models && !deps.llm) {
     try {
       resolveRoleModel('planner', models, env);
+      if (opts.verifyExpected) resolveRoleModel('verifier', models, env);
     } catch (err) {
       const message = messageOf(err);
       problems.push({ kind: 'config', code: /^No model for role /.test(message) ? 'model_not_configured' : 'models_config_invalid', message });
@@ -907,6 +931,18 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
     if (warning) stderr.write(`warning: ${scrub(warning)}\n`);
   }
 
+  // The tests that have a device still run: the problem only makes the run end 3.
+  let noDeviceFailure: RunProblem | undefined;
+  if (opts.failOnNoDevice && noDevice.length && tests.length) {
+    const platforms = [...new Set(noDevice.flatMap((s) => s.missing))];
+    noDeviceFailure = {
+      kind: 'no-device',
+      code: 'no_usable_device',
+      message: `${noDevice.length} of the selected tests ${noDevice.length === 1 ? 'was' : 'were'} skipped, with no usable device connected (${platforms.join(', ')}): --fail-on-no-device fails the run for that`,
+    };
+    problems.push(noDeviceFailure);
+  }
+
   const listed = listing ? await listing : undefined;
   return {
     artifactsDir,
@@ -931,7 +967,9 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
     },
     allow,
     tests,
+    notRerun,
     problems,
+    ...(noDeviceFailure ? { noDeviceFailure } : {}),
     ...(listed ? { listed } : {}),
     ...(listError !== undefined ? { listError } : {}),
     ...(capture ? { capture } : {}),
@@ -945,7 +983,7 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
 export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsDeps): Promise<RunFromOptionsResult> {
   const { stdout, stderr, env, cwd } = deps;
   const resolved = await resolveRun(opts, deps);
-  const { artifactsDir, workspace, plan, platform, models, allow, tests, problems, capture, scrub, debug, info } = resolved;
+  const { artifactsDir, workspace, plan, platform, models, allow, tests, notRerun, problems, capture, scrub, debug, info } = resolved;
   const vault = plan?.env.vault;
 
   const app = plan?.env.app ?? {};
@@ -1167,6 +1205,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     // Tests skipped for the platform (the run's, or one no device is connected for): in the reports
     // as skipped, with their reason; never in the exit code.
     ...(plan?.skipped.length ? { skipped: plan.skipped } : {}),
+    ...(notRerun.length ? { notRerun } : {}),
     acquireDriver: async (test, signal): Promise<DriverLease> => {
       const p = deps.pool();
       if (test.devices) return leaseRoles(p, test, signal);
@@ -1220,6 +1259,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     ...(workspace ? { filePathPrefix: toPosix(path.relative(workspace.root, workspace.testsDir)) } : {}),
     testOptions: {
       profile: opts.profile,
+      ...(opts.verifyExpected ? { verifyExpected: true } : {}),
       ...(vault ? { vault } : {}),
       ...(plan?.env.inboxes && Object.keys(plan.env.inboxes).length ? { inboxes: plan.env.inboxes } : {}),
       ...(cache ? { cache } : {}),

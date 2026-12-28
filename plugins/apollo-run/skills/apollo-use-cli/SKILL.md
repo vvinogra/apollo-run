@@ -112,6 +112,8 @@ apollo-run report                                 # serve the last run's reports
 | `--retries <n>` | Retry a failed test up to n times (0-10; overrides the test's `retries`) |
 | `--shards <n>` | Up to n tests at once, each on its own device (1-32) |
 | `--strict` | Flaky tests count as failed |
+| `--fail-on-no-device` | A test skipped because no device of its platform is connected makes the run exit 3 |
+| `--verify-expected` | With `flash`, the verifier model judges `expected_state` text too |
 | `--max-cost-usd <usd>` / `--timeout-s <s>` / `--max-actions <n>` | Caps on each test's budget |
 | `--max-run-cost-usd <usd>` | Cost limit for the whole run (default 20); reaching it stops the run (exit 4) |
 | `--artifacts <dir>` | Reports and per-test artifacts (default `./artifacts`) |
@@ -121,7 +123,7 @@ apollo-run report                                 # serve the last run's reports
 | `--allow <list>` | Let the agent do what it may not by default, comma-separated: `clear-state`, `device-settings`, `biometrics`, `deep-links`, `set-permissions`, `leave-app` (added to the user config's `allow:`) |
 | `--record-video` | Record each device's screen per test attempt, for the report viewer |
 | `--capture-network` | Record each test's plain HTTP traffic (Android; HTTPS passes through unrecorded) into a redacted `network.har`; needs `mitmdump` |
-| `--last-failed` | Only the tests that did not pass in the previous run (read from `summary.json` in the artifacts dir); paths, `--suite` and tags narrow it |
+| `--last-failed` | Only the tests that did not pass in the previous run (read from `summary.json` in the artifacts dir); paths, `--suite` and tags narrow it, and what they leave out is run by a later one |
 | `--dry-run` | Resolve and print the plan; lease, install, call and write nothing |
 | `--json` | stdout is one JSON document when the command ends; everything else goes to stderr |
 | `-q`, `--quiet` | No progress or informational lines on stderr |

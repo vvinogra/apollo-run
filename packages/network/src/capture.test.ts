@@ -521,6 +521,52 @@ test('real mitmdump with hostAlias: the emulator\'s 10.0.2.2 is this computer, o
   }
 });
 
+test('real mitmdump with reversedPorts: the app\'s localhost at a port adb reverses to another reaches that one, recorded as the app asked', { skip: realMitmdump ? false : 'mitmdump is not on PATH' }, async (t) => {
+  const root = tmpRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pair = selfSigned(root);
+  if (!pair) {
+    t.skip('openssl is not installed');
+    return;
+  }
+  let connections = 0;
+  const plain = http.createServer((_req, res) => res.end('ok'));
+  plain.keepAliveTimeout = 60_000;
+  plain.on('connection', () => { connections++; });
+  const secure = https.createServer(pair, (_req, res) => res.end('ok'));
+  const listen = (s: net.Server): Promise<number> => new Promise((r) => s.listen(0, '127.0.0.1', () => r((s.address() as { port: number }).port)));
+  const [port, securePort] = [await listen(plain), await listen(secure)];
+  // The ports on the device: nothing on this computer listens on them.
+  const [devicePort, secureDevicePort] = [await allocateLoopbackPort(), await allocateLoopbackPort()];
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  const cap = new NetworkCapture({ tmpRoot: root, signalCleanup: null, readyTimeoutMs: 30_000, passthroughTls: true, reversedPorts: new Map([[devicePort, port], [secureDevicePort, securePort]]) });
+  try {
+    const { port: proxy } = await cap.start();
+    // More than the five connections mitmproxy allows a server: each must find the one before.
+    for (let i = 0; i < 8; i++) assert.equal(await getViaProxy(proxy, `http://localhost:${devicePort}/r${i}`, {}, agent), 200);
+    assert.equal(connections, 1);
+    assert.equal(await getViaProxy(proxy, `http://127.0.0.1:${devicePort}/ip`), 200);
+    // A port with no forward stays where the app asked.
+    assert.equal(await getViaProxy(proxy, `http://127.0.0.1:${port}/direct`), 200);
+    assert.equal(await httpsViaProxy(proxy, secureDevicePort, pair.cert), 200);
+    const raw = await cap.stop();
+    const har: unknown = JSON.parse(readFileSync(raw!, 'utf8'));
+    assertHar(har);
+    assert.deepEqual(har.log.entries.map((e) => e.request.url).sort(), [
+      ...Array.from({ length: 8 }, (_, i) => `http://localhost:${devicePort}/r${i}`),
+      `http://127.0.0.1:${devicePort}/ip`,
+      `http://127.0.0.1:${port}/direct`,
+    ].sort());
+    assert.deepEqual(cap.passedThrough, { [`localhost:${secureDevicePort}`]: 1 });
+  } finally {
+    await cap.dispose();
+    agent.destroy();
+    plain.closeAllConnections();
+    plain.close();
+    secure.close();
+  }
+});
+
 test('real mitmdump does not start on a port another program holds', { skip: realMitmdump ? false : 'mitmdump is not on PATH' }, async () => {
   const root = tmpRoot();
   const other = net.createServer();
@@ -620,7 +666,7 @@ import asyncio, io, json, os, runpy, sys, types
 
 addresses = []
 server = types.SimpleNamespace(listen_addrs=lambda: list(addresses))
-options = types.SimpleNamespace(listen_port=8080, apollo_passthrough="", apollo_host_alias="")
+options = types.SimpleNamespace(listen_port=8080, apollo_passthrough="", apollo_host_alias="", apollo_reverse_ports="")
 ctx = types.SimpleNamespace(options=options, master=types.SimpleNamespace(addons={"proxyserver": server}))
 sys.modules["mitmproxy"] = types.SimpleNamespace(ctx=ctx)
 addon = runpy.run_path(sys.argv[1])["addons"][0]
@@ -658,7 +704,7 @@ def connect(c):
 assert asyncio.run(addon.addresses("127.0.0.1", 80))[:1] == ["127.0.0.1"]
 # Names are looked up on the computer; a stand-in, so the test needs no DNS.
 async def addresses(host, port):
-    return {"api.10.0.2.2.nip.io": ["10.0.2.2"], "example.com": ["93.184.215.14"], "gone.test": []}.get(host, [host])
+    return {"api.10.0.2.2.nip.io": ["10.0.2.2"], "example.com": ["93.184.215.14"], "gone.test": [], "localhost": ["::1", "127.0.0.1"]}.get(host, [host])
 addon.addresses = addresses
 
 unset = connection(("10.0.2.2", 3000))
@@ -679,6 +725,31 @@ for address in (("10.0.2.3", 3000), ("example.com", 80), ("gone.test", 80), ("10
     addon.server_connected(c)
     assert c.server.address == address, address
 assert addon.aliased == {}
+
+# adb reverse to another port: only the device's own loopback, only the forwarded port.
+options.apollo_reverse_ports = "3000:8081,9000:8080"
+for over in (addon.server_connected, addon.server_connect_error):
+    for host in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+        c = connection((host, 3000))
+        connect(c)
+        assert c.server.address == ("localhost", 8081), (host, c.server.address)
+        over(c)
+        assert c.server.address == (host, 3000), "the address the app used again"
+for address in (("localhost", 3001), ("example.com", 3000), ("10.0.0.7", 3000), ("gone.test", 3000), ("localhost", 8080)):
+    c = connection(address)
+    connect(c)
+    addon.server_connected(c)
+    assert c.server.address == address, address
+# 10.0.2.2 is the computer itself, not the device: its ports are not forwarded ones.
+c = connection(("10.0.2.2", 3000))
+connect(c)
+assert c.server.address == ("127.0.0.1", 3000), c.server.address
+addon.server_connected(c)
+# A forward to the proxy's own port is not followed: the proxy would connect to itself.
+c = connection(("localhost", 9000))
+connect(c)
+assert c.server.address == ("localhost", 9000), "never to the proxy itself"
+options.apollo_reverse_ports = ""
 assert [json.loads(l) for l in open(sys.argv[2])] == [{"host": "a.example.com", "port": 443}, {"host": "10.0.0.2", "port": 8443}]
 assert os.stat(sys.argv[2]).st_mode & 0o777 == 0o600
 `;

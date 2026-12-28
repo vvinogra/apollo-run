@@ -291,6 +291,12 @@ export interface Driver {
   attachProxy?(opts: { port: number; caCertPath?: string }, signal?: AbortSignal): Promise<void>;
   /** Undo `attachProxy`; does nothing when no proxy is attached. */
   detachProxy?(): Promise<void>;
+  /**
+   * The device ports that lead to another port of this computer (Android `adb reverse`), device port
+   * to computer port. Network capture follows them: the app's `localhost` goes through its proxy.
+   * Optional: drivers without it omit it.
+   */
+  reversedPorts?(signal?: AbortSignal): Promise<ReadonlyMap<number, number>>;
   startRecording(path: string): Promise<void>;
   /** Stop the recording. Resolves once its file is final; a driver may say when its recorder was told to stop. */
   stopRecording(): Promise<RecordingStop | void>;

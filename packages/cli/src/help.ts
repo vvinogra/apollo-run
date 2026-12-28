@@ -279,7 +279,8 @@ waiting for the run, once the device pool has released its devices (at most 2 se
     summary: "apollo-run run's exit codes",
     text: `${EXIT_CODES_HELP}
 A test that passes on a retry is flaky and counts as passed; --strict counts it as failed. A
-skipped test never changes the exit code. A run whose every test was skipped for lack of a
+skipped test does not change the exit code, unless --fail-on-no-device is given and it was skipped
+for lack of a connected device (exit 3). A run whose every test was skipped for lack of a
 connected device exits 3, and a run where --platform or --device leaves no test to run exits 2.
 
 Why a command failed outside a test has a code of its own, each with its exit code: apollo-run
@@ -400,7 +401,8 @@ Which tests:
                            A test that ran and did not pass is not skipped for a missing device: it is
                            an error. Params rows are found by their values. Paths, --suite, --tag and
                            --exclude-tag narrow it. The rerun writes new reports,
-                           so the next --last-failed reruns what still does not pass
+                           so the next --last-failed reruns what still does not pass,
+                           what a narrowed rerun left out included
   --env <name>             Env name or file (default: dev, or the only env)
 
 Which devices:
@@ -428,6 +430,10 @@ Limits and retries:
   --retries <n>            Retry a failed test up to n times, at most 10 (overrides each test's
                            retries; 0 disables)
   --strict                 Flaky tests count as failed
+  --verify-expected        With --profile flash, have the verifier model judge expected_state text
+                           too, as pro does (one more model call for each test that has it)
+  --fail-on-no-device      Exit 3 when a test was skipped for lack of a connected device (the other
+                           tests still run; a --platform skip never counts)
   --timeout-s <s>          Cap on each test's time limit
   --max-actions <n>        Cap on each test's actions (tapping a field and typing into it is one)
   --max-cost-usd <usd>     Cap on each test's cost

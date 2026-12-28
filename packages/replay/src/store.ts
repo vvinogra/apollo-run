@@ -14,7 +14,7 @@ import { CachedStepSchema, parseCacheFile, type CacheFile, type CachedStep, type
  * failed or timed-out action, or a relaunch from outside the app), so its path is not one to repeat.
  * `write-failed`: the cache could not be written (a bad cache never fails a test).
  */
-export type SkipReason = 'no-actions' | 'detoured' | 'not-replayable' | 'secret' | 'invalid' | 'write-failed';
+export type SkipReason = 'no-actions' | 'detoured' | 'not-replayable' | 'mid-step-check' | 'secret' | 'invalid' | 'write-failed';
 
 export interface PutResult {
   /** False when the file could not be written; every step is then in `skipped`. */
@@ -71,6 +71,7 @@ export function toCachedStep(entry: StepEntryInput, redact?: (t: string) => stri
   if (entry.actions.length === 0) return 'no-actions';
   if (entry.detoured) return 'detoured';
   if (entry.actions.some((a) => a.replayable === false)) return 'not-replayable';
+  if (entry.checks === 'earlier') return 'mid-step-check';
   const parsed = CachedStepSchema.safeParse(entry);
   if (!parsed.success) return 'invalid';
   const step = parsed.data as CachedStep;

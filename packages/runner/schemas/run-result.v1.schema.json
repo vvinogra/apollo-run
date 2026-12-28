@@ -76,7 +76,7 @@
         "platformSkipped": {
           "type": "integer",
           "minimum": 0,
-          "description": "Of the skipped tests, those skipped for their platform, the run's or one with no connected device. They never change the exit code and are not in `notPassed`."
+          "description": "Of the skipped tests, those skipped for their platform, the run's or one with no connected device. They are not in `notPassed`, and change the exit code only with `--fail-on-no-device`."
         }
       },
       "required": [

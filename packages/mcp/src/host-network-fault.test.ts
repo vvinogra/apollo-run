@@ -176,6 +176,20 @@ test('set_network_faults: the host addon reads fault rules only with the opt-in;
   }
 });
 
+test('acquire with captureNetwork: the ports the device reverses to others reach mitmdump', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-host-reverse-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const log = path.join(dir, 'args.log');
+  const w = await world(t, {}, {
+    driver: (app: FakeApp) => Object.assign(app, { attachProxy: async () => undefined, detachProxy: async () => undefined, reversedPorts: async () => new Map([[3000, 8081]]) }),
+    runs: { host: { networkCapture: { command: process.execPath, commandArgs: [FAKE_MITMDUMP], env: { ...process.env, FAKE_MITM_ARGS_LOG: log } } } },
+  });
+  await call(w, 'release_device', { session: await acquire(w, { app: SHOP_APP, captureNetwork: true }) });
+  // The last start is the session's (the first is the warm-up, with no device).
+  const args = JSON.parse(readFileSync(log, 'utf8').trim().split('\n').at(-1)!) as string[];
+  assert.ok(args.includes('apollo_reverse_ports=3000:8081'), args.join(' '));
+});
+
 test('set_network_faults: a delay-only rule whose upstream then fails is listed as faulted with status 0; get_network_requests calls restart nothing', async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'apollo-fault-delay-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

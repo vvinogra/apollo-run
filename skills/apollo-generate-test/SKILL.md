@@ -203,9 +203,10 @@ under the tests directory without the extension (`auth/login`).
 | `- device: { ... }` | One deterministic device action, no model call (below) |
 | `- flow: login` + `with: { ... }` | Inlines `flows/login.yaml` with its params |
 
-`expected_state` takes text (judged against the final screen by a model: the planner in the
-default `flash` profile, an independent verifier in `pro`) or `assert:` entries. Keep `expected_state` for the final screen; check intermediate states with
-`assert:` steps (or a "Verify ..." text step) inside `steps`.
+`expected_state` takes text (judged against the final screen by a model: the planner in the default
+`flash` profile, an independent verifier in `pro` or with `--verify-expected`) or `assert:` entries.
+Keep `expected_state` for the final screen; check intermediate states with `assert:` steps inside
+`steps` (a "Verify ..." text step works too, and costs one model call on a replayed run).
 
 ### What the agent can and cannot do
 
@@ -291,7 +292,8 @@ with `id:` or `role:`.
 An unknown reference is an error at its line. In a flow-style list or map (`[...]`, `{...}`) quote
 values that contain `${...}`: `with: { email: "${secrets.email}" }`. Block lists need no quotes.
 To type such text as written, put a backslash before it (`\${env.HOME}`; `\\${env.HOME}` inside
-double quotes); secrets and memory values cannot be written that way.
+double quotes); secrets and memory values cannot be written that way. Inside a word a backslash
+before a real reference is just a backslash: `DOMAIN\${variables.user}` types the value.
 
 ### Flows
 

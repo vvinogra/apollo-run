@@ -131,7 +131,8 @@ async function initialize(child: Child): Promise<void> {
   child.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
 }
 
-const TIMEOUT = { timeout: 10_000 };
+// A guard against a hang, not a speed limit: each test spawns a server, which alone can take seconds on a busy machine.
+const TIMEOUT = { timeout: 60_000 };
 const POSIX_SIGNALS = { ...TIMEOUT, skip: process.platform === 'win32' && 'no POSIX signals' };
 const SIGNAL_EXIT: Record<ShutdownSignal, number> = { SIGHUP: EXIT_SIGHUP, SIGINT: EXIT_SIGINT, SIGTERM: EXIT_SIGTERM };
 

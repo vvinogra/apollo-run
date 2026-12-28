@@ -231,7 +231,7 @@ test('iOS: a text with a line break is never typed again', () => {
 test('iOS: a screen too deep for one snapshot is read in pieces and acted on, and no XCTest failure ends the runner', () => {
   // The test is the server: a failure XCTest records for it must not stop it.
   const runner = read(ios, 'ApolloDriverTest.swift');
-  const record = /override func record\(_ issue: XCTIssue\) \{[\s\S]*?\n    }/.exec(runner)?.[0] ?? '';
+  const record = /override func record\(_ issue: XCTIssue\) \{[\s\S]*?\n {4}}/.exec(runner)?.[0] ?? '';
   assert.ok(record && !record.includes('super.record'), 'recorded failures are logged, not passed on');
   const manager = read(ios, 'Managers/XCViewHierarchyManager.swift');
   assert.match(manager, /catch let error \{\s*guard let hierarchy = DeepSnapshot\.read\(app\) else \{ throw error \}/);

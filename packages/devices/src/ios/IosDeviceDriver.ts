@@ -382,15 +382,18 @@ export class IosDeviceDriver extends GrpcDriverBase {
     await this.endProcessesOf(apps, signal);
   }
 
-  private async endProcessesOf(apps: readonly string[], signal: AbortSignal | undefined): Promise<void> {
+  /** Returns the apps devicectl lists no bundle of: their processes cannot be told, so none was ended. */
+  private async endProcessesOf(apps: readonly string[], signal: AbortSignal | undefined): Promise<readonly string[]> {
+    const unlisted: string[] = [];
     const installed = await this.devicectl.listApps(this.udid, signal);
     const procs = await this.devicectl.listProcesses(this.udid, signal);
     for (const app of apps) {
       const url = installed.find((a) => a.bundleId === app)?.url;
-      if (!url || !APP_BUNDLE_URL.test(url)) continue; // not installed: nothing runs
+      if (!url || !APP_BUNDLE_URL.test(url)) { unlisted.push(app); continue; } // not installed, or Apple's own
       const prefix = url.endsWith('/') ? url : `${url}/`;
       for (const p of procs) if (p.executable.startsWith(prefix)) await this.devicectl.terminate(this.udid, p.pid, signal);
     }
+    return unlisted;
   }
 
   private async stopRunner(): Promise<void> {
@@ -483,7 +486,9 @@ export class IosDeviceDriver extends GrpcDriverBase {
     return launchFailure(e, appId, {
       // devicectl leaves Apple's own apps out of the list, so nothing is said about them.
       installedApps: async () => (appId.startsWith('com.apple.') ? [] : (await this.devicectl.listApps(this.udid, signal)).map((a) => a.bundleId)),
-      endApp: () => this.endProcessesOf([appId], signal),
+      endApp: async () => {
+        if ((await this.endProcessesOf([appId], signal)).length > 0) throw new Error(`devicectl does not list ${appId}`);
+      },
       restartRunner: () => this.restartOnce(signal),
     }, signal);
   }
@@ -517,11 +522,12 @@ export class IosDeviceDriver extends GrpcDriverBase {
         // The runner sets XCUIDevice.location; bad coordinates never reach it. It ends with the runner.
         assertCoordinates(action.lat, action.lon);
         return false;
+      // The runner keeps the values from before, over a restart too (SessionState.swift): it is always asked.
       case 'set_appearance':
-        await this.restoreByDriver('appearance', async (s) => { await this.write('setAppearance', { appearance: 'APPEARANCE_UNSPECIFIED' }, s); });
+        await this.restoreAtDispose('appearance', async () => async (s) => { await this.write('setAppearance', { appearance: 'APPEARANCE_UNSPECIFIED' }, s); });
         return false;
       case 'rotate':
-        await this.restoreByDriver('orientation', async (s) => { await this.write('setOrientation', { orientation: 'ORIENTATION_UNSPECIFIED' }, s); });
+        await this.restoreAtDispose('orientation', async () => async (s) => { await this.write('setOrientation', { orientation: 'ORIENTATION_UNSPECIFIED' }, s); });
         return false;
       case 'set_locale':
         // Only the runner's launch arguments change, and they end with it; the apps keep them.

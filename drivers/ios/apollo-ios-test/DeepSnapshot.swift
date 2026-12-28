@@ -29,7 +29,9 @@ enum DeepSnapshot {
         accessibilityElement(of: app).flatMap { snapshot(of: $0, levels: 1) }?.frame
     }
 
-    /// A node of one piece: the snapshot to ask further from, and its attributes.
+    /// A node of one piece: the snapshot to ask further from, and its attributes. A nested type does
+    /// not get the enum's actor, and Xcode 16 lets only the main actor read a snapshot.
+    @MainActor
     private struct Node {
         let snapshot: XCUIElementSnapshot
         let attributes: [XCUIElement.AttributeName: Any]

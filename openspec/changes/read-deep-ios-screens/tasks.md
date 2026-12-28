@@ -11,6 +11,6 @@
 - [x] 2.3 Convert touch points for an app drawn turned, with a host test
 
 ## 3. Close
-- [ ] 3.1 Prove on simulators (iOS 18 and 26), portrait and rotated
-- [ ] 3.2 Docs and changeset
-- [ ] 3.3 Lint, build, test, spec validation, attribution and plugin checks
+- [x] 3.1 Prove on simulators (iOS 18 and 26), portrait and rotated
+- [x] 3.2 Docs and changeset
+- [x] 3.3 Lint, build, test, spec validation, attribution and plugin checks

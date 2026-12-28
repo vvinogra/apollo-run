@@ -404,14 +404,14 @@ export function checkMaxBatch(maxBatch: number | undefined): number {
   return n;
 }
 
+const OBSERVE_ONLY_RULE = 'This step only checks: answer done or failed from the screen as it is. You may wait for it. Any other action (tapping, scrolling, typing, closing the keyboard) is not performed and fails the step.';
+
 /**
  * The user message: goal, history, policy, the earlier steps and what they kept, the planner's last plan and
  * notes, previous and current screens.
  * The plan and notes were written from untrusted screen text, so each is one JSON string literal: a line
  * break in them cannot start a line that looks like a header of this message.
  */
-const OBSERVE_ONLY_RULE = 'This step only checks: answer done or failed from the screen as it is. You may wait for it. Any other action (tapping, scrolling, typing, closing the keyboard) is not performed and fails the step.';
-
 export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): MessagePart[] {
   const scrub = input.scrub ?? ((t: string) => t);
   const start = input.historyStart ?? 1;

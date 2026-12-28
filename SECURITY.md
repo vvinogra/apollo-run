@@ -115,12 +115,16 @@ enforced by lint and tests:
   into it), is untrusted wherever it is read from.
   See `packages/providers/README.md`.
 - **Agent opt-ins.** Clearing app data, device-wide settings, biometrics,
-  deep links, permissions and leaving the app are refused by the agent's
+  deep links and the `set_permissions` action are refused by the agent's
   action policy unless the run grants them with `apollo-run run --allow` or an
-  `allow:` list in the user-level config. An `allow:` in the workspace
-  `apollo.config.yaml`, in a user-level config inside the workspace or its
-  git checkout, or in a `--models` file is ignored with a warning. The MCP
-  server takes no opt-in from tool input: its runs and its host mode
+  `allow:` list in the user-level config. Leaving the app needs no opt-in in a
+  run: unless a test sets `stay_in_app: true`, its agent may go to the home
+  screen and act in other apps, in Settings and on permission dialogs, where
+  its taps can change a setting or grant a permission without those opt-ins.
+  The MCP server's host mode still needs the `leave-app` opt-in. An `allow:`
+  in the workspace `apollo.config.yaml`, in a user-level config inside the
+  workspace or its git checkout, or in a `--models` file is ignored with a
+  warning. The MCP server takes no opt-in from tool input: its runs and its host mode
   (`acquire_device`, `act_on_device`, including `other-apps`, a session for another
   app) get only the user-level config's `allow:`, the same list with the
   same names and trust rule. There is no separate `mcp.allow` (a leftover one

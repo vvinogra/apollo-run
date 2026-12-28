@@ -166,7 +166,7 @@ export const stopRunTool = defineTool({
   name: 'stop_run',
   title: 'Stop an apollo-run run',
   description:
-    'Cancel a run gracefully: the current step finishes, no further test starts, devices are released and the reports are written ' +
+    'Cancel a run gracefully: the current step is cut short, no further test starts, devices are released and the reports are written ' +
     '(outcome stopped, exit code 4). Stopping a run that has ended changes nothing. waitS waits for it to end.',
   input: z.object({
     runId: RunIdArg.describe('The run id'),

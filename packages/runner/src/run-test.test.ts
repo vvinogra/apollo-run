@@ -1029,16 +1029,22 @@ test('the check may wait five times, however many actions the test has left', as
   }
 });
 
-/** A "Saved" toast that is on the screen for the first look after a tap, then gone. */
+/** After a tap, shows a toast on the looks named (the first one after it is 1), on no other; `''` draws one the elements do not list. */
 class ToastDriver extends FakeDriver {
   private looks = 0;
+  constructor(private readonly toasts: Record<number, string> = { 1: 'Saved' }) { super(); }
   override async observe(): Promise<Observation> {
     const obs = await super.observe();
-    if (!this.performed.length || this.looks++ > 0) return obs;
-    const toast: UiNode = { index: 2, role: 'android.widget.TextView', text: 'Saved', bounds: { x: 100, y: 2200, width: 400, height: 80 }, enabled: true, children: [] };
-    return { ...obs, screenshot: shot(100), hierarchy: [button, toast] };
+    const text = this.performed.length ? this.toasts[++this.looks] : undefined;
+    if (text === undefined) return obs;
+    if (text === '') return { ...obs, screenshot: shot(102) };
+    const toast: UiNode = { index: 2, role: 'android.widget.TextView', text, bounds: { x: 100, y: 2200, width: 400, height: 80 }, enabled: true, children: [] };
+    return { ...obs, screenshot: shot(text === 'Saved' ? 100 : 101), hierarchy: [button, toast] };
   }
 }
+
+const wait = () => reply({ ...base, decision: { status: 'act', action: { type: 'wait', seconds: 0.001 } } });
+const verdictPass = () => reply({ verdict: 'pass', reason: 'the toast was shown', evidence: 'toast' });
 
 /** The text of a model call's user message, images left out. */
 const userText = (call: { options: { prompt: unknown } }): string =>
@@ -1077,4 +1083,42 @@ test('the check is shown no earlier screen unless the step right before it acted
     assert.equal(res.status, 'passed', `${name}: ${res.message}`);
     assert.doesNotMatch(userText(s.calls.at(-1)!), /that action ended on/, name);
   }
+});
+
+test('the verifier of a waiting check gets the last step\'s message and one that appears during the wait', async () => {
+  const t = compiled(['Tap Next'], { expected_state: [action('A "Saved" toast, then a "Synced" one')] });
+  const judged = async (toasts: Record<number, string>) => {
+    const s = setup([tap(), done(), wait(), done(), verdictPass()], { test: t });
+    const res = await runTest({ test: t, driver: new ToastDriver(toasts), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected: true });
+    assert.equal(res.status, 'passed', res.message);
+    return userText(s.calls[4]!);
+  };
+  // Looks after the tap: the step's own, the check's first, the one after its wait, the verifier's.
+  const both = await judged({ 1: 'Saved', 3: 'Synced' });
+  const [before, after] = both.split('Screen when the agent finished:') as [string, string];
+  const [finished, rest] = after.split('Screen after the last wait') as [string, string];
+  const [late, now] = rest.split('Screen now:') as [string, string];
+  assert.match(finished, /TextView "Saved"/);
+  assert.match(late, /TextView "Synced"/);
+  for (const screen of [before, now]) assert.doesNotMatch(screen, /TextView "(Saved|Synced)"/);
+
+  assert.match(late, /Screenshot after the last wait:/);
+
+  // A toast that is only in the pixels, drawn as the loading line goes.
+  const drawn = await judged({ 1: 'Saved', 2: 'Loading', 3: '' });
+  assert.match(drawn, /Screenshot after the last wait:/);
+
+  const quiet = await judged({ 1: 'Saved' });
+  assert.match(quiet, /Screen when the agent finished:\n[\s\S]*TextView "Saved"/);
+  assert.doesNotMatch(quiet, /Screen after the last wait/);
+});
+
+test('a wait that changed nothing leaves the check the message the last action showed', async () => {
+  const t = compiled(['Tap Next'], { expected_state: [action('A "Saved" toast')] });
+  const s = setup([tap(), wait(), done(), done()], { test: t });
+  const res = await runTest({ test: t, driver: new ToastDriver({ 1: 'Saved', 2: 'Saved' }), llm: s.factory, budget: s.budget, sink: s.sink });
+  assert.equal(res.status, 'passed', res.message);
+  const [earlier, now] = userText(s.calls[3]!).split('Current screen:') as [string, string];
+  assert.match(earlier, /Screen that action ended on:\n[\s\S]*TextView "Saved"/);
+  assert.doesNotMatch(now, /TextView "Saved"/);
 });

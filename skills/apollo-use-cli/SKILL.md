@@ -72,7 +72,7 @@ assume they are.
   app is already installed).
 - The call returns a `runId` at once. Poll with `get_run { runId, waitS: 45 }` (waitS up to 300;
   30 to 60 seconds per call keeps you within client timeouts) until `state` is `done`. Cancel with
-  `stop_run { runId }`: the current step finishes and the reports are written.
+  `stop_run { runId }`: the current step is cut short and the reports are written.
 - **No API key: you are the model.** Without a configured model (or with `model: "host"`, when the
   user asks for it), a result holds a `question`: the step, the screen and how to answer. Pass
   `waitS: 60` to `run_tests`, read `question.instructions` once, then answer each question with

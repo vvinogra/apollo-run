@@ -1,5 +1,5 @@
-# Needs two opt-ins: clear-state (the open-app flow) and leave-app (sending the app to the
-# background): apollo-run run auth/face-id.yaml --allow clear-state,leave-app
+# Needs one opt-in, clear-state (the open-app flow):
+# apollo-run run auth/face-id.yaml --allow clear-state
 # The `device:` steps need none.
 name: Unlock with Face ID
 tags: [auth]

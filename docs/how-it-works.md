@@ -74,10 +74,13 @@ only ([platform-limited steps](../packages/spec/README.md#platform-limited-steps
 `expected_state` text entries are judged after every step of `steps` has run. In `flash` the planner
 judges them, in a step of their own that only looks: it may wait for the screen (at most five
 times), and any other action it asks for fails the test. When the last step is a plain-language one,
-that look is also shown the screens around the step's last action, so a toast or snackbar that action
-produced still counts after it is gone. With `--verify-expected` the verifier judges them too. In
-`pro` the independent verifier judges them together with the last step when that is a plain-language
-one, else in such a look-only step. Its `assert:` entries are checked deterministically after that.
+that look is also shown the screens around the step's last action (a wait that changed nothing does
+not count as one), so a toast or snackbar that action produced still counts after it is gone. With
+`--verify-expected` the verifier judges them too. In `pro` the independent verifier judges them
+together with the last step when that is a plain-language one, else in such a look-only step. A
+verifier that judges a look-only step is also shown the screen the look's last wait changed to, so a
+message that appeared during the wait counts. The `assert:` entries are checked deterministically
+after that.
 
 References: `${variables.x}` and `${params.x}` are filled in when the file loads. `${secrets.x}` is
 never filled in at load time: prompts, logs and reports only ever hold the placeholder, and the
@@ -607,7 +610,7 @@ apollo model, provider key or budget:
 | `list_devices` | Devices and simulators, their state, and whether a run or a session uses them. |
 | `acquire_device` | Lease a device for the app named in an env file; returns a session id. |
 | `observe_device` | The screen as the agent's element list plus a screenshot; `changes: true` returns only what was added, moved or removed since the last observation. |
-| `act_on_device` | One action from the planner's schema (`action`), or up to 10 run in order (`actions`), on an element `[index]` or a point. Each is judged under the same policy as a run, and the call returns a new observation. |
+| `act_on_device` | One action from the planner's schema (`action`), or up to 10 run in order (`actions`), on an element `[index]` or a point. Each is judged under the same action policy as a run, except that here leaving the app needs the `leave-app` opt-in and tapping a permission prompt needs `set-permissions`. The call returns a new observation. |
 | `release_device` | End the session and give the device back. |
 | `wait_for_condition` | Wait up to 60 s for a log line, a request, or an element to appear or go, instead of observing again and again. |
 | `get_app_logs` | The device log since the last action (or the session), only the app's lines, with crashes pulled out and secrets masked. Crashes are mapped back to source when the build's symbols are known (Android `mapping.txt`, iOS dSYM: the env's `symbols:` or `install_app`'s `symbols`). |

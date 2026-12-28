@@ -102,3 +102,75 @@ With network capture on, a multi-device test SHALL capture the traffic of every 
 #### Scenario: A role on iOS
 - **WHEN** a test's first role is on Android and its second on an iOS simulator
 - **THEN** the Android device is captured and the result says the second role's traffic was not captured
+
+### Requirement: The computer stays reachable from an emulator
+While an Android emulator's traffic goes through the capture proxy, a request to `10.0.2.2`, or to a name whose first address is `10.0.2.2`, SHALL reach the server on the computer that runs the emulator, as it does without capture, and `network.har` SHALL record the address the app used. On a physical device the capture SHALL leave `10.0.2.2` as it is.
+
+#### Scenario: Dev server over HTTP
+- **WHEN** an emulator app requests `http://10.0.2.2:3000/me` during a test with capture on
+- **THEN** the computer's server on port 3000 answers, and `network.har` holds `http://10.0.2.2:3000/me` with its status
+
+#### Scenario: Dev server over HTTPS
+- **WHEN** the app requests `https://10.0.2.2:3443/me`
+- **THEN** the TLS connection reaches the computer's server unchanged, and the test's result lists `10.0.2.2:3443` as not captured
+
+#### Scenario: A name for the computer
+- **WHEN** an emulator app requests `http://api.10.0.2.2.nip.io:3000/me` with capture on
+- **THEN** the computer's server answers, and `network.har` keeps the name
+
+#### Scenario: Physical device
+- **WHEN** an app on a physical device requests `http://10.0.2.2:3000/me` with capture on
+- **THEN** the proxy connects to `10.0.2.2`
+
+### Requirement: An empty capture says why it may be empty
+A capture through a proxy that holds no request, and is not reported incomplete or stopped, SHALL say that a request not
+finished is not in it and that an app which ignores the system proxy is not seen, so that an empty list is not read as an
+app that sent nothing.
+
+#### Scenario: A run that recorded nothing
+- **WHEN** a test ran with capture on in a run that was not cancelled, its capture is complete and it holds no request
+- **THEN** the run warns once, naming the test, and its report's Network panel names both causes
+
+#### Scenario: A host session that recorded nothing
+- **WHEN** `get_network_requests` is called on an Android session that has recorded no request
+- **THEN** its warnings say none may have finished yet, or the app may ignore the system proxy
+
+### Requirement: iOS tests are announced before a capture run
+A run or dry run with capture on and no run platform (no `--platform`, and no `--device` list that shares one platform)
+SHALL warn before any test starts when a selected test can get an iOS device, naming up to three such tests, counting the
+rest, and naming `--platform android`.
+
+#### Scenario: A test for iOS only
+- **WHEN** capture is on, no platform is given and a selected test runs on iOS only
+- **THEN** a warning names it before the tests start
+
+### Requirement: A port taken on the device
+When the proxy port the capture picked is already in use on the device, the capture SHALL try another, at most three
+times in all.
+
+#### Scenario: The first port is taken
+- **WHEN** `adb reverse` fails with "Address already in use" for the first port
+- **THEN** mitmdump is started on another port, the device points at it and the test runs
+
+### Requirement: Reversed ports stay reachable
+While an Android device's traffic goes through the capture proxy, a request for the device's own loopback (`localhost`, a `127.x` address, `::1`, `0.0.0.0`, or a name that resolves to such addresses only and whose first label is not the computer's) at a port that `adb reverse` forwards to another port of the computer SHALL reach that port, and `network.har` SHALL record the address and port the app used. The forwards are those the device has when the capture starts.
+
+#### Scenario: A forward to another port
+- **WHEN** the device has `adb reverse tcp:3000 tcp:8081` and the app requests `http://localhost:3000/me` during a test with capture on
+- **THEN** the computer's server on port 8081 answers, and `network.har` holds `http://localhost:3000/me` with its status
+
+#### Scenario: HTTPS over a forward
+- **WHEN** the app requests `https://localhost:3000/me` with the same forward
+- **THEN** the TLS connection reaches the computer's server on port 8081 unchanged, and the test's result lists `localhost:3000` as not captured
+
+#### Scenario: A port with no forward
+- **WHEN** the app requests `http://localhost:4000/me` and the device forwards no port 4000
+- **THEN** the proxy connects to port 4000 of the computer
+
+#### Scenario: A name with other addresses too
+- **WHEN** the app requests the computer by its own name (bare or `.local`) at port 3000, even where that name resolves to loopback on the computer
+- **THEN** the forward does not apply
+
+#### Scenario: Another host at a forwarded port
+- **WHEN** the app requests `http://10.0.2.2:3000/me` or `http://example.com:3000/me` with the forward of port 3000
+- **THEN** the forward does not apply

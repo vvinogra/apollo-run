@@ -185,19 +185,19 @@ Every step on a leased device SHALL use the app id of that device's platform (`a
 - **THEN** the step fails saying to set `app.ios`, and nothing is sent
 
 ### Requirement: Expected state is judged after the steps
-The text entries of `expected_state` SHALL be judged after every step of `steps` has run: together with the last step when that is a plain-language step, else by a check-only step after the steps, which runs also when the steps used every action of the test, then judging without acting. The `assert:` entries SHALL run after that.
+The text entries of `expected_state` SHALL be judged after every step of `steps` has run: in `pro` together with the last step when that is a plain-language step, else (and always in `flash`) by a check-only step after the steps, which only looks and runs also when the steps used every action of the test. The `assert:` entries SHALL run after that.
 
 #### Scenario: A device step at the end
 - **WHEN** `steps` ends with `device: { network: offline }` and `expected_state` says the offline banner is shown
 - **THEN** the banner is judged after the network was turned off
 
 #### Scenario: No actions left for the check
-- **WHEN** the steps used every action of the test and the model asks for an action other than a wait during the check
-- **THEN** the action is not performed and the test ends as error with reason budget and scope actions
+- **WHEN** the model asks for an action other than a wait during the check
+- **THEN** the action is not performed and the test does not pass
 
 #### Scenario: Waiting with no actions left
 - **WHEN** the steps used every action of the test and the check waits for the screen
-- **THEN** it waits, the wait is not counted, and the check is judged
+- **THEN** it waits, the wait is not counted, and the check is judged; at most five waits are made, and asking for a sixth fails the test
 
 ### Requirement: Steps limited to one platform
 A step written as an object (`do`, `assert`, `remember`, `device`, `flow`) MAY carry `platform: android|ios`. It SHALL run only on a device of that platform and be left out of the attempt otherwise; on a `flow` call it limits every step of the flow. The load-time checks of a limited step SHALL use its platform.
@@ -228,3 +228,95 @@ A test MAY set `assert_timeout_s` (how long its `assert:` and `remember` steps w
 #### Scenario: Slow screen
 - **WHEN** a test sets `assert_timeout_s: 30` and the element appears after 20 seconds
 - **THEN** the assertion passes
+
+### Requirement: Flow calls that do nothing
+Loading SHALL fail when a `flow:` call of a test has a `platform:` and keeps no step that can run. Loading SHALL warn, naming the call, when a `flow:` call keeps no step that can run in the test, and when the flow holds asserts and, on some platform the call runs on, none of them runs.
+
+#### Scenario: Limited call with only the other platform's steps
+- **WHEN** a test calls `{ flow: face_id, platform: android }` and every step of the flow is `platform: ios`
+- **THEN** loading fails and names the call
+
+#### Scenario: Assert left out
+- **WHEN** an Android-only test calls a flow whose only assert is `platform: ios`
+- **THEN** the test loads with a warning that the flow checks nothing on android
+
+#### Scenario: One assert for each platform
+- **WHEN** a flow holds an iOS assert and an Android assert
+- **THEN** there is no warning
+
+### Requirement: Literal reference-like text
+A backslash before text that loading would otherwise refuse or substitute SHALL be removed and the text kept as written. A backslash anywhere else SHALL stay. An escaped `${secrets.x}` or `${memory.x}`, and an escape that joins the text before it into a reference, SHALL be refused. A `description` is shown, not typed: its backslashes and near misses SHALL stay as written, while its `${...}` references are still resolved.
+
+#### Scenario: Typing a shell variable
+- **WHEN** a step types `\${env.HOME}`
+- **THEN** the step holds `${env.HOME}`
+
+#### Scenario: Through a params row
+- **WHEN** a params row holds `\${variables.x}` and a step types `${params.cmd}`
+- **THEN** the step holds `${variables.x}`
+
+#### Scenario: Secret
+- **WHEN** a step types `\${secrets.password}`
+- **THEN** loading fails and says it cannot be written literally
+
+### Requirement: A backslash inside a word
+Before a real `${...}` reference a backslash SHALL be an escape only where a word starts: at the start of the text, or after a space, a quote or backtick, an opening bracket or `=`. Elsewhere it SHALL stay and the reference SHALL be filled in.
+
+#### Scenario: A domain login or a Windows path
+- **WHEN** a step types `CORP\${variables.user}` and `user` is `ann`
+- **THEN** the step holds `CORP\ann`
+
+### Requirement: Unclosed alias
+Loading SHALL fail on `{` followed by an alias or typo of a namespace, a dot and a name, when the name ends the text.
+
+#### Scenario: Never closed
+- **WHEN** a step types `{secret.password`
+- **THEN** loading fails and suggests `${secrets.password}`
+
+#### Scenario: Code
+- **WHEN** a step types `run({env.prod && x)`
+- **THEN** the test loads and the text is unchanged
+
+### Requirement: Steps a run cannot reach
+Loading SHALL fail when flow calls' `platform:` limits leave a test no step. A secret only a step no run can reach reads SHALL NOT be required. A value saved on each platform a role can be SHALL count as saved for every role.
+
+#### Scenario: Nested limits that contradict
+- **WHEN** a test's only flow calls a second flow `platform: ios` and every step of that one is `platform: android`
+- **THEN** loading fails
+
+#### Scenario: A limited call with steps on another role
+- **WHEN** a flow call is `platform:` limited away from its own role and a step inside is `on:` a role that can run it
+- **THEN** the test requires the secrets that step reads
+
+#### Scenario: iOS-only secret in an Android test
+- **WHEN** an Android-only test calls a flow whose `platform: ios` step types a secret whose variable is unset
+- **THEN** the test does not require that secret
+
+### Requirement: Devices that leave nothing to run
+A test whose leased devices leave out every step of `steps` SHALL NOT pass: it is not run, and reported as an error.
+
+#### Scenario: Unpinned role on the other platform
+- **WHEN** role `a` (no `platform:`) has only `platform: ios` steps, role `b` only `platform: android` steps, `a` gets an Android device and `b` an iOS one
+- **THEN** the test is an error and no step is performed
+
+### Requirement: References built around another
+Loading SHALL fail on a `{ns.` or `$ns.` with a reference where its name should be, as on a `${ns.` with one, even with a backslash before the `$` or `{`. Where a reference is built around another, or a brace carries a name on, no part of that name SHALL be suggested, and a near miss inside SHALL be reported too.
+
+#### Scenario: A reference as the name
+- **WHEN** a step types `$secrets.${memory.a}`
+- **THEN** loading fails and says a reference cannot be built around another
+
+#### Scenario: A misspelled reference inside
+- **WHEN** a step types `${secrets.otp_${memry.a}}`
+- **THEN** loading suggests `${memory.a}` and no secret name
+
+### Requirement: The check is shown what the last action produced
+When the check-only step follows a plain-language step whose last action (a wait included) changed the screen, it SHALL also be shown the screens before and after that action, if they say more than the current one. A short-lived message the action produced SHALL count, though gone since, only when it was not on the screen before the action and nothing on the current screen contradicts it.
+
+#### Scenario: A toast from the last step
+- **WHEN** the last step's last action shows a toast that is gone when the check looks, and `expected_state` asks for it
+- **THEN** the check is shown the screen with the toast
+
+#### Scenario: Another kind of step comes last
+- **WHEN** `steps` ends with a `device:`, `assert:` or `remember:` step
+- **THEN** the check is shown only the current screen

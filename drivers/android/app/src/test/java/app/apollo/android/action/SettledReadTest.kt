@@ -133,6 +133,15 @@ class SettledReadTest {
     }
 
     @Test
+    fun aChangingScreenIsNotSettledByFramesTakenBackToBack() {
+        // Events never pause, so the first idle wait uses up the cap and the frames alone decide.
+        for (phase in 0L until 130L step 10) {
+            val screen = FakeScreen({ "step ${(it + phase) / 130}" }, events = (0L..60_000L step 50).toList())
+            assertFalse("stable at phase $phase", observe(screen, capMs = 1_000).stable)
+        }
+    }
+
+    @Test
     fun aCancelledCallStopsEarly() {
         val screen = FakeScreen({ "frame $it" }, cancelAt = 300)
         assertFalse(observe(screen).stable)

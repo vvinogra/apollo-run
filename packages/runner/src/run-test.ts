@@ -68,12 +68,12 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * and is not cached.
  *
  * Expected state: the text entries of `expected_state` are judged in both profiles, after every
- * step of `steps` has run. When the last step is an action they go to it: in flash appended to its
- * goal ("Then verify (observe only, take no action): …"), in pro also as the verifier's
- * `expected`. Else (it ends with `device:`, `assert:` or `remember:`, or is empty) a check-only
- * step (goal "Verify (observe only): …") runs after the steps to judge them. After a plain-language
- * last step it is also shown the screens around that step's last action (FlashStepInput.ended), so
- * a toast that action produced still counts. `assert` entries run after all of that.
+ * step of `steps` has run. In pro, when the last step is an action, they go to it as the
+ * verifier's `expected`. Else (always in flash, whose planner would be judging its own actions; in
+ * pro when `steps` ends with `device:`, `assert:` or `remember:`, or is empty) a check-only step
+ * (goal "Verify (observe only): …") runs after the steps to judge them. After a plain-language last
+ * step it is also shown the screens around that step's last action (FlashStepInput.ended), so a
+ * toast that action produced still counts. `assert` entries run after all of that.
  *
  * Assertions: every `assert:` (in setup, steps, expected_state or teardown) runs where it appears
  * in the sequence, through `input.assertions` (default: `createAssertionRunner`, which polls
@@ -117,11 +117,11 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * cached actions limited to what the live planner can emit, its policy and outside-app rule,
  * secrets resolved only for the driver), their `observe` and `act` events emitted as `agent`
  * events with `source: 'cache'` (scrubbed with the vault like live ones), and the step passes
- * with the replayed actions as its result (so a green run records exactly them). The step that
- * carries the expected-state check replays its actions and then runs the check live, as a
- * check-only step ("Verify (observe only): …", pro: with the verifier), whose verdict is the
- * step's; if that check acts, the step is not recorded; if it does not pass, its message says the
- * actions were replayed from the cache and suggests `--cache update`. A miss at any action (no entry, selector
+ * with the replayed actions as its result (so a green run records exactly them). A step whose entry
+ * says it asks for a check, and in pro the step the expected state is judged with, replays its
+ * actions and then looks live, as a check-only step ("Verify (observe only): …", pro: with the
+ * verifier), whose verdict is the step's; if it does not pass, its message says the actions were
+ * replayed from the cache and suggests `--cache update`. A miss at any action (no entry, selector
  * missing or ambiguous, screen mismatch, policy, unresolved secret, driver failure, too few actions
  * left) stops the replay and the step runs live from the current screen with what is left of its
  * action cap; its result holds the replayed actions, then the live ones. Caveat: after a partial
@@ -164,10 +164,11 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * Multi-device tests (`test.devices`, see the add-multi-device-flows change): `input.devices` gives
  * a driver (and optionally its platform and app ids) per role, and `input.driver` is the default
  * (first) role's. Steps run in lockstep: one at a time, in plan order, each on its `step.device`'s
- * driver, platform and app ids; the check-only step runs on the default role. Without a device for
- * every role the test is `error` with reason `infra` and nothing runs. Every role's driver feeds
- * the same in-flight tracking, so the grace wait and `deviceSettled` cover all of them. Step
- * records and `step-start` events carry `device`.
+ * driver, platform and app ids; the check-only step runs on the device of the last action in
+ * `steps` (the default role's if there is none). Without a device for every role the test is
+ * `error` with reason `infra` and nothing runs. Every role's driver feeds the same in-flight
+ * tracking, so the grace wait and `deviceSettled` cover all of them. Step records and
+ * `step-start` events carry `device`.
  *
  * Shared memory: a `remember` step reads the text of the one element its selector matches on its
  * device (`textReader`, default `createTextReader`: polled like an assertion, same timeout) and
@@ -856,7 +857,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   }
   const missingRoles = (test.devices ?? []).map((d) => d.role).filter((r) => !roleDevices.has(r));
   const single = { driver, ...(input.platform ? { platform: input.platform } : {}), ...(input.appIds ? { appIds: input.appIds } : {}) };
-  /** The device a step runs on: its role's; steps without one (the check-only step) use the default role's. */
+  /** The device a step runs on: its role's; a step that names none uses the default role's. */
   const deviceOf = (step: ResolvedStep): { driver: Driver; platform?: Platform; appIds?: readonly string[] } => {
     if (!multi) return single;
     const role = step.device ?? test.devices![0]!.role;

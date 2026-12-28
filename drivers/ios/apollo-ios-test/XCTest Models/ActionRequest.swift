@@ -31,8 +31,6 @@ enum Action: Codable {
     case enterText(EnterTextAction)
     case scroll(ScrollAction)
     case eraseText(EraseTextAction)
-    case copyText(CopyTextAction)
-    case pasteText(PasteTextAction)
     case back(BackAction)
     case home(HomeAction)
     case rotate(RotateAction)
@@ -71,10 +69,6 @@ enum Action: Codable {
             self = .scroll(try ScrollAction(from: decoder))
         case "eraseText":
             self = .eraseText(try EraseTextAction(from: decoder))
-        case "copyText":
-            self = .copyText(try CopyTextAction(from: decoder))
-        case "pasteText":
-            self = .pasteText(try PasteTextAction(from: decoder))
         case "back":
             self = .back(try BackAction(from: decoder))
         case "home":
@@ -131,10 +125,6 @@ enum Action: Codable {
         case .scroll(let action):
             try action.self.encode(to: encoder)
         case .eraseText(let action):
-            try action.encode(to: encoder)
-        case .copyText(let action):
-            try action.encode(to: encoder)
-        case .pasteText(let action):
             try action.encode(to: encoder)
         case .back(let action):
             try action.encode(to: encoder)
@@ -229,16 +219,6 @@ struct ScrollAction: Codable {
 }
 
 struct EraseTextAction: Codable {
-    let requestId: String
-    let type: String
-}
-
-struct CopyTextAction: Codable {
-    let requestId: String
-    let type: String
-}
-
-struct PasteTextAction: Codable {
     let requestId: String
     let type: String
 }

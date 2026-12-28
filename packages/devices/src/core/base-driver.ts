@@ -54,6 +54,8 @@ const OBSERVE_TIMEOUT_MS = 60_000;
 const OBSERVE_WHEN_STABLE = 'observe_when_stable';
 /** The driver makes all the taps of a `repeat` itself. One without it taps once, whatever the request says. */
 const TAP_REPEAT = 'tap_repeat';
+/** SetLocation with `reset` takes the Android driver's mock location away again. */
+export const RESET_LOCATION = 'reset_location';
 
 /** Puts one changed setting back; `signal` bounds how long it may take. */
 export type Restore = (signal: AbortSignal) => Promise<void>;
@@ -238,6 +240,11 @@ export abstract class GrpcDriverBase implements Driver {
       if (this.leaseSignal?.aborted) return;
       await restore(AbortSignal.timeout(RESTORE_TIMEOUT_MS));
     });
+  }
+
+  /** True when the on-device driver reports the capability. */
+  protected hasCapability(name: string): boolean {
+    return this.capabilities.has(name);
   }
 
   /** A setting whose old value the on-device driver keeps: a driver that was restarted has forgotten it. */

@@ -108,8 +108,8 @@ What works differently from the simulator:
 | video recording | not supported |
 | device log | `idevicesyslog` |
 
-A location set with `set_location` stays for the rest of the session on that device (later tests on the same
-lease see it) and ends when the runner stops.
+A location set with `set_location` ends when the runner stops, which is when the device is released: after
+each test, or at `release_device` in an MCP session.
 
 Unsupported actions fail the step with "not supported on real iOS devices".
 

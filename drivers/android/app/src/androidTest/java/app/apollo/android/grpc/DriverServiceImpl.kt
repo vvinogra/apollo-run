@@ -463,14 +463,15 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
     }
 
     override fun setLocation(request: SetLocationRequest, responseObserver: StreamObserver<ActionResponse>) {
-        debugLog("gRPC: Processing SetLocation: lat=${request.latitude}, long=${request.longitude}")
+        debugLog("gRPC: Processing SetLocation: lat=${request.latitude}, long=${request.longitude}, reset=${request.reset}")
         try {
-            val setLocationAction = SetLocationAction(
-                lat = request.latitude,
-                long = request.longitude,
-                requestId = "grpc-set-location"
-            )
-            DeviceActions.setLocation(setLocationAction)
+            if (request.reset) {
+                DeviceActions.resetLocation()
+            } else {
+                DeviceActions.setLocation(
+                    SetLocationAction(lat = request.latitude, long = request.longitude, requestId = "grpc-set-location")
+                )
+            }
             sendSuccessResponse(responseObserver)
         } catch (e: Exception) {
             sendErrorResponse(responseObserver, "SetLocation failed: ${e.message}")

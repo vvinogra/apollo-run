@@ -699,28 +699,25 @@ object DeviceActions {
         }
     }
 
+    /**
+     * Take the mock GPS provider away again, so the device reports its own location. Throws when
+     * the device refuses, so that the host is told; a provider that is already gone is fine.
+     * Android ignores this from an app that may not mock locations, so the host checks that first.
+     */
     fun resetLocation() {
+        // Stop publishing first: a queued update must not bring the provider back.
+        geoHandler.removeCallbacksAndMessages(null)
+        locationCounter++
+
+        val locMgr = InstrumentationRegistry.getInstrumentation()
+            .context
+            .getSystemService(LOCATION_SERVICE) as LocationManager
+
         try {
-            geoHandler.removeCallbacksAndMessages(null)
-
-            // Reset location counter to invalidate any running updates
-            locationCounter++
-
-            val locMgr = InstrumentationRegistry.getInstrumentation()
-                .context
-                .getSystemService(LOCATION_SERVICE) as LocationManager
-
-            try {
-                locMgr.setTestProviderEnabled(LocationManager.GPS_PROVIDER, false)
-                locMgr.removeTestProvider(LocationManager.GPS_PROVIDER)
-            } catch (e: Exception) {
-                // Provider might not exist, that's ok
-                debugLog("Failed to remove test provider: ${e.message}")
-            }
-
-            debugLog("Location mocking has been reset")
-        } catch (t: Throwable) {
-            errorLog("Failed to reset mock location: ${t.message}")
+            locMgr.removeTestProvider(LocationManager.GPS_PROVIDER)
+        } catch (e: IllegalArgumentException) {
+            // Before Android 12, removing a provider that is not there throws.
+            debugLog("No test provider to remove: ${e.message}")
         }
     }
 }

@@ -174,6 +174,8 @@ export {
   secretRedactor,
   type Redactor,
 } from './redaction.js';
+export { NO_PROJECT, ProjectDir } from './project-dir.js';
+export { setWorkspaceTool } from './tools/set-workspace.js';
 export { PACKAGE_INFO, type PackageInfo } from './package-info.js';
 export { errorCode, TOOL_ERROR_CODES, ToolError, type ToolErrorCode } from './errors.js';
 /** The `apollo-mcp` process (`apollo-run mcp serve`): owns stdio, signals and the exit. */

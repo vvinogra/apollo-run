@@ -582,6 +582,8 @@ export class HostSessions {
     try {
       workspace = await ctx.workspace();
     } catch (err) {
+      // No project named yet (set_workspace): not the same as a project without a workspace.
+      if (err instanceof ToolError) throw err;
       if (req.env !== undefined) throw new Error(`env ${req.env}: no workspace: ${messageOf(err)}`);
     }
     const env = await this.#loadEnv(workspace, req.env);

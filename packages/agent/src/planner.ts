@@ -338,6 +338,8 @@ export interface PlanInput {
   platform?: Platform;
   /** Actions the device cannot do (Driver.unsupportedActions): not in the catalog, the schema or the policy lines. */
   unsupported?: readonly DriverAction['type'][];
+  /** The turn only checks the screen (FlashStepInput.observeOnly); the planner is told so. */
+  observeOnly?: boolean;
   signal: AbortSignal;
   /** Replaces secret values with their placeholders before anything reaches the prompt. */
   scrub?: Scrub;
@@ -408,6 +410,8 @@ export function checkMaxBatch(maxBatch: number | undefined): number {
  * The plan and notes were written from untrusted screen text, so each is one JSON string literal: a line
  * break in them cannot start a line that looks like a header of this message.
  */
+const OBSERVE_ONLY_RULE = 'This step only checks: answer done or failed from the screen as it is. You may wait for it. Any other action (tapping, scrolling, typing, closing the keyboard) is not performed and fails the step.';
+
 export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): MessagePart[] {
   const scrub = input.scrub ?? ((t: string) => t);
   const start = input.historyStart ?? 1;
@@ -428,7 +432,9 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
     ...(input.lastPlan ? [`${LAST_PLAN_LABEL}\n${oneLine(scrub(input.lastPlan))}`] : []),
     ...(input.notes ? [`${NOTES_LABEL}\n${oneLine(scrub(input.notes))}`] : []),
   ].map((m) => `\n\n${m}`).join('');
-  const parts: MessagePart[] = [{ type: 'text', text: `Goal:\n${scrub(input.goal)}\n\nHistory:\n${history}${policy}${memory}` }];
+  // Every action is still in the reply schema, so the message says which ones this turn takes.
+  const looking = input.observeOnly ? `\n\n${OBSERVE_ONLY_RULE}` : '';
+  const parts: MessagePart[] = [{ type: 'text', text: `Goal:\n${scrub(input.goal)}\n\nHistory:\n${history}${policy}${looking}${memory}` }];
   if (input.previousObservation) {
     parts.push({ type: 'text', text: 'Previous screenshot (before your last action):' });
     parts.push(formatObservation(input.previousObservation, { mode: 'planner' }).image);
@@ -447,7 +453,7 @@ function describePolicy(p: ActionPolicy, unsupported: readonly string[] = []): s
     `deep_link: ${yn(p.allowDeepLinks)}`,
     can('set_permissions') ? `set_permissions: ${yn(p.allowSetPermissions)}` : undefined,
     // Refusing the action is not enough: a plain launch, then `done`, would pass on the leftover data.
-    p.allowClearState ? 'clearState: yes' : "clearState: no (when the Goal asks you to clear or reset the app's data, or to launch it with cleared state, do not go on without that: answer failed and say the run needs --allow clear-state)",
+    p.allowClearState ? 'clearState: yes' : "clearState: no (when the Goal asks you to launch the app with cleared state, or to wipe its data from outside the app, do not go on without that: answer failed and say the run needs --allow clear-state. Clearing or resetting data through the app's own screens is an ordinary goal)",
     `leave the app (home, press_key ${LEAVE_APP_KEYS.join(' / ')}): ${yn(p.allowLeaveApp)}`,
     `device settings (${DEVICE_SETTINGS_ACTIONS.filter(can).join(', ')}): ${yn(p.allowDeviceSettings)}`,
     can('biometric') ? `biometric: ${yn(p.allowBiometrics)}` : undefined,

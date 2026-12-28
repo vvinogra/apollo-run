@@ -142,6 +142,14 @@ test('observe only: the planner may wait and judge, and any other action fails t
   assert.equal(forever.status, 'failed');
   assert.match(forever.reason, /still waiting after 5 waits/);
   assert.deepEqual(driver.performed, []);
+  // The planner is told, so it does not scroll or close a keyboard out of habit.
+  const told = async (observeOnly: boolean): Promise<string> => {
+    const { llm, calls } = fakeLlm({ planner: [done()] });
+    await runFlashStep({ goal: 'Look', driver, llm, signal, maxActions: 5, observeOnly });
+    return JSON.stringify(calls[0]!.options.prompt);
+  };
+  assert.match(await told(true), /This step only checks: answer done or failed/);
+  assert.doesNotMatch(await told(false), /This step only checks/);
 });
 
 test('the grounder is skipped when the planner gives a listed index or the intent has no target', async () => {

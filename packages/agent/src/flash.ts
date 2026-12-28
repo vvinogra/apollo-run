@@ -1002,6 +1002,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
             llm, goal, observation: current, signal, policy,
             ...unsupported,
             ...fit.value,
+            ...(input.observeOnly ? { observeOnly: true } : {}),
             ...(maxBatch > 1 ? { maxBatch } : {}),
             ...(input.platform ? { platform: input.platform } : {}),
             scrub,

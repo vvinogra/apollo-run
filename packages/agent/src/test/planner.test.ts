@@ -124,7 +124,7 @@ test('policy: without clear-state the planner is told to fail a goal that needs 
     await plan({ llm, goal: 'Launch the app with cleared state', observation: screen, signal: signal(), policy: { appIds: ['com.example.app'], allowClearState } });
     const sent = promptOf(calls[0]!);
     if (allowClearState) assert.doesNotMatch(sent, /--allow clear-state/);
-    else assert.match(sent, /clearState: no \(when the Goal asks you to clear or reset the app's data.*answer failed and say the run needs --allow clear-state\)/);
+    else assert.match(sent, /clearState: no \(when the Goal asks you to launch the app with cleared state.*answer failed and say the run needs --allow clear-state\. Clearing or resetting data through the app's own screens is an ordinary goal\)/);
   }
 });
 

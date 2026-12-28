@@ -2370,6 +2370,8 @@ test('--fail-on-no-device: the other tests run, and a skip for lack of a device 
   dry.deps.createPool = () => androidHost(filters);
   assert.equal(await main(['run', '--fail-on-no-device', '--dry-run'], dry.deps), 3, dry.stderr.text + dry.stdout.text);
   assert.match(dry.stdout.text, /\n1 test would run, 1 skipped; the run would exit 3, as --fail-on-no-device is given\n$/);
+  // The list is headed the same way.
+  assert.match(dry.stdout.text, /^1 test would run:$/m);
 });
 
 test('a test for a platform with no connected device is skipped with shards and retries too; when every test is, exit 3 with a problem that says why', async (t) => {

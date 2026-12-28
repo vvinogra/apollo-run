@@ -16,7 +16,7 @@ The check of a finished step (the check-only step of `expected_state`, and the c
 - **THEN** the test fails
 
 ### Requirement: Cleared data needs the opt-in
-When the test's policy does not allow clearing app data, the planner SHALL be told so, and that a goal which needs cleared data fails, naming `--allow clear-state`.
+When the test's policy does not allow clearing app data, the planner SHALL be told so, and that a goal which needs the data cleared from outside the app fails, naming `--allow clear-state`; a reset through the app's own screens is an ordinary goal. In a turn that only checks, the planner SHALL be told that only waiting and a verdict are accepted.
 
 #### Scenario: A clean launch without the opt-in
 - **WHEN** a step says `Launch the app with cleared state` and clear-state is not allowed

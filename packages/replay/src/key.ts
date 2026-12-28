@@ -4,7 +4,8 @@ import type { Platform } from '@apollo-run/devices';
 /**
  * Bumped when the entry format, the key derivation or what drivers report changes; other versions
  * read as a miss. 2: Android fields parse as `text_field` and an empty field reports a hint, not
- * text; selectors may store a field's `hint`.
+ * text; selectors may store a field's `hint`. 3: an entry says whether its step also checks something
+ * (`checks`); one written before cannot tell, so its checks would be skipped.
  */
 export const CACHE_SCHEMA_VERSION = 3;
 

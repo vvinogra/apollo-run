@@ -56,6 +56,43 @@ test('iOS recording and log capture use simctl and stop on dispose', async () =>
   assert.ok(host.spawned.every((c) => c.hasExited()));
 });
 
+test('iOS: startRecording returns once simctl says it records, so a stop never signals it before that', async () => {
+  const { driver, host } = makeIos();
+  await driver.start();
+  host.recorderOutput = null;
+  const before = host.spawned.length;
+  let started = false;
+  const starting = driver.startRecording(join(testTempDir('apollo-rec-'), 'v.mp4')).then(() => { started = true; });
+  const rec = host.spawned[before]!;
+  const stopping = driver.stopRecording();
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(started, false, 'well past the old 300 ms wait');
+  assert.deepEqual(rec.signals, [], 'not signalled before it records');
+  rec.stderr.write('Note: No display specified.\nRecording ');
+  rec.stderr.write('started\n');
+  await starting;
+  await stopping;
+  assert.deepEqual(rec.signals, ['SIGINT']);
+  await driver.dispose();
+});
+
+test('a recorder that never says it is ready is used after the timeout; an unclean stop says how it ended', async () => {
+  const host = new FakeHost();
+  const cap = new CaptureProcess(host.spawn, 'simctl recordVideo');
+  await cap.start('xcrun', ['simctl', 'io', 'x', 'wait'], { readyText: 'Recording started', readyTimeoutMs: 20 });
+  assert.equal(cap.running, true);
+  host.spawned[0]!.sigintExitCode = null;
+  assert.equal(await cap.stop(20), false);
+  assert.match(cap.ending, /^the stop signal ended it before it could finish/);
+
+  const died = new CaptureProcess(host.spawn, 'simctl recordVideo');
+  await died.start('xcrun', ['simctl', 'io', 'x', 'wait'], { readyText: 'Recording started', readyTimeoutMs: 20 });
+  host.spawned[1]!.stderr.write('A recording is already in progress\n');
+  host.spawned[1]!.exit(16);
+  assert.equal(await died.stop(20), false);
+  assert.equal(died.ending, 'it had already ended with code 16; it said: A recording is already in progress');
+});
+
 test('a missing recorder tool is reported by name, not as a silent no-op', async () => {
   const { defaultSpawner } = await import('../core/process.js');
   const cap = new CaptureProcess(defaultSpawner, 'scrcpy recording');

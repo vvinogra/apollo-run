@@ -1483,6 +1483,10 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   try {
     if (!blocked) try {
       llm = typeof input.llm === 'function' ? input.llm(budget.meter, llmHooks) : input.llm;
+      // A real iPhone sees only the apps it is told about: the ones under test may be in no list it reads.
+      for (const d of multi ? roleDevices.values() : [single]) {
+        if (d.appIds?.length) await d.driver.expectApps?.(d.appIds, signal);
+      }
       for (const [index, planned] of plan.entries()) {
         if (signal.aborted) {
           outcome = aborted();

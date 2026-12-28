@@ -658,6 +658,8 @@ export class HostSessions {
       session.otherApps = allowOtherApps;
       session.installable = appIds[0] !== undefined && !isSystemApp(appIds[0]) && envAppIds([env, ...envs])[device.platform].has(appIds[0]);
       session.mask = secretMask(secrets);
+      // A real iPhone sees only the apps it is told about: a store or TestFlight app may be in no list it reads.
+      if (appIds.length > 0) await driver.expectApps?.(appIds, signal);
       ctx.signal.throwIfAborted();
       if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back', 'unavailable');
       // The device log, for `get_app_logs`: a driver that cannot capture it leaves a capture saying why.

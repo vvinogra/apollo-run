@@ -176,9 +176,9 @@ before its first test, with the same problems:
 
 | Exit code | When |
 | --- | --- |
-| 0 | A run could start. Some tests may have no usable device now: each test's `device` says so. |
+| 0 | A run could start. Some tests may have no usable device now: each test's `device` says so. With `--fail-on-no-device`, see 3. |
 | 2 | A usage or configuration error: the run's own problems (a path that names no test, an env that does not load, no model, ...). |
-| 3 | No selected test has a usable device (`no_usable_device`), the devices could not be listed (`device_listing_failed`), an app build cannot be installed (`app_file_invalid`), or the artifacts directory cannot be written (`reports_write_failed`). |
+| 3 | No selected test has a usable device (`no_usable_device`), the devices could not be listed (`device_listing_failed`), an app build cannot be installed (`app_file_invalid`), or the artifacts directory cannot be written (`reports_write_failed`). Also, with `--fail-on-no-device`, when a test would be skipped for lack of a connected device (`no_usable_device`; the other tests would still run). |
 | 4 | The dry run itself was cancelled. |
 
 Without `--json` the plan is a table for a person, on stdout, and its problems are errors on

@@ -174,7 +174,7 @@ export const HELP_TOPICS = {
     text: `Replay cache (apollo-run run --cache replay|update|off)
 
 By default the steps of passing tests are recorded in .apollo/cache, and later runs replay them
-with no model call. The cache is read only when the env file names the app build under test
+with no model call (a step that asks to check something is still looked at once). The cache is read only when the env file names the app build under test
 (app_file.android / app_file.ios), whose sha256 pins every entry to that build; otherwise it is
 only written.
 

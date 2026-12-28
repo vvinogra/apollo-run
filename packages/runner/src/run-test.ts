@@ -70,8 +70,9 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * step of `steps` has run. When the last step is an action they go to it: in flash appended to its
  * goal ("Then verify (observe only, take no action): …"), in pro also as the verifier's
  * `expected`. Else (it ends with `device:`, `assert:` or `remember:`, or is empty) a check-only
- * step (goal "Verify (observe only): …") runs after the steps to judge them. `assert` entries run
- * after all of that.
+ * step (goal "Verify (observe only): …") runs after the steps to judge them. After a plain-language
+ * last step it is also shown the screens around that step's last action (FlashStepInput.ended), so
+ * a toast that action produced still counts. `assert` entries run after all of that.
  *
  * Assertions: every `assert:` (in setup, steps, expected_state or teardown) runs where it appears
  * in the sequence, through `input.assertions` (default: `createAssertionRunner`, which polls

@@ -524,13 +524,14 @@ export class IosDeviceDriver extends GrpcDriverBase {
         return false;
       // The runner keeps the values from before, over a restart too (SessionState.swift): it is always asked.
       case 'set_appearance':
-        await this.restoreAtDispose('appearance', async () => async (s) => { await this.write('setAppearance', { appearance: 'APPEARANCE_UNSPECIFIED' }, s); });
+        await this.restoreByDriver('appearance', async (s) => { await this.write('setAppearance', { appearance: 'APPEARANCE_UNSPECIFIED' }, s); });
         return false;
       case 'rotate':
-        await this.restoreAtDispose('orientation', async () => async (s) => { await this.write('setOrientation', { orientation: 'ORIENTATION_UNSPECIFIED' }, s); });
+        await this.restoreByDriver('orientation', async (s) => { await this.write('setOrientation', { orientation: 'ORIENTATION_UNSPECIFIED' }, s); });
         return false;
       case 'set_locale':
         // Only the runner's launch arguments change, and they end with it; the apps keep them.
+        this.restoresNeedDriver = true; // it is the runner that stops them
         await this.restoreLanguageOfApps(async (app, s) => { await this.write('killApp', { packageName: app }, s); });
         return false;
       case 'launch_app': {

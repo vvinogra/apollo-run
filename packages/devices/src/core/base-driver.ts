@@ -92,6 +92,8 @@ export abstract class GrpcDriverBase implements Driver {
   private readonly restores = new Map<string, Promise<void>>();
   /** Apps launched since the session changed the language on iOS (restoreLanguageOfApps). */
   private inNewLanguage: Set<string> | undefined;
+  /** Set once a restore was registered that the on-device driver has to make (reviveForRestores). */
+  protected restoresNeedDriver = false;
   /**
    * Per-driver secret passed to the on-device driver at launch and sent as
    * gRPC metadata on every call. The driver rejects calls without it, so
@@ -170,6 +172,7 @@ export abstract class GrpcDriverBase implements Driver {
   }
 
   async dispose(opts: DisposeOptions = {}): Promise<void> {
+    if (!this.disposed && this.restoresNeedDriver) await this.reviveForRestores();
     if (this.disposed) {
       if (opts.reset) throw new DeviceResetError(this.device.id, 'the driver was already disposed without a reset');
       return;
@@ -467,6 +470,26 @@ export abstract class GrpcDriverBase implements Driver {
       await this.restartOnce(opts.signal, generation);
       return this.rpc.call(method, req, callOpts);
     }
+  }
+
+  /**
+   * Replaces a driver that died since the last call, while that is still possible: none is started once
+   * dispose has, and the restores it serves would fail. A restart that fails leaves them to report it.
+   */
+  private async reviveForRestores(): Promise<void> {
+    if (this.leaseSignal?.aborted) return;
+    const generation = this.generation;
+    try {
+      await this.rpc.call('getDriverInfo', {}, { timeoutMs: 5_000 });
+    } catch (e) {
+      if (isDriverGone(e)) await this.restartOnce(undefined, generation).catch(() => undefined);
+    }
+  }
+
+  /** A setting the on-device driver puts back, from what it kept: release needs a living driver for it. */
+  protected restoreByDriver(what: string, restore: Restore): Promise<void> {
+    this.restoresNeedDriver = true;
+    return this.restoreAtDispose(what, async () => restore);
   }
 
   /** True once dispose (or a fatal setup failure) started; nothing may be (re)started after that. */

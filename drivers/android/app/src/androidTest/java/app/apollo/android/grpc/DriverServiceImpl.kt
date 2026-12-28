@@ -116,12 +116,9 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
             if (request.value.isNotEmpty()) ApolloActions.awaitTextInputReady()
             if (request.shouldEraseText && !(request.hasEraseCount() && request.eraseCount > 0)) {
                 ApolloActions.clearFocusedField()
-                typeIntoEmptyField(request.value)
-            } else if (!request.shouldEraseText && request.value.isNotEmpty()) {
-                // Only an empty field is checked: in a non-empty one the caret may sit anywhere,
-                // so the expected text is unknown.
-                if (ApolloActions.focusedFieldText() == "") typeIntoEmptyField(request.value)
-                else DeviceActions.enterText(request.value, false, 0)
+                typeChecked(request.value, cleared = true)
+            } else if (!request.shouldEraseText) {
+                typeChecked(request.value, cleared = false)
             } else {
                 DeviceActions.enterText(request.value, request.shouldEraseText, request.eraseCount)
             }
@@ -132,22 +129,21 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
     }
 
     /**
-     * apollo-run: types [value] into the focused, empty field and checks it arrived whole. A long
-     * text is set in one go (ACTION_SET_TEXT): key by key, the end of a long text was lost.
+     * apollo-run: types [value] into the focused field and checks what arrived. A long text that
+     * replaces all the field holds is set in one go (ACTION_SET_TEXT): key by key, the end of a long
+     * text was lost.
      */
-    private fun typeIntoEmptyField(value: String) {
+    private fun typeChecked(value: String, cleared: Boolean) {
         if (value.isEmpty()) return
-        val field = ApolloActions.focusedField()
+        val field = ApolloActions.focusedField() ?: return DeviceActions.enterText(value, false, 0)
         // Also how a second try goes in: a long text is then not pasted, so it stays off the clipboard.
-        val enter = { text: String ->
-            if (field != null && text.length > DeviceActions.INPUT_TEXT_MAX_CHARS) {
+        ApolloActions.typeChecked(field, value, cleared) { text, replacesAll ->
+            if (replacesAll && text.length > DeviceActions.INPUT_TEXT_MAX_CHARS) {
                 ApolloActions.setFieldText(field, text)
             } else {
                 DeviceActions.enterText(text, false, 0)
             }
         }
-        enter(value)
-        ApolloActions.repairTypedText(field, value, enter)
     }
 
     override fun eraseText(request: EraseTextRequest, responseObserver: StreamObserver<ActionResponse>) {

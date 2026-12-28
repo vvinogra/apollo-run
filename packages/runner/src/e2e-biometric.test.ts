@@ -11,6 +11,7 @@ import type { Assertion, CompiledTest, ResolvedStep } from '@apollo-run/spec';
 import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeCall, type FakeStep } from '@apollo-run/agent/testing';
 import { RunBudget, type Clock } from './budget.js';
 import { runTest, type RunTestInput, type TestResult } from './run-test.js';
+import { driveClock } from './testing/drive-clock.js';
 
 /** Deterministic clock: timers fire only on `advance`. */
 class FakeClock implements Clock {
@@ -87,13 +88,7 @@ async function run(t: CompiledTest, planner: FakeStep[], input: Partial<RunTestI
     return fake.llm;
   };
   const pending = runTest({ test: t, driver: app, llm, budget, sink: { finish: () => {} }, appIds: [SHOP_APP], platform: 'android', graceMs: 50, ...input });
-  let settled = false;
-  void pending.then(() => { settled = true; }, () => { settled = true; });
-  for (let i = 0; i < 2_000 && !settled; i++) {
-    await new Promise((r) => setImmediate(r));
-    if (!settled) clock.advance(100);
-  }
-  return { res: await pending, app, calls: model.calls };
+  return { res: await driveClock(clock, pending, 100), app, calls: model.calls };
 }
 
 const biometrics = (app: FakeApp): DriverAction[] => app.performed.filter((a) => a.type === 'biometric');

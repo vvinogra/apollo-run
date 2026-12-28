@@ -288,3 +288,43 @@ test('run --allow with a host-mode name warns that it changes nothing in a run',
   assert.equal(await w.cli(['run', '--dry-run', '--allow', 'biometrics']), 0, w.stderr.text);
   assert.doesNotMatch(w.stderr.text, /changes nothing/);
 });
+
+// ---- folders that are shared between kinds of files ----
+
+const SMOKE = TEST('Log in', 'tags: [smoke]\nplatforms: [android]\n');
+const FLOW = 'name: Sign in\nsteps:\n  - Tap Sign in\n';
+const SUITE = 'name: Quick\ntests: [login.yaml]\n';
+const COMPOSE = 'services:\n  api:\n    image: acme/api\n';
+
+/** A workspace with `paths:` as written, so folders can hold more than one kind of file. */
+const shared = (paths: string, files: Record<string, string>): Record<string, string> => ({ 'apollo.config.yaml': `paths: ${paths}\n`, ...files });
+
+test('list reports nothing about the other files of a shared folder, as run does not', async (t) => {
+  const layouts: [string, Record<string, string>][] = [
+    ['flows in the tests folder', shared('{ tests: e2e, flows: e2e }', { '.apollo/env/dev.yaml': ENV, 'e2e/login.yaml': SMOKE })],
+    ['suites in the tests folder', shared('{ tests: e2e, suites: e2e }', { '.apollo/env/dev.yaml': ENV, 'e2e/login.yaml': SMOKE })],
+    ['flows and suites in one folder', shared('{ flows: shared, suites: shared }', { '.apollo/env/dev.yaml': ENV, '.apollo/tests/login.yaml': SMOKE, 'shared/sign-in.yaml': FLOW, 'shared/quick.yaml': SUITE })],
+    ['flows at the workspace root', shared("{ flows: '.' }", { '.apollo/env/dev.yaml': ENV, '.apollo/tests/login.yaml': SMOKE, 'docker-compose.yml': COMPOSE })],
+    ['suites at the workspace root', shared("{ suites: '.' }", { '.apollo/env/dev.yaml': ENV, '.apollo/tests/login.yaml': SMOKE, 'docker-compose.yml': COMPOSE, 'quick.yaml': SUITE })],
+    ['env files at the workspace root', shared("{ env: '.' }", { 'dev.yaml': ENV, '.apollo/tests/login.yaml': SMOKE, 'docker-compose.yml': COMPOSE })],
+    ['env and suites in one folder', shared('{ env: shared, suites: shared }', { 'shared/dev.yaml': ENV, '.apollo/tests/login.yaml': SMOKE, 'shared/quick.yaml': SUITE })],
+  ];
+  for (const [layout, files] of layouts) {
+    const w = await world(t, files);
+    const listed = await w.list(layout.startsWith('env') ? ['--env', 'dev'] : []);
+    assert.deepEqual([listed.code, listed.problems], [0, []], layout);
+    assert.deepEqual(listed.ids, await w.planned(layout.startsWith('env') ? ['--env', 'dev'] : []), layout);
+  }
+});
+
+test('list still reports a broken suite file in a shared folder, once', async (t) => {
+  const w = await world(t, shared('{ flows: shared, suites: shared }', {
+    '.apollo/env/dev.yaml': ENV,
+    '.apollo/tests/login.yaml': SMOKE,
+    'shared/sign-in.yaml': FLOW,
+    'shared/ghost.yaml': 'name: Ghost\ntests: [nothing/here.yaml]\n',
+    'shared/typo.yaml': 'name: Typo\ntests: [login.yaml\n',
+  }));
+  const listed = await w.list();
+  assert.deepEqual([listed.code, listed.problems.map((p) => p.file).sort()], [2, ['shared/ghost.yaml', 'shared/typo.yaml']]);
+});

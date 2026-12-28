@@ -139,6 +139,11 @@ export interface NetworkCaptureOptions extends MitmdumpCommand {
    */
   passthroughTls?: boolean;
   /**
+   * The address the device uses for this computer (an Android emulator's `EMULATOR_HOST_ALIAS`):
+   * mitmdump connects to 127.0.0.1 for it, and records the address the app used.
+   */
+  hostAlias?: string;
+  /**
    * Spawn mitmdump with a stdin pipe this process holds open (SpawnOptions.stdin), for the host
    * addon's `apollo_watch_stdin`: mitmdump then exits when this process dies, even by SIGKILL.
    */
@@ -333,6 +338,7 @@ export class NetworkCapture {
       // Last, so its readiness line also means the addons before it are loaded.
       '-s', CAPTURE_ADDON,
       ...(this.tlsLog ? ['--set', `apollo_passthrough=${this.tlsLog}`] : []),
+      ...(this.opts.hostAlias ? ['--set', `apollo_host_alias=${this.opts.hostAlias}`] : []),
     ];
     const command = this.opts.command ?? 'mitmdump';
     let child: ChildHandle;

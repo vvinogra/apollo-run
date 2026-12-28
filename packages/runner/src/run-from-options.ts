@@ -1144,6 +1144,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
 
   const result = await runSuite({
     suiteName: workspace ? path.basename(workspace.root) : 'apollo',
+    ...(plan?.suite ? { suite: { name: plan.suite.name, ...(plan.suite.description !== undefined ? { description: plan.suite.description } : {}) } } : {}),
     tests,
     // Tests skipped for the platform (the run's, or one no device is connected for): in the reports
     // as skipped, with their reason; never in the exit code.

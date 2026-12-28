@@ -49,6 +49,13 @@ export type DeviceStepAction =
   | { type: 'totp'; secret: string; digits?: number; period?: number; algorithm?: 'SHA1' | 'SHA256' | 'SHA512'; saveAs: string }
   | { type: 'email_otp'; inbox: string; to?: string; subject?: string; pattern?: string; timeoutS?: number; saveAs: string };
 
+/** A flow a case inlines: the `flow:` value that names it, and what its file calls itself. */
+export interface CompiledFlow {
+  flow: string;
+  name?: string;
+  description?: string;
+}
+
 /** A device role of a compiled multi-device test. */
 export interface CompiledDevice {
   role: string;
@@ -92,6 +99,8 @@ export interface CompiledTest {
   steps: ResolvedStep[];
   expected_state: ResolvedStep[];
   teardown: ResolvedStep[];
+  /** The flows this case inlines, nested ones too, sorted by `flow`; undefined when it has none. */
+  flows?: CompiledFlow[];
   /** Names of the secrets this case references (runtime secrets included). */
   secrets: string[];
   /**
@@ -216,6 +225,7 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
       secrets: [],
     };
     compiled.secrets = [...ctx.secrets].sort();
+    if (ctx.usedFlows.size) compiled.flows = [...ctx.usedFlows.values()].sort((a, b) => a.flow.localeCompare(b.flow));
     if (ctx.runtime.size) compiled.runtimeSecrets = [...ctx.runtime].sort();
     if (ctx.deviceSecrets.size) compiled.deviceSecrets = [...ctx.deviceSecrets].sort();
     checkPlatformLimits(compiled, ctx.limitedCalls, source, report);
@@ -571,6 +581,7 @@ class Expander {
   readonly runtime = new Set<string>();
   /** Env secrets only device steps read (seeds, inbox credentials). */
   readonly deviceSecrets = new Set<string>();
+  readonly usedFlows = new Map<string, CompiledFlow>();
   #count = 0;
 
   constructor(
@@ -796,6 +807,8 @@ class Expander {
       this.#issue(source, [...at, 'flow'], `flow cycle: ${[...stack.slice(repeat).map((f) => f.name), flow.name].join(' -> ')}`, stack);
       return [];
     }
+    const { name: title, description } = flow.flow;
+    this.usedFlows.set(flow.name, { flow: flow.name, ...(title ? { name: title } : {}), ...(description ? { description } : {}) });
     const frame = callFrame(flow.name, flow.realPath, source, at);
     const inner = [...stack, frame];
     // Defaults are written in the flow file: substitute them there, without params.

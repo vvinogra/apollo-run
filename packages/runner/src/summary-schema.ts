@@ -173,6 +173,23 @@ export const RunSummary = z
         + '4 the run was stopped (its cost limit, or a cancel). When several apply, the first of 2, 4, 3, 1 wins. Null while `state` is `running`, and when the writer did not know it.',
       ),
     suiteName: z.string().describe('The run\'s name: the name of the workspace directory.'),
+    suite: z
+      .strictObject({
+        name: z.string().describe('The `name` of the suite file.'),
+        description: z.string().nullable().describe('The `description` of the suite file. Null when it has none.'),
+      })
+      .optional()
+      .describe('The suite the run took with `--suite`, as its file describes itself. Absent from a run without a suite.'),
+    flows: z
+      .array(
+        z.strictObject({
+          flow: z.string().describe('The value of `flow:` that names the flow.'),
+          name: z.string().nullable().describe('The `name` of the flow file. Null when it has none.'),
+          description: z.string().nullable().describe('The `description` of the flow file. Null when it has none.'),
+        }),
+      )
+      .optional()
+      .describe('The flows the run\'s tests call, once each, sorted by `flow`; a test skipped for its platform adds none. Absent when they call none.'),
     startedAt: z.iso
       .datetime({ precision: 0 })
       .nullable()

@@ -84,12 +84,13 @@ function upstream(): Promise<{ port: number; close: () => Promise<void> }> {
   });
 }
 
-function getViaProxy(proxyPort: number, url: string, headers: Record<string, string> = {}): Promise<number> {
+function getViaProxy(proxyPort: number, url: string, headers: Record<string, string> = {}, agent?: http.Agent): Promise<number> {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port: proxyPort, path: url, method: 'GET', headers: { ...headers, host: new URL(url).host } }, (res) => {
+    const req = http.request({ host: '127.0.0.1', port: proxyPort, path: url, method: 'GET', headers: { ...headers, host: new URL(url).host }, ...(agent ? { agent } : {}) }, (res) => {
       res.resume();
       res.on('end', () => resolve(res.statusCode ?? 0));
     });
+    req.setTimeout(20_000, () => req.destroy(new Error(`no answer for ${url}`)));
     req.on('error', reject);
     req.end();
   });
@@ -437,11 +438,13 @@ function selfSigned(dir: string): { key: Buffer; cert: Buffer } | undefined {
 }
 
 /** An HTTPS GET through the proxy that trusts `ca` alone, as an app that does not know the proxy's CA. */
-function httpsViaProxy(proxyPort: number, port: number, ca: Buffer): Promise<number> {
+function httpsViaProxy(proxyPort: number, port: number, ca: Buffer, host = 'localhost'): Promise<number> {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port: proxyPort, method: 'CONNECT', path: `localhost:${port}` });
+    const req = http.request({ host: '127.0.0.1', port: proxyPort, method: 'CONNECT', path: `${host}:${port}` });
     req.on('connect', (_res, socket) => {
-      const secure = tls.connect({ socket, ca, servername: 'localhost' }, () => secure.write('GET /secure HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'));
+      // As an app does: no SNI for an address. The test's certificate names localhost only.
+      const named = host === 'localhost' ? { servername: host } : { checkServerIdentity: () => undefined };
+      const secure = tls.connect({ socket, ca, ...named }, () => secure.write('GET /secure HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'));
       let text = '';
       secure.on('data', (d: Buffer) => { text += d.toString(); });
       secure.on('end', () => resolve(Number(/^HTTP\/1\.1 (\d+)/.exec(text)?.[1])));
@@ -478,6 +481,43 @@ test('real mitmdump with passthroughTls: the app\'s HTTPS works with the server\
     await cap.dispose();
     secure.close();
     await srv.close();
+  }
+});
+
+test('real mitmdump with hostAlias: the emulator\'s 10.0.2.2 is this computer, over one kept connection, recorded as the app asked', { skip: realMitmdump ? false : 'mitmdump is not on PATH' }, async (t) => {
+  const root = tmpRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pair = selfSigned(root);
+  if (!pair) {
+    t.skip('openssl is not installed');
+    return;
+  }
+  let connections = 0;
+  const plain = http.createServer((_req, res) => res.end('ok'));
+  plain.keepAliveTimeout = 60_000;
+  plain.on('connection', () => { connections++; });
+  const secure = https.createServer(pair, (_req, res) => res.end('ok'));
+  const listen = (s: net.Server): Promise<number> => new Promise((r) => s.listen(0, '127.0.0.1', () => r((s.address() as { port: number }).port)));
+  const [port, securePort] = [await listen(plain), await listen(secure)];
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  const cap = new NetworkCapture({ tmpRoot: root, signalCleanup: null, readyTimeoutMs: 30_000, passthroughTls: true, hostAlias: '10.0.2.2' });
+  try {
+    const { port: proxy } = await cap.start();
+    // More than the five connections mitmproxy allows a server: each must find the one before.
+    for (let i = 0; i < 8; i++) assert.equal(await getViaProxy(proxy, `http://10.0.2.2:${port}/r${i}`, {}, agent), 200);
+    assert.equal(connections, 1);
+    assert.equal(await httpsViaProxy(proxy, securePort, pair.cert, '10.0.2.2'), 200);
+    const raw = await cap.stop();
+    const har: unknown = JSON.parse(readFileSync(raw!, 'utf8'));
+    assertHar(har);
+    assert.deepEqual(har.log.entries.map((e) => e.request.url), Array.from({ length: 8 }, (_, i) => `http://10.0.2.2:${port}/r${i}`));
+    assert.deepEqual(cap.passedThrough, { [`10.0.2.2:${securePort}`]: 1 });
+  } finally {
+    await cap.dispose();
+    agent.destroy();
+    plain.closeAllConnections();
+    plain.close();
+    secure.close();
   }
 });
 
@@ -580,7 +620,7 @@ import asyncio, io, json, os, runpy, sys, types
 
 addresses = []
 server = types.SimpleNamespace(listen_addrs=lambda: list(addresses))
-options = types.SimpleNamespace(listen_port=8080, apollo_passthrough="")
+options = types.SimpleNamespace(listen_port=8080, apollo_passthrough="", apollo_host_alias="")
 ctx = types.SimpleNamespace(options=options, master=types.SimpleNamespace(addons={"proxyserver": server}))
 sys.modules["mitmproxy"] = types.SimpleNamespace(ctx=ctx)
 addon = runpy.run_path(sys.argv[1])["addons"][0]
@@ -608,11 +648,42 @@ options.apollo_passthrough = sys.argv[2]
 for d in (hello("a.example.com", ("10.0.0.1", 443)), hello(None, ("10.0.0.2", 8443))):
     addon.tls_clienthello(d)
     assert d.ignore_connection is True
+
+def connection(address):
+    return types.SimpleNamespace(server=types.SimpleNamespace(id="c", address=address))
+
+def connect(c):
+    asyncio.run(addon.server_connect(c))
+
+assert asyncio.run(addon.addresses("127.0.0.1", 80))[:1] == ["127.0.0.1"]
+# Names are looked up on the computer; a stand-in, so the test needs no DNS.
+async def addresses(host, port):
+    return {"api.10.0.2.2.nip.io": ["10.0.2.2"], "example.com": ["93.184.215.14"], "gone.test": []}.get(host, [host])
+addon.addresses = addresses
+
+unset = connection(("10.0.2.2", 3000))
+connect(unset)
+assert unset.server.address == ("10.0.2.2", 3000), "without apollo_host_alias nothing changes"
+options.apollo_host_alias = "10.0.2.2"
+for over in (addon.server_connected, addon.server_connect_error):
+    for host in ("10.0.2.2", "api.10.0.2.2.nip.io"):
+        c = connection((host, 3000))
+        connect(c)
+        assert c.server.address == ("127.0.0.1", 3000), "connected to this computer"
+        over(c)
+        assert c.server.address == (host, 3000), "the address the app used again, so the connection is reused"
+# Another host, and the proxy's own port (it would connect to itself).
+for address in (("10.0.2.3", 3000), ("example.com", 80), ("gone.test", 80), ("10.0.2.2", 8080)):
+    c = connection(address)
+    connect(c)
+    addon.server_connected(c)
+    assert c.server.address == address, address
+assert addon.aliased == {}
 assert [json.loads(l) for l in open(sys.argv[2])] == [{"host": "a.example.com", "port": 443}, {"host": "10.0.0.2", "port": 8443}]
 assert os.stat(sys.argv[2]).st_mode & 0o777 == 0o600
 `;
 
-test('the capture addon announces its port once mitmdump holds it, and passes TLS through only when asked (python3)', (t) => {
+test('the capture addon announces its port once mitmdump holds it, passes TLS through and maps the host alias only when asked (python3)', (t) => {
   if (spawnSync('python3', ['--version']).status !== 0) {
     t.skip('python3 is not installed');
     return;

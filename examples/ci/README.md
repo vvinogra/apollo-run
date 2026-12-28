@@ -47,7 +47,7 @@ the app to be installed already, as the example does.
 | 0 | Every test passed (flaky tests count as passed unless `--strict` is set). |
 | 1 | A test failed: a step verdict, a failed assertion, a stuck agent, or the test's own time, cost or action limit. With `--strict`, a flaky test. |
 | 2 | Usage or config error: a bad flag, a test, env, suite or models file that does not load, or a selection that leaves no test. Fix the repository or the command. |
-| 3 | A test errored outside its verdict: no device, a device or driver failure, a failed app install, a refused action, a report or artifact that could not be written. Usually the CI machine, not the app. |
+| 3 | A test errored outside its verdict: no device, a device or driver failure, a failed app install, a refused action, a report or artifact that could not be written, or, with `--fail-on-no-device`, a test skipped for lack of a connected device. Usually the CI machine, not the app. |
 | 4 | Stopped: the run's cost limit (`--max-run-cost-usd`, default $20) was reached, or the run was cancelled (the first SIGINT or SIGTERM). |
 | 130 | Interrupted: a second SIGINT or SIGTERM arrived while apollo was cancelling, so it exited at once without finishing the reports. The first signal (a cancelled job, or a newer push to the pull request) cancels the run gracefully, writes the reports and exits 4. |
 

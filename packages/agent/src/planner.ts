@@ -446,7 +446,8 @@ function describePolicy(p: ActionPolicy, unsupported: readonly string[] = []): s
     `launch_app / kill_app${can('set_permissions') ? ' / set_permissions' : ''}: ${apps}`,
     `deep_link: ${yn(p.allowDeepLinks)}`,
     can('set_permissions') ? `set_permissions: ${yn(p.allowSetPermissions)}` : undefined,
-    `clearState: ${yn(p.allowClearState)}`,
+    // Refusing the action is not enough: a plain launch, then `done`, would pass on the leftover data.
+    p.allowClearState ? 'clearState: yes' : "clearState: no (when the Goal asks you to clear or reset the app's data, or to launch it with cleared state, do not go on without that: answer failed and say the run needs --allow clear-state)",
     `leave the app (home, press_key ${LEAVE_APP_KEYS.join(' / ')}): ${yn(p.allowLeaveApp)}`,
     `device settings (${DEVICE_SETTINGS_ACTIONS.filter(can).join(', ')}): ${yn(p.allowDeviceSettings)}`,
     can('biometric') ? `biometric: ${yn(p.allowBiometrics)}` : undefined,

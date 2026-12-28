@@ -94,7 +94,7 @@ One of three tests failed, after a retry:
 | `totals.failed` | integer | Tests with status `failed`. |
 | `totals.errors` | integer | Tests with status `error`. |
 | `totals.skipped` | integer | Tests that did not run: those the run did not start, and the `platformSkipped` ones. |
-| `totals.platformSkipped` | integer | Of the skipped tests, those skipped for their platform, the run's or one with no connected device. They never change the exit code and are not in `notPassed`. |
+| `totals.platformSkipped` | integer | Of the skipped tests, those skipped for their platform, the run's or one with no connected device. They are not in `notPassed`, and change the exit code only with `--fail-on-no-device`. |
 | `durationMs` | number or null | How long the run took, in milliseconds. Null when there was no run: `--last-failed` with nothing to rerun. |
 | `cost` | object | The run's model spend against its cost limit. |
 | `cost.usedUsd` | number | What the run spent on model calls, in USD, teardown and every attempt included. |
@@ -282,7 +282,7 @@ With `--json` it is one document (`apollo-run run --dry-run --tag smoke auth --j
 | `schemaVersion` | 1 | The version of this format. A change that only adds fields or values keeps it; a change that breaks a reader increases it. |
 | `dryRun` | true | Always true: nothing was leased, installed, called or written. |
 | `message` | string | The plan in one sentence. For a person: its wording may change. |
-| `ready` | boolean | Whether a run of the same command could start its tests now: `exitCode` is 0. |
+| `ready` | boolean | `exitCode` is 0: a run of the same command could start its tests now and, with `--fail-on-no-device`, would skip none for lack of a device. |
 | `exitCode` | number | The exit code of the command: 0 when a run could start, else what that run would end with before its first test: 2 a usage or configuration error, 3 no selected test has a usable device or the devices could not be listed, 4 the dry run itself was cancelled. |
 | `workspace` | object or null | The workspace the run would use. Null when none was found. |
 | `workspace.root` | string | The workspace root, absolute. |
@@ -299,7 +299,7 @@ With `--json` it is one document (`apollo-run run --dry-run --tag smoke auth --j
 | `env.appFile.ios` | string or null | The iOS build. |
 | `platform` | one of `android`, `ios` or null | The run's platform: `--platform`, else the `--device`'s. Null: each test leases a device of its own platform. |
 | `tests` | array of plannedTest | The tests the run would start, in order, after the paths, `--suite`, the tag filters and `--last-failed`. Empty when there is a problem. |
-| `skipped` | array of object | The tests the run would list as skipped for their platform. They never change the exit code. |
+| `skipped` | array of object | The tests the run would list as skipped for their platform. They change the exit code only with `--fail-on-no-device`. |
 | `skipped[].id` | string | The test id. |
 | `skipped[].file` | string | The test file, relative to the workspace root. |
 | `skipped[].reason` | string | Why it is skipped: its platform is not the run's, or no usable device of its platform is connected. |

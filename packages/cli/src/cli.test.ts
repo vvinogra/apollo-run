@@ -2347,6 +2347,31 @@ test('a cancel while the devices are listed before the first lease cancels the r
   }
 });
 
+test('--fail-on-no-device: the other tests run, and a skip for lack of a device makes the run exit 3; a --platform skip does not', async (t) => {
+  const files = { '.apollo/tests/ios-only.yaml': 'name: I\nplatforms: [ios]\nsteps:\n  - Tap Next\n', '.apollo/tests/a.yaml': TEST_YAML('A') };
+  const filters: DeviceFilter[] = [];
+  const w = await world(t, files);
+  w.deps.createPool = () => androidHost(filters);
+  assert.equal(await main(['run', '--fail-on-no-device'], w.deps), 3, w.stderr.text + w.stdout.text);
+  assert.deepEqual(filters, [{}], 'the test with a device still ran');
+  const why = '1 of the selected tests was skipped, with no usable device connected (ios): --fail-on-no-device fails the run for that';
+  assert.ok(w.stderr.text.includes(why), w.stderr.text);
+  const s = await readSummary(w);
+  assert.deepEqual(s.tests.map((x) => [x.id, x.status]), [['a', 'passed'], ['ios-only', 'skipped']]);
+  assert.deepEqual(s.problems, [{ kind: 'no-device', testId: null, message: why, warning: false }]);
+
+  // A skip the run asked for (--platform) is not one.
+  const byPlatform = await world(t, files);
+  byPlatform.deps.createPool = () => androidHost(filters);
+  assert.equal(await main(['run', '--fail-on-no-device', '--platform', 'android'], byPlatform.deps), 0, byPlatform.stderr.text);
+
+  // The dry run ends as the run would, and does not say the run could not start.
+  const dry = await world(t, files);
+  dry.deps.createPool = () => androidHost(filters);
+  assert.equal(await main(['run', '--fail-on-no-device', '--dry-run'], dry.deps), 3, dry.stderr.text + dry.stdout.text);
+  assert.match(dry.stdout.text, /\n1 test would run, 1 skipped; the run would exit 3, as --fail-on-no-device is given\n$/);
+});
+
 test('a test for a platform with no connected device is skipped with shards and retries too; when every test is, exit 3 with a problem that says why', async (t) => {
   const noIos = 'test runs on ios only; no ios device connected; connect or boot one, or pass --platform android to run only the android tests';
   const files = {

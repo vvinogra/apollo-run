@@ -127,7 +127,7 @@ export const RunResult = z
         failed: count().describe('Tests with status `failed`.'),
         errors: count().describe('Tests with status `error`.'),
         skipped: count().describe('Tests that did not run: those the run did not start, and the `platformSkipped` ones.'),
-        platformSkipped: count().describe('Of the skipped tests, those skipped for their platform, the run\'s or one with no connected device. They never change the exit code and are not in `notPassed`.'),
+        platformSkipped: count().describe('Of the skipped tests, those skipped for their platform, the run\'s or one with no connected device. They are not in `notPassed`, and change the exit code only with `--fail-on-no-device`.'),
       })
       .describe('How many tests ended how. The same numbers as `totals` in `summary.json`.'),
     durationMs: z.number().nullable().describe('How long the run took, in milliseconds. Null when there was no run: `--last-failed` with nothing to rerun.'),
@@ -209,7 +209,7 @@ export const RunPlanDocument = z
     schemaVersion: z.literal(RUN_PLAN_SCHEMA_VERSION).describe('The version of this format. A change that only adds fields or values keeps it; a change that breaks a reader increases it.'),
     dryRun: z.literal(true).describe('Always true: nothing was leased, installed, called or written.'),
     message: z.string().describe('The plan in one sentence. For a person: its wording may change.'),
-    ready: z.boolean().describe('Whether a run of the same command could start its tests now: `exitCode` is 0.'),
+    ready: z.boolean().describe('`exitCode` is 0: a run of the same command could start its tests now and, with `--fail-on-no-device`, would skip none for lack of a device.'),
     exitCode: z
       .literal([0, 2, 3, 4])
       .describe(
@@ -247,7 +247,7 @@ export const RunPlanDocument = z
           reason: z.string().describe('Why it is skipped: its platform is not the run\'s, or no usable device of its platform is connected.'),
         }),
       )
-      .describe('The tests the run would list as skipped for their platform. They never change the exit code.'),
+      .describe('The tests the run would list as skipped for their platform. They change the exit code only with `--fail-on-no-device`.'),
     excludedByTags: count().describe('How many tests of the selection the tag filters leave out.'),
     models: z
       .strictObject({

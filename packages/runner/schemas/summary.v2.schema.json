@@ -239,6 +239,65 @@
       },
       "description": "The tests that have a result, in suite order; then the tests the run did not start; then, while `state` is `running`, the tests not finished yet; then the tests skipped for their platform. Every test of the run is in every file of the run."
     },
+    "notRerun": {
+      "description": "In a `--last-failed` run narrowed by paths, a suite, tags or `--platform`: the tests of the previous run that did not pass and that this run did not rerun. The next `apollo-run run --last-failed` still runs them. They are no part of this run: not in `tests`, `totals` or the exit code. Absent when there are none.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The test id, as in `tests`."
+          },
+          "file": {
+            "description": "The test file, as in `tests`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "params": {
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The params row, as in `tests`. Null for a test without params."
+          },
+          "status": {
+            "type": "string",
+            "description": "The status it had when it last ran, or was last meant to."
+          },
+          "type": {
+            "description": "The `type` it had then.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "noDevice": {
+            "description": "As in `tests`.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "file",
+          "params",
+          "status",
+          "type"
+        ]
+      }
+    },
     "problems": {
       "type": "array",
       "items": {

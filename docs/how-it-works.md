@@ -149,7 +149,8 @@ How a device is chosen:
   cut the connection) and the network `speed` and `delay` presets need the emulator's own
   `emulator-NNNN` serial.
 - With neither, a test that runs on one platform only leases a device of that platform. If none is
-  connected it is skipped, with a reason that says what to connect or boot.
+  connected it is skipped, with a reason that says what to connect or boot. The run can still exit 0;
+  with `--fail-on-no-device` it exits 3, so CI does not read it as a full pass.
 - `--shards N` runs up to N tests at once, each on its own device, with one merged report.
 
 Leases use lock files, so two `apollo-run` processes on one machine never drive the same device. A
@@ -479,7 +480,8 @@ the failed and errored ones, the ones a killed or stopped run never finished or 
 skipped for lack of a connected device, and with `--strict` the flaky ones. A test that had not
 passed is not skipped for a missing device in the rerun: it is an error. Rows of `params` are found
 by their values, so reordering them does not rerun the wrong one. Paths, `--suite`, `--tag` and `--exclude-tag` narrow it further. The
-rerun writes its own reports, so the next `--last-failed` reruns what still does not pass; when
+rerun writes its own reports, so the next `--last-failed` reruns what still does not pass, the
+failures a narrowed rerun left out included (`notRerun` in `summary.json`); when
 nothing is left it says so and exits 0 without touching the reports. With no usable `summary.json`
 (none, or one another version wrote) it is an error (exit 2, code `no_previous_run`). A test that
 has been deleted since is a warning.

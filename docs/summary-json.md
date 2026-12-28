@@ -43,7 +43,7 @@ run leaves `summary.json` (`state: running`) and no `junit.xml` or `summary.md`.
 `apollo-run run --last-failed` reads this file to pick the tests to run again: the ones with status
 `failed` or `error`, the skipped ones whose type is not `platform` (not finished, or not started),
 those with `noDevice: true` (no device of their platform was connected), and with `--strict` the
-`flaky` ones. Under `--last-failed` a test listed for another reason than `noDevice` is not skipped
+`flaky` ones, and the same from `notRerun` (what a narrowed rerun left out). Under `--last-failed` a test listed for another reason than `noDevice` is not skipped
 for a missing device: it ends as `not run: no device`. A row of `params` is found by its `params`,
 not by the number in its `id`.
 
@@ -222,6 +222,7 @@ Every field is always present unless the table says otherwise; a value that does
 | `cache` | object or null | The tests' replay-cache counts, summed; null when no test read the cache. |
 | `timings` | object or null | Where the run's time went per action phase, summed over its tests; see below. Null when no test reported any. |
 | `tests` | array | The tests that have a result in suite order, then the tests the run did not start, then (while `state` is `running`) the tests not finished yet, then the tests skipped for their platform. Every test of the run is in every file. |
+| `notRerun` | array, optional | In a `--last-failed` run narrowed by paths, a suite, tags or `--platform`: the tests of the previous run that did not pass and that this run did not rerun, each with `id`, `file`, `params`, `status`, `type` and, when set, `noDevice`. They are no part of this run (not in `tests`, `totals` or the exit code); the next `--last-failed` still runs them. Absent when there are none. |
 | `problems` | array | The run's problems: its own first, then each test's in suite order. Empty when there were none. |
 | `budget` | object | The run's spend against its cost limit. In every file `apollo-run run` writes; the schema marks it optional for other writers. |
 
@@ -237,7 +238,7 @@ All are whole numbers, 0 or more.
 | `failed` | Tests with status `failed`. |
 | `errors` | Tests with status `error`. |
 | `skipped` | Tests with status `skipped`: those the run did not start (they make the exit code 4), the `notFinished` ones and the `platformSkipped` ones. |
-| `platformSkipped` | Of the skipped tests, those skipped for their platform, the run's or one with no connected device. They never change the exit code. |
+| `platformSkipped` | Of the skipped tests, those skipped for their platform, the run's or one with no connected device. They change the exit code only with `--fail-on-no-device`, and then only those with no connected device. |
 | `notFinished` | Of the skipped tests, those with type `not-finished`: without a result yet when the file was written. 0 once `state` is `done`. Added with `state`; absent from a file of an older apollo-run. |
 
 ### `tests[]`

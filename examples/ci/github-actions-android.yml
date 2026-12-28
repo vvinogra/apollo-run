@@ -97,6 +97,8 @@ jobs:
           #                       and the tests not yet started (exit 4)
           #   --retries 1         reruns a failed test once; a pass on the rerun is reported as flaky
           #   --strict            (add it) to fail the job on flaky tests too
+          #   --fail-on-no-device (add it) to fail the job when a test was skipped because no device of
+          #                       its platform is connected (an iOS test on this Android job)
           #   --shards N          runs N tests at once, one device each. This job starts one
           #                       emulator, so keep the default of 1; use N with N emulators or devices attached.
           #   --no-install        the job installs the APK itself (adb install, the line before), so

@@ -1,4 +1,5 @@
 import type { StructuredLlm } from '@apollo-run/agent';
+import type { LastFailedTest } from './last-failed.js';
 import type { Driver, Platform } from '@apollo-run/devices';
 import type { CostMeter } from '@apollo-run/providers';
 import path from 'node:path';
@@ -221,9 +222,12 @@ export interface RunSuiteInput {
   tests: readonly CompiledTest[];
   /**
    * Tests skipped for the run's platform (planRun's `skipped`): never run, listed in the reports as
-   * skipped with their reason (scrubbed with `testOptions.vault`), never in the exit code.
+   * skipped with their reason (scrubbed with `testOptions.vault`); by themselves they are not in the
+   * exit code (`--fail-on-no-device` adds a problem, which is).
    */
   skipped?: readonly RunSkippedTest[];
+  /** `--last-failed`: what the previous run left failed and this run does not rerun; listed in summary.json. */
+  notRerun?: readonly LastFailedTest[];
   /**
    * Lease a device for `test`. `signal` is the run's cancel signal. A throw makes the test an `infra`
    * error ("no device"; a DeviceSetupError gives its own message).
@@ -683,6 +687,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
       tests: entries.map((e): ReportTest => ({ ...e.result, ...where(e.test), ...(e.artifacts ? { artifacts: e.artifacts } : {}) })),
       notStarted,
       skipped,
+      ...(input.notRerun?.length ? { notRerun: input.notRerun } : {}),
       // Every problem known so far (a failed report write is added after): CI sees them in the reports.
       problems: [...problems],
       startedAt,
@@ -1200,7 +1205,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
     }
 
     if (programmerError) throw programmerError.error;
-    // Skipped tests are not passed: they never change the exit code.
+    // Skipped tests are not passed: by themselves they never change the exit code.
     const exitCode = exitCodeFor({ tests: results, notStarted, cancelled, problems }, { strict: input.strict ?? false });
     const devices: Record<string, TestDevice[]> = {};
     // A duplicate id never leased a device, so the first test of an id keeps its entry.

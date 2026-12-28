@@ -167,7 +167,8 @@ its values, so reordered rows do not rerun another one; when no row has them, th
 run did not list run, with a warning. The other selectors narrow it. No usable summary is an error (exit 2, code `no_previous_run`); nothing left to rerun is a line
 on stdout and exit 0, with the previous reports untouched; a test that no longer exists is a
 warning. The rerun's reports replace the previous ones, so the next `--last-failed` reruns what
-still does not pass.
+still does not pass. What a narrowed rerun left out (paths, `--suite`, tags, `--platform`) did not
+pass either: it is kept in the new `summary.json` under `notRerun` and rerun by a later one.
 
 `--cache replay|update|off` sets the replay cache mode (default `replay`). `--device <id>` may be
 repeated: the run leases only those devices, shards share them, and a multi-device test leases one
@@ -198,8 +199,9 @@ counts when a lease takes it or waits for it: ready, booting or offline, busy or
 simulator (Xcode lists every one) or an unauthorized or needs-action device does not, as a lease
 fails on it at once; the reason then names the devices (the first three, by id, never by name) and
 what to do about each (`no usable ios device (sim-1 is shut down: boot it first; phone-2 is
-unauthorized: not paired: unlock the device and tap Trust); connect or boot one, ...`). A skip never
-changes the exit code. A run whose every test was skipped for lack of a connected device exits 3,
+unauthorized: not paired: unlock the device and tap Trust); connect or boot one, ...`). A skip does
+not change the exit code, unless `--fail-on-no-device` is given: then a test skipped for lack of a
+connected device makes the run exit 3 (the other tests still run). A run whose every test was skipped for lack of a connected device exits 3,
 with a problem that names the platforms with no usable device; one where `--platform` or `--device`
 leaves no test to run exits 2 (`no_test_matched`). Ctrl-C while the devices are listed
 cancels the run without waiting for discovery to time out.

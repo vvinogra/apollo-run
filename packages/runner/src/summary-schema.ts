@@ -218,6 +218,22 @@ export const RunSummary = z
         'The tests that have a result, in suite order; then the tests the run did not start; then, while `state` is `running`, the tests not finished yet; '
         + 'then the tests skipped for their platform. Every test of the run is in every file of the run.',
       ),
+    notRerun: z
+      .array(
+        z.strictObject({
+          id: z.string().describe('The test id, as in `tests`.'),
+          file: z.string().nullable().describe('The test file, as in `tests`.'),
+          params: z.record(z.string(), z.string()).nullable().describe('The params row, as in `tests`. Null for a test without params.'),
+          status: z.string().describe('The status it had when it last ran, or was last meant to.'),
+          type: z.string().nullable().describe('The `type` it had then.'),
+          noDevice: z.boolean().optional().describe('As in `tests`.'),
+        }),
+      )
+      .optional()
+      .describe(
+        'In a `--last-failed` run narrowed by paths, a suite, tags or `--platform`: the tests of the previous run that did not pass and that this run did not rerun. '
+        + 'The next `apollo-run run --last-failed` still runs them. They are no part of this run: not in `tests`, `totals` or the exit code. Absent when there are none.',
+      ),
     problems: z
       .array(Problem)
       .describe('The run\'s problems, in the order they were found: the run\'s own first, then each test\'s in suite order. Empty when there were none.'),

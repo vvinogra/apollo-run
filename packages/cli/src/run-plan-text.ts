@@ -63,7 +63,8 @@ export function formatRunPlan(plan: RunPlanJson): string {
   text += row('artifacts', `${plan.artifactsDir} (not created by a dry run)`);
 
   if (plan.tests.length) {
-    text += `\n${count(plan.tests.length, 'test')} would run:\n`;
+    // A run that could not start would run nothing: the list is then only what was selected.
+    text += `\n${count(plan.tests.length, 'test')} ${plan.ready ? 'would run' : 'selected'}:\n`;
     text += table([
       ['ID', 'FILE', 'RETRIES', 'LIMITS', 'DEVICE'],
       ...plan.tests.map((t) => [

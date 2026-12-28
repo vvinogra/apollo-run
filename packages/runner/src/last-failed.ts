@@ -15,7 +15,9 @@ import { SUMMARY_SCHEMA_VERSION } from './summary-schema.js';
  * was connected (`noDevice`). A test skipped for the platform the run asked for did not fail.
  *
  * Nothing is kept beside the summary: the rerun writes its own, so the next `--last-failed` reads
- * what still does not pass.
+ * what still does not pass. A rerun narrowed by paths, a suite, tags or --platform does not rerun
+ * every test that did not pass: it lists the others under `notRerun` in its summary, and they are
+ * read from there as well.
  */
 
 /** One test of the previous run that did not pass. */
@@ -75,7 +77,8 @@ function paramsOf(value: unknown): Readonly<Record<string, string>> | undefined 
 }
 
 /**
- * The tests of the previous run that did not pass, from `summary.json` in `artifactsDir`. Throws a
+ * The tests of the previous run that did not pass, from `summary.json` in `artifactsDir`: those in
+ * `tests`, then those it carried over in `notRerun`. Throws a
  * LastFailedError (message and hint) when there is none, it cannot be read, it is not JSON, it is not a summary, or
  * its `schemaVersion` is not this version's. Reads only what it needs of each test (`id`, `status`,
  * `type`, `file`, `params`, `noDevice`), so a summary with fields added later is still read. `shown` is how messages name
@@ -102,7 +105,7 @@ export async function readLastFailed(artifactsDir: string, options: { strict?: b
   if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) {
     throw new LastFailedError(`--last-failed cannot use ${from}: it is not a run summary`, AGAIN);
   }
-  const summary = doc as { schemaVersion?: unknown; state?: unknown; tests?: unknown };
+  const summary = doc as { schemaVersion?: unknown; state?: unknown; tests?: unknown; notRerun?: unknown };
   if (summary.schemaVersion !== SUMMARY_SCHEMA_VERSION) {
     const has = summary.schemaVersion === undefined ? 'no schemaVersion' : `schemaVersion ${JSON.stringify(summary.schemaVersion)}`;
     throw new LastFailedError(
@@ -113,13 +116,14 @@ export async function readLastFailed(artifactsDir: string, options: { strict?: b
   if (!Array.isArray(summary.tests)) throw new LastFailedError(`--last-failed cannot use ${from}: it has no list of tests`, AGAIN);
   const tests: LastFailedTest[] = [];
   const rows: LastRow[] = [];
-  for (const [i, raw] of (summary.tests as unknown[]).entries()) {
+  /** One test of either list, checked. */
+  const read = (raw: unknown, where: string): LastFailedTest => {
     const t = raw as { id?: unknown; status?: unknown; type?: unknown; file?: unknown; params?: unknown; noDevice?: unknown } | null;
     if (typeof t !== 'object' || t === null || typeof t.id !== 'string' || t.id === '' || typeof t.status !== 'string') {
-      throw new LastFailedError(`--last-failed cannot use ${from}: tests[${i}] has no id or status`, AGAIN);
+      throw new LastFailedError(`--last-failed cannot use ${from}: ${where} has no id or status`, AGAIN);
     }
     const params = paramsOf(t.params);
-    const test: LastFailedTest = {
+    return {
       id: t.id,
       file: typeof t.file === 'string' ? t.file : null,
       status: t.status,
@@ -127,8 +131,19 @@ export async function readLastFailed(artifactsDir: string, options: { strict?: b
       ...(params ? { params } : {}),
       ...(t.noDevice === true ? { noDevice: true } : {}),
     };
-    if (params) rows.push({ id: t.id, params });
-    if (didNotPass(test, options.strict ?? false)) tests.push(test);
+  };
+  const key = (t: LastFailedTest): string => JSON.stringify([t.id, t.params ?? null]);
+  const seen = new Set<string>();
+  const take = (test: LastFailedTest): void => {
+    if (test.params) rows.push({ id: test.id, params: test.params });
+    if (!didNotPass(test, options.strict ?? false) || seen.has(key(test))) return;
+    seen.add(key(test));
+    tests.push(test);
+  };
+  for (const [i, raw] of (summary.tests as unknown[]).entries()) take(read(raw, `tests[${i}]`));
+  if (summary.notRerun !== undefined) {
+    if (!Array.isArray(summary.notRerun)) throw new LastFailedError(`--last-failed cannot use ${from}: notRerun is not a list`, AGAIN);
+    for (const [i, raw] of (summary.notRerun as unknown[]).entries()) take(read(raw, `notRerun[${i}]`));
   }
   return { from, total: summary.tests.length, unfinished: summary.state === 'running', tests, ...(rows.length ? { rows } : {}) };
 }

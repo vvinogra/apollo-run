@@ -148,7 +148,8 @@ test('environment actions on an Android emulator', { skip }, async (t) => {
     });
 
     await t.test('attachProxy sets http_proxy and the reverse; detachProxy undoes both', async () => {
-      const port = 39_000 + (Date.now() % 1000);
+      // Below 32768: above it Android hands ports to outgoing connections, and `adb reverse` cannot bind one in use.
+      const port = 29_000 + (Date.now() % 1000);
       await driver.attachProxy!({ port });
       await until(httpProxy, (v) => v === `127.0.0.1:${port}`, 'http_proxy points at the capture');
       assert.match(await adb('reverse', '--list'), new RegExp(`tcp:${port} tcp:${port}`));
@@ -158,7 +159,7 @@ test('environment actions on an Android emulator', { skip }, async (t) => {
     });
 
     await t.test('offline while capturing parks the proxy; online restores it', async () => {
-      const port = 40_000 + (Date.now() % 1000);
+      const port = 30_000 + (Date.now() % 1000);
       await driver.attachProxy!({ port });
       await driver.perform({ type: 'set_network', mode: 'offline' });
       await until(httpProxy, (v) => v === ':0' || v === 'null' || v === '', 'no proxy while offline');
@@ -169,7 +170,7 @@ test('environment actions on an Android emulator', { skip }, async (t) => {
     });
   } finally {
     // A proxy left attached, or radios left off, are undone by the driver's cleanup.
-    const port = 41_000 + (Date.now() % 1000);
+    const port = 31_000 + (Date.now() % 1000);
     await driver.attachProxy!({ port }).catch(() => undefined);
     await driver.perform({ type: 'set_network', mode: 'offline' }).catch(() => undefined);
     try {

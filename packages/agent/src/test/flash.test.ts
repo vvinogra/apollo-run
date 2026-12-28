@@ -120,7 +120,23 @@ test('max actions: the planner judges the last screen, and wanting more fails th
   assert.equal(res.cause, 'max-actions');
   assert.equal(driver.performed.length, 2);
   assert.equal(calls.length, 3);
-  await assert.rejects(runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 0 }), RangeError);
+  await assert.rejects(runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: -1 }), RangeError);
+});
+
+test('max actions 0: the planner judges the screen, and an action it sends is not performed', async () => {
+  const signal = new AbortController().signal;
+  const driver = new FakeDriver([login()]);
+  const judged = fakeLlm({ planner: [done()] });
+  assert.equal((await runFlashStep({ goal: 'Look', driver, llm: judged.llm, signal, maxActions: 0 })).status, 'passed');
+  const acting = await runFlashStep({ goal: 'Look', driver, llm: fakeLlm({ planner: [act({ type: 'back' })] }).llm, signal, maxActions: 0 });
+  assert.deepEqual([acting.status, acting.cause, acting.actionsUsed], ['failed', 'max-actions', 0]);
+  // Waiting for the screen touches nothing: allowed, and not counted, but only a few times.
+  const wait = act({ type: 'wait', seconds: 0.001 });
+  const waited = await runFlashStep({ goal: 'Look', driver, llm: fakeLlm({ planner: [wait, done()] }).llm, signal, maxActions: 0 });
+  assert.deepEqual([waited.status, waited.actionsUsed], ['passed', 0]);
+  const forever = await runFlashStep({ goal: 'Look', driver, llm: fakeLlm({ planner: [wait, wait, wait, wait] }).llm, signal, maxActions: 0 });
+  assert.deepEqual([forever.status, forever.cause, forever.actionsUsed], ['failed', 'max-actions', 0]);
+  assert.deepEqual(driver.performed, []);
 });
 
 test('the grounder is skipped when the planner gives a listed index or the intent has no target', async () => {

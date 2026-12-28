@@ -3,6 +3,7 @@ package app.apollo.sample;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputFilter;
@@ -19,6 +20,8 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.Switch;
 import android.widget.TextView;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 import java.util.TreeSet;
 
@@ -293,5 +296,33 @@ public class MainActivity extends Activity {
             root.addView(launched);
         }
         setContentView(root);
+
+        // apollosample://get?url=<http url> requests it and shows the status, so a test can see the
+        // app's traffic go through network capture (packages/runner/src/network-capture.device.test.ts).
+        Uri link = getIntent().getData();
+        if (link != null && "get".equals(link.getHost()) && link.getQueryParameter("url") != null) {
+            get(link.getQueryParameter("url"), status);
+        }
+    }
+
+    private static void get(final String url, final TextView status) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String result;
+                try {
+                    HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+                    connection.setConnectTimeout(20000);
+                    connection.setReadTimeout(20000);
+                    result = "GET " + connection.getResponseCode();
+                    connection.disconnect();
+                } catch (Exception e) {
+                    result = "GET failed: " + e.getClass().getSimpleName();
+                }
+                final String shown = result;
+                status.post(new Runnable() {
+                    @Override public void run() { status.setText(shown); }
+                });
+            }
+        }).start();
     }
 }

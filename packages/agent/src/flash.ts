@@ -13,7 +13,7 @@ import { DriverNotReadyError, type Driver, type DriverAction, type Observation, 
 import type { Profile, ResolvedAction, Selector, StepResult, StepAction } from './index.js';
 import { targetsOf, type ActionIntent, type TargetRef } from './intents.js';
 import { formatObservation, screenSize, type ObservationLimits, type Scrub } from './observation.js';
-import { checkMaxBatch, decisionActions, keepsNotes, keepsNothing, plan, PolicyViolationError, type ActionPolicy, type EarlierSteps, type PlannerDecision, type PlanResult, type StructuredLlm } from './planner.js';
+import { checkMaxBatch, decisionActions, keepsNotes, keepsNothing, plan, MAX_OBSERVE_WAITS, PolicyViolationError, type ActionPolicy, type ActionScreens, type EarlierSteps, type PlannerDecision, type PlanResult, type StructuredLlm } from './planner.js';
 import { ground, toGrounding, type Grounding } from './grounder.js';
 import { GroundingError, type ScreenSize } from './grounding-converter.js';
 import { keyboardTop } from './keyboard.js';
@@ -298,6 +298,15 @@ export interface FlashStepInput {
    * step, so a check can never bring about what it was to check.
    */
   observeOnly?: boolean;
+  /**
+   * With observeOnly: the screens around the last device action of the step that ran before, so a
+   * short-lived message that action produced (a toast, a snackbar) can still be judged once it is
+   * gone. The planner, and in pro the verifier, are shown them when the action changed the screen
+   * and the screen now differs from the one it produced.
+   */
+  ended?: ActionScreens;
+  /** Called after each turn of device actions, with the screens around it; not by an observe-only step. */
+  onActionScreens?: (screens: ActionScreens) => void;
   /**
    * The app ids of the test (the app under test first). They are the only apps `launch_app`,
    * `kill_app` and `set_permissions` may name, and, when not empty (and unless `allow.leaveApp`),
@@ -785,9 +794,6 @@ async function validateTargets(
 /** Whether pro validation has anything to check: some grounding carries a node. */
 const needsValidation = (groundings: readonly TargetGrounding[]): boolean => groundings.some((g) => nodeOf(g));
 
-/** How often an observe-only step may wait before it has to judge. */
-const MAX_OBSERVE_WAITS = 5;
-
 /**
  * The Flash profile: observe, plan, ground if needed, act, until the planner gives a verdict or
  * `maxActions` actions were used (actionCost). After the last allowed action the planner still gets
@@ -938,7 +944,10 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
    * Pro: the step's last device action, with the screen it was computed on and the screen it left
    * (both stable or fresh observations), and whether it changed the screen. Unset until one runs.
    */
-  let lastAct: { before: Observation; after: Observation; changed: boolean } | undefined;
+  let lastAct: ActionScreens | undefined;
+  /** `input.ended`, when this step only checks and its action's screen says more than `now` does. */
+  const endedShown = (now: Observation): ActionScreens | undefined =>
+    input.observeOnly && input.ended?.changed && differs(input.ended.after, now) ? input.ended : undefined;
   try {
     signal.throwIfAborted();
     let current: Observation = await stable();
@@ -984,6 +993,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         // Fit the prompt to the context budget before it is built for the call; an over-budget prompt is never sent.
         const fit = fitPlannerPrompt({
           goal, observation: current, policy, scrub,
+          ...(input.observeOnly ? { observeOnly: true } : {}),
+          ...(endedShown(current) ? { ended: endedShown(current)! } : {}),
           ...unsupported,
           ...(previous ? { previousObservation: previous } : {}),
           ...(lastPlan ? { lastPlan } : {}),
@@ -1045,10 +1056,12 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
           input.onEvent?.({ type: 'observe', observation: final, hash: screenshotHash(final) });
           const away = outsideApp(final, 'when verifying');
           if (away) return result('failed', `cannot pass while ${away} (planner said: ${d.reason})`);
+          // An observe-only step's own turns are waits: the action to look back on is the step before's.
+          const act = endedShown(final) ?? lastAct;
           const verifierInput = {
             goal, history: verified, observation: final, scrub,
-            ...(lastAct ? { before: lastAct.before } : {}),
-            ...(lastAct?.changed && differs(lastAct.after, final) ? { finished: lastAct.after } : {}),
+            ...(act ? { before: act.before } : {}),
+            ...(act?.changed && differs(act.after, final) ? { finished: act.after } : {}),
             ...(input.expected !== undefined ? { expected: input.expected } : {}),
             ...(input.earlier ? { earlier: input.earlier } : {}),
             ...(input.platform ? { platform: input.platform } : {}),
@@ -1241,6 +1254,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       // After a purely visual action (dark mode) the hierarchy may not move while the pixels do.
       const changed = fingerprintBefore !== fingerprint || (attempted.some((a) => changesOnlyPixels(a.action)) && before !== after);
       lastAct = { before: actOn, after: current, changed };
+      // An observe-only step's turns are waits: what a later check would look back on is another step's.
+      if (!input.observeOnly) input.onActionScreens?.(lastAct);
       stuck = guard?.record(attempted, changed);
       if (stuck) input.onEvent?.({ type: 'stuck', ...stuck });
       // A hostile screen, a wrong tap or kill_app can leave the app under test: from there only

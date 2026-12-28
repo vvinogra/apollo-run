@@ -206,20 +206,102 @@ test('sample app on Android: characters a field refuses are not forced into it',
   }
 });
 
-test('sample app on Android: a field that refills itself when cleared is set, not typed on top of', { skip }, async () => {
+/** Starts the sample app with test switches and taps a field, as the agent does before typing. */
+async function tapField(driver: Driver, id: string, ...extras: string[]): Promise<void> {
+  await startSampleWith(...extras);
+  const obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === id));
+  await driver.perform({ type: 'tap', target: centre(byId(obs, id)) });
+}
+
+/** Waits for the node with this id to read `text`, and fails with what it reads instead. */
+async function assertText(driver: Driver, id: string, text: string): Promise<void> {
+  const obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === id && n.text === text));
+  if (byId(obs, id).text !== text) console.error(await typingLog());
+  assert.equal(byId(obs, id).text, text);
+}
+
+/** A driver on the freshly installed sample app; the caller disposes it. */
+async function sampleDriver(): Promise<Driver> {
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
-  const driver = await new AndroidDriver({
+  return new AndroidDriver({
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
     helperInstall: {},
   }).start();
+}
+
+test('sample app on Android: input_text types over a default the field puts back, keeping its key rules', { skip }, async (t) => {
+  const driver = await sampleDriver();
   try {
-    await startSampleWith('lose_a_key', 'refill');
-    let obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
-    await driver.perform({ type: 'tap', target: centre(byId(obs, 'email')) });
-    await driver.perform({ type: 'input_text', text: 'qa@example.com' });
-    obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email' && n.text === 'qa@example.com'));
-    assert.equal(byId(obs, 'status').text, 'A key was lost', 'the app did drop a key');
-    assert.equal(byId(obs, 'email').text, 'qa@example.com');
+    await t.test('with clear', async () => {
+      await tapField(driver, 'email', 'refill');
+      await driver.perform({ type: 'input_text', text: 'qa@example.com', clear: true });
+      await assertText(driver, 'email', 'qa@example.com');
+    });
+    await t.test('with clear, into a field that refuses a character', async () => {
+      await tapField(driver, 'email', 'refill', 'refuse_a');
+      await driver.perform({ type: 'input_text', text: 'qa@example.com', clear: true });
+      await assertText(driver, 'email', 'q@exmple.com');
+    });
+    await t.test('when the default appears as the field is emptied to type again', async () => {
+      await tapField(driver, 'email', 'refill', 'refuse_a');
+      await driver.perform({ type: 'input_text', text: 'qa@example.com' });
+      await assertText(driver, 'email', 'q@exmple.com');
+    });
+    await t.test('after a lost key', async () => {
+      await tapField(driver, 'email', 'lose_a_key', 'refill');
+      await driver.perform({ type: 'input_text', text: 'qa@example.com' });
+      await assertText(driver, 'email', 'qa@example.com');
+      await assertText(driver, 'status', 'A key was lost');
+    });
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('sample app on Android: input_text is not a success when no key arrived', { skip }, async (t) => {
+  const driver = await sampleDriver();
+  try {
+    await t.test('the keys of the first try are lost', async () => {
+      await tapField(driver, 'email', 'lose_first_try');
+      await driver.perform({ type: 'input_text', text: 'qa@example.com' });
+      await assertText(driver, 'email', 'qa@example.com');
+      await assertText(driver, 'status', 'A key was lost');
+    });
+    await t.test('a field no key reaches fails', async () => {
+      await tapField(driver, 'email', 'deaf');
+      await assert.rejects(driver.perform({ type: 'input_text', text: 'qa@example.com' }), /none of the 14 characters typed reached the field/);
+    });
+    await t.test('a field that submits and empties itself is typed into once', async () => {
+      await tapField(driver, 'code', 'auto_submit');
+      await driver.perform({ type: 'input_text', text: '123456' });
+      await assertText(driver, 'status', 'Submitted 1');
+    });
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('sample app on Android: a lost key is put right in a field that holds text, and in a password field', { skip }, async (t) => {
+  const driver = await sampleDriver();
+  try {
+    await t.test('a field with text', async () => {
+      await tapField(driver, 'email', 'prefilled', 'lose_a_key');
+      await driver.perform({ type: 'input_text', text: 'example.com' });
+      await assertText(driver, 'email', 'me@example.com');
+      await assertText(driver, 'status', 'A key was lost');
+    });
+    await t.test('a field with text keeps its key rules', async () => {
+      await tapField(driver, 'email', 'prefilled', 'refuse_a');
+      await driver.perform({ type: 'input_text', text: 'qa' });
+      await assertText(driver, 'email', 'me@q');
+    });
+    await t.test('a password field', async () => {
+      await tapField(driver, 'email', 'password', 'lose_a_key');
+      await driver.perform({ type: 'input_text', text: 's3cretpw' });
+      const obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'sign_in'));
+      await driver.perform({ type: 'tap', target: centre(byId(obs, 'sign_in')) });
+      await assertText(driver, 'status', 'Welcome, s3cretpw');
+    });
   } finally {
     await driver.dispose();
   }

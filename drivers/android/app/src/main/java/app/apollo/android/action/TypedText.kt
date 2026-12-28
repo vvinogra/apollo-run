@@ -2,7 +2,7 @@
 
 package app.apollo.android.action
 
-/** What a field that was empty before typing holds, against what was typed into it. */
+/** What stands where the typed text should be, against what was typed. */
 enum class TypedText {
     /** The text, as typed. */
     WHOLE,
@@ -42,95 +42,230 @@ private fun isSubsequence(part: String, whole: String): Boolean {
     return next == part.length
 }
 
-/**
- * Whether an emptied field that reads [text] is empty. Before API 26 ([tellsHint] false) an empty
- * field reads its hint, which is what it read [before] anything was typed.
- */
-fun readsAsEmpty(text: String, before: String, tellsHint: Boolean): Boolean = text.isEmpty() || (!tellsHint && text == before)
-
-/** The field that was empty before typing, as [checkTypedText] reads and changes it. */
+/** A text field, as the typing checks read and change it. */
 interface TypedField {
     /** The length limit the field declares, -1 for none. */
     val maxLength: Int
 
-    /**
-     * What the field reads, once it reads [expected] or the wait ran out; null when it cannot be
-     * checked, such as when another field has focus by now.
-     */
+    /** A password field: it shows dots, so only the number of its characters can be checked. */
+    val masked: Boolean
+
+    /** Whether an empty field reads "" and not its hint (API 26 and up). */
+    val tellsHint: Boolean
+
+    /** What the field reads now; null when it cannot be checked, such as when another field has focus by now. */
+    fun now(): String?
+
+    /** What the field reads, once it reads [expected] or the wait ran out; null as for [now]. */
     fun read(expected: String): String?
+
+    /** Where the selection, or the cursor, starts and ends; -1 when the field does not say. */
+    fun selection(): Pair<Int, Int>
+
+    /** Selects [start] until [end], so that typing replaces it; false when the field does not take that. */
+    fun select(start: Int, end: Int): Boolean
 
     /** Puts [text] into the field in one go, past the keyboard and its key restrictions; false when refused. */
     fun set(text: String): Boolean
 
-    /** Waits for the app and the keyboard to take in that the field was emptied. */
+    /** Waits for the app and the keyboard to take in that the field was changed. */
     fun settle() {}
 
-    /** Types [text] into the field again, the way it went in the first time. */
-    fun type(text: String)
+    /**
+     * Types [text] where the selection is; [replacesAll] when that is all the field holds. True when
+     * the field reported a change of its text.
+     */
+    fun type(text: String, replacesAll: Boolean): Boolean
 }
 
 /**
- * Puts right what typing [expected] into the empty [field] got wrong on the way. Keys out of order are
- * set whole. Missing characters are either keys that were lost or ones the field refuses
- * (`android:digits`, a numeric keyboard), and setting the text would slip past such a rule: so the
- * text is typed once more. The field's own rule drops the same characters again, and its result is
- * kept; a keyboard that lost a key does not, and whatever is still missing is then set.
+ * Types [value] into [field] once it was cleared. A field that puts a value of its own back, such as a
+ * default, gets all of it selected, so the typed text replaces it: typed next to it the field would
+ * hold another text, and setting the text would get past the field's key rules.
+ */
+fun typeIntoClearedField(field: TypedField, value: String, log: (String) -> Unit) {
+    val left = field.now()
+    var hint: String? = null
+    if (!left.isNullOrEmpty() && !field.select(0, left.length)) {
+        // Before API 26 an empty field reads its hint, and a hint cannot be selected.
+        check(!field.tellsHint) { "the field put a value back when cleared, and it could not be selected to type over" }
+        hint = left
+    }
+    Typing(field, value, hint, log).run()
+}
+
+/**
+ * Types [value] into [field], where its cursor or selection is, and puts right what went wrong on the
+ * way. Only what stands where the text was typed is judged: when the text around it changed, that is
+ * the app's doing.
  *
- * Keys go only into a field that is empty again. One that puts a value back when emptied would take
- * them on top of it, so there the text is set, although that gets past a key rule of the same field.
+ * If not one key arrived (the field reads as before and reported no change, also once the app is
+ * idle) the text is typed once more, and the action fails if that brings nothing either. It is not
+ * set then: a field that refuses every character looks the same. A field that takes the text and
+ * empties itself does report a change, and is left alone.
+ *
+ * Keys out of order are set whole. Missing characters are either keys that were lost or ones the field
+ * refuses (`android:digits`, a numeric keyboard), and setting the text would slip past such a rule: so
+ * the field is put back as it was and the text typed once more. The field's own rule drops the same
+ * characters again, and its result is kept; a keyboard that lost a key does not, and whatever is still
+ * missing is then set.
  *
  * Throws when the field declares a length limit and kept only the start, or when what it holds cannot
  * be put right. The messages give counts only (the text may be a secret).
  */
-fun checkTypedText(field: TypedField, expected: String, log: (String) -> Unit) {
-    val actual = field.read(expected) ?: return
-    fun cutByLimit(held: String) = IllegalStateException(
-        "the field kept only the first ${held.length} of the ${expected.length} characters typed (it allows ${field.maxLength})"
-    )
-    val trouble = when (typedText(actual, expected, field.maxLength)) {
-        TypedText.WHOLE, TypedText.CHANGED -> return
-        TypedText.TOO_LONG -> throw cutByLimit(actual)
-        TypedText.REORDERED -> "keys arrived out of order"
-        TypedText.CUT_OFF, TypedText.GAPPED -> {
-            val at = actual.commonPrefixWith(expected).length
-            log("typed text: characters are missing (${actual.length} of ${expected.length}, the first at $at); typing it again")
-            // Typing into a field that could not be cleared would add to what it holds.
-            check(field.set("")) {
-                "${actual.length} of the ${expected.length} characters arrived, and the field refused to be cleared to type again"
-            }
+fun typeIntoField(field: TypedField, value: String, log: (String) -> Unit) = Typing(field, value, null, log).run()
+
+/** One typing into a field: what it held, which part of that the text replaces, and what became of it. */
+private class Typing(
+    private val field: TypedField,
+    private val value: String,
+    /** What the field reads while empty, where that is known and it is not "". */
+    private var hint: String?,
+    private val log: (String) -> Unit,
+) {
+    private var held = ""
+    private var start = 0
+    private var end = 0
+
+    private val head get() = held.substring(0, start)
+    private val tail get() = held.substring(end)
+
+    /** What the field should read once the text is typed. */
+    private val whole get() = head + value + tail
+    private val replacesAll get() = start == 0 && end == held.length
+
+    fun run() {
+        val before = field.now()
+        if (before == null) {
+            field.type(value, false)
+            return
+        }
+        held = shown(before)
+        val (from, to) = field.selection()
+        val known = from >= 0 && to >= 0
+        start = if (known) minOf(from, to, held.length) else held.length
+        end = if (known) minOf(maxOf(from, to), held.length) else held.length
+
+        var changed = field.type(value, replacesAll)
+        // Before API 26 a hint reads like a value: wait for the likelier outcome.
+        var full = look(field.read(if (!field.tellsHint && start == 0 && end == 0) value else whole)) ?: return
+        var part = part(full) ?: return
+        if (judge(part) == TypedText.TOO_LONG) throw cutByLimit(part)
+        if (!changed && nothingNew(full)) {
+            // The keys may still be on their way on a busy device: typed again, they would be in twice.
             field.settle()
-            // Emptying a field can move focus (code boxes), and the keys would go into another one.
-            val emptied = checkNotNull(field.read("")) {
-                "${actual.length} of the ${expected.length} characters arrived, and emptying the field to type again moved focus"
+            full = look(field.read(whole)) ?: return
+            if (nothingNew(full)) {
+                log("typed text: none of the ${value.length} characters arrived; typing it again")
+                changed = field.type(value, replacesAll)
+                full = look(field.read(whole)) ?: return
+                check(changed || !nothingNew(full)) { "none of the ${value.length} characters typed reached the field" }
             }
-            // Reading as before, the field may have ignored the clear, and may ignore a set as well.
-            if (emptied == actual) {
-                log("typed text: the field reads the same once cleared; setting the text")
-                check(field.set(expected) && field.read(expected) != actual) {
-                    "${actual.length} of the ${expected.length} characters arrived, and the field did not take a change"
-                }
-                return
-            }
-            if (emptied.isNotEmpty()) {
-                "characters are missing and the field does not stay empty"
-            } else {
-                field.type(expected)
-                val again = field.read(expected) ?: return
-                // The same again: the field's own rule.
-                if (again == actual) return
-                when (typedText(again, expected, field.maxLength)) {
-                    TypedText.WHOLE -> return
-                    TypedText.TOO_LONG -> throw cutByLimit(again)
-                    // Something else the app made of it is kept; nothing at all means the keys were lost.
-                    TypedText.CHANGED -> if (again.isNotEmpty()) return
-                    TypedText.REORDERED, TypedText.CUT_OFF, TypedText.GAPPED -> {}
-                }
-                "keys were lost again (${again.length} of ${expected.length})"
-            }
+            part = part(full) ?: return
+        }
+        putRight(part, full)
+    }
+
+    /** The field reads as it did before typing, which is not how it should read afterwards. */
+    private fun nothingNew(full: String) = same(full, held) && !same(full, whole)
+
+    /** Puts right what [first], the typed part of [full], got wrong. */
+    private fun putRight(first: String, full: String) {
+        val trouble = when (judge(first)) {
+            TypedText.WHOLE, TypedText.CHANGED -> return
+            TypedText.TOO_LONG -> throw cutByLimit(first)
+            TypedText.REORDERED -> "keys arrived out of order"
+            TypedText.CUT_OFF, TypedText.GAPPED -> typeAgain(first, full) ?: return
+        }
+        log("typed text: $trouble (${first.length} of ${value.length} characters); setting the text")
+        check(field.set(whole)) {
+            "${first.length} of the ${value.length} characters arrived as typed, and the field refused to have the text set"
         }
     }
-    log("typed text: $trouble (${actual.length} of ${expected.length} characters); setting the text")
-    check(field.set(expected)) {
-        "${actual.length} of the ${expected.length} characters arrived as typed, and the field refused to have the text set"
+
+    /** Puts the field back as it was and types again. What is still wrong, or null when there is nothing left to do. */
+    private fun typeAgain(first: String, full: String): String? {
+        val at = first.commonPrefixWith(value).length
+        log("typed text: characters are missing (${first.length} of ${value.length}, the first at $at); typing it again")
+        val arrived = "${first.length} of the ${value.length} characters arrived"
+        if (field.masked) {
+            // What a password field held is unknown: it can only be emptied and typed into again.
+            check(replacesAll) { "$arrived in a password field that already held text, which cannot be put back to type again" }
+            held = ""
+            start = 0
+            end = 0
+        }
+        val emptying = held.isEmpty()
+        // Typing into a field that could not be put back would add to what it holds.
+        check(field.set(held)) { "$arrived, and the field refused to be ${if (emptying) "cleared" else "put back"} to type again" }
+        field.settle()
+        // Emptying a field can move focus (code boxes), and the keys would go into another one.
+        val now = checkNotNull(look(field.read(held))) {
+            "$arrived, and ${if (emptying) "emptying" else "restoring"} the field to type again moved focus"
+        }
+        // Reading as before, the field may have ignored that, and may ignore a set as well.
+        if (now == full) {
+            log("typed text: the field reads the same once put back; setting the text")
+            check(field.set(whole) && field.read(whole) != full) { "$arrived, and the field did not take a change" }
+            return null
+        }
+        if (!same(now, held)) {
+            // It puts a value of its own back: typed over all of it, so the field's key rules still apply.
+            check(replacesAll) { "$arrived, and the field could not be put back to type again" }
+            held = now
+            start = 0
+            end = now.length
+        }
+        // Set text leaves the cursor at its end; anywhere else it has to be put there.
+        if (start != held.length) {
+            check(field.select(start, end)) { "$arrived, and the text to type over could not be selected" }
+        }
+        field.type(value, replacesAll)
+        val again = look(field.read(whole)) ?: return null
+        val second = part(again) ?: return null
+        // The same again: the field's own rule.
+        if (second == first) return null
+        when (judge(second)) {
+            TypedText.WHOLE -> return null
+            TypedText.TOO_LONG -> throw cutByLimit(second)
+            // Something else the app made of it is kept; nothing at all means the keys were lost.
+            TypedText.CHANGED -> if (second.isNotEmpty()) return null
+            TypedText.REORDERED, TypedText.CUT_OFF, TypedText.GAPPED -> {}
+        }
+        return "keys were lost again (${second.length} of ${value.length})"
     }
+
+    private fun shown(text: String) = if (text == hint) "" else text
+
+    /**
+     * [full] with a hint read as "". Before API 26 a hint that was not known about shows only by having
+     * gone once something was typed: the field was empty then.
+     */
+    private fun look(full: String?): String? {
+        if (full == null) return null
+        if (!field.tellsHint && !replacesAll && !full.contains(held)) {
+            hint = held
+            held = ""
+            start = 0
+            end = 0
+        }
+        return shown(full)
+    }
+
+    /** What stands where the text was typed, or null when the text around it is not as it was. */
+    private fun part(full: String): String? {
+        val around = head.length + tail.length
+        if (field.masked) return (full.length - around).takeIf { it in 0..value.length }?.let(value::take)
+        if (full.length < around || !full.startsWith(head) || !full.endsWith(tail)) return null
+        return full.substring(head.length, full.length - tail.length)
+    }
+
+    private fun same(a: String, b: String) = if (field.masked) a.length == b.length else a == b
+
+    private fun judge(part: String) =
+        typedText(part, value, if (field.maxLength < 0) -1 else maxOf(0, field.maxLength - head.length - tail.length))
+
+    private fun cutByLimit(part: String) = IllegalStateException(
+        "the field kept only the first ${part.length} of the ${value.length} characters typed (it allows ${field.maxLength})"
+    )
 }

@@ -14,33 +14,105 @@ class TypedTextTest {
     private fun read(actual: String, expected: String = email, maxLength: Int = -1) = typedText(actual, expected, maxLength)
 
     /**
-     * A field that reads [reads] in turn after the keys: the first is what the typing before the check
-     * left, each next one what another [type] leaves. What is done to it is recorded in [done].
+     * A field holding [text], the cursor after [from] and the selection up to [to]. Of each typing it
+     * takes what [typings] says, in turn, the last one for any typing after it; with none, all of it.
+     * What is done to it is recorded in [done].
      */
     private class FakeField(
-        vararg reads: String?,
+        vararg typings: String,
+        var text: String = "",
+        var from: Int = text.length,
+        var to: Int = from,
         override val maxLength: Int = -1,
+        override val masked: Boolean = false,
+        override val tellsHint: Boolean = true,
+        /** What the field reads while empty, before API 26. */
+        val hint: String = "",
         /** Which texts the field refuses to have set. */
         val refuses: (String) -> Boolean = { false },
-        /** What the field reads once emptied: something it puts back, or null when focus moved away. */
-        val emptied: String? = "",
+        /** What the field holds after it was set to a text, although it said yes. */
+        val onSet: (String) -> String = { it },
+        /** Whether the field ignores being set, saying yes. */
+        val ignoresSet: Boolean = false,
+        /** What the app makes of the field once something was typed. */
+        val onTyped: (String) -> String = { it },
+        /** Whether focus moves away once the field is emptied, or once it is typed into. */
+        val leavesWhenEmptied: Boolean = false,
+        val leavesWhenTyped: Boolean = false,
+        val selectable: Boolean = true,
+        /** Whether the typed text shows only once the app is idle. */
+        val late: Boolean = false,
     ) : TypedField {
-        private val left = ArrayDeque(reads.toList())
+        private val left = ArrayDeque(typings.toList())
+        private var coming: String? = null
+        private var focused = true
         val done = mutableListOf<String>()
         val logged = mutableListOf<String>()
 
-        // Read for "" only after emptying the field.
-        override fun read(expected: String): String? = if (expected.isEmpty()) emptied else left.removeFirst()
+        override fun now(): String? = when {
+            !focused -> null
+            text.isEmpty() && !tellsHint -> hint
+            masked -> "•".repeat(text.length)
+            else -> text
+        }
+
+        override fun read(expected: String): String? = now()
+
+        override fun selection() = from to to
+
+        override fun select(start: Int, end: Int): Boolean {
+            if (!selectable || end > text.length) return false
+            done.add("select $start-$end")
+            from = start
+            to = end
+            return true
+        }
 
         override fun set(text: String): Boolean {
             done.add("set $text")
-            return !refuses(text)
+            if (refuses(text)) return false
+            if (!ignoresSet) {
+                this.text = onSet(text)
+                from = this.text.length
+                to = from
+            }
+            if (text.isEmpty() && leavesWhenEmptied) focused = false
+            return true
         }
 
-        override fun type(text: String) { done.add("type $text") }
+        override fun type(text: String, replacesAll: Boolean): Boolean {
+            done.add("type $text")
+            var arrived = when {
+                left.isEmpty() -> text
+                left.size == 1 -> left.first()
+                else -> left.removeFirst()
+            }
+            if (maxLength >= 0) arrived = arrived.take(maxOf(0, maxLength - (this.text.length - (to - from))))
+            if (arrived.isEmpty() && from == to) return false
+            val typed = onTyped(this.text.substring(0, from) + arrived + this.text.substring(to))
+            if (late) {
+                coming = typed
+                return false
+            }
+            this.text = typed
+            from = minOf(from + arrived.length, this.text.length)
+            to = from
+            if (leavesWhenTyped) focused = false
+            return true
+        }
 
-        fun check(expected: String) = checkTypedText(this, expected) { logged.add(it) }
+        override fun settle() {
+            coming?.let { text = it }
+            coming = null
+        }
+
+        fun typeIn(value: String) = typeIntoField(this, value) { logged.add(it) }
+
+        /** As after `clear`: [text] is what the clear left. */
+        fun typeCleared(value: String) = typeIntoClearedField(this, value) { logged.add(it) }
     }
+
+    private fun failure(typing: () -> Unit): String? = assertThrows(IllegalStateException::class.java) { typing() }.message
 
     @Test
     fun theWholeText() {
@@ -88,138 +160,285 @@ class TypedTextTest {
     @Test
     fun aLostKeyIsTypedAgain() {
         val field = FakeField("q@example.com", email)
-        field.check(email)
-        assertEquals(listOf("set ", "type $email"), field.done)
+        field.typeIn(email)
+        assertEquals(listOf("type $email", "set ", "type $email"), field.done)
+        assertEquals(email, field.text)
     }
 
     @Test
     fun keysLostTwiceAreSet() {
         val field = FakeField("q@example.com", "qa@exmple.com")
-        field.check(email)
-        assertEquals(listOf("set ", "type $email", "set $email"), field.done)
+        field.typeIn(email)
+        assertEquals(listOf("type $email", "set ", "type $email", "set $email"), field.done)
     }
 
     @Test
     fun aFieldThatCannotBeClearedFails() {
         val field = FakeField("q@example.com", refuses = { true })
-        val error = assertThrows(IllegalStateException::class.java) { field.check(email) }
-        assertEquals("13 of the 14 characters arrived, and the field refused to be cleared to type again", error.message)
-        assertEquals(listOf("set "), field.done)
-    }
-
-    @Test
-    fun aFieldThatPutsSomethingBackIsSetNotTypedOnTop() {
-        // A default such as "1" returns when the field is emptied: keys would be typed around it.
-        val field = FakeField("q@example.com", emptied = "1")
-        field.check(email)
-        assertEquals(listOf("set ", "set $email"), field.done)
+        assertEquals("13 of the 14 characters arrived, and the field refused to be cleared to type again", failure { field.typeIn(email) })
+        assertEquals(listOf("type $email", "set "), field.done)
     }
 
     @Test
     fun aClearThatChangedNothingFails() {
         // The field says yes to every set and keeps what it had.
-        val field = FakeField("q@example.com", "q@example.com", emptied = "q@example.com")
-        val error = assertThrows(IllegalStateException::class.java) { field.check(email) }
-        assertEquals("13 of the 14 characters arrived, and the field did not take a change", error.message)
-        assertEquals(listOf("set ", "set $email"), field.done)
+        val field = FakeField("q@example.com", ignoresSet = true)
+        assertEquals("13 of the 14 characters arrived, and the field did not take a change", failure { field.typeIn(email) })
+        assertEquals(listOf("type $email", "set ", "set $email"), field.done)
     }
 
     @Test
-    fun anEmptyFieldReadsItsHintBeforeApi26() {
-        assertTrue(readsAsEmpty("Amount", before = "Amount", tellsHint = false))
-        assertTrue(readsAsEmpty("", before = "Amount", tellsHint = false))
-        // Something else is a value the field put back, and from API 26 a hint already reads as "".
-        assertFalse(readsAsEmpty("x", before = "Amount", tellsHint = false))
-        assertFalse(readsAsEmpty("x", before = "x", tellsHint = true))
+    fun aDefaultThatComesBackIsTypedOver() {
+        // A default such as "1" returns when the field is emptied: it is selected, so the keys replace it.
+        val field = FakeField("q@example.com", email, onSet = { it.ifEmpty { "1" } })
+        field.typeIn(email)
+        assertEquals(listOf("type $email", "set ", "select 0-1", "type $email"), field.done)
+        assertEquals(email, field.text)
+    }
+
+    @Test
+    fun aDefaultThatComesBackKeepsTheFieldsKeyRules() {
+        // android:digits without "a", and a default: setting the text would put in what no user can type.
+        val field = FakeField("q@exmple.com", onSet = { it.ifEmpty { "x" } })
+        field.typeIn(email)
+        assertEquals(listOf("type $email", "set ", "select 0-1", "type $email"), field.done)
+        assertEquals("q@exmple.com", field.text)
+    }
+
+    @Test
+    fun aDefaultLeftByClearIsTypedOver() {
+        val field = FakeField(text = "x")
+        field.typeCleared(email)
+        assertEquals(listOf("select 0-1", "type $email"), field.done)
+        assertEquals(email, field.text)
+    }
+
+    @Test
+    fun aDefaultThatCannotBeSelectedFails() {
+        val field = FakeField(text = "x", selectable = false)
+        assertEquals("the field put a value back when cleared, and it could not be selected to type over", failure { field.typeCleared(email) })
+        assertTrue(field.done.isEmpty())
+    }
+
+    @Test
+    fun aHintBeforeApi26IsNotADefault() {
+        // An empty field reads its hint there, and a hint cannot be selected.
+        val field = FakeField("13", "123", tellsHint = false, hint = "Amount")
+        field.typeCleared("123")
+        assertEquals(listOf("type 123", "set ", "type 123"), field.done)
+        assertEquals("123", field.text)
+    }
+
+    @Test
+    fun aKeyLostInAHintedFieldBeforeApi26IsSeen() {
+        val field = FakeField("13", "123", tellsHint = false, hint = "Amount")
+        field.typeIn("123")
+        assertEquals(listOf("type 123", "set ", "type 123"), field.done)
+        assertEquals("123", field.text)
+    }
+
+    @Test
+    fun noKeyInAHintedFieldBeforeApi26Fails() {
+        val field = FakeField("", tellsHint = false, hint = "Amount")
+        assertEquals("none of the 3 characters typed reached the field", failure { field.typeIn("123") })
+        assertEquals(listOf("type 123", "type 123"), field.done)
+    }
+
+    @Test
+    fun noKeyArrivingIsTypedAgain() {
+        val field = FakeField("", email)
+        field.typeIn(email)
+        assertEquals(listOf("type $email", "type $email"), field.done)
+        assertEquals(email, field.text)
+    }
+
+    @Test
+    fun noKeyArrivingTwiceFails() {
+        // Not set: a field that refuses every character looks the same.
+        val field = FakeField("")
+        assertEquals("none of the 14 characters typed reached the field", failure { field.typeIn(email) })
+        assertEquals(listOf("type $email", "type $email"), field.done)
+    }
+
+    @Test
+    fun keysStillOnTheirWayAreNotTypedAgain() {
+        val field = FakeField(late = true)
+        field.typeIn(email)
+        assertEquals(listOf("type $email"), field.done)
+        assertEquals(email, field.text)
+    }
+
+    @Test
+    fun aFieldThatEmptiesItselfIsNotTypedIntoAgain() {
+        // A code field that submits once it has all its characters.
+        val field = FakeField(onTyped = { "" })
+        field.typeIn("123456")
+        assertEquals(listOf("type 123456"), field.done)
+    }
+
+    @Test
+    fun aFullFieldSaysSo() {
+        val field = FakeField(text = "123456", maxLength = 6)
+        assertEquals("the field kept only the first 0 of the 1 characters typed (it allows 6)", failure { field.typeIn("7") })
+        assertEquals(listOf("type 7"), field.done)
+    }
+
+    @Test
+    fun aLostKeyInAFieldWithTextIsTypedAgain() {
+        val field = FakeField("eample.com", "example.com", text = "me@")
+        field.typeIn("example.com")
+        assertEquals(listOf("type example.com", "set me@", "type example.com"), field.done)
+        assertEquals("me@example.com", field.text)
+    }
+
+    @Test
+    fun aLostKeyInTheMiddleOfTextPutsTheCursorBack() {
+        val field = FakeField("b", "bd", text = "ae", from = 1)
+        field.typeIn("bd")
+        assertEquals(listOf("type bd", "set ae", "select 1-1", "type bd"), field.done)
+        assertEquals("abde", field.text)
+    }
+
+    @Test
+    fun aLostKeyOverASelectionSelectsItAgain() {
+        val field = FakeField("nw", "new", text = "an old one", from = 3, to = 6)
+        field.typeIn("new")
+        assertEquals(listOf("type new", "set an old one", "select 3-6", "type new"), field.done)
+        assertEquals("an new one", field.text)
+    }
+
+    @Test
+    fun noKeyInAFieldWithTextFails() {
+        val field = FakeField("", text = "me@")
+        assertEquals("none of the 11 characters typed reached the field", failure { field.typeIn("example.com") })
+        assertEquals("me@", field.text)
+    }
+
+    @Test
+    fun aFieldThatCannotBePutBackFails() {
+        val field = FakeField("eample.com", text = "me@", onSet = { "" })
+        assertEquals("10 of the 11 characters arrived, and the field could not be put back to type again", failure { field.typeIn("example.com") })
+        assertEquals(listOf("type example.com", "set me@"), field.done)
+    }
+
+    @Test
+    fun anAppThatRewritesTheTextAroundIsLeftAlone() {
+        // A currency field: the same characters as "$1.005" in another order, which is not keys out of order.
+        val field = FakeField(text = "$1.00", onTyped = { "$10.05" })
+        field.typeIn("5")
+        assertEquals(listOf("type 5"), field.done)
+        assertEquals("$10.05", field.text)
+    }
+
+    @Test
+    fun aPasswordFieldThatLostAKeyIsTypedAgain() {
+        val field = FakeField("s3cretw", "s3cretpw", masked = true)
+        field.typeIn("s3cretpw")
+        assertEquals(listOf("type s3cretpw", "set ", "type s3cretpw"), field.done)
+        assertEquals("s3cretpw", field.text)
+    }
+
+    @Test
+    fun aPasswordFieldsKeyRuleIsKept() {
+        val field = FakeField("1234", masked = true)
+        field.typeIn("12ab34")
+        assertEquals(listOf("type 12ab34", "set ", "type 12ab34"), field.done)
+    }
+
+    @Test
+    fun aPasswordFieldWithTextIsNotPutBack() {
+        val field = FakeField("c", text = "ab", masked = true)
+        assertEquals(
+            "1 of the 2 characters arrived in a password field that already held text, which cannot be put back to type again",
+            failure { field.typeIn("cd") },
+        )
+        assertEquals(listOf("type cd"), field.done)
     }
 
     @Test
     fun charactersTheFieldRefusesStayRefused() {
         // android:digits without "a": setting the text would put in what no user can type.
-        val field = FakeField("q@exmple.com", "q@exmple.com")
-        field.check(email)
-        assertEquals(listOf("set ", "type $email"), field.done)
+        val field = FakeField("q@exmple.com")
+        field.typeIn(email)
+        assertEquals(listOf("type $email", "set ", "type $email"), field.done)
     }
 
     @Test
     fun aWrongOrderIsSetAtOnce() {
         val field = FakeField("qxa@eample.com")
-        field.check(email)
-        assertEquals(listOf("set $email"), field.done)
+        field.typeIn(email)
+        assertEquals(listOf("type $email", "set $email"), field.done)
     }
 
     @Test
     fun aLostEndIsTypedAgain() {
         val field = FakeField("qa@exam", email)
-        field.check(email)
-        assertEquals(listOf("set ", "type $email"), field.done)
+        field.typeIn(email)
+        assertEquals(listOf("type $email", "set ", "type $email"), field.done)
     }
 
     @Test
     fun charactersRefusedAtTheEndStayRefused() {
-        val field = FakeField("123", "123")
-        field.check("123abc")
-        assertEquals(listOf("set ", "type 123abc"), field.done)
+        val field = FakeField("123")
+        field.typeIn("123abc")
+        assertEquals(listOf("type 123abc", "set ", "type 123abc"), field.done)
     }
 
     @Test
     fun nothingIsTypedOnceFocusHasMoved() {
-        val field = FakeField("q@example.com", emptied = null)
-        val error = assertThrows(IllegalStateException::class.java) { field.check(email) }
-        assertEquals("13 of the 14 characters arrived, and emptying the field to type again moved focus", error.message)
-        assertEquals(listOf("set "), field.done)
+        val field = FakeField("q@example.com", leavesWhenEmptied = true)
+        assertEquals("13 of the 14 characters arrived, and emptying the field to type again moved focus", failure { field.typeIn(email) })
+        assertEquals(listOf("type $email", "set "), field.done)
     }
 
     @Test
     fun aLengthLimitMetOnTheSecondTryFails() {
         // The first try lost "2", so what the limit cut was not the start of the text.
-        val field = FakeField("134567", "123456", maxLength = 6)
-        val error = assertThrows(IllegalStateException::class.java) { field.check("1234567890") }
-        assertEquals("the field kept only the first 6 of the 10 characters typed (it allows 6)", error.message)
-        assertEquals(listOf("set ", "type 1234567890"), field.done)
+        val field = FakeField("134567", "1234567890", maxLength = 6)
+        assertEquals("the field kept only the first 6 of the 10 characters typed (it allows 6)", failure { field.typeIn("1234567890") })
+        assertEquals(listOf("type 1234567890", "set ", "type 1234567890"), field.done)
     }
 
     @Test
     fun aSecondTryTheAppFormatsIsLeftAlone() {
         val field = FakeField("55123", "(555) 123")
-        field.check("555123")
-        assertEquals(listOf("set ", "type 555123"), field.done)
+        field.typeIn("555123")
+        assertEquals(listOf("type 555123", "set ", "type 555123"), field.done)
     }
 
     @Test
     fun aSecondTryThatLosesEverythingIsSet() {
         val field = FakeField("q@example.com", "")
-        field.check(email)
-        assertEquals(listOf("set ", "type $email", "set $email"), field.done)
+        field.typeIn(email)
+        assertEquals(listOf("type $email", "set ", "type $email", "set $email"), field.done)
     }
 
     @Test
     fun aTextThatCannotBeSetFails() {
         val field = FakeField("qxa@eample.com", refuses = { it == email })
-        assertThrows(IllegalStateException::class.java) { field.check(email) }
+        assertThrows(IllegalStateException::class.java) { field.typeIn(email) }
     }
 
     @Test
     fun nothingIsDoneWhenWholeFormattedOrNotCheckable() {
-        for (actual in listOf(email, "QA@EXAMPLE.COM", null)) {
-            val field = FakeField(actual)
-            field.check(email)
-            assertTrue(field.done.isEmpty())
+        val fields = listOf(FakeField(), FakeField(onTyped = { it.uppercase() }), FakeField("q@", leavesWhenTyped = true))
+        for (field in fields) {
+            field.typeIn(email)
+            assertEquals(listOf("type $email"), field.done)
         }
     }
 
     @Test
     fun aLengthLimitFailsWithCountsOnly() {
-        val field = FakeField("123456", maxLength = 6)
-        val error = assertThrows(IllegalStateException::class.java) { field.check("1234567890") }
-        assertEquals("the field kept only the first 6 of the 10 characters typed (it allows 6)", error.message)
-        assertTrue(field.done.isEmpty())
+        val field = FakeField(maxLength = 6)
+        assertEquals("the field kept only the first 6 of the 10 characters typed (it allows 6)", failure { field.typeIn("1234567890") })
+        assertEquals(listOf("type 1234567890"), field.done)
     }
 
     @Test
     fun theTextIsNeverLogged() {
         val field = FakeField("s3cret-wrd", "s3cret-pssword")
-        field.check("s3cret-password")
+        field.typeIn("s3cret-password")
         assertTrue(field.logged.isNotEmpty())
         assertFalse(field.logged.any { "s3cr" in it })
     }

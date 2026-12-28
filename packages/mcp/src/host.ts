@@ -1203,8 +1203,8 @@ export class HostSessions {
   /**
    * The session's captured requests (host-network.ts): read from the capture's live flows file, so
    * nothing restarts and the device proxy stays as it is. Off unless acquire had captureNetwork.
-   * `https` names the servers whose requests were never recorded (Android); `cut` says what the
-   * result left out and which parameters get it (networkCutNotes).
+   * `https` names the servers whose requests were never recorded (Android), or says that nothing was;
+   * `cut` says what the result left out and which parameters get it (networkCutNotes).
    */
   network(
     session: HostSession,

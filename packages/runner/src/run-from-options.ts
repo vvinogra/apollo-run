@@ -1224,7 +1224,8 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   }));
 
   stdout.write(`${formatBudgetSummary(result.budget)}\n`);
-  if (capture) {
+  // Not after a cancel: a test cut off before its app did anything has an empty capture too.
+  if (capture && !result.cancelled) {
     const silent = [...new Set(result.results.filter((r) => r.network?.total === 0 && r.network.problem === undefined).map((r) => r.testId))];
     if (silent.length) stderr.write(`warning: ${scrub(`--capture-network recorded no request for ${someOf(silent)}: HTTPS is never recorded, and an app that ignores the system proxy (Dart/Flutter HttpClient does) is not seen at all, so an empty network.har does not mean the app sent nothing`)}\n`);
   }

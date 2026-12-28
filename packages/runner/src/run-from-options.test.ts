@@ -283,6 +283,17 @@ test('--capture-network warns once, at the start of the run, that HTTPS is not r
   w.stderr.text = '';
   await w.run({}, extra);
   assert.doesNotMatch(w.stderr.text, /HTTPS|proxy/);
+
+  // Cancelled before the app did anything: its empty capture says nothing about the app.
+  const cancel = new AbortController();
+  const cut = new FakeApp(counterApp());
+  const observe = cut.observe.bind(cut);
+  Object.assign(cut, { attachProxy: async () => {}, detachProxy: async () => {}, observe: (signal?: AbortSignal) => { cancel.abort(new Error('cancelled by signal')); return observe(signal); } });
+  w.stderr.text = '';
+  const cancelled = await w.run({ captureNetwork: true }, { ...extra, signal: cancel.signal, pool: () => ({ list: async () => [], acquire: async () => cut, release: async () => {} }) });
+  assert.equal(cancelled.cancelled, true, w.stderr.text);
+  assert.equal(cancelled.results[0]?.network?.total, 0, 'the capture ran and recorded nothing');
+  assert.doesNotMatch(w.stderr.text, /recorded no request/);
 });
 
 test('--capture-network without --platform warns before the run when a test can get an iOS device', async (t) => {

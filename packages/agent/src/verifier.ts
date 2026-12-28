@@ -79,6 +79,11 @@ export interface VerifyInput {
    * the action is no evidence that the action worked.
    */
   before?: Observation;
+  /**
+   * For a step that only checks, whose `before` and `finished` are of the step before it: the screen
+   * after this step's own last wait, when it says what neither of the others does. Element list only.
+   */
+  late?: Observation;
   /** What was done in this step, oldest first. Structured: never planner-written text. */
   history?: readonly VerifierAction[];
   platform?: Platform;
@@ -142,17 +147,18 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
   const before = input.before ? `\n\nScreen before the last action (element list only, no screenshot):\n${format(input.before).text}` : '';
   const earlier = earlierSections(input.earlier, scrub).map((section) => `\n\n${section}`).join('');
   const head = `Goal:\n${scrub(input.goal)}\n\nExpected outcome:\n${expected}${earlier}\n\nActions taken:\n${history}${before}`;
+  const late = input.late ? `Screen after the last wait (element list only, no screenshot):\n${format(input.late).text}\n\n` : '';
   if (!input.finished) {
-    return [{ type: 'text', text: `${head}\n\nScreen now:\n${now.text}\n\nScreenshot now:` }, now.image];
+    return [{ type: 'text', text: `${head}\n\n${late}Screen now:\n${now.text}\n\nScreenshot now:` }, now.image];
   }
   const finished = format(input.finished);
   if (input.finishedScreenshot === false) {
-    return [{ type: 'text', text: `${head}\n\nScreen when the agent finished (element list only, no screenshot):\n${finished.text}\n\nScreen now:\n${now.text}\n\nScreenshot now:` }, now.image];
+    return [{ type: 'text', text: `${head}\n\nScreen when the agent finished (element list only, no screenshot):\n${finished.text}\n\n${late}Screen now:\n${now.text}\n\nScreenshot now:` }, now.image];
   }
   return [
     { type: 'text', text: `${head}\n\nScreen when the agent finished:\n${finished.text}\n\nScreenshot when the agent finished:` },
     finished.image,
-    { type: 'text', text: `Screen now:\n${now.text}\n\nScreenshot now:` },
+    { type: 'text', text: `${late}Screen now:\n${now.text}\n\nScreenshot now:` },
     now.image,
   ];
 }

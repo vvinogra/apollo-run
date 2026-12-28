@@ -375,7 +375,7 @@ export function fitGrounderPrompt(input: GrounderPromptInput, ctx?: ContextOptio
 }
 
 export type VerifierPromptInput = Omit<VerifyInput, 'llm' | 'signal' | 'finishedScreenshot'>;
-export type VerifierFitted = Pick<VerifyInput, 'limits' | 'finishedScreenshot' | 'earlier'>;
+export type VerifierFitted = Pick<VerifyInput, 'limits' | 'finishedScreenshot' | 'earlier' | 'late'>;
 
 /**
  * Fit a verifier prompt to the budget. Its history is already capped (VERIFIER_HISTORY_LINES), so
@@ -388,7 +388,7 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
   const budget = budgetOf(ctx);
   const system = verifierSystemPrompt(input.platform);
   const trims = trimmedLimits(input.limits, VERIFIER_ELEMENTS);
-  type Candidate = { limits: ObservationLimits | undefined; shot: boolean; earlierSteps?: number; earlierKept?: number };
+  type Candidate = { limits: ObservationLimits | undefined; shot: boolean; earlierSteps?: number; earlierKept?: number; late?: boolean };
   const candidates: Candidate[] = [{ limits: input.limits, shot: true }, ...trims.map((limits) => ({ limits, shot: true }))];
   if (input.finished) candidates.push({ limits: trims[trims.length - 1] ?? input.limits, shot: false });
   const scrub = input.scrub ?? ((t: string) => t);
@@ -402,9 +402,12 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
     for (const max of NOTES_CUTS) if (earlierKept > max) candidates.push({ ...lean, earlierKept: max });
     candidates.push({ ...lean, earlierKept: 0 });
   }
+  // Last of all the screen after the last wait goes, rather than the check ending as an error.
+  if (input.late) candidates.push({ ...candidates[candidates.length - 1]!, late: false });
   let tokens = 0;
   for (const [i, c] of candidates.entries()) {
     const value: VerifierFitted = {
+      ...(c.late === false ? { late: undefined } : {}),
       ...(c.limits ? { limits: c.limits } : {}),
       ...(c.shot ? {} : { finishedScreenshot: false }),
       ...(input.earlier ? { earlier: trimEarlier(input.earlier, scrub, c.earlierSteps ?? EARLIER_STEPS_MAX_CHARS, c.earlierKept ?? EARLIER_KEPT_MAX_CHARS) } : {}),

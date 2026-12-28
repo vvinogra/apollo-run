@@ -181,6 +181,16 @@ test('the earlier screens of a check lose their screenshot, then go whole, befor
   assert.equal(none.value.ended, undefined);
 });
 
+test('the screen after the last wait is the last thing the verifier prompt drops', () => {
+  const alone = { goal: 'g', observation: screen(1), before: screen(0), platform: 'android' as const };
+  const floor = fitVerifierPrompt(alone);
+  const all = fitVerifierPrompt({ ...alone, late: screen(2, 40) });
+  assert.ok(floor.ok && all.ok && !all.reduced && all.tokens > floor.tokens + 200);
+  const none = fitVerifierPrompt({ ...alone, late: screen(2, 40) }, cap(floor.tokens + 50));
+  assert.ok(none.ok, 'a budget that fits the check without it');
+  assert.equal(none.value.late, undefined);
+});
+
 test('default budget: an ordinary step is sent unchanged under DEFAULT_MAX_PROMPT_TOKENS', async () => {
   const { llm, calls } = fakeLlm({ planner: [act({ type: 'back' }), act({ type: 'back' }), done()] });
   const events: FlashEvent[] = [];

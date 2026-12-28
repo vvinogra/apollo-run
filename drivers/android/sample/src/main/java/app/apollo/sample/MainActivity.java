@@ -31,6 +31,14 @@ import java.util.TreeSet;
  * packages/devices/src/test/*.device.test.ts.
  */
 public class MainActivity extends Activity {
+    /** The digits of a phone number as (555) 123-4567, as far as they go. */
+    private static String masked(String text) {
+        String digits = text.replaceAll("[^0-9]", "");
+        if (digits.length() <= 3) return digits.isEmpty() ? "" : "(" + digits;
+        if (digits.length() <= 6) return "(" + digits.substring(0, 3) + ") " + digits.substring(3);
+        return "(" + digits.substring(0, 3) + ") " + digits.substring(3, 6) + "-" + digits.substring(6);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -144,15 +152,24 @@ public class MainActivity extends Activity {
             });
         }
 
-        // Launched with prefix, the email field keeps "+1 " in front: it is put back when it is removed.
+        // Launched with prefix, the email field keeps "+1 " in front: it is put back when it is removed. With
+        // mask as well, the digits after it are shown as (555) 123-4567.
+        final boolean mask = getIntent().hasExtra("mask");
         if (getIntent().hasExtra("prefix")) {
             email.addTextChangedListener(new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
                 @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
                 @Override public void afterTextChanged(Editable s) {
-                    if (s.toString().startsWith("+1 ")) return;
-                    s.replace(0, s.length(), "+1 ");
-                    Selection.setSelection(s, s.length());
+                    String text = s.toString();
+                    if (!text.startsWith("+1 ")) {
+                        s.replace(0, s.length(), "+1 ");
+                        Selection.setSelection(s, s.length());
+                    } else if (mask) {
+                        String shown = "+1 " + masked(text.substring(3));
+                        if (shown.equals(text)) return;
+                        s.replace(0, s.length(), shown);
+                        Selection.setSelection(s, s.length());
+                    }
                 }
             });
             email.setText("+1 ");
@@ -167,11 +184,69 @@ public class MainActivity extends Activity {
             });
         }
 
-        // Launched with refuse_set, the email field cannot be set or cleared through accessibility.
-        if (getIntent().hasExtra("refuse_set")) {
+        // Launched with refuse_set, the email field cannot be set or cleared through accessibility; with
+        // no_select, nothing in it can be selected.
+        final boolean refuseSet = getIntent().hasExtra("refuse_set");
+        final boolean noSelect = getIntent().hasExtra("no_select");
+        if (refuseSet || noSelect) {
             email.setAccessibilityDelegate(new View.AccessibilityDelegate() {
                 @Override public boolean performAccessibilityAction(View host, int action, Bundle args) {
-                    return action != AccessibilityNodeInfo.ACTION_SET_TEXT && super.performAccessibilityAction(host, action, args);
+                    if (refuseSet && action == AccessibilityNodeInfo.ACTION_SET_TEXT) return false;
+                    if (noSelect && action == AccessibilityNodeInfo.ACTION_SET_SELECTION) return false;
+                    return super.performAccessibilityAction(host, action, args);
+                }
+            });
+        }
+
+        // Launched with all_caps, the email field upper-cases what it is given.
+        if (getIntent().hasExtra("all_caps")) {
+            email.setInputType(InputType.TYPE_CLASS_TEXT);
+            email.setFilters(new InputFilter[] { new InputFilter.AllCaps() });
+        }
+
+        // Launched with no_spaces, the email field removes every space, as a card number field may. With
+        // lose_a_key as well, a key is lost too.
+        if (getIntent().hasExtra("no_spaces")) {
+            email.setInputType(InputType.TYPE_CLASS_TEXT);
+            email.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+                @Override public void afterTextChanged(Editable s) {
+                    for (int i = s.length() - 1; i >= 0; i--) if (s.charAt(i) == ' ') s.delete(i, i + 1);
+                }
+            });
+        }
+
+        // Launched with minimum, the email field holds a number of at least 10: below that it shows 10 again.
+        if (getIntent().hasExtra("minimum")) {
+            email.setInputType(InputType.TYPE_CLASS_NUMBER);
+            email.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+                @Override public void afterTextChanged(Editable s) {
+                    if (s.length() > 0 && s.length() < 9 && Integer.parseInt(s.toString()) >= 10) return;
+                    s.replace(0, s.length(), "10");
+                    Selection.setSelection(s, s.length());
+                }
+            });
+            email.setText("10");
+        }
+
+        // Launched with composer, the email field sends what stands before a line break; with tags, it
+        // makes a tag of what stands before a comma. Both say how many they have taken and keep the rest.
+        final String separator = getIntent().hasExtra("composer") ? "\n" : getIntent().hasExtra("tags") ? "," : null;
+        if (separator != null) {
+            email.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            email.addTextChangedListener(new TextWatcher() {
+                private int taken;
+
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+                @Override public void afterTextChanged(Editable s) {
+                    int at = s.toString().lastIndexOf(separator);
+                    if (at < 0) return;
+                    status.setText((separator.equals(",") ? "Tags: " : "Sent ") + ++taken);
+                    s.delete(0, at + 1);
                 }
             });
         }

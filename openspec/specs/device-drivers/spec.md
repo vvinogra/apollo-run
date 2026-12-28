@@ -114,7 +114,7 @@ differs from the expected one or is not a valid app id.
 - **THEN** the install is refused with a message to build a universal APK
 
 ### Requirement: Typed text arrives whole
-On Android, `input_text` SHALL leave what the app makes of the whole text where the cursor or selection was, or fail. A long text SHALL NOT be typed key by key into an empty field. A wrong order SHALL be set right. Missing characters SHALL be typed once more; those dropped both times stay out. If none arrives, the text SHALL be typed again, then fail. A default that clearing puts back SHALL be typed over. Text cut by a length limit SHALL fail with counts only.
+On Android, `input_text` SHALL leave what the app makes of the whole text at the cursor or selection, or fail. A long text SHALL NOT be typed key by key into an empty field. A wrong order SHALL be set right. Missing characters SHALL be typed once more, unless the app may have acted on the text; those dropped twice stay out. If none arrives, it SHALL be typed again, then fail. A default put back by clearing SHALL be typed over. Text cut by a length limit SHALL fail with counts only.
 
 #### Scenario: Long text
 - **WHEN** the agent types a 109-character text into an empty field
@@ -142,7 +142,19 @@ On Android, `input_text` SHALL leave what the app makes of the whole text where 
 
 #### Scenario: Clearing leaves a prefix
 - **WHEN** the agent types with `clear` into a field that puts a prefix back over the first keys typed over it
-- **THEN** the field holds the prefix followed by the whole text
+- **THEN** the field holds the prefix followed by the whole text, or the text alone when the text starts with the prefix
+
+#### Scenario: The field takes the start of the text
+- **WHEN** the field sends what stands before a line break, or makes a tag of what stands before a comma, and holds only the rest
+- **THEN** the driver does not type again
+
+#### Scenario: A text with a line break loses characters
+- **WHEN** characters other than line breaks and spaces at the end are missing from a text with a line break
+- **THEN** the action fails, and nothing is typed again
+
+#### Scenario: No field has focus
+- **WHEN** no field has focus as the agent types, and one holds the text or part of it afterwards
+- **THEN** keys out of order are set right, and from API 26 the action fails when only part of the text, but more than half, is there
 
 #### Scenario: No character arrives
 - **WHEN** the field reads as before and reports no change of its text
@@ -167,6 +179,10 @@ On Android, `input_text` SHALL leave what the app makes of the whole text where 
 #### Scenario: The field ignores or cuts the set text
 - **WHEN** the driver sets the text and the field says it did, but still reads as before or keeps only the start up to its limit
 - **THEN** the action fails with counts only
+
+#### Scenario: The field strips characters
+- **WHEN** a key is lost in a field that removes spaces, so that the field reads the same once the whole text is set
+- **THEN** the field is emptied and set again, and the action succeeds with the field's form of the text
 
 #### Scenario: The app formats the text
 - **WHEN** the field adds or changes characters as they are typed, as a phone number mask does

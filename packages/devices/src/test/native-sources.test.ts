@@ -285,6 +285,7 @@ test('iOS: Return and Delete with nothing to take them are refused, only when th
   assert.match(server, /\["enter", "return", "delete", "backspace"\]\.contains\(key\), nothingHasTheKeyboard\(\) \{\s*return \(false, "no field has the keyboard/);
   // No focused element, no keyboard up, and a screen XCTest can read: a query finds nothing on one too deep.
   const rule = /func nothingHasTheKeyboard\(\) -> Bool \{([\s\S]*?)\n\}/.exec(server)?.[1] ?? '';
+  assert.match(rule, /front\.id != XCViewHierarchyManager\.springboardBundleId\s*else \{ return false \}/);
   assert.match(rule, /hasKeyboardFocus == true/);
   assert.match(rule, /guard \(try\? app\.snapshot\(\)\) != nil else \{ return false \}/);
   assert.match(rule, /!field\.waitForExistence\(timeout: 2\) && !keyboard\.exists\s*&& !XCViewHierarchyManager\.springboardApplication\.keyboards/);

@@ -1349,7 +1349,11 @@ private func performShortcutSync(_ key: String, modifiers: KeyModifierFlags) {
 /// screen can be read.
 @MainActor
 private func nothingHasTheKeyboard() -> Bool {
-    guard let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds) else { return false }
+    // SpringBoard can say it is in front while an app the runner does not know is open: not certain.
+    guard let front = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds),
+          front.id != XCViewHierarchyManager.springboardBundleId
+    else { return false }
+    let app = front.app
     let field = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
     let keyboard = app.keyboards.firstMatch
     // The ordinary case, answered at once: a wait takes a second before it first looks.

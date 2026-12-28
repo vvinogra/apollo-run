@@ -182,9 +182,18 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
+      # The report viewer's browser tests (part of `npm test`): the Chromium of the Playwright version
+      # in package-lock.json, and ffmpeg with libx264 for the recording they play.
+      - name: Install Chromium and ffmpeg for the report viewer tests
+        run: |
+          npx playwright install --with-deps --only-shell chromium
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends 'ffmpeg=7:6.1.*'
       # The full suite runs on a clean checkout, as in CI, before any driver is built or unpacked
       # into the tree.
       - name: npm test
+        env:
+          APOLLO_E2E_REQUIRE_BROWSER: '1'
         run: |
           npm run build
           export TMPDIR="$RUNNER_TEMP/apollo-tests"

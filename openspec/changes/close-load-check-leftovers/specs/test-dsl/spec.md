@@ -30,6 +30,13 @@ A backslash before text that loading would otherwise refuse or substitute SHALL 
 - **WHEN** a step types `\${secrets.password}`
 - **THEN** loading fails and says it cannot be written literally
 
+### Requirement: A backslash inside a word
+Before a real `${...}` reference a backslash SHALL be an escape only where a word starts: at the start of the text, or after a space, a quote, an opening bracket or `=`. Elsewhere it SHALL stay and the reference SHALL be filled in.
+
+#### Scenario: A domain login or a Windows path
+- **WHEN** a step types `CORP\${variables.user}` and `user` is `ann`
+- **THEN** the step holds `CORP\ann`
+
 ### Requirement: Unclosed alias
 Loading SHALL fail on `{` followed by an alias or typo of a namespace, a dot and a name, when the name ends the text.
 
@@ -47,6 +54,10 @@ Loading SHALL fail when flow calls' `platform:` limits leave a test no step. A s
 #### Scenario: Nested limits that contradict
 - **WHEN** a test's only flow calls a second flow `platform: ios` and every step of that one is `platform: android`
 - **THEN** loading fails
+
+#### Scenario: A limited call with steps on another role
+- **WHEN** a flow call is `platform:` limited away from its own role and a step inside is `on:` a role that can run it
+- **THEN** the test requires the secrets that step reads
 
 #### Scenario: iOS-only secret in an Android test
 - **WHEN** an Android-only test calls a flow whose `platform: ios` step types a secret whose variable is unset

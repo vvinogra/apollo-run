@@ -291,7 +291,8 @@ with `id:` or `role:`.
 An unknown reference is an error at its line. In a flow-style list or map (`[...]`, `{...}`) quote
 values that contain `${...}`: `with: { email: "${secrets.email}" }`. Block lists need no quotes.
 To type such text as written, put a backslash before it (`\${env.HOME}`; `\\${env.HOME}` inside
-double quotes); secrets and memory values cannot be written that way.
+double quotes); secrets and memory values cannot be written that way. Inside a word a backslash
+before a real reference is just a backslash: `DOMAIN\${variables.user}` types the value.
 
 ### Flows
 

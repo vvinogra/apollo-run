@@ -230,3 +230,53 @@ test('an unclosed alias that ends the text is a near miss, one followed by more 
 test('the near-miss message says how to keep the text as it is', () => {
   assert.match(substitute('${env.HOME}', {}).problems[0]!, /backslash/);
 });
+
+test('a flow call limited away from its own role keeps the secrets of steps on another role', async () => {
+  const flows = flow(
+    `{ on: other, do: 'Type \${secrets.password}' }`,
+    '{ on: other, device: { otp: { totp: password, save_as: code } } }',
+  );
+  for (const other of ['{ platform: ios }', '{}']) {
+    const [tc] = await compile(['name: T', `devices: { droid: { platform: android }, other: ${other} }`, 'steps:', '  - Tap', '  - { flow: f, platform: ios }'], flows);
+    assert.deepEqual(tc!.secrets, ['code', 'password'], other);
+    assert.deepEqual(tc!.deviceSecrets, ['password'], other);
+  }
+  // A call nothing in can run still needs none, those passed in with: included.
+  const dead = {
+    '.apollo/flows/f.yaml': yaml('name: F', 'steps:', '  - Tap', "  - { flow: g, platform: ios, with: { p: '${secrets.password}' } }"),
+    '.apollo/flows/g.yaml': yaml('name: G', 'params: [p]', 'steps:', "  - 'Type ${params.p}'"),
+  };
+  const [tc] = await compile(['name: T', 'platforms: [android]', 'steps:', '  - { flow: f }'], dead);
+  assert.deepEqual(tc!.secrets, []);
+});
+
+test('a backslash inside a word stays, and the reference after it is filled in', async () => {
+  const [tc] = await compile([
+    'name: T',
+    String.raw`params: [{ who: 'CORP\${variables.user}' }]`,
+    'steps:',
+    String.raw`  - 'Enter CORP\${variables.user} into C:\${variables.user}\${variables.user}'`,
+    "  - 'Open .\\${variables.user} a_\\${variables.user} C$\\${variables.user} )\\${variables.user} C:\\\\${variables.user}'",
+    "  - 'Type ${params.who}'",
+    "  - { flow: f, with: { a: '${params.who}' } }",
+    String.raw`  - { assert: { not_visible: 'CORP\${variables.user}' } }`,
+  ], { '.apollo/flows/f.yaml': yaml('name: F', 'params: [a]', 'steps:', String.raw`  - 'Then ${'${params.a}'} and D\${params.a}'`) });
+  assert.deepEqual(tc!.steps.slice(0, 4).map((s) => (s as { text: string }).text), [
+    String.raw`Enter CORP\ann into C:\ann\ann`,
+    String.raw`Open .\ann a_\ann C$\ann )\ann C:\\ann`,
+    String.raw`Type CORP\ann`,
+    String.raw`Then CORP\ann and D\CORP\ann`,
+  ]);
+  assert.deepEqual((tc!.steps[4] as { assert: unknown }).assert, { not_visible: String.raw`CORP\ann` });
+  // A secret or memory reference there is filled in by the run, as before.
+  const [withSecret] = await compile(['name: T', 'steps:', String.raw`  - 'Enter CORP\${secrets.password}'`]);
+  assert.equal((withSecret!.steps[0] as { text: string }).text, String.raw`Enter CORP\${secrets.password}`);
+  assert.deepEqual(withSecret!.secrets, ['password']);
+  // Where a word starts, the backslash still keeps the reference as written.
+  for (const before of ['', ' ', '"', '(', '[', '<', '=']) {
+    const { text, problems } = substitute(`${before}\\\${variables.user}`, { variables: { user: 'ann' } });
+    assert.deepEqual([text, problems], [`${before}\${variables.user}`, []], JSON.stringify(before));
+  }
+  // An env value cannot hold a reference there either.
+  await assert.rejects(compile(['name: T', 'steps: [Tap]'], { '.apollo/env/dev.yaml': yaml(String.raw`variables: { p: 'C:\${variables.x}' }`) }), /cannot reference \$\{variables\.x\}/);
+});

@@ -299,7 +299,10 @@ object ApolloActions {
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start)
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
         }
-        if (field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)) return true
+        if (field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)) {
+            // A cursor asked for must not come out as a selection (old Android may take a word).
+            return start != end || !field.refresh() || field.textSelectionStart == field.textSelectionEnd
+        }
         // It also says no when that is already selected.
         return field.refresh() && field.textSelectionStart == start && field.textSelectionEnd == end
     }

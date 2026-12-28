@@ -25,7 +25,7 @@ On Android, `input_text` SHALL leave what the app makes of the whole text where 
 
 #### Scenario: Clearing puts a default back
 - **WHEN** the agent types with `clear` into a field that fills itself with a default when emptied
-- **THEN** the field holds only what was typed, and the action fails when the default cannot be selected
+- **THEN** the field holds only what was typed, and the action fails when the default cannot be selected and the text lands next to it
 
 #### Scenario: No character arrives
 - **WHEN** the field reads as before and reports no change of its text

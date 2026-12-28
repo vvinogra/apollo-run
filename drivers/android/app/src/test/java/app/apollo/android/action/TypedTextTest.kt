@@ -26,7 +26,7 @@ class TypedTextTest {
         override val maxLength: Int = -1,
         override val masked: Boolean = false,
         override val tellsHint: Boolean = true,
-        /** What the field reads while empty, before API 26. */
+        /** What the field reads while empty: a hint before API 26, or a placeholder that reads as text. */
         val hint: String = "",
         /** Which texts the field refuses to have set. */
         val refuses: (String) -> Boolean = { false },
@@ -42,6 +42,8 @@ class TypedTextTest {
         val selectable: Boolean = true,
         /** Whether the typed text shows only once the app is idle. */
         val late: Boolean = false,
+        /** Whether a password field still shows its last character before anything is typed. */
+        val showsLast: Boolean = false,
     ) : TypedField {
         private val left = ArrayDeque(typings.toList())
         private var coming: String? = null
@@ -51,7 +53,8 @@ class TypedTextTest {
 
         override fun now(): String? = when {
             !focused -> null
-            text.isEmpty() && !tellsHint -> hint
+            text.isEmpty() -> hint
+            masked && showsLast && done.isEmpty() -> "•".repeat(text.length - 1) + text.last()
             masked -> "•".repeat(text.length)
             else -> text
         }
@@ -215,9 +218,36 @@ class TypedTextTest {
 
     @Test
     fun aDefaultThatCannotBeSelectedFails() {
-        val field = FakeField(text = "x", selectable = false)
-        assertEquals("the field put a value back when cleared, and it could not be selected to type over", failure { field.typeCleared(email) })
-        assertTrue(field.done.isEmpty())
+        for (masked in listOf(false, true)) {
+            val field = FakeField(text = "x", selectable = false, masked = masked)
+            assertEquals("the field put a value back when cleared, and the text was typed next to it", failure { field.typeCleared(email) })
+            assertEquals(listOf("type $email"), field.done)
+        }
+    }
+
+    @Test
+    fun aPlaceholderThatReadsAsTextAndCannotBeSelectedIsTypedPast() {
+        val field = FakeField("q@example.com", email, hint = "Search", selectable = false)
+        field.typeCleared(email)
+        assertEquals(listOf("type $email", "set ", "type $email"), field.done)
+        assertEquals(email, field.text)
+    }
+
+    @Test
+    fun beforeApi26AFieldTheAppChangesWhenPutBackIsNotTypedOver() {
+        val field = FakeField("bd", text = "ae", tellsHint = false, onSet = { it.uppercase() })
+        assertEquals("2 of the 3 characters arrived, and the field could not be put back to type again", failure { field.typeIn("bcd") })
+        assertEquals(listOf("type bcd", "set ae"), field.done)
+    }
+
+    @Test
+    fun beforeApi26APasswordsDotsAreNotAHint() {
+        val field = FakeField("c", text = "ab", masked = true, tellsHint = false, showsLast = true)
+        assertEquals(
+            "1 of the 2 characters arrived in a password field that already held text, which cannot be put back to type again",
+            failure { field.typeIn("cd") },
+        )
+        assertEquals(listOf("type cd"), field.done)
     }
 
     @Test

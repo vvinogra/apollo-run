@@ -42,6 +42,9 @@ private fun isSubsequence(part: String, whole: String): Boolean {
     return next == part.length
 }
 
+/** What a password field shows for a character. */
+private const val MASK = '\u2022'
+
 /** A text field, as the typing checks read and change it. */
 interface TypedField {
     /** The length limit the field declares, -1 for none. */
@@ -82,16 +85,14 @@ interface TypedField {
  * Types [value] into [field] once it was cleared. A field that puts a value of its own back, such as a
  * default, gets all of it selected, so the typed text replaces it: typed next to it the field would
  * hold another text, and setting the text would get past the field's key rules.
+ *
+ * What cannot be selected is either what the empty field shows (a hint before API 26, a placeholder
+ * that reads as text), gone once something is typed, or a value that stays: then the action fails.
  */
 fun typeIntoClearedField(field: TypedField, value: String, log: (String) -> Unit) {
     val left = field.now()
-    var hint: String? = null
-    if (!left.isNullOrEmpty() && !field.select(0, left.length)) {
-        // Before API 26 an empty field reads its hint, and a hint cannot be selected.
-        check(!field.tellsHint) { "the field put a value back when cleared, and it could not be selected to type over" }
-        hint = left
-    }
-    Typing(field, value, hint, log).run()
+    val unselectable = left?.takeIf { it.isNotEmpty() && !field.select(0, it.length) }
+    Typing(field, value, unselectable, log).run()
 }
 
 /**
@@ -200,7 +201,7 @@ private class Typing(
         check(field.set(held)) { "$arrived, and the field refused to be ${if (emptying) "cleared" else "put back"} to type again" }
         field.settle()
         // Emptying a field can move focus (code boxes), and the keys would go into another one.
-        val now = checkNotNull(look(field.read(held))) {
+        val now = checkNotNull(field.read(held)?.let(::shown)) {
             "$arrived, and ${if (emptying) "emptying" else "restoring"} the field to type again moved focus"
         }
         // Reading as before, the field may have ignored that, and may ignore a set as well.
@@ -238,18 +239,28 @@ private class Typing(
     private fun shown(text: String) = if (text == hint) "" else text
 
     /**
-     * [full] with a hint read as "". Before API 26 a hint that was not known about shows only by having
-     * gone once something was typed: the field was empty then.
+     * What the field reads after typing, with a hint read as "". Before API 26 a hint that was not known
+     * about shows only by having gone once something was typed: the field was empty then. A password
+     * field's dots are not a hint, although they change as its last character stops showing.
      */
     private fun look(full: String?): String? {
         if (full == null) return null
-        if (!field.tellsHint && !replacesAll && !full.contains(held)) {
+        if (!field.tellsHint && !replacesAll && !full.contains(held) && !(field.masked && MASK in held)) {
             hint = held
             held = ""
             start = 0
             end = 0
         }
-        return shown(full)
+        val read = shown(full)
+        check(!keptBeside(read)) { "the field put a value back when cleared, and the text was typed next to it" }
+        return read
+    }
+
+    /** Whether what was to be a hint is still there, with the typed text next to it. */
+    private fun keptBeside(full: String): Boolean {
+        val kept = hint?.takeIf { it.isNotEmpty() } ?: return false
+        if (field.masked) return full.length == kept.length + value.length
+        return full != value && full != kept && (full.startsWith(kept) || full.endsWith(kept))
     }
 
     /** What stands where the text was typed, or null when the text around it is not as it was. */

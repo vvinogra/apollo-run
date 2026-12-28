@@ -18,6 +18,7 @@ import {
   type RunBudgetReport,
   type TestBudgetReport,
 } from './budget-report.js';
+import { until } from './testing/drive-clock.js';
 
 /** Deterministic clock: timers fire only on `advance`. */
 class FakeClock implements Clock {
@@ -177,12 +178,6 @@ async function runOne(spec: Spec, config: RunBudgetConfig = {}): Promise<Ran & {
   const run = new Run(config);
   const ran = await run.sequence(spec);
   return { ...ran.get(spec.test.id)!, run };
-}
-
-/** Wait (on real microtasks and I/O, never the fake clock) until `cond` holds. */
-async function until(cond: () => boolean): Promise<void> {
-  for (let i = 0; i < 1_000 && !cond(); i++) await new Promise((r) => setImmediate(r));
-  assert.ok(cond(), 'condition never held');
 }
 
 const close = (actual: number, expected: number, what: string): void => {

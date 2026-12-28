@@ -644,3 +644,35 @@ test('concurrent writeReports leave complete files and no temp files', async () 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('the suite and the flows are named in every report, without touching what was there', () => {
+  const suite = { name: 'Nightly <checks>', description: 'Everything\nat night | @team' };
+  const flows = [{ flow: 'auth/login', name: 'Sign in', description: 'Signs the shopper in' }, { flow: 'quiet' }];
+  const input = run([result()], { suite, flows });
+
+  const json = runSummaryJson(input);
+  assert.equal(json.suiteName, 'apollo');
+  assert.deepEqual(json.suite, suite);
+  assert.deepEqual(json.flows, [flows[0], { flow: 'quiet', name: null, description: null }]);
+
+  const xml = junitXml(input);
+  const testsuite = parseXml(xml).children[0]!;
+  assert.equal(testsuite.attrs.name, 'apollo');
+  assert.equal(testsuite.children[0]!.name, 'properties', 'before the testcases');
+  assert.deepEqual(testsuite.children[0]!.children.map((p) => [p.attrs.name, p.attrs.value]), [
+    ['suite.name', 'Nightly <checks>'],
+    ['suite.description', 'Everything\nat night | @team'],
+    ['flow.auth/login.name', 'Sign in'],
+    ['flow.auth/login.description', 'Signs the shopper in'],
+  ]);
+
+  const md = runSummaryMarkdown(input);
+  assert.match(md, /^## apollo\n\nSuite Nightly &lt;checks&gt;: Everything at night \\\| &#64;team\n/);
+  assert.match(md, /\n### Flows\n\n- auth\/login: Sign in: Signs the shopper in\n/);
+  assert.doesNotMatch(md, /quiet/, 'a flow that says nothing about itself has no line');
+
+  const plain = run([result()]);
+  assert.equal('suite' in runSummaryJson(plain) || 'flows' in runSummaryJson(plain), false);
+  assert.doesNotMatch(junitXml(plain), /<properties>\n {6}<property name="suite/);
+  assert.doesNotMatch(runSummaryMarkdown(plain), /Suite|### Flows/);
+});

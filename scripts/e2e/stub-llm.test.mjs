@@ -3,7 +3,9 @@
 // Run with `npm run test:e2e-stub` (after `npm run build`).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -170,4 +172,60 @@ test('the stub answers bad requests with 400 and keeps serving', async () => {
     for (const body of ['null', '[1]', '"x"', '{not json']) assert.equal((await post(body)).status, 400, body);
     assert.equal((await fetch(`http://127.0.0.1:${port}/health`)).status, 200);
   });
+});
+
+/**
+ * Runs run-android.sh with a fake adb and, on PATH as `node`, a shell script: the stub runs for real
+ * (or `stub` runs instead), and the CLI is replaced by one that asks the stub its --models file names.
+ */
+async function runAndroidScript(t, { stub = 'exec "$REAL_NODE" "$@"' } = {}) {
+  const tmp = await mkdtemp(path.join(tmpdir(), 'apollo-run-android-'));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  const bin = path.join(tmp, 'bin');
+  await mkdir(bin);
+  const shim = async (name, body) => {
+    await writeFile(path.join(bin, name), `#!/bin/sh\n${body}\n`);
+    await chmod(path.join(bin, name), 0o755);
+  };
+  await shim('adb', 'exit 0');
+  await shim('node', `case "$1" in\n  */stub-llm.mjs) ${stub} ;;\n  *) exec "$REAL_NODE" "$FAKE_CLI" "$@" ;;\nesac`);
+  const seen = path.join(tmp, 'seen.json');
+  await writeFile(path.join(tmp, 'cli.mjs'), `
+    import { readFile, writeFile } from 'node:fs/promises';
+    const arg = (name) => process.argv[process.argv.indexOf(name) + 1];
+    const url = /base_url: (\\S+)\\/v1/.exec(await readFile(arg('--models'), 'utf8'))[1];
+    const health = await fetch(url + '/health');
+    await writeFile(process.env.SEEN, JSON.stringify({ url, ok: health.ok, artifacts: arg('--artifacts') }));
+  `);
+  const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, REAL_NODE: process.execPath, FAKE_CLI: path.join(tmp, 'cli.mjs'), SEEN: seen };
+  const script = path.join(here, 'run-android.sh');
+  const res = await new Promise((resolve) => {
+    execFile(script, ['emulator-0', 'sample.apk', 'out'], { cwd: tmp, env, timeout: 60_000 }, (error, stdout, stderr) => {
+      resolve({ code: error ? error.code : 0, stdout, stderr });
+    });
+  });
+  const cli = await readFile(seen, 'utf8').then(JSON.parse, () => undefined);
+  return { ...res, tmp: await realpath(tmp), cli };
+}
+
+const noBash = process.platform === 'win32' && 'run-android.sh needs bash';
+
+test('run-android.sh starts the stub on a free port, so a busy 41234 does not stop the run', { skip: noBash }, async (t) => {
+  // Another listener on the old fixed port, answering /health as the stub would.
+  const other = createServer((_req, res) => res.end('ok'));
+  await new Promise((resolve) => other.once('error', resolve).listen(41234, '127.0.0.1', resolve));
+  t.after(() => other.close());
+  const { code, stdout, stderr, tmp, cli } = await runAndroidScript(t);
+  assert.equal(code, 0, stdout + stderr);
+  assert.ok(cli?.ok, stdout + stderr);
+  assert.notEqual(new URL(cli.url).port, '41234');
+  // Under the folder the script was given, not under the workspace it runs the CLI from.
+  assert.equal(cli.artifacts, path.join(tmp, 'out', 'run'));
+});
+
+test('run-android.sh prints the stub log when the stub does not come up, and runs nothing', { skip: noBash }, async (t) => {
+  const { code, stdout, cli } = await runAndroidScript(t, { stub: 'echo "stub-llm: listen EADDRINUSE" >&2; exit 1' });
+  assert.equal(code, 1);
+  assert.match(stdout, /did not come up[^]*listen EADDRINUSE/);
+  assert.equal(cli, undefined);
 });

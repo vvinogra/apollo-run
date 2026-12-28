@@ -88,6 +88,9 @@ select and compile as they do for `run`, through the same code (`loadSelected` i
 two files with one test id are listed as problems, and the command exits 2; a test the selection
 leaves out is not checked. With none of paths, `--suite`, `--tag`, `--exclude-tag` and
 `--platform`, every suite file (it must load and name tests), flow and env file is checked too.
+In a folder that holds more than one kind of file (the workspace root, or one folder for two of
+tests, flows, env and suites), flows and env files are not checked on their own, and only a file
+with a `tests:` key counts as a suite.
 `--json` prints the MCP `list_tests` shape plus `suiteDetails`, with `schemaVersion` (1) as its
 first key. A path or suite that names no test, a suite that does not load, or no workspace, is an
 error (with `--json`, the error document).

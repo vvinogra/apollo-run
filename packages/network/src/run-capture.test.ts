@@ -11,6 +11,7 @@ import * as http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { defaultSpawner } from '@apollo-run/devices';
 import { MitmdumpUnavailableError } from './capture.js';
 import { NETWORK_HAR_FILE, RunNetworkCapture, type CaptureDriver, type RunNetworkCaptureOptions } from './run-capture.js';
 
@@ -249,6 +250,20 @@ function deviceNamed(id: string, attach?: (port: number) => Promise<void>): Fake
   const d = device('android', attach);
   return Object.assign(d, { device: { id, platform: 'android' as const } });
 }
+
+test('only an Android emulator\'s mitmdump takes 10.0.2.2 for this computer', async (t) => {
+  const root = await tmp(t);
+  const started: string[][] = [];
+  const run = await RunNetworkCapture.open(options(root, '', { capture: { spawn: (file, args, opts) => { started.push([...args]); return defaultSpawner(file, args, opts); } } }));
+  t.after(() => run.dispose());
+  const of = (id: string, kind: 'emulator' | 'physical'): FakeDevice => Object.assign(device('android'), { device: { id, platform: 'android' as const, kind } });
+  const emulator = of('emulator-5554', 'emulator');
+  const phone = of('R58M12345', 'physical');
+  started.length = 0; // the warm-up's
+  const session = await run.hook(path.join(root, 'a')).start(emulator, signal(), [{ role: 'alice', driver: emulator }, { role: 'bob', driver: phone }]);
+  await session.finish(scrub);
+  assert.deepEqual(started.map((args) => args.includes('apollo_host_alias=10.0.2.2')), [true, false]);
+});
 
 /** An HTTPS client's opening move through the proxy: CONNECT, and (here) nothing more. */
 function connectThrough(proxyPort: number, target: string): Promise<number> {

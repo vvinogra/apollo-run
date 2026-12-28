@@ -189,11 +189,11 @@ test('sample app on Android: input_text with clear replaces the text while the k
 });
 
 /**
- * Starts the sample app with one of its test switches. Not `launch_app` with `args`: the Android
+ * Starts the sample app with some of its test switches. Not `launch_app` with `args`: the Android
  * driver drops those (appolo-1vc).
  */
-async function startSampleWith(extra: string): Promise<void> {
-  const start = adbShellArgs(['am', 'start', '-S', '-W', '-n', `${SAMPLE}/.MainActivity`, '--es', extra, 'true']);
+async function startSampleWith(...extras: string[]): Promise<void> {
+  const start = adbShellArgs(['am', 'start', '-S', '-W', '-n', `${SAMPLE}/.MainActivity`, ...extras.flatMap((extra) => ['--es', extra, 'true'])]);
   await run('adb', ['-s', serial!, ...start], { timeout: 120_000 });
 }
 
@@ -232,6 +232,41 @@ test('sample app on Android: characters a field refuses are not forced into it',
     await driver.perform({ type: 'input_text', text: 'qa@example.com' });
     obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email' && n.text === 'q@exmple.com'));
     assert.equal(byId(obs, 'email').text, 'q@exmple.com');
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('sample app on Android: a field that refills itself when cleared is set, not typed on top of', { skip }, async () => {
+  await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: {},
+  }).start();
+  try {
+    await startSampleWith('lose_a_key', 'refill');
+    let obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
+    await driver.perform({ type: 'tap', target: centre(byId(obs, 'email')) });
+    await driver.perform({ type: 'input_text', text: 'qa@example.com' });
+    obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email' && n.text === 'qa@example.com'));
+    assert.equal(byId(obs, 'status').text, 'A key was lost', 'the app did drop a key');
+    assert.equal(byId(obs, 'email').text, 'qa@example.com');
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('sample app on Android: input_text fails when a field that lost a key cannot be cleared', { skip }, async () => {
+  await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: {},
+  }).start();
+  try {
+    await startSampleWith('lose_a_key', 'refuse_set');
+    const obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
+    await driver.perform({ type: 'tap', target: centre(byId(obs, 'email')) });
+    await assert.rejects(driver.perform({ type: 'input_text', text: 'qa@example.com' }), /refused to be cleared/);
   } finally {
     await driver.dispose();
   }

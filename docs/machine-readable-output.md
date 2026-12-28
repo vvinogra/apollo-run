@@ -528,8 +528,10 @@ names every suite file; `suiteDetails` has the `name` and `description` of each 
 `problems` (`file`, `message`; `file` is null for the env the tests were compiled with) has each
 test file the selection takes that does not compile, two files with one test id, and an env that
 could not be loaded; without paths, `--suite`, `--tag`, `--exclude-tag` or `--platform`, also every
-suite, flow and env file that does not load and every suite that names no test. With any problem
-the listing is still printed and the command exits 2.
+suite, flow and env file that does not load and every suite that names no test. In a folder that
+holds more than one kind of file (the workspace root, or one folder for two of tests, flows, env
+and suites), flows and env files are not checked on their own, and only a file with a `tests:` key
+is checked as a suite. With any problem the listing is still printed and the command exits 2.
 
 ### `devices --json`
 

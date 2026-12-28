@@ -581,7 +581,7 @@ The iOS driver SHALL touch the screen where the view tree places an element, in 
 - **THEN** the app goes back
 
 ### Requirement: An iOS action XCTest records a failure for is answered as failed
-The iOS driver SHALL answer as failed, with XCTest's reason, a launch, app switch, Home press, `rotate`, back, pinch, deep link, or appearance or location change that XCTest records a failure for. A launch or a switch of app that XCTest cannot do SHALL end the runner, so that the host starts it again, rather than leave it answering nothing.
+The iOS driver SHALL answer as failed, with XCTest's reason, a Home press, `rotate`, back, pinch, deep link, or appearance or location change that XCTest records a failure for. A launch or a switch of app that XCTest cannot do SHALL fail and end the runner, so that the host starts it again, rather than leave it answering nothing.
 
 #### Scenario: A deep link nothing opens on a real iPhone
 - **WHEN** the agent opens a deep link and XCTest records that it could not

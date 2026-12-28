@@ -9,6 +9,7 @@
 - [x] 2.1 Swipe, drag and long press as touches
 - [x] 2.2 Back, pinch and dismiss keyboard fail with a reason
 - [x] 2.3 Convert touch points for an app drawn turned, with a host test
+- [x] 2.4 Answer a call XCTest records a failure for as failed
 
 ## 3. Close
 - [x] 3.1 Prove on simulators (iOS 18 and 26), portrait and rotated

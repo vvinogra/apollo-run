@@ -303,7 +303,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             guard let backButton = navigationBackButton(in: app) else {
                 return (false, "Back not available: no navigation bar back button on screen")
             }
-            backButton.tap()
+            if let why = ApolloActions.failure(of: { backButton.tap() }) { return (false, why) }
             return (true, "")
         }
         var response = APActionResponse()
@@ -313,12 +313,11 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
     }
     
     nonisolated func home(request: APHomeRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
-        await MainActor.run {
-            XCUIDevice.shared.press(.home)
-        }
+        let why = await MainActor.run { ApolloActions.failure(of: { XCUIDevice.shared.press(.home) }) }
         
         var response = APActionResponse()
-        response.success = true
+        response.success = why == nil
+        if let why { response.message = why }
         return response
     }
     
@@ -329,11 +328,9 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             let device = XCUIDevice.shared
             let currentOrientation = device.orientation
             
-            if currentOrientation == .landscapeLeft || currentOrientation == .landscapeRight {
-                device.orientation = .portrait
-            } else {
-                device.orientation = .landscapeLeft  // landscapeLeft = home button on right
-            }
+            let turned = currentOrientation == .landscapeLeft || currentOrientation == .landscapeRight
+            let target: UIDeviceOrientation = turned ? .portrait : .landscapeLeft  // landscapeLeft = home button on right
+            let why = ApolloActions.failure(of: { device.orientation = target })
 
             // Small delay to allow rotation to complete
             Thread.sleep(forTimeInterval: 0.3)
@@ -341,7 +338,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             let newOrientation = device.orientation
             let orientationString = self.orientationToString(newOrientation)
             
-            return (true, orientationString, "")
+            return (why == nil, orientationString, why ?? "")
         }
         
         var response = APRotateResponse()
@@ -395,7 +392,10 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             
             switch key {
             case "home":
-                XCUIDevice.shared.press(.home)
+                if let why = ApolloActions.failure(of: { XCUIDevice.shared.press(.home) }) {
+                    success = false
+                    message = why
+                }
             case "enter", "return":
                 performKeyPressSync(key: XCUIKeyboardKey.return.rawValue)
             case "delete", "backspace":
@@ -457,7 +457,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             }
             // apollo-run: launch means a new process, also when the app is in front: XCTest's launch()
             // terminates a running instance first.
-            app.launch()
+            if let why = ApolloActions.failure(opening: { app.launch() }) { return (false, why) }
             
             Thread.sleep(forTimeInterval: 0.5)
             
@@ -495,13 +495,14 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
     nonisolated func switchToPrimaryApp(request: APSwitchToPrimaryAppRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
         let bundleId = request.packageName
         
-        await MainActor.run {
+        let why = await MainActor.run { () -> String? in
             let app = XCUIApplication(bundleIdentifier: bundleId)
-            app.activate()
+            return ApolloActions.failure(opening: { app.activate() })
         }
         
         var response = APActionResponse()
-        response.success = true
+        response.success = why == nil
+        if let why { response.message = why }
         return response
     }
     
@@ -813,14 +814,16 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
 
     nonisolated func pinch(request: APPinchRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
         logRpc("pinch", params: "center=(\(request.center.x),\(request.center.y)) scale=\(request.scale)")
-        let ok = await MainActor.run {
+        let result = await MainActor.run {
             ApolloActions.pinch(
                 center: CGPoint(x: Int(request.center.x), y: Int(request.center.y)),
                 scale: request.scale,
                 durationMs: request.durationMs > 0 ? Int(request.durationMs) : 400
             )
         }
-        return actionResponse(ok, "Pinch")
+        var response = actionResponse(result.0, "Pinch")
+        if !result.1.isEmpty { response.message = result.1 }
+        return response
     }
 
     nonisolated func longPress(request: APLongPressRequest, context: GRPCCore.ServerContext) async throws -> APTapResponse {

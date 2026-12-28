@@ -7,7 +7,7 @@ The iOS driver cannot read a screen whose views are about 60 deep or more, which
 ## What Changes
 
 - A tree XCTest cannot read in one snapshot is read in pieces and put together, on a simulator or a real device.
-- A failure XCTest records no longer ends the runner.
+- A failure XCTest records no longer ends the runner; the action that met it is answered as failed.
 - Swipes, drags and long presses are sent as touches at their points, as taps are, on every screen: XCTest never stops looking for the app of a gesture on a screen it cannot read.
 - Back, pinch and dismissing the keyboard fail with a reason on such a screen.
 - A touch in an app drawn in landscape lands where the view tree says. Taps missed there before, and the touches above would have.

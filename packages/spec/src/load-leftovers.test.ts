@@ -189,7 +189,7 @@ test('a secret only a step no run reaches reads is not required', async () => {
   assert.ok(both!.secrets.includes('password'));
   assert.deepEqual(both!.deviceSecrets, ['password']);
   // A secret a step that runs reads too stays required.
-  const [used] = await compile([...steps, "  - 'Type \${secrets.password}'"], flows);
+  const [used] = await compile([...steps, "  - 'Type ${secrets.password}'"], flows);
   assert.deepEqual(used!.secrets, ['password']);
 });
 
@@ -200,7 +200,7 @@ test('a value remembered on each platform of a role is there for every role', as
     'steps:',
     '  - { remember: { as: code, text_of: id:code }, on: alice, platform: android }',
     '  - { remember: { as: code, text_of: id:code }, on: alice, platform: ios }',
-    "  - { do: 'Type \${memory.code}', on: bob }",
+    "  - { do: 'Type ${memory.code}', on: bob }",
   ];
   assert.equal((await compile(lines))[0]!.memory?.[0], 'code');
   // One platform of the role is not every run.

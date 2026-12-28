@@ -598,6 +598,18 @@
 // Requirement: Saved checks are tried on the screen
 // Scenario: A check that would pass with the bug
 //   packages/mcp/src/host.test.ts > save_as_test: the session\'s steps become a compiling YAML test in the tests dir; masked values, paths and overwrites are guarded
+// Requirement: The host is told what the device cannot do
+// Scenario: Real iPhone
+//   packages/mcp/src/host-batch.test.ts > act actions: an action the device cannot do is named by acquire_device and refused before anything runs
+//   packages/devices/src/test/unsupported-actions.test.ts > iOS: the simulator has no network switch; a real device also has no permissions or Face ID
+// Scenario: Batch
+//   packages/mcp/src/host-batch.test.ts > act actions: an action the device cannot do is named by acquire_device and refused before anything runs
+// Requirement: The limit of acquire_device fits a slow driver start
+// Scenario: A slow iOS simulator launch
+//   packages/mcp/src/host.test.ts > host-agent: acquire_device waits as long as a driver of the device may take to start: an iOS simulator\'s launch and a raised readiness budget are added
+//   packages/devices/src/test/readiness.test.ts > iOS: the time simctl takes to launch the runner does not count against the readiness budget
+// Scenario: A raised readiness budget
+//   packages/mcp/src/host.test.ts > host-agent: acquire_device waits as long as a driver of the device may take to start: an iOS simulator\'s launch and a raised readiness budget are added
 //
 // Requirement text with no scenario of its own: SIGHUP and SIGINT (stdio.test.ts > ${signal} shuts the
 // server down gracefully), no secret value in results (runs.test.ts > secrets: env secret values never

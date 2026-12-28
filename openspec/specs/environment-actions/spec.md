@@ -7,7 +7,7 @@ Environment actions let a test change the device around the app, not only tap an
 ## Requirements
 
 ### Requirement: Biometric simulation
-The driver SHALL simulate a biometric match or non-match on Android emulators and iOS simulators, and enroll biometrics on iOS simulators. Where a platform cannot do it the action SHALL fail with `DriverActionError` naming the reason.
+The driver SHALL simulate a biometric match or non-match on Android emulators reached by their own emulator-NNNN serial and on iOS simulators, and enroll biometrics on iOS simulators. Where a platform cannot do it the action SHALL fail with `DriverActionError` naming the reason.
 
 #### Scenario: Face ID match on the simulator
 - **WHEN** a test runs `device: { biometric: match }` on an iOS simulator
@@ -22,8 +22,8 @@ The driver SHALL simulate a biometric match or non-match on Android emulators an
 - **THEN** the step passes without sending a command
 
 #### Scenario: Fingerprint on a physical Android device
-- **WHEN** the device is not an emulator
-- **THEN** the step fails with an error saying biometrics need an emulator
+- **WHEN** the device is not an emulator, or is reached by another serial
+- **THEN** the step fails with an error saying it needs an emulator reached by its emulator-NNNN serial
 
 ### Requirement: Push notifications
 The driver SHALL deliver a push notification with a title and body: on iOS simulators to the app under test with `simctl push` and the payload (at most 4 KB) on stdin; on Android either as a notification posted by the shell (notification UI only, no `data`) or, with `android_action`, as a broadcast with title, body and string data to the locked app's exported receiver.
@@ -37,7 +37,7 @@ The driver SHALL deliver a push notification with a title and body: on iOS simul
 - **THEN** the allowlist refuses it
 
 ### Requirement: Network conditions
-The driver SHALL switch an Android device offline and back online, and apply emulator speed and latency presets. On iOS simulators it SHALL fail with an unsupported error.
+The driver SHALL switch an Android device offline and back online, refusing offline on a serial reached over the network, and apply speed and latency presets on an emulator-NNNN serial. On iOS simulators it SHALL fail with an unsupported error.
 
 #### Scenario: Offline banner
 - **WHEN** a test runs `device: { network: offline }` then checks an offline banner
@@ -85,7 +85,7 @@ The driver SHALL put a PNG or JPEG image in front of the Android emulator's virt
 - **THEN** on Android the copy is pushed under a content-hash name and the step waits until the media provider lists it, failing if it never does; on iOS it is added with `simctl addmedia`
 
 #### Scenario: Camera where the emulator cannot read the file
-- **WHEN** the target is `camera` on a physical Android device or through a remote adb server
+- **WHEN** the target is `camera` on an Android device without an emulator-NNNN serial, or through a remote adb server
 - **THEN** the step fails before any command runs
 
 #### Scenario: Not an image
@@ -147,3 +147,18 @@ The message of a passed push step SHALL say the notification was sent to the app
 #### Scenario: Delivered push
 - **WHEN** a push goes to an iOS simulator, or to an Android receiver named by `android_action`
 - **THEN** the step's message says it was sent to the app id
+
+### Requirement: A push that cannot reach the app is announced
+A `push` step without `android_action` that can run on Android SHALL be named in a warning when tests are listed and before a run, and a run in which only the shell posted it SHALL report a warning problem in its summary. Neither SHALL change a verdict or an exit code.
+
+#### Scenario: Listing
+- **WHEN** a test pushes without `android_action` and is not limited to iOS
+- **THEN** `apollo-run list` and a dry run name the file and line in a warning
+
+#### Scenario: Run on Android
+- **WHEN** that test runs on Android and passes
+- **THEN** the run exits 0 and its summary has a warning that the app never received the push
+
+#### Scenario: A push Android refuses
+- **WHEN** a push without `android_action` carries `data`, or its title or body starts with `-`, and it can run on Android
+- **THEN** the warning says the step fails on Android, not that it passes

@@ -141,7 +141,7 @@ An assertion in `teardown` SHALL be reported in the teardown result and SHALL NO
 - **THEN** loading the test fails and names the missing platform
 
 ### Requirement: Portable role names
-A `role:` selector SHALL find the same kind of control on both platforms for `checkbox`, `radio`, `text`, `image`, `slider`, `progress`, `text_field` and `toggle` (also written `check_box`, `radio_button`, `text_view`, `image_view`, `seek_bar`, `progress_bar`, `edit_text`, `toggle_button`), and `role:button` SHALL also find an Android image button.
+A `role:` selector SHALL find the same kind of control on both platforms for `checkbox`, `radio`, `image`, `slider`, `progress`, `text_field` and `toggle` (also written `check_box`, `radio_button`, `image_view`, `seek_bar`, `progress_bar`, `edit_text`, `toggle_button`), and a label for `text`; `role:button` SHALL also find an Android image button, and `role:text` an Android `text_view`.
 
 #### Scenario: Android checkbox
 - **WHEN** a test asserts `not_visible: role:checkbox` on an Android screen with a CheckBox
@@ -157,3 +157,28 @@ Loading a test SHALL fail on a role name of four or more characters that is one 
 #### Scenario: Custom view
 - **WHEN** a test asserts `visible: role:story_ring_view`
 - **THEN** the test loads
+
+### Requirement: Password fields
+`role:secure_text_field` SHALL find an iOS secure text field and an Android password field. `role:text_field` SHALL still find an Android password field.
+
+#### Scenario: Android password field
+- **WHEN** a test asserts `visible: role:secure_text_field` on an Android screen with a password field
+- **THEN** the assertion passes
+
+### Requirement: Roles that make not_visible pass
+Loading SHALL warn about `not_visible: role:<role>` when no control is known to have the role (a misspelling of a known role fails loading instead), and when the step can run on a platform where none has it.
+
+#### Scenario: Made-up role
+- **WHEN** a test asserts `not_visible: role:password`
+- **THEN** the test loads with a warning
+
+#### Scenario: Role of one platform
+- **WHEN** a test that runs on both platforms asserts `not_visible: role:image_button`
+- **THEN** the warning says it always passes on ios
+
+### Requirement: Text views
+`role:text` SHALL find a label on both platforms and an Android `text_view`. `role:text_view` SHALL find only a node of that role, so it does not find an iOS label.
+
+#### Scenario: iOS label
+- **WHEN** a test asserts `visible: role:text_view` on an iOS screen with only labels
+- **THEN** the assertion fails

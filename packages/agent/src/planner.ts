@@ -325,9 +325,11 @@ export interface ActionScreens {
   after: Observation;
   /** Whether the action changed the screen. */
   changed: boolean;
-  /** The screens seen around the waits that followed it, oldest first, where the elements changed. */
+  /** The screens seen around the waits that followed it, oldest first, that list new elements. */
   waits?: readonly Observation[];
-  /** No action came first: `before` and `after` are those of a check's first wait. */
+  /** Screens seen around those waits that list no new element and differ only in pixels, oldest first. */
+  drawn?: readonly Observation[];
+  /** No action came first: `before`, and `after` with it, is the screen before the first wait. */
   waited?: boolean;
 }
 
@@ -355,7 +357,7 @@ export interface PlanInput {
   /** The turn only checks the screen (FlashStepInput.observeOnly); the planner is told so. */
   observeOnly?: boolean;
   /** With observeOnly: the screens around the last action of the step before (FlashStepInput.ended). */
-  ended?: Pick<ActionScreens, 'before' | 'after' | 'waits' | 'waited'>;
+  ended?: Pick<ActionScreens, 'before' | 'after' | 'waits' | 'drawn' | 'waited'>;
   /**
    * Whether `ended.after` is shown with its screenshot (default true). False: its element list only,
    * which the context budget falls back to when the prompt would not fit otherwise.
@@ -431,7 +433,8 @@ export const MAX_OBSERVE_WAITS = 5;
 const OBSERVE_ONLY_RULE = `This step only checks: answer done or failed from the screen as it is. You may wait for it, at most ${MAX_OBSERVE_WAITS} times, up to 30 s each. Any other action (tapping, scrolling, typing, closing the keyboard) is not performed and fails the step.`;
 /** The verifier's rule for a short-lived message, said to a check that looks after the step that made it. */
 const ENDED_RULE = 'The screens below are from the last action performed before this check: the screen it was performed on, the screen it ended on and any seen while waiting since. A short-lived message (a toast, a snackbar) that may be gone now counts as shown only when it is on a screen from after that action was performed, was not on the screen before it, and nothing on the current screen contradicts it. Judge everything else from the current screen.';
-const WAITED_RULE = 'The screens below were seen while waiting, with no other action before the wait: the screen before the first wait and those seen after it. A short-lived message (a toast, a snackbar) that may be gone now counts as shown only when it is on one of the later ones, was not on the screen before the first wait, and nothing on the current screen contradicts it. Judge everything else from the current screen.';
+const WAITED_RULE = 'The screens below were seen while waiting, with no other action before the wait: the screen before the first wait and those seen since. A short-lived message (a toast, a snackbar) that may be gone now counts as shown only when it is on one of the later ones, was not on the screen before the first wait, and nothing on the current screen contradicts it. Judge everything else from the current screen.';
+const DRAWN_RULE = 'Screenshots of screens seen while waiting that list no new element follow, after the one from before for comparison: a short-lived message drawn on one of them and not on the one from before was on screen.';
 
 /**
  * The user message: goal, history, policy, the earlier steps and what they kept, the planner's last plan and
@@ -453,7 +456,7 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
     ...(input.limits ? { limits: input.limits } : {}),
     ...(input.platform ? { platform: input.platform } : {}),
   });
-  const policy = input.policy ? `\n\nAllowed outside the current screen:\n${describePolicy(input.policy, input.unsupported)}` : '';
+  const policy = input.policy ? `\n\nAllowed outside the current screen:\n${describePolicy(input.policy, input.unsupported, input.platform)}` : '';
   const memory = [
     ...earlierSections(input.earlier, scrub),
     ...(input.lastPlan ? [`${LAST_PLAN_LABEL}\n${oneLine(scrub(input.lastPlan))}`] : []),
@@ -470,16 +473,24 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
       ...(input.limits ? { limits: input.limits } : {}),
       ...(input.platform ? { platform: input.platform } : {}),
     });
-    const { waited } = input.ended;
-    const [rule, was, end, endShot] = waited
-      ? [WAITED_RULE, 'Screen before the first wait', 'Screen after the first wait', 'Screenshot after the first wait']
-      : [ENDED_RULE, 'Screen before that action', 'Screen that action ended on', 'Screenshot that action ended on'];
-    const head = `${rule}\n\n${was} (element list only):\n${listed(input.ended.before).text}\n\n${end}:\n`;
-    const after = listed(input.ended.after);
-    if (input.endedScreenshot === false) parts.push({ type: 'text', text: `${head}${after.text}` });
-    else parts.push({ type: 'text', text: `${head}${after.text}\n\n${endShot}:` }, after.image);
+    const { waited, drawn = [] } = input.ended;
+    const was = waited ? 'before the first wait' : 'before that action';
+    const before = listed(input.ended.before);
+    const head = `${waited ? WAITED_RULE : ENDED_RULE}\n\nScreen ${was} (element list only):\n${before.text}`;
+    // With no action before the waits there is no screen it ended on.
+    if (waited) parts.push({ type: 'text', text: head });
+    else {
+      const after = listed(input.ended.after);
+      const text = `${head}\n\nScreen that action ended on:\n${after.text}`;
+      if (input.endedScreenshot === false) parts.push({ type: 'text', text });
+      else parts.push({ type: 'text', text: `${text}\n\nScreenshot that action ended on:` }, after.image);
+    }
     const waits = (input.ended.waits ?? []).map((w) => `Screen seen while waiting since (element list only):\n${listed(w).text}`);
     if (waits.length) parts.push({ type: 'text', text: waits.join('\n\n') });
+    if (drawn.length) {
+      parts.push({ type: 'text', text: `${DRAWN_RULE}\n\nScreenshot ${was}:` }, before.image);
+      for (const seen of drawn) parts.push({ type: 'text', text: 'Screenshot seen while waiting since:' }, listed(seen).image);
+    }
   }
   if (input.previousObservation) {
     parts.push({ type: 'text', text: 'Previous screenshot (before your last action):' });
@@ -490,7 +501,7 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
   return parts;
 }
 
-function describePolicy(p: ActionPolicy, unsupported: readonly string[] = []): string {
+function describePolicy(p: ActionPolicy, unsupported: readonly string[] = [], platform?: Platform): string {
   const apps = p.appIds?.length ? p.appIds.join(', ') : 'none';
   const yn = (b: boolean | undefined) => (b ? 'yes' : 'no');
   const can = (action: string): boolean => !unsupported.includes(action);
@@ -503,6 +514,9 @@ function describePolicy(p: ActionPolicy, unsupported: readonly string[] = []): s
     `leave the app (home, press_key ${LEAVE_APP_KEYS.join(' / ')}): ${yn(p.allowLeaveApp)}`,
     `device settings (${DEVICE_SETTINGS_ACTIONS.filter(can).join(', ')}): ${yn(p.allowDeviceSettings)}`,
     can('biometric') ? `biometric: ${yn(p.allowBiometrics)}` : undefined,
+    // An Android driver refuses the network switch only for a device reached over the network, where
+    // switching it off by hand would cut the connection just the same.
+    platform === 'android' && !can('set_network') ? 'network: this device is reached over the network, so it must stay online. Do not take it offline in the Settings app or quick settings either (airplane mode, Wi-Fi off): that cuts the connection to the device. When the Goal needs it offline, answer failed and say this device cannot go offline' : undefined,
     p.allowedActions ? `only these actions: ${p.allowedActions.filter(can).join(', ')}` : undefined,
   ].filter(Boolean).map((l) => `* ${l}`).join('\n');
 }

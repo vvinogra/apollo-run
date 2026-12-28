@@ -54,3 +54,12 @@ test('a step on such a device asks the planner with the reduced list', async () 
   assert.doesNotMatch(sent, /\* `set_network`/);
   assert.match(sent, /device settings \(rotate, set_location, set_appearance, set_locale\): yes/);
 });
+
+test('a device reached over the network is told not to go offline by hand either', () => {
+  const sent = (platform: 'android' | 'ios', unsupported: ('set_network' | 'biometric')[]) =>
+    JSON.stringify(plannerMessage({ goal: 'g', observation: screen, policy: {}, platform, unsupported }));
+  assert.match(sent('android', ['set_network']), /network: this device is reached over the network[^\\]*Settings app[^\\]*answer failed/);
+  // An Android device over USB can be switched, and an iOS one refuses the switch for another reason.
+  assert.doesNotMatch(sent('android', ['biometric']), /reached over the network/);
+  assert.doesNotMatch(sent('ios', ['set_network']), /reached over the network/);
+});

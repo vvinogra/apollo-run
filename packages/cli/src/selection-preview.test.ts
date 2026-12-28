@@ -338,6 +338,9 @@ test('list checks the files below the top of a folder that flows share with suit
       '.apollo/env/dev.yaml': ENV,
       'shared/dev.yaml': ENV,
       '.apollo/tests/login.yaml': SMOKE,
+      // A suite and an env file in subfolders: `--suite <path>` and `--env <path>` read them there.
+      'shared/nightly/full.yaml': 'name: Full\ntests: [login.yaml]\n',
+      'shared/ci/prod.yaml': ENV,
       'shared/auth/broken.yaml': 'steps: 7\n',
     }));
     const listed = await w.list(['--env', 'dev']);

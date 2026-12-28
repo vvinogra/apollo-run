@@ -90,8 +90,8 @@ leaves out is not checked. With none of paths, `--suite`, `--tag`, `--exclude-ta
 `--platform`, every suite file (it must load and name tests), flow and env file is checked too.
 In a folder that holds more than one kind of file (the workspace root, or one folder for two of
 tests, flows, env and suites), only a file with a `tests:` key is listed as a suite, env files are
-not checked on their own, and flows are not either, except those in subfolders of a folder shared
-only with suites or env files.
+not checked on their own, and flows are not either, except the files with a `steps:` key in the
+subfolders of a folder shared only with suites or env files.
 `--json` prints the MCP `list_tests` shape plus `suiteDetails`, with `schemaVersion` (1) as its
 first key. A path or suite that names no test, a suite that does not load, or no workspace, is an
 error (with `--json`, the error document).

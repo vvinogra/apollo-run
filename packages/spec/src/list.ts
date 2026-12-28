@@ -157,13 +157,13 @@ async function sharing(ws: Workspace, own: 'flowsDir' | 'envDir' | 'suitesDir'):
   return same.length ? 'top' : 'none';
 }
 
-/** Whether a file has the key every suite has; one that does not parse is searched as text. */
-async function looksLikeSuite(file: string): Promise<boolean> {
+/** Whether a file has the key its kind always has (a suite `tests`, a flow `steps`); one that does not parse is searched as text. */
+async function hasKey(file: string, key: 'tests' | 'steps'): Promise<boolean> {
   try {
     const { data } = await YamlSource.read(file);
-    return typeof data === 'object' && data !== null && 'tests' in data;
+    return typeof data === 'object' && data !== null && key in data;
   } catch {
-    return /^tests[ \t]*:/m.test(await readFile(file, 'utf8').catch(() => ''));
+    return new RegExp(`^${key}[ \\t]*:`, 'm').test(await readFile(file, 'utf8').catch(() => ''));
   }
 }
 
@@ -187,7 +187,7 @@ async function listSuites(
     signal?.throwIfAborted();
     // The `.yaml` of the name before its `.yml`, as loadSuite picks them.
     const file = files.filter((f) => nameOf(f) === id).sort()[0]!;
-    if (shared && !(await looksLikeSuite(file))) continue;
+    if (shared && !(await hasKey(file, 'tests'))) continue;
     suites.push(id);
     try {
       const suite = await loadSuite(ws, SUITE_NAME.test(id) && !isYamlFile(id) ? id : file);
@@ -202,7 +202,8 @@ async function listSuites(
 
 /**
  * Load every flow a `flow:` value can name; one that a test's problem already names is not repeated.
- * With `belowTop`, only those in subfolders: the files of the folder itself may be suites or env files.
+ * With `belowTop` the folder also holds suites or env files: only a file in a subfolder with a `steps:`
+ * key is a flow on its own, since `--suite <path>` and `--env <path>` read theirs from anywhere.
  */
 async function checkFlows(ws: Workspace, flows: FlowLibrary, problems: TestListing['problems'], signal: AbortSignal | undefined, belowTop: boolean): Promise<void> {
   // Other folders under the flows dir are not flows; one the flows dir sits in is no reason to skip it.
@@ -215,7 +216,7 @@ async function checkFlows(ws: Workspace, flows: FlowLibrary, problems: TestListi
   }
   for (const [name, file] of byName) {
     signal?.throwIfAborted();
-    if (!FLOW_NAME.test(name) || (belowTop && !name.includes('/'))) continue;
+    if (!FLOW_NAME.test(name) || (belowTop && !(name.includes('/') && (await hasKey(file, 'steps'))))) continue;
     try {
       await flows.load(name);
     } catch (err) {

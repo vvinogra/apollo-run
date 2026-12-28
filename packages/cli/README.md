@@ -86,7 +86,9 @@ model or reading a secret. Paths, `--suite`, `--tag`, `--exclude-tag`, `--platfo
 select and compile as they do for `run`, through the same code (`loadSelected` in
 `@apollo-run/spec`), so a listing shows what that run would take. A file that does not compile and
 two files with one test id are listed as problems, and the command exits 2; a test the selection
-leaves out is not checked. With none of paths, `--suite`, `--tag`, `--exclude-tag` and
+leaves out is not checked. What a listed test loads with but likely does not check (a flow call
+that does nothing on its platform, say) is a `warning:` line on stderr and, with `--json`, in
+`warnings`. With none of paths, `--suite`, `--tag`, `--exclude-tag` and
 `--platform`, every suite file (it must load and name tests), flow and env file is checked too.
 In a folder that holds more than one kind of file (the workspace root, or one folder for two of
 tests, flows, env and suites), only a file with a `tests:` key is listed as a suite, env files are

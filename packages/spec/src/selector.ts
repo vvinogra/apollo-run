@@ -3,6 +3,7 @@
  * here so a test is rejected at load for a selector that could never be matched; the matcher is in
  * `@apollo-run/assertions`, whose README documents the grammar.
  */
+import type { Platform } from './schema.js';
 
 /** Parsed form of a selector. Every field that is set must match. */
 export interface Selector {
@@ -59,7 +60,6 @@ export function parseSelector(input: string): Selector {
 const SAME_CONTROL: readonly (readonly string[])[] = [
   ['checkbox', 'check_box'],
   ['radio', 'radio_button'],
-  ['text', 'text_view'],
   ['image', 'image_view'],
   ['slider', 'seek_bar'],
   ['progress', 'progress_bar'],
@@ -68,8 +68,11 @@ const SAME_CONTROL: readonly (readonly string[])[] = [
   ['toggle', 'toggle_button'],
 ];
 
-/** A role that also finds a narrower one, and not the other way round. */
-const ALSO_FINDS: Readonly<Record<string, readonly string[]>> = { button: ['image_button'] };
+/**
+ * A role that also finds a narrower one, and not the other way round. `text_view` is not every
+ * `text`: on iOS it is a multi-line input or text area, and a label is only a `text`.
+ */
+const ALSO_FINDS: Readonly<Record<string, readonly string[]>> = { button: ['image_button'], text: ['text_view'] };
 
 /** Whether a node of role `nodeRole` is what `role:<wanted>` asks for, on either platform. */
 export function roleMatches(nodeRole: string, wanted: string): boolean {
@@ -79,22 +82,42 @@ export function roleMatches(nodeRole: string, wanted: string): boolean {
   return (ALSO_FINDS[want]?.includes(has) ?? false) || SAME_CONTROL.some((names) => names.includes(want) && names.includes(has));
 }
 
-/**
- * Role names the drivers give: every iOS element type, and Android's common view classes. Android
- * names a role after the node's class, so there are more; these are what a typo is measured against.
- */
-export const KNOWN_ROLES: readonly string[] = [
+const IOS_ROLES: readonly string[] = [
   // iOS element types (`@apollo-run/devices` parseHierarchy).
   'other', 'application', 'group', 'window', 'alert', 'dialog', 'button', 'radio', 'checkbox', 'popup_button', 'combobox',
   'keyboard', 'key', 'navigation_bar', 'tab_bar', 'toolbar', 'table', 'table_row', 'collection', 'slider', 'page_indicator',
   'progress', 'activity_indicator', 'segmented', 'picker', 'picker_wheel', 'switch', 'toggle', 'link', 'image', 'icon',
   'search_field', 'scroll_view', 'text', 'text_field', 'secure_text_field', 'date_picker', 'text_view', 'menu', 'menu_item',
   'map', 'web_view', 'cell',
-  // Android view classes.
+];
+const ANDROID_CLASSES: readonly string[] = [
   'view', 'view_group', 'edit_text', 'image_button', 'image_view', 'check_box', 'radio_button', 'radio_group', 'toggle_button',
   'spinner', 'seek_bar', 'progress_bar', 'rating_bar', 'recycler_view', 'list_view', 'grid_view', 'horizontal_scroll_view',
   'linear_layout', 'relative_layout', 'frame_layout', 'view_pager', 'tab_widget', 'number_picker', 'time_picker', 'compose_view',
 ];
+
+/**
+ * Role names the drivers give: every iOS element type, and Android's common view classes. Android
+ * names a role after the node's class, so there are more; these are what a typo is measured against.
+ */
+export const KNOWN_ROLES: readonly string[] = [...IOS_ROLES, ...ANDROID_CLASSES];
+
+/** Android view classes beyond the ones a typo is measured against, and the iOS names Android also gives. */
+const MORE_ANDROID_ROLES: readonly string[] = [
+  'button', 'switch', 'text_view', 'text_field', 'secure_text_field', 'scroll_view', 'web_view', 'toolbar', 'date_picker', 'dialog',
+  'table_row', 'table_layout', 'checked_text_view', 'search_view', 'calendar_view', 'video_view', 'view_flipper',
+  'drawer_layout', 'coordinator_layout',
+];
+
+const PLATFORM_ROLES: Readonly<Record<Platform, readonly string[]>> = {
+  ios: IOS_ROLES,
+  android: [...ANDROID_CLASSES, ...MORE_ANDROID_ROLES],
+};
+
+/** The platforms whose drivers give a role `role:<wanted>` finds; none for a custom or made-up name. */
+export function rolePlatforms(wanted: string): Platform[] {
+  return (['android', 'ios'] as const).filter((p) => PLATFORM_ROLES[p].some((role) => roleMatches(role, wanted)));
+}
 
 /** Whether one inserted, dropped, changed or swapped character turns `a` into `b`. */
 function oneEditApart(a: string, b: string): boolean {

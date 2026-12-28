@@ -160,13 +160,21 @@ On Android, `input_text` SHALL leave what the app makes of the whole text at the
 - **WHEN** the field sends what stands before a line break, or makes a tag of what stands before a comma, and holds only the rest
 - **THEN** the driver does not type again
 
-#### Scenario: A text with a line break loses characters
-- **WHEN** characters other than line breaks and spaces at the end are missing from a text with a line break
-- **THEN** the action fails, and nothing is typed again
+#### Scenario: A field drops characters of a text with a line break
+- **WHEN** a field that filters or trims holds less than a text with a line break, which goes in in one go
+- **THEN** the driver does not type again and leaves the field as the app made it
+
+#### Scenario: A lost space or comma at the start
+- **WHEN** what arrived lacks only spaces and commas at the start of the text, as ` world` typed after `hello` reads `world`
+- **THEN** the driver types the text again
+
+#### Scenario: A key is lost after a tag
+- **WHEN** a tag field has made a tag of what stands before a comma and a key typed after it is lost
+- **THEN** the action fails with counts only, and nothing is typed again
 
 #### Scenario: No field has focus
 - **WHEN** no field has focus as the agent types, and one holds the text or part of it afterwards
-- **THEN** keys out of order are set right, and from API 26 the action fails when only part of the text, but more than half, is there
+- **THEN** keys out of order are set right, and from API 26 the action fails when only part of the text, but more than half, is there, unless a line break or the field's own dropping of spaces, brackets, dashes, plus signs or commas explains it
 
 #### Scenario: No character arrives
 - **WHEN** the field reads as before and reports no change of its text

@@ -118,6 +118,26 @@ public class MainActivity extends Activity {
             } });
         }
 
+        // Launched with digits, the email field takes digits only, whether typed or pasted.
+        if (getIntent().hasExtra("digits")) email.setInputType(InputType.TYPE_CLASS_NUMBER);
+
+        // Launched with lose_a_space or lose_a_b, the email field loses the first such character typed into it.
+        final String dropped = getIntent().hasExtra("lose_a_space") ? " " : getIntent().hasExtra("lose_a_b") ? "b" : null;
+        if (dropped != null) {
+            email.setFilters(new InputFilter[] { new InputFilter() {
+                private boolean lost;
+
+                @Override
+                public CharSequence filter(CharSequence source, int start, int end, Spanned dest, int dstart, int dend) {
+                    boolean oneMore = (end - start) - (dend - dstart) == 1;
+                    if (lost || !oneMore || !dropped.equals(source.subSequence(end - 1, end).toString())) return null;
+                    lost = true;
+                    status.setText("A key was lost");
+                    return dest.subSequence(dstart, dend);
+                }
+            } });
+        }
+
         // Launched with deaf, no typed character reaches the email field; with lose_first_try the first
         // 14 (as many as "qa@example.com" has) do not. A text set all at once is kept.
         if (getIntent().hasExtra("deaf") || getIntent().hasExtra("lose_first_try")) {

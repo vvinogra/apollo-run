@@ -1236,7 +1236,7 @@ export class HostSessions {
         requests,
         matched,
         problems: [...capture.problems],
-        https: capture.httpsNotes(scrub.text),
+        https: [...capture.httpsNotes(scrub.text), ...capture.silentNotes()],
         cut: networkCutNotes({ left: matched - requests.length, limit: query.max, dropped }),
         faults: faultsOf(capture.faults, scrub.text),
       };

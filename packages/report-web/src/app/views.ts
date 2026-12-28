@@ -401,6 +401,9 @@ function attemptSummary(doc: Doc, v: TestViewInput, r: TimelineResult): HTMLElem
     r.cache ? fact(doc, 'Cache', formatCache(r.cache), 'attempt-fact') : null);
 }
 
+/** Said under an empty capture: the proxy sees only what the app sends through it. */
+const PROXY_IGNORED = 'An app that ignores the system proxy (Dart/Flutter HttpClient does) is not seen, so this does not mean it sent none.';
+
 /** The shown attempt's network capture: counts, the slowest requests, requests per host and the HAR link. */
 function networkPanel(doc: Doc, runId: string, dir: string, n: NetworkInfo): HTMLElement {
   let harUrl: string | undefined;
@@ -428,7 +431,7 @@ function networkPanel(doc: Doc, runId: string, dir: string, n: NetworkInfo): HTM
     n.devicesNotCaptured.length ? h(doc, 'p', { class: 'network-problem' }, `Not captured: the device${n.devicesNotCaptured.length > 1 ? 's' : ''} of role${n.devicesNotCaptured.length > 1 ? 's' : ''} ${n.devicesNotCaptured.join(', ')}.`) : null,
     n.httpsNotCaptured.length ? h(doc, 'p', { class: 'network-note' }, 'HTTPS was not captured: the app does not trust the capture\'s certificate, so its TLS connections passed through undecrypted.') : null,
     n.total === 0 && n.problem === null
-      ? h(doc, 'p', { class: 'network-empty' }, n.httpsNotCaptured.length ? 'No plain HTTP requests went through the capture proxy.' : 'No requests went through the capture proxy.')
+      ? h(doc, 'p', { class: 'network-empty' }, `${n.httpsNotCaptured.length ? 'No plain HTTP requests' : 'No requests'} went through the capture proxy. ${PROXY_IGNORED}`)
       : null,
     n.slowest.length
       ? h(doc, 'table', { class: 'network-table' },

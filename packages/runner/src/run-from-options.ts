@@ -290,6 +290,11 @@ interface NoDeviceSkip extends SkippedTest {
 
 /** Most devices a no-device skip reason names; the others are counted (`and 2 more`). */
 const MAX_NAMED_DEVICES = 3;
+
+/** The first MAX_NAMED_DEVICES of `names`, the others counted. */
+const someOf = (names: readonly string[]): string =>
+  [...names.slice(0, MAX_NAMED_DEVICES), ...(names.length > MAX_NAMED_DEVICES ? [`and ${names.length - MAX_NAMED_DEVICES} more`] : [])].join(', ');
+
 /** Longest discovery reason (`stateReason`) a skip reason quotes. */
 const MAX_STATE_REASON = 100;
 
@@ -848,13 +853,23 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
   let tests = problems.length || !plan || !models ? [] : plan.selected;
   // Nothing left to run: a problem that says why (no-device 3, spec 2).
   if (plan && models && !problems.length && tests.length === 0) problems.push(nothingToRun(plan, opts, platform, noDevice));
+  // A run without a platform can put a test on an iOS device, where nothing is captured and a test
+  // with no Android device ends as an error: said before the run, not only by each error.
+  const iosWithoutCapture = async (): Promise<string | undefined> => {
+    if (platform) return undefined;
+    const found = await listDevices();
+    const iosUsable = found !== undefined && usableDevices(found.devices, { quarantinedDevices: () => found.quarantined }).some((d) => d.platform === 'ios');
+    const ids = tests.filter((test) => deviceNeeds(test).some((n) => n.platform === 'ios' || (n.platform === undefined && iosUsable))).map((test) => test.id);
+    if (!ids.length) return undefined;
+    return `--capture-network records Android devices only, and a test with no Android device ends as an error: ${ids.length} selected test${ids.length === 1 ? ' needs or may get' : 's need or may get'} an iOS device (${someOf(ids)}); --platform android leaves iOS out`;
+  };
   // Opened before any lease: a missing mitmdump fails the run before a device is touched, and the
   // run's CA exists before shards start at once.
   let capture: RunNetworkCapture | undefined;
   if (opts.captureNetwork && tests.length) {
     let ready = false;
     if (platform === 'ios') {
-      problems.push({ kind: 'config', code: 'network_capture_unavailable', message: '--capture-network works on Android devices only (an iOS simulator shares the host\'s network)' });
+      problems.push({ kind: 'config', code: 'network_capture_unavailable', message: '--capture-network works on Android devices only: it cannot record what an iOS device sends' });
     } else {
       try {
         if (mode.dryRun) {
@@ -882,6 +897,8 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
     }
     // A cancel keeps the selection: runSuite reports its tests as not started.
     if (!ready && !(deps.signal?.aborted && !problems.length)) tests = [];
+    const warning = ready ? await iosWithoutCapture() : undefined;
+    if (warning) stderr.write(`warning: ${scrub(warning)}\n`);
   }
 
   const listed = listing ? await listing : undefined;
@@ -1207,6 +1224,10 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   }));
 
   stdout.write(`${formatBudgetSummary(result.budget)}\n`);
+  if (capture) {
+    const silent = [...new Set(result.results.filter((r) => r.network?.total === 0 && r.network.problem === undefined).map((r) => r.testId))];
+    if (silent.length) stderr.write(`warning: ${scrub(`--capture-network recorded no request for ${someOf(silent)}: HTTPS is never recorded, and an app that ignores the system proxy (Dart/Flutter HttpClient does) is not seen at all, so an empty network.har does not mean the app sent nothing`)}\n`);
+  }
   // A failed teardown changes no verdict, so it is said here, whoever prints the run's end.
   for (const p of result.problems) if (p.kind === 'teardown') stderr.write(`warning: ${scrub(p.message)}\n`);
   if (deps.ending !== 'caller') {

@@ -278,9 +278,25 @@ test('--capture-network warns once, at the start of the run, that HTTPS is not r
   const result = await w.run({ captureNetwork: true }, extra);
   assert.equal(result.exitCode, 0, w.stderr.text);
   assert.equal(w.stderr.text.match(/^warning: --capture-network does not record HTTPS on Android/gm)?.length, 1, w.stderr.text);
+  // The fake app sends nothing, as an app that ignores the system proxy.
+  assert.match(w.stderr.text, /^warning: --capture-network recorded no request for a: .*ignores the system proxy/m);
   w.stderr.text = '';
   await w.run({}, extra);
-  assert.doesNotMatch(w.stderr.text, /HTTPS/);
+  assert.doesNotMatch(w.stderr.text, /HTTPS|proxy/);
+});
+
+test('--capture-network without --platform warns before the run when a test can get an iOS device', async (t) => {
+  const android: DeviceInfo = { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '15', state: 'ready' };
+  const simulator: DeviceInfo = { id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone', osVersion: '18', state: 'ready' };
+  const warned = async (listed: DeviceInfo[], opts: Partial<RunFromOptions>): Promise<string> => {
+    const w = await world(t, {}, listed);
+    await w.dry({ captureNetwork: true, paths: [], ...opts }, { networkCapture: { ...w.deps.networkCapture, command: process.execPath, commandArgs: [FAKE_MITMDUMP], env: process.env } });
+    return w.stderr.text;
+  };
+  assert.match(await warned([android, simulator], {}), /^warning: --capture-network records Android devices only.* 2 selected tests need or may get an iOS device \(a, ios-only\); --platform android leaves iOS out$/m);
+  assert.doesNotMatch(await warned([android, simulator], { platform: 'android' }), /iOS device/);
+  // No iOS device: the test for iOS alone is skipped and the other lands on Android.
+  assert.doesNotMatch(await warned([android], {}), /iOS device \(/);
 });
 
 test('a run that replaces an earlier run\'s reports still does: only a configuration error leaves them', async (t) => {

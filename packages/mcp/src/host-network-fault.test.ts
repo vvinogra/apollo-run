@@ -137,6 +137,19 @@ test('set_network_faults: refused without the network-faults opt-in (naming it),
   await call(allowed.w, 'release_device', { session: s3 });
 });
 
+test('get_network_requests: while a session has recorded nothing, the warnings say the app may ignore the system proxy', async (t) => {
+  const up = await upstream(t);
+  const { w, proxy } = await captureWorld(t, undefined);
+  const session = await acquire(w, { app: SHOP_APP, captureNetwork: true });
+  const silent = /may ignore the system proxy/;
+  const { out: empty } = await call<Net>(w, 'get_network_requests', { session });
+  assert.match(empty.warnings.join('\n'), silent);
+  assert.equal(await send(proxy(), 'GET', `${up.base}/feed`), 200);
+  const { out } = await call<Net>(w, 'get_network_requests', { session });
+  assert.doesNotMatch(out.warnings.join('\n'), silent);
+  await call(w, 'release_device', { session });
+});
+
 test('set_network_faults: the host addon reads fault rules only with the opt-in; it always logs flows and watches stdin', async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'apollo-fault-args-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

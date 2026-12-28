@@ -32,6 +32,15 @@ jobs:
       - run: npm run check:signing
       - run: npm run check:plugin
       - run: npm run build
+      # mitmproxy, pinned, so the network capture and addon tests run here instead of skipping.
+      - name: Install mitmproxy
+        run: |
+          python3 -m venv "$RUNNER_TEMP/mitm"
+          "$RUNNER_TEMP/mitm/bin/pip" install --quiet mitmproxy==12.3.1
+          "$RUNNER_TEMP/mitm/bin/mitmdump" --version
+          "$RUNNER_TEMP/mitm/bin/python" -c 'import mitmproxy.test.taddons'
+          echo "$RUNNER_TEMP/mitm/bin" >> "$GITHUB_PATH"
+          echo "APOLLO_MITM_PYTHON=$RUNNER_TEMP/mitm/bin/python" >> "$GITHUB_ENV"
       # Tests run with a private TMPDIR, and fail CI when they leave apollo-* temp dirs behind (appolo-gmd.5).
       - name: npm test (and check for leaked temp dirs)
         run: |

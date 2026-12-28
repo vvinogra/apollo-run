@@ -192,7 +192,7 @@ export const getNetworkRequestsTool = defineTool({
   description:
     'The requests the session device made since the last act_on_device call (default), the previous get_network_requests call or the session\'s start: ' +
     'method, URL, status (0: no response), time, sizes and response type. Needs a session acquired with captureNetwork: true. ' +
-    'Secret values in headers, queries, bodies and URLs are redacted. Android lists plain HTTP only (warnings names HTTPS servers). ' +
+    'Secret values in headers, queries, bodies and URLs are redacted. Android: HTTP only (warnings names HTTPS hosts); none if proxy ignored. ' +
     '`faults` lists the active set_network_faults rules, and `faulted` ' +
     'marks a request a rule changed. When more requests match than are returned, warnings says which parameters get them. ' +
     `Read-only. ${appContent('the requests it lists')}`,

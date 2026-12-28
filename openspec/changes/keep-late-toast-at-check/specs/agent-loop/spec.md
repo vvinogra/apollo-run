@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A message that appears while a check waits is judged
-When a verifier judges a check-only step that waited, it SHALL be shown the screen after the last wait as well as the screens around the device action before the check, and a short-lived message on either SHALL count on the same terms. A wait that changed nothing SHALL NOT replace the screens of the device action before it.
+When a verifier judges a check-only step that waited, it SHALL be shown the screen the last wait changed to as well as the screens around the device action before the check, and a short-lived message on either SHALL count on the same terms. A wait that changed nothing SHALL NOT replace the screens of the device action before it.
 
 #### Scenario: A toast during the wait
 - **WHEN** the last step shows one message, another appears while the check waits, and both are gone when the verifier looks

@@ -1102,10 +1102,9 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
           if (away) return result('failed', `cannot pass while ${away} (planner said: ${d.reason})`);
           // An observe-only step's own turns are waits: the action to look back on is the step before's.
           const act = endedShown(final) ?? lastAct;
-          // With the step before's screens taking that place, what this step's last wait brought up and
-          // has taken away again (a late toast) is shown besides them.
-          const late = act !== lastAct && lastAct
-            && ![act!.after, final].some((o) => screenFingerprint(o) === screenFingerprint(lastAct!.after)) ? lastAct.after : undefined;
+          // With the step before's screens taking that place, the screen this step's last wait changed to
+          // is shown besides them, chosen as `finished` is: what it brought up (a late toast) may be gone.
+          const late = act !== lastAct && lastAct?.changed && [act!.after, final].every((o) => differs(lastAct!.after, o)) ? lastAct.after : undefined;
           const verifierInput = {
             goal, history: verified, observation: final, scrub,
             ...(act ? { before: act.before } : {}),

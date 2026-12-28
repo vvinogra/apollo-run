@@ -1029,7 +1029,7 @@ test('the check may wait five times, however many actions the test has left', as
   }
 });
 
-/** After a tap, shows a toast on the looks named (the first one after it is 1), on no other. */
+/** After a tap, shows a toast on the looks named (the first one after it is 1), on no other; `''` draws one the elements do not list. */
 class ToastDriver extends FakeDriver {
   private looks = 0;
   constructor(private readonly toasts: Record<number, string> = { 1: 'Saved' }) { super(); }
@@ -1037,6 +1037,7 @@ class ToastDriver extends FakeDriver {
     const obs = await super.observe();
     const text = this.performed.length ? this.toasts[++this.looks] : undefined;
     if (text === undefined) return obs;
+    if (text === '') return { ...obs, screenshot: shot(102) };
     const toast: UiNode = { index: 2, role: 'android.widget.TextView', text, bounds: { x: 100, y: 2200, width: 400, height: 80 }, enabled: true, children: [] };
     return { ...obs, screenshot: shot(text === 'Saved' ? 100 : 101), hierarchy: [button, toast] };
   }
@@ -1100,6 +1101,12 @@ test('the verifier of a waiting check gets the last step\'s message and one that
   assert.match(finished, /TextView "Saved"/);
   assert.match(late, /TextView "Synced"/);
   for (const screen of [before, now]) assert.doesNotMatch(screen, /TextView "(Saved|Synced)"/);
+
+  assert.match(late, /Screenshot after the last wait:/);
+
+  // A toast that is only in the pixels, drawn as the loading line goes.
+  const drawn = await judged({ 1: 'Saved', 2: 'Loading', 3: '' });
+  assert.match(drawn, /Screenshot after the last wait:/);
 
   const quiet = await judged({ 1: 'Saved' });
   assert.match(quiet, /Screen when the agent finished:\n[\s\S]*TextView "Saved"/);

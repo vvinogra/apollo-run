@@ -26,6 +26,11 @@ function byId(obs: Observation, id: string): UiNode {
   return node;
 }
 
+/** The text of that node, or undefined when it is not on screen. */
+function textOf(obs: Observation, id: string): string | undefined {
+  return obs.hierarchy.find((n) => n.id === id)?.text;
+}
+
 function centre(n: UiNode): { x: number; y: number } {
   return { x: n.bounds.x + n.bounds.width / 2, y: n.bounds.y + n.bounds.height / 2 };
 }
@@ -45,6 +50,29 @@ async function observeUntil(driver: Driver, check: (obs: Observation) => boolean
 async function typingLog(): Promise<string> {
   const { stdout } = await run('adb', ['-s', serial!, 'logcat', '-d', '-v', 'time', '-s', 'ApolloAndroid:D', 'ImeTracker:I', 'GoogleInputMethodService:I', 'InputDispatcher:W'], { maxBuffer: 32 * 1024 * 1024 });
   return stdout.split('\n').filter((l) => /EnterText|awaitTextInputReady|typed text:|Ime|InputMethod|InputDispatcher/.test(l)).slice(-80).join('\n');
+}
+
+/**
+ * What the device did around a tap or a Back that had no effect: the driver's input requests, screen
+ * starts, the keyboard, and which window had focus. The job's own log tail is from later tests.
+ */
+async function inputLog(): Promise<string> {
+  const read = async (args: string[], keep: RegExp, last: number): Promise<string> => {
+    try {
+      const { stdout } = await run('adb', ['-s', serial!, ...args], { maxBuffer: 32 * 1024 * 1024, timeout: 30_000 });
+      return stdout.split('\n').filter((l) => keep.test(l)).slice(-last).join('\n');
+    } catch (e) {
+      return `adb ${args.join(' ')}: ${(e as Error).message}`;
+    }
+  };
+  return [
+    // Not the polling: the screen reads that follow a lost tap would push the tap out of the lines kept.
+    await read(['logcat', '-d', '-v', 'threadtime'], /Processing (LaunchApp|CheckAppInForeground|Tap|EnterText|HideKeyboard|Back)|awaitTextInputReady|ActivityTaskManager: (START|Displayed)|ImeTracker|InputDispatcher/, 60),
+    // A configuration change relaunches the app, which then loses what the tap changed.
+    await read(['logcat', '-d', '-b', 'events', '-v', 'threadtime'], /input_focus|configuration_changed|wm_relaunch/, 20),
+    await read(['shell', 'dumpsys', 'window'], /mCurrentFocus|mFocusedApp/, 5),
+    await read(['shell', 'dumpsys', 'input_method'], /mInputShown|mShowRequested/, 5),
+  ].join('\n---\n');
 }
 
 test('sample app on Android: launch, read the screen, type and tap', { skip }, async () => {
@@ -71,6 +99,7 @@ test('sample app on Android: launch, read the screen, type and tap', { skip }, a
     // Empty email: the app says so.
     await driver.perform({ type: 'tap', target: centre(signIn) });
     obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'status' && n.text === 'Email is required'));
+    if (textOf(obs, 'status') !== 'Email is required') console.error(await inputLog());
     assert.equal(byId(obs, 'status').text, 'Email is required');
 
     // Type an email and sign in.
@@ -82,11 +111,13 @@ test('sample app on Android: launch, read the screen, type and tap', { skip }, a
     assert.equal(byId(obs, 'email').text, 'qa@example.com');
     await driver.perform({ type: 'tap', target: centre(byId(obs, 'sign_in')) });
     obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'status' && n.text?.startsWith('Welcome') === true));
+    if (textOf(obs, 'status') !== 'Welcome, qa@example.com') console.error(await inputLog());
     assert.equal(byId(obs, 'status').text, 'Welcome, qa@example.com');
 
     // Back leaves the app.
     await driver.perform({ type: 'back' });
     obs = await observeUntil(driver, (o) => o.foregroundApp !== SAMPLE);
+    if (obs.foregroundApp === SAMPLE) console.error(await inputLog());
     assert.notEqual(obs.foregroundApp, SAMPLE);
   } finally {
     await driver.dispose();

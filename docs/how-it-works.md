@@ -371,8 +371,18 @@ and apollo installs neither. So the capture leaves TLS alone: HTTPS connections 
 server unchanged and the app behaves as it does without capture. The run warns about this once, and
 each test's `network.httpsNotCaptured` and the report's Network panel name the servers whose
 connections were not recorded, with how many. That is expected and does not change a test's status
-or the exit code. An app that does not use the system proxy is not captured at all. To record an
-app's API calls, run it against a build or backend that speaks plain HTTP.
+or the exit code. To record an app's API calls, run it against a build or backend that speaks plain
+HTTP.
+
+**An app that ignores the system proxy is not captured at all**, not even its plain HTTP: Dart's and
+Flutter's `HttpClient` do by default. A request is recorded once it is answered or fails, so one
+still waiting when the test ends is not in the capture either. So an empty list does not mean the
+app sent nothing. A test that recorded no request is named in a warning at the end of the run, and
+the report's Network panel and `get_network_requests` say the same.
+
+A run that may put a test on an iOS device (no `--platform`) warns before it starts: iOS traffic is
+not captured, and a test with no Android device ends as an error. When the device already uses the
+proxy's port, the capture takes another one (three tries).
 
 **A dev server on your computer.** An emulator app reaches it at `10.0.2.2` (or a name that resolves
 to it) during capture as without it, and the requests are recorded under the address the app used. The app's `localhost` goes through the proxy

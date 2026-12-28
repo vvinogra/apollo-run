@@ -50,7 +50,8 @@ run them, **apollo-use-cli**.
    `captureNetwork: true` when the bug may involve the backend: a wrong value, an error banner, a
    spinner that never ends, an empty list. It routes the device through a local proxy for the
    session. On Android only plain HTTP requests are recorded: HTTPS passes through untouched, and
-   `get_network_requests` warnings name the servers. On iOS it needs the user's `ios-network-capture` opt-in and, on a real iPhone, manual
+   `get_network_requests` warnings name the servers. An app that ignores the system proxy (Flutter) is not seen at
+   all, so an empty list does not mean it sent nothing. On iOS it needs the user's `ios-network-capture` opt-in and, on a real iPhone, manual
    setup: point the user to docs/ios-network-capture.md and give them the steps from the result.
 4. If the report names a build you do not have on the device, `install_app { file }` (an .apk,
    .app or .ipa inside the workspace; without `file`, the session env's `app_file` for the device's

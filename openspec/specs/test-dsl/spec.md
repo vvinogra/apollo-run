@@ -185,11 +185,19 @@ Every step on a leased device SHALL use the app id of that device's platform (`a
 - **THEN** the step fails saying to set `app.ios`, and nothing is sent
 
 ### Requirement: Expected state is judged after the steps
-The text entries of `expected_state` SHALL be judged after every step of `steps` has run: together with the last step when that is a plain-language step, else by a check-only step after the steps, which runs also when the steps used every action of the test. The `assert:` entries SHALL run after that.
+The text entries of `expected_state` SHALL be judged after every step of `steps` has run: together with the last step when that is a plain-language step, else by a check-only step after the steps, which runs also when the steps used every action of the test, then judging without acting. The `assert:` entries SHALL run after that.
 
 #### Scenario: A device step at the end
 - **WHEN** `steps` ends with `device: { network: offline }` and `expected_state` says the offline banner is shown
 - **THEN** the banner is judged after the network was turned off
+
+#### Scenario: No actions left for the check
+- **WHEN** the steps used every action of the test and the model asks for an action other than a wait during the check
+- **THEN** the action is not performed and the test ends as error with reason budget and scope actions
+
+#### Scenario: Waiting with no actions left
+- **WHEN** the steps used every action of the test and the check waits for the screen
+- **THEN** it waits, the wait is not counted, and the check is judged
 
 ### Requirement: Steps limited to one platform
 A step written as an object (`do`, `assert`, `remember`, `device`, `flow`) MAY carry `platform: android|ios`. It SHALL run only on a device of that platform and be left out of the attempt otherwise; on a `flow` call it limits every step of the flow. The load-time checks of a limited step SHALL use its platform.

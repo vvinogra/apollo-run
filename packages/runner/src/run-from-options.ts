@@ -219,7 +219,7 @@ export interface RunFromOptionsDeps {
   /** Extra runSuite test options (tests shorten grace periods). */
   testOptions?: Partial<SuiteTestOptions>;
   /**
-   * Cancels the run: the current step finishes, later tests do not start, the reports are written.
+   * Cancels the run: the current step is cut short, later tests do not start, the reports are written.
    * It also cancels the device listing before the first lease (`DevicePool.list`).
    */
   signal?: AbortSignal;

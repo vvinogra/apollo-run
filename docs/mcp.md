@@ -103,7 +103,9 @@ asked. If you have a model configured and want your agent to decide anyway, tell
   slow and fills its context. For big suites and CI, configure a model. `apollo-run run` in a terminal always
   needs one, because no agent is there to ask.
 - Steps that need no decision ask nothing: `assert:` and `device:` steps, and steps replayed from the cache of an
-  earlier run that passed. Replay needs `app_file` (the app's build) in the env file.
+  earlier run that passed (a replayed step that asks to check or wait for something is still looked at once, and that
+  is a question). A text `expected_state` is judged by your agent on every run. Replay needs `app_file` (the app's
+  build) in the env file.
 - Time your agent takes to answer does not count against the test's time limit. A question left
   unanswered for 10 minutes stops the run and frees the device.
 - Your agent sees secrets only as `${secrets.name}`. The screenshot of a screen that shows a secret
@@ -122,7 +124,7 @@ in three groups, which is also how you [expose fewer of them](#fewer-tools).
 | `run_tests` | Start a run of a suite, some tests or every test, in the background, and return its id at once |
 | `get_run` | A run's progress and per-test verdicts; `waitS` waits for it to end |
 | `answer_run` | When your agent decides the steps: answer the run's question and get the next one |
-| `stop_run` | Cancel a run; the current step ends and the reports are written |
+| `stop_run` | Cancel a run; the current step is cut short and the reports are written |
 | `inspect_trace` | One test attempt step by step: what the agent saw, did and why, cost, and the screenshot |
 
 **Mode 2: host mode** (the `device` group)

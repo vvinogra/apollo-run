@@ -681,10 +681,66 @@ class TypedTextTest {
     }
 
     @Test
-    fun aTextWithALineBreakIsNeverTypedAgain() {
-        val field = FakeField("hello\nwrld")
-        assertEquals("10 of the 11 characters arrived, and a text with a line break is not typed again", failure { field.typeIn("hello\nworld") })
-        assertEquals(listOf("type hello\nworld"), field.done)
+    fun whatAFieldMakesOfATextWithALineBreakIsKept() {
+        // Such a text is pasted or set in one go, so no key is lost: a filter or a trim took the rest.
+        for ((value, shown) in listOf(
+            "1,000\n" to "1000",
+            "4111 1111\n" to "41111111",
+            "10/12\n" to "1012",
+            "one \ntwo" to "one\ntwo",
+            "hello\nworld" to "hello\nwrld",
+        )) {
+            val field = FakeField(shown)
+            field.typeIn(value)
+            assertEquals(listOf("type $value"), field.done)
+            val blindly = FakeField(text = shown)
+            blind(blindly, value)
+            assertTrue(blindly.done.isEmpty())
+        }
+    }
+
+    @Test
+    fun aLostSpaceOrCommaAtTheStartIsTypedAgain() {
+        for ((held, value, lost) in listOf(
+            Triple("hello", " world", "world"),
+            Triple("Buy eggs", " and milk", "and milk"),
+            Triple("apple", ",banana", "banana"),
+        )) {
+            val field = FakeField(lost, value, text = held)
+            field.typeIn(value)
+            assertEquals(held + value, field.text)
+        }
+    }
+
+    @Test
+    fun aTagTakenAtACommaIsNotSentAgainWhenAKeyAfterItIsLost() {
+        // The field made a tag of "apple" and holds what came after the comma, less one key.
+        for (rest in listOf("anana", "banna", "banan")) {
+            val field = FakeField(rest, "banana")
+            assertEquals(
+                "5 of the 12 characters arrived, and the field may have made a tag at a comma, so they are not typed again",
+                failure { field.typeIn("apple,banana") },
+            )
+            assertEquals(listOf("type apple,banana"), field.done)
+        }
+    }
+
+    @Test
+    fun aTagIsNotSentAgainAfterTheSecondTryEither() {
+        // The comma was lost the first time; the second time it made the tag and a later key was lost.
+        val field = FakeField("applebanana", "banna")
+        assertEquals(
+            "5 of the 12 characters arrived, and the field may have made a tag at a comma, so they are not typed again",
+            failure { field.typeIn("apple,banana") },
+        )
+        assertEquals(listOf("type apple,banana", "set ", "type apple,banana"), field.done)
+    }
+
+    @Test
+    fun aLostKeyInATextWithACommaIsStillTypedAgain() {
+        val field = FakeField("Smith, Jhn", "Smith, John")
+        field.typeIn("Smith, John")
+        assertEquals("Smith, John", field.text)
     }
 
     @Test
@@ -760,6 +816,19 @@ class TypedTextTest {
         // The keys moved on box by box, and focus is in the last one.
         for ((last, value) in listOf("6" to "123456", "2" to "12", "456" to "123456")) {
             blind(FakeField(text = last), value)
+        }
+    }
+
+    @Test
+    fun blindTypingIntoAFieldThatDropsFormattingIsNotFailed() {
+        for ((value, shown) in listOf(
+            "+1 (555) 123-4567" to "15551234567",
+            "4111 1111 1111 1111" to "4111111111111111",
+            "1,000" to "1000",
+        )) {
+            val field = FakeField(text = shown)
+            blind(field, value)
+            assertTrue(field.done.isEmpty())
         }
     }
 

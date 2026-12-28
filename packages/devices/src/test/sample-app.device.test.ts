@@ -410,6 +410,41 @@ test('sample app on Android: input_text with no field focused is checked in the 
   }
 });
 
+test('sample app on Android: input_text judges line breaks, separators and filtered characters', { skip }, async (t) => {
+  const driver = await sampleDriver();
+  try {
+    await t.test('a field that drops characters of a text with a line break', async () => {
+      await tapField(driver, 'email', 'no_spaces');
+      await driver.perform({ type: 'input_text', text: '4111 1111\n' });
+      const obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email' && n.text?.trim() === '41111111'));
+      assert.equal(byId(obs, 'email').text?.trim(), '41111111');
+    });
+    await t.test('a lost space at the start', async () => {
+      await tapField(driver, 'email', 'lose_a_space');
+      await driver.perform({ type: 'input_text', text: 'hello' });
+      await driver.perform({ type: 'input_text', text: ' world' });
+      await assertText(driver, 'status', 'A key was lost');
+      await assertText(driver, 'email', 'hello world');
+    });
+    await t.test('a tag field that loses a key after the comma', async () => {
+      await tapField(driver, 'email', 'tags', 'lose_a_b');
+      await assert.rejects(driver.perform({ type: 'input_text', text: 'apple,banana' }), /may have made a tag at a comma/);
+      await assertText(driver, 'email', 'anana');
+      await assertText(driver, 'status', 'A key was lost');
+    });
+    await t.test('a filtering field that takes focus while the text is typed', async () => {
+      await tapField(driver, 'status', 'no_spaces');
+      await startSampleWith('no_spaces');
+      const before = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
+      assert.ok(!byId(before, 'email').focused, 'no field has focus before typing');
+      await driver.perform({ type: 'input_text', text: '4111 1111 1111 1111' });
+      await assertText(driver, 'email', '4111111111111111');
+    });
+  } finally {
+    await driver.dispose();
+  }
+});
+
 test('sample app on Android: input_text fails when a field that lost a key cannot be cleared', { skip }, async () => {
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({

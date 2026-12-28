@@ -532,11 +532,12 @@ test file the selection takes that does not compile, two files with one test id,
 could not be loaded; without paths, `--suite`, `--tag`, `--exclude-tag` or `--platform`, also every
 suite, flow and env file that does not load and every suite that names no test. In a folder that
 holds more than one kind of file (the workspace root, or one folder for two of tests, flows, env
-and suites), flows and env files are not checked on their own, and only a file with a `tests:` key
-is checked as a suite. With any problem the listing is still printed and the command exits 2.
-`warnings` (`file`, `message`) names steps of the listed tests that pass but do less than they read
-like, such as a `push` without `android_action`; they do not change the exit code, and are also
-written to stderr.
+and suites), only a file with a `tests:` key is a suite and env files are not checked on their
+own. Flows are checked there only in the subfolders of a folder shared just with suites or env
+files, and only the files with a `steps:` key. With any problem the listing is still printed and the
+command exits 2. `warnings` (`file`, `message`) names steps of the listed tests that pass but do
+less than they read like, such as a `push` without `android_action`; they do not change the exit
+code, and are also written to stderr.
 
 ### `devices --json`
 

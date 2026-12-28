@@ -4,9 +4,9 @@
 // so summary.json, events.jsonl, the screenshots and the recording are the runner's own output.
 // Run with `npm run test:e2e-report` (after `npm run build`); `npm test` runs it too.
 //
-// Playwright is not a dependency of this repo: it is loaded from wherever `require` finds it
-// (NODE_PATH, a global install). Without it, or when Chromium does not launch, every test is
-// skipped and says why. The video test needs ffmpeg on PATH to make a recording, else it is skipped.
+// Playwright is a devDependency; its Chromium comes from `npx playwright install chromium`. Without
+// it every test is skipped and says why, and the video test also needs ffmpeg on PATH to make a
+// recording. With APOLLO_E2E_REQUIRE_BROWSER set, as in CI, a missing piece fails instead.
 // APOLLO_E2E_SHOTS=<dir> saves a screenshot of each page checked there (deviceScaleFactor 1), for
 // debugging only.
 import { after, before, test } from 'node:test';
@@ -35,6 +35,8 @@ const ACTION_MS = 350;
 /** Markup in a step's message (the model's reason): the page shows these characters and makes no element of them. */
 const MARKUP = 'Count reads 1 <img src=x onerror="globalThis.__xss=1">';
 const TIMEOUT = 30_000;
+/** Set by CI: everything the browser tests need must be there. */
+const REQUIRED = Boolean(process.env.APOLLO_E2E_REQUIRE_BROWSER);
 
 // ---- Playwright, Chromium and ffmpeg: what this machine has ----
 
@@ -65,6 +67,10 @@ async function noFfmpeg() {
 
 const { browser, skip } = await launch();
 const ffmpegSkip = skip ? undefined : await noFfmpeg();
+if (REQUIRED && (skip || ffmpegSkip)) {
+  await browser?.close();
+  throw new Error(`APOLLO_E2E_REQUIRE_BROWSER is set, but ${skip ?? ffmpegSkip}`);
+}
 after(() => browser?.close());
 
 // ---- The app, the models and the runs ----
@@ -426,6 +432,7 @@ test('report-web e2e: the video seeks to the selected or clicked step, the scree
   await page.goto(report.url);
   const playable = await page.evaluate(() => globalThis.document.createElement('video').canPlayType('video/mp4; codecs="avc1.42E01E"'));
   if (playable === '') {
+    assert.ok(!REQUIRED, 'this Chromium cannot play H.264 in MP4');
     t.skip('this Chromium cannot play H.264 in MP4');
     return;
   }

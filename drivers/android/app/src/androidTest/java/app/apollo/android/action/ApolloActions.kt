@@ -14,6 +14,7 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.os.Bundle
@@ -21,6 +22,7 @@ import app.apollo.android.data.DeviceCache
 import app.apollo.android.data.DeviceCache.getScreenHeight
 import app.apollo.android.data.DeviceCache.getScreenWidth
 import app.apollo.android.debugLog
+import java.util.concurrent.TimeoutException
 import kotlin.math.max
 import kotlin.math.min
 
@@ -199,7 +201,7 @@ object ApolloActions {
      * ("qa@example.com" typed as "qxa@eample.com"). Returns once a text field has focus and the
      * keyboard is up, then lets the app go idle. Never fails: a focused field gets 1s for its
      * keyboard (a hardware keyboard shows none), and with no focused field it gives up after 2s.
-     * [repairTypedText] is the backstop when the keys still arrive out of order.
+     * [typeChecked] is the backstop when the keys still arrive out of order.
      */
     fun awaitTextInputReady() {
         val start = now()
@@ -214,17 +216,6 @@ object ApolloActions {
         // Logged to explain keys lost later: typing may have started before the keyboard was up.
         debugLog("awaitTextInputReady: keyboard ${if (keyboard) "shown" else "not shown"} after ${now() - start} ms")
         DeviceCache.uiDevice.waitForIdle(500)
-    }
-
-    /**
-     * The focused field's text, "" while it shows its hint, or null when it can't be checked: no
-     * focused field, or a password field (its text is masked).
-     */
-    fun focusedFieldText(): String? {
-        val node = focusedTextField() ?: return null
-        if (node.isPassword) return null
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText) return ""
-        return node.text?.toString() ?: ""
     }
 
     /** The text field that has input focus now, or null. */
@@ -243,17 +234,26 @@ object ApolloActions {
     }
 
     /**
-     * After typing into the empty [field] (the one focused before typing), checks what arrived and
-     * puts keyboard trouble right: see [checkTypedText]. It waits for the field to read the text (1 s,
-     * more for long text), and types again with [retype]. Nothing is checked once focus has moved to
-     * another field (auto-advance), in a password field, or when [field] is null.
+     * Types [value] into [field], the one with focus before typing, and checks what arrived: see
+     * [typeIntoField], or [typeIntoClearedField] when it was just [cleared]. [type] types at the cursor
+     * or selection; told that this is all the field holds, it may set the text instead. Nothing is
+     * checked once focus has moved to another field (auto-advance).
      */
-    fun repairTypedText(field: AccessibilityNodeInfo?, expected: String, retype: (String) -> Unit) {
-        if (field == null) return
+    fun typeChecked(field: AccessibilityNodeInfo, value: String, cleared: Boolean, type: (text: String, replacesAll: Boolean) -> Unit) {
         val typed = object : TypedField {
             override val maxLength get() = field.maxTextLength // -1: none declared (TextView reports its LengthFilter)
+            override val masked = field.isPassword
+            override val tellsHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+
+            private fun current() = focusedTextField()?.takeIf { it == field }
+
+            override fun now() = current()?.let(::shownText)
 
             override fun read(expected: String) = awaitFieldText(field, expected, 1_000L + minOf(2_000L, expected.length * 10L))
+
+            override fun selection() = current()?.let { it.textSelectionStart to it.textSelectionEnd } ?: (-1 to -1)
+
+            override fun select(start: Int, end: Int) = selectText(field, start, end)
 
             override fun set(text: String): Boolean {
                 val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
@@ -263,23 +263,72 @@ object ApolloActions {
             // The keyboard may still be up from before, so this is mostly the wait for the app to go idle.
             override fun settle() = awaitTextInputReady()
 
-            override fun type(text: String) = retype(text)
+            override fun type(text: String, replacesAll: Boolean) = reportsChange(field) { type(text, replacesAll) }
         }
-        checkTypedText(typed, expected, ::debugLog)
+        if (cleared) {
+            // A default comes back once the app has seen the field emptied.
+            awaitQuiet()
+            typeIntoClearedField(typed, value, ::debugLog)
+        } else {
+            typeIntoField(typed, value, ::debugLog)
+        }
     }
 
+    /** What [node] reads; "" while it shows its hint, where Android tells (API 26). */
+    private fun shownText(node: AccessibilityNodeInfo): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText) "" else node.text?.toString() ?: ""
+
     /**
-     * [field]'s text once it reads [expected] or [timeoutMs] passed. Null when it cannot be checked:
-     * focus moved to another field, or the field is a password field.
+     * [field]'s text once it reads [expected] or [timeoutMs] passed. A password field shows dots, so
+     * there only their number is waited for. Null when focus moved to another field.
      */
     private fun awaitFieldText(field: AccessibilityNodeInfo, expected: String, timeoutMs: Long): String? {
         val deadline = now() + timeoutMs
         while (true) {
-            val node = focusedTextField() ?: return null
-            if (node != field || node.isPassword) return null
-            val actual = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText) "" else node.text?.toString() ?: ""
-            if (actual == expected || now() >= deadline) return actual
+            val node = focusedTextField()?.takeIf { it == field } ?: return null
+            val actual = shownText(node)
+            val there = if (node.isPassword) actual.length == expected.length else actual == expected
+            if (there || now() >= deadline) return actual
             SystemClock.sleep(100)
+        }
+    }
+
+    /** Selects [start] until [end] in [field]; false when it does not take that, as an empty field showing its hint does not. */
+    private fun selectText(field: AccessibilityNodeInfo, start: Int, end: Int): Boolean {
+        val args = Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+        }
+        if (field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)) {
+            // A cursor asked for must not come out as a selection (old Android may take a word).
+            return start != end || !field.refresh() || field.textSelectionStart == field.textSelectionEnd
+        }
+        // It also says no when that is already selected.
+        return field.refresh() && field.textSelectionStart == start && field.textSelectionEnd == end
+    }
+
+    /** Runs [type] and says whether [field]'s app reported a change of text, waiting up to 1s for one. */
+    private fun reportsChange(field: AccessibilityNodeInfo, type: () -> Unit): Boolean = try {
+        DeviceCache.uiAutomation.executeAndWaitForEvent(
+            { type() },
+            {
+                // A field whose filter kept nothing of a key reports a change of no characters.
+                it.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED && it.packageName == field.packageName &&
+                    (it.addedCount != 0 || it.removedCount != 0)
+            },
+            1_000,
+        )
+        true
+    } catch (e: TimeoutException) {
+        false
+    }
+
+    /** Waits briefly for the app to go quiet; a busy one is not waited for. */
+    private fun awaitQuiet() {
+        try {
+            DeviceCache.uiAutomation.waitForIdle(100, 1_000)
+        } catch (e: TimeoutException) {
+            debugLog("awaitQuiet: the app is still busy")
         }
     }
 

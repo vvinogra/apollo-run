@@ -114,7 +114,7 @@ differs from the expected one or is not a valid app id.
 - **THEN** the install is refused with a message to build a universal APK
 
 ### Requirement: Typed text arrives whole
-On Android, an `input_text` action into an empty field SHALL leave in it what the app makes of the whole text, or fail. A long text SHALL NOT be typed key by key. A wrong order SHALL be put right by setting the text once. Missing characters SHALL be typed once more; the ones a field drops both times are its own rule and stay out. A field that declares a length limit and kept only the start SHALL fail the action with how many characters it kept, without the text.
+On Android, `input_text` SHALL leave what the app makes of the whole text where the cursor or selection was, or fail. A long text SHALL NOT be typed key by key into an empty field. A wrong order SHALL be set right. Missing characters SHALL be typed once more; those dropped both times stay out. If none arrives, the text SHALL be typed again, then fail. A default that clearing puts back SHALL be typed over. Text cut by a length limit SHALL fail with counts only.
 
 #### Scenario: Long text
 - **WHEN** the agent types a 109-character text into an empty field
@@ -131,6 +131,42 @@ On Android, an `input_text` action into an empty field SHALL leave in it what th
 #### Scenario: Emptying the field moves focus
 - **WHEN** characters are missing and the field moves focus away when it is emptied to type again
 - **THEN** the action fails, and nothing is typed into the other field
+
+#### Scenario: Emptying the field puts a value back
+- **WHEN** characters are missing and the field fills itself with a default when emptied to type again
+- **THEN** the driver selects the default and types over it, so the field's key rules still apply
+
+#### Scenario: Clearing puts a default back
+- **WHEN** the agent types with `clear` into a field that fills itself with a default when emptied
+- **THEN** the field holds only what was typed, and the action fails when the default cannot be selected and the text lands next to it
+
+#### Scenario: Clearing leaves a prefix
+- **WHEN** the agent types with `clear` into a field that puts a prefix back over the first keys typed over it
+- **THEN** the field holds the prefix followed by the whole text
+
+#### Scenario: No character arrives
+- **WHEN** the field reads as before and reports no change of its text
+- **THEN** the driver types once more, and the action fails when nothing arrives again
+
+#### Scenario: The field takes the text and empties itself
+- **WHEN** a code field submits and empties itself once it has all its characters
+- **THEN** the driver does not type again
+
+#### Scenario: A field that holds text
+- **WHEN** a key is lost while typing into a field that already holds text
+- **THEN** the driver puts the field back as it was and types again
+
+#### Scenario: A password field
+- **WHEN** a password field shows fewer characters than were typed into it
+- **THEN** the driver types again, judging by their number, and fails when the field already held text
+
+#### Scenario: The field cannot be cleared
+- **WHEN** characters are missing and the field refuses to be emptied, or claims to be emptied and then set and changes nothing
+- **THEN** the action fails with how many characters arrived
+
+#### Scenario: The field ignores or cuts the set text
+- **WHEN** the driver sets the text and the field says it did, but still reads as before or keeps only the start up to its limit
+- **THEN** the action fails with counts only
 
 #### Scenario: The app formats the text
 - **WHEN** the field adds or changes characters as they are typed, as a phone number mask does

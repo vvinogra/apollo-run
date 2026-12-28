@@ -132,6 +132,10 @@ export class AndroidDriver extends GrpcDriverBase {
   /** A `set_location` went to the driver: its release takes the mock provider away. */
   private locationMocked = false;
   private dropProxyCleanup: (() => void) | null = null;
+  /** Ports of this computer forwarded to the device for the capture proxy (`forwardToDevice`). */
+  private readonly captureForwards = new Set<number>();
+  /** `Driver.forwardToDevice`; absent with an adb server on another host, where the forward would open. */
+  readonly forwardToDevice?: (devicePort: number) => Promise<number>;
 
   constructor(opts: AndroidDriverOptions) {
     if (opts.device.platform !== 'android') throw new TypeError('AndroidDriver needs an android device');
@@ -142,6 +146,7 @@ export class AndroidDriver extends GrpcDriverBase {
     ];
     this.baseAdb = opts.adb ?? new Adb();
     this.adb = this.baseAdb;
+    if (!this.baseAdb.remoteServer) this.forwardToDevice = (devicePort) => this.forwardForProxy(devicePort);
     this.spawn = opts.spawn ?? defaultSpawner;
     this.ports = opts.ports ?? sharedPortAllocator();
     this.artifacts = opts.artifacts ?? resolveAndroidArtifacts();
@@ -797,7 +802,17 @@ export class AndroidDriver extends GrpcDriverBase {
 
   async reversedPorts(signal?: AbortSignal): Promise<ReadonlyMap<number, number>> {
     const reverses = await this.adb.reverses(this.serial, signal);
-    return new Map(reverses.filter((r) => r.device !== r.host).map((r) => [r.device, r.host]));
+    return new Map(reverses.map((r) => [r.device, r.host]));
+  }
+
+  /** In the network chain, so that no forward is made once the proxy's reset has removed them. */
+  private async forwardForProxy(devicePort: number): Promise<number> {
+    return this.inNetworkChain(undefined, async () => {
+      if (this.proxyPort === null) throw new Error('no capture proxy is attached');
+      const local = await this.adb.forwardAnyPort(this.serial, devicePort);
+      this.captureForwards.add(local);
+      return local;
+    });
   }
 
   async detachProxy(): Promise<void> {
@@ -811,12 +826,16 @@ export class AndroidDriver extends GrpcDriverBase {
     }, { whileShuttingDown: true });
   }
 
-  /** `http_proxy :0` and the reverse removed; a proxy parked by offline is dropped too. */
+  /** `http_proxy :0`, the reverse and the proxy's forwards removed; a proxy parked by offline is dropped too. */
   private async resetProxy(port: number): Promise<void> {
     this.parkedProxy = null;
     const errors: unknown[] = [];
     await this.adb.shellChecked(this.serial, ['settings', 'put', 'global', 'http_proxy', ':0'], { timeoutMs: 10_000 }).catch((e) => errors.push(e));
     await this.adb.removeReverse(this.serial, port).catch((e) => errors.push(e));
+    for (const local of [...this.captureForwards]) {
+      // One left behind only keeps a port of this computer open to the device: the proxy is reset all the same.
+      await this.adb.removeForward(this.serial, local).then(() => this.captureForwards.delete(local), () => undefined);
+    }
     if (errors.length) throw errors[0];
     this.proxyPort = null;
   }

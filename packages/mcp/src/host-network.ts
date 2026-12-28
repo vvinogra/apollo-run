@@ -189,6 +189,7 @@ export class HostNetworkCapture {
     const attach = driver.attachProxy?.bind(driver);
     const detach = driver.detachProxy?.bind(driver);
     const reversedPorts = driver.reversedPorts?.bind(driver);
+    const forwardToDevice = driver.forwardToDevice?.bind(driver);
     this.#proxyDriver = {
       device: driver.device,
       ...(attach
@@ -201,6 +202,7 @@ export class HostNetworkCapture {
         : {}),
       ...(detach ? { detachProxy: detach } : {}),
       ...(reversedPorts ? { reversedPorts } : {}),
+      ...(forwardToDevice ? { forwardToDevice } : {}),
     };
   }
 

@@ -655,16 +655,46 @@ test('android capture proxy: stale loopback proxy cleared, reverse + proxy set, 
   }
 });
 
-test('android capture proxy: the reversed ports are those adb forwards to another port', async () => {
+test('android capture proxy: the reversed ports are all that adb reverse forwards', async () => {
   const { host } = proxyHost(':0');
   host.hooks.unshift((c) => (c.args.join(' ').endsWith('reverse --list') ? { code: 0, stdout: 'UsbFfs tcp:7777 tcp:7777\nUsbFfs tcp:3000 tcp:8081\n', stderr: '' } : undefined));
   const { driver } = makeAndroid({ host });
   await driver.start();
   try {
-    assert.deepEqual([...await driver.reversedPorts()], [[3000, 8081]]);
+    assert.deepEqual([...await driver.reversedPorts()], [[7777, 7777], [3000, 8081]]);
   } finally {
     await driver.dispose();
   }
+});
+
+test('android capture proxy: forwards to the device are made while it is attached and removed with it', async () => {
+  const { host } = proxyHost(':0');
+  let local = 41000;
+  host.hooks.unshift((c) => (c.args.includes('forward') && c.args.includes('tcp:0') ? { code: 0, stdout: `${++local}\n`, stderr: '' } : undefined));
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  const removed = (port: number): boolean => host.adbCommands().includes(`forward --remove tcp:${port}`);
+  try {
+    await assert.rejects(driver.forwardToDevice!(3000), /no capture proxy is attached/);
+    await driver.attachProxy({ port: 8080 });
+    assert.equal(await driver.forwardToDevice!(3000), 41001);
+    assert.equal(await driver.forwardToDevice!(3001), 41002);
+    assert.ok(host.adbCommands().includes('forward tcp:0 tcp:3000'));
+    await driver.detachProxy();
+    assert.ok(removed(41001) && removed(41002));
+    await assert.rejects(driver.forwardToDevice!(3000), /no capture proxy is attached/);
+    await driver.attachProxy({ port: 8081 });
+    await driver.forwardToDevice!(3000);
+  } finally {
+    await driver.dispose();
+  }
+  assert.ok(removed(41003), 'dispose removes those of a proxy still attached');
+});
+
+test('android capture proxy: no forwards to the device with an adb server on another host', () => {
+  const host = new FakeHost();
+  const { driver } = makeAndroid({ host, adb: new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_HOST: '10.0.0.2' } }) });
+  assert.equal(driver.forwardToDevice, undefined);
 });
 
 test('android capture proxy: dispose resets it; detaching while offline keeps the device unproxied when it comes back', async () => {

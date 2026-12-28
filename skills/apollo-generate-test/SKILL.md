@@ -249,7 +249,8 @@ resetting a permission, clearing the app's data), a step can do it with an opt-i
 `biometrics`, `deep-links` or `set-permissions`. The user grants it, with
 `apollo-run run --allow <name>` or `allow:` in their user-level config, not the test or the
 workspace. Tell them which opt-in the test needs and why, note it in a comment in the test, and leave
-granting it to them.
+granting it to them. On iOS a locale change succeeds while the running app keeps its old language:
+follow it with a step that stops the app and launches it again.
 
 ### Assertions and selectors
 

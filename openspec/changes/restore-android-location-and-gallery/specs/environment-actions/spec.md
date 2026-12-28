@@ -12,3 +12,7 @@ A `push` step without `android_action` that can run on Android SHALL be named in
 #### Scenario: Run on Android
 - **WHEN** that test runs on Android and passes
 - **THEN** the run exits 0 and its summary has a warning that the app never received the push
+
+#### Scenario: A push Android refuses
+- **WHEN** a push without `android_action` carries `data`, or its title or body starts with `-`, and it can run on Android
+- **THEN** the warning says the step fails on Android, not that it passes

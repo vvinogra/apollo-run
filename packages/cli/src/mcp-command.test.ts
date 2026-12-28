@@ -398,6 +398,7 @@ async function serve(t: { after(fn: () => void): void }, cwd: string, flags: str
       const check = (): void => {
         const msg = out
           .split('\n')
+          .slice(0, -1) // the last piece has no newline yet: a large reply is still arriving
           .filter((l) => l.trim())
           .map((l) => JSON.parse(l) as Record<string, unknown>)
           .find((m) => m.id === id);

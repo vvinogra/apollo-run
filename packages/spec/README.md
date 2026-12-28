@@ -129,8 +129,9 @@ also runs elsewhere uses it.
 
 A `device:` step runs one action on the device without the model; it takes exactly one key.
 `push` and `image` are only available here: the agent never chooses them. On Android, a `push`
-without `android_action` is posted by the shell, not delivered to the app, although the step passes:
-`apollo-run list` and a run warn about such a step, and the run's summary says when it happened.
+without `android_action` is posted by the shell, not delivered to the app, although the step passes
+(with `data`, or a title or body that starts with `-`, it fails instead): `apollo-run list` and a run
+warn about such a step, and the run's summary says when a push that passed reached only the shell.
 
 ```yaml
 - device: { biometric: match }          # enroll | match | no_match (enroll: iOS simulators only)
@@ -147,6 +148,10 @@ entry of the env file's `inboxes:` (below). An `image` file is relative to the f
 that holds the step (a test or a flow) and must exist when the test loads. On an Android emulator
 `biometric: enroll` enrolls nothing: it passes when a fingerprint is already enrolled (`match` touches
 finger 1, so enroll that one). What each platform supports is in `openspec/specs/environment-actions/spec.md`.
+
+There is no `device:` step for the locale: a step asks the model to change it, with the
+`device-settings` opt-in. On iOS that succeeds while an app that is already running keeps its old
+language until it is launched again, so relaunch the app in the next step.
 
 ### What loading checks
 

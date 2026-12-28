@@ -343,10 +343,12 @@ export function testWarnings(test: CompiledTest, platform?: Platform): StepWarni
       const role = test.devices?.find((d) => d.role === step.device)?.platform;
       const runsOn = stepPlatforms(test, step).filter((p) => role !== undefined || platform === undefined || p === platform);
       if (!runsOn.includes('android')) continue;
-      warnings.push({
-        source: step.source,
-        message: 'push without android_action: on Android the step passes, but the app never receives the push (the shell only posts a notification); set android_action, or limit the step with platform: ios',
-      });
+      // Data, or a leading "-", the Android driver refuses: the step fails there instead of passing.
+      const [refused] = platformProblems(step, 'android');
+      const happens = refused
+        ? `on Android this step fails (${refused.replace('device push: ', '')})`
+        : 'on Android the step passes, but the app never receives the push (the shell only posts a notification)';
+      warnings.push({ source: step.source, message: `push without android_action: ${happens}; set android_action, or limit the step with platform: ios` });
     }
   }
   return warnings;

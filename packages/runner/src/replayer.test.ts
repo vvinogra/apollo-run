@@ -293,7 +293,7 @@ test('--cache off, record and --cache update never read the cache', async () => 
 test('a cached action the policy refuses is a miss and is never sent', async () => {
   const store = newStore();
   await seed(store, ['Tap Next'], { screen: SCOPE.screen!, actions: [{ action: { type: 'home' }, before: 'a', after: 'b' }] });
-  const r = await run(compiled([step('Tap Next')]), [tapNext(), done()], { cache: { store, appVersion: '1' } });
+  const r = await run(compiled([step('Tap Next')], { stay_in_app: true }), [tapNext(), done()], { cache: { store, appVersion: '1' } });
   assert.equal(r.res.status, 'passed', r.res.message);
   assert.equal(r.res.steps[0]!.replay!.status, 'miss');
   assert.match(r.res.steps[0]!.replay!.reason!, /refused by policy: home is not allowed/);
@@ -340,6 +340,9 @@ test('a miss after some replayed actions runs the rest of the step live from the
   assert.deepEqual(r.res.steps[0]!.result!.actions.map((a) => a.selector?.id), ['next', 'ten']);
   assert.equal(r.res.actionsUsed, 2);
   assert.equal(r.calls, 2);
+  // The planner is told what the replay did, so it does not tap Next again.
+  assert.match(JSON.stringify(r.requests[0]).replaceAll('\\', ''), /tap on button "Next" -> done \(this step already did it, replayed from an earlier run\)/);
+  assert.doesNotMatch(JSON.stringify(r.requests[0]), /this is the first turn/);
 });
 
 test('a driver failure during replay runs the step live and the step is not recorded', async () => {
@@ -892,10 +895,53 @@ test('outside-app rule during replay: a foreground switch mid-replay is a miss a
   await seed(store, ['Tap Next twice'], { screen: SCOPE.screen!, actions: [nextTapAction(), nextTapAction()] });
   let switched = false;
   const app = new FakeApp(counterApp(), { afterPerform: (a) => { if (!switched) { switched = true; a.foreground = 'com.android.launcher'; } } });
-  const r = await run(compiled([step('Tap Next twice')]), [act({ type: 'launch_app', appId: SHOP_APP }), done()], { cache: { store, appVersion: '1' } }, app);
+  const r = await run(compiled([step('Tap Next twice')], { stay_in_app: true }), [act({ type: 'launch_app', appId: SHOP_APP }), done()], { cache: { store, appVersion: '1' } }, app);
   assert.equal(r.res.steps[0]!.replay!.status, 'miss');
   assert.match(r.res.steps[0]!.replay!.reason!, /action 2 \(tap\): the foreground app "com.android.launcher" is not a test app/);
   assert.equal(app.performed.filter((a) => a.type === 'tap').length, 1, 'the second cached tap was never sent');
+});
+
+test('a replayed test may answer a permission dialog, by selector only, and never ends outside the app as a hit', async () => {
+  const DIALOG = 'com.android.permissioncontroller';
+  const allow = button(1, { id: 'permission_allow_button', text: 'Allow' });
+  const tapAllow = { action: { type: 'tap' as const, target: { x: 540, y: 670 } }, selector: { id: 'permission_allow_button', text: 'Allow', role: 'button', index: 1 }, before: 'a', after: 'b' };
+  const replay = async (cached: CachedStep['actions'], opts: { leaveApp?: boolean; closes?: boolean }) => {
+    let app = DIALOG;
+    const { driver, performed } = stubDriver([allow]);
+    const observe = driver.waitForStable.bind(driver);
+    const out = await replayStep({
+      entry: entryOf(cached), signal: new AbortController().signal, maxActions: 10, appIds: [SHOP_APP], onEvent: () => {},
+      ...(opts.leaveApp ? { leaveApp: true } : {}),
+      driver: {
+        ...driver,
+        waitForStable: async (o) => ({ ...(await observe(o)), foregroundApp: app }),
+        perform: async (a, s) => { await driver.perform(a, s); if (opts.closes) app = SHOP_APP; },
+      },
+    });
+    return { kind: out.kind, reason: out.kind === 'miss' ? out.reason : '', taps: performed.length };
+  };
+  assert.deepEqual(await replay([tapAllow], { leaveApp: true, closes: true }), { kind: 'hit', reason: '', taps: 1 });
+  // stay_in_app: nothing is sent.
+  const stays = await replay([tapAllow], { closes: true });
+  assert.equal(stays.taps, 0);
+  assert.match(stays.reason, /"com\.android\.permissioncontroller" is not a test app$/);
+  // Raw coordinates in another app are never replayed.
+  const { selector: _selector, ...raw } = tapAllow;
+  const blind = await replay([raw], { leaveApp: true, closes: true });
+  assert.equal(blind.taps, 0);
+  assert.match(blind.reason, /is not a test app and the action has no selector/);
+  // Ending in another app is left to the live agent to judge.
+  const away = await replay([tapAllow], { leaveApp: true });
+  assert.equal(away.kind, 'miss');
+  assert.match(away.reason, /the step ended outside the app under test/);
+});
+
+test('iOS: a replay that ends with a system alert over the app is a miss', async () => {
+  const { driver } = stubDriver([button(1, { text: 'Take photo' }), { ...button(2, { text: 'Would Like to Access the Camera' }), role: 'alert' }]);
+  const wait = { action: { type: 'wait' as const, ms: 1 }, before: 'a', after: 'b' };
+  const out = await replayStep({ entry: entryOf([wait]), signal: new AbortController().signal, maxActions: 10, appIds: [SHOP_APP], leaveApp: true, onEvent: () => {}, driver: { ...driver, waitForStable: async (o) => ({ ...(await driver.waitForStable(o)), foregroundApp: SHOP_APP }) } });
+  assert.equal(out.kind, 'miss');
+  assert.match(out.kind === 'miss' ? out.reason : '', /ended outside the app under test \("com\.apple\.springboard"/);
 });
 
 test('a live check that wants to act after a replay hit fails the test, and the cached entries stay', async () => {

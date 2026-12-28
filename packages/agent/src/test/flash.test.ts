@@ -461,6 +461,76 @@ test('outside the app under test, a step cannot pass and anything but launch_app
   }
 });
 
+test('allowLeaveApp: the agent answers a permission dialog; the history says another app came in front, once', async () => {
+  const dialog = (): Observation => ({ ...login(), foregroundApp: 'com.android.permissioncontroller' });
+  const tapIt = (description: string) => act({ type: 'tap', target: { description, index: 4 } });
+  const step = async (allowLeaveApp: boolean) => {
+    const { llm, calls } = fakeLlm({ planner: [tapIt('Take photo'), tapIt('Allow'), done('Camera open')] });
+    const driver = new FakeDriver([login(), dialog(), home()]);
+    const res = await runFlashStep({
+      goal: 'Take a photo', driver, llm, signal: new AbortController().signal, maxActions: 5,
+      appIds: ['com.example.app'], allow: { allowLeaveApp },
+    });
+    return { res, driver, calls };
+  };
+  const { res, driver, calls } = await step(true);
+  assert.equal(res.status, 'passed', res.reason);
+  assert.equal(driver.performed.length, 2);
+  const historyOf = (i: number): string => userText(calls[i]!);
+  const said = '"com.android.permissioncontroller" is in the foreground, not the app under test (com.example.app)';
+  assert.ok(historyOf(1).includes(said));
+  assert.equal(historyOf(2).split(said).length, 2, 'said once, not repeated');
+  const refused = await step(false);
+  assert.equal(refused.res.status, 'failed');
+  assert.equal(refused.driver.performed.length, 1);
+});
+
+test('needsApp: a prompt the step itself opened is to be answered before done, when the test goes on in the app without an agent', async () => {
+  const dialog = (): Observation => ({ ...login(), foregroundApp: 'com.android.permissioncontroller' });
+  const LINE = 'with nobody to answer it';
+  const step = async (over: Partial<Parameters<typeof runFlashStep>[0]>, screens = [login(), dialog(), home()]) => {
+    const { llm, calls } = fakeLlm({ planner: [act({ type: 'tap', target: { description: 'Take photo', index: 4 } }), done('ok')] });
+    const asked: string[] = [];
+    const res = await runFlashStep({
+      goal: 'Tap Take photo', driver: new FakeDriver(screens), llm, signal: new AbortController().signal, maxActions: 5,
+      appIds: ['com.example.app'], allow: { allowLeaveApp: true }, needsApp: (o) => { asked.push(o.foregroundApp); return true; }, ...over,
+    });
+    assert.equal(res.status, 'passed', res.reason);
+    return { asked, told: calls.map((c) => userText(c).includes(LINE)) };
+  };
+  assert.deepEqual(await step({}), { asked: ['com.android.permissioncontroller'], told: [false, true] });
+  assert.deepEqual((await step({ needsApp: () => false })).told, [false, false], 'what follows holds with the prompt open');
+  assert.deepEqual(await step({}, [login(), home()]), { asked: [], told: [false, false] }, 'no other app in front');
+  // Open already at the start: left by the step before, unless a replay of this step's actions opened it.
+  assert.deepEqual((await step({}, [dialog(), home()])).told, [false, false]);
+  assert.equal((await step({ performed: [{ action: { type: 'tap', target: { x: 1, y: 1 } }, before: 'a', after: 'b' }] }, [dialog(), home()])).told[0], true);
+});
+
+test('iOS: a system alert over the app counts as another app in front, though the driver still reports the app', async () => {
+  const alert = (): Observation => {
+    const app = login();
+    const box = { x: 60, y: 300, width: 270, height: 220 };
+    return { ...app, screenshot: shot(9), hierarchy: [...app.hierarchy, node({ index: 90, role: 'alert', text: '"Shop" Would Like to Access the Camera', bounds: box, children: [91] }), node({ index: 91, role: 'button', text: 'Allow', bounds: { ...box, y: 470, height: 50 } })] };
+  };
+  const step = async (allowLeaveApp: boolean) => {
+    const { llm, calls } = fakeLlm({ planner: [act({ type: 'tap', target: { description: 'Take photo', index: 4 } }), act({ type: 'tap', target: { description: 'Allow', index: 91 } }), done('ok')] });
+    const driver = new FakeDriver([login(), alert(), home()]);
+    const res = await runFlashStep({
+      goal: 'Tap Take photo', driver, llm, signal: new AbortController().signal, maxActions: 5,
+      appIds: ['com.example.app'], allow: { allowLeaveApp }, needsApp: () => true, platform: 'ios',
+    });
+    return { res, prompts: calls.map(userText), taps: driver.performed.length };
+  };
+  const free = await step(true);
+  assert.equal(free.res.status, 'passed', free.res.reason);
+  assert.equal(free.taps, 2);
+  assert.ok(free.prompts[1]!.includes('a system alert is in front of the app under test; if it is a permission prompt, answer it before `done`'), free.prompts[1]);
+  assert.ok(!free.prompts[0]!.includes('system alert'));
+  const stays = await step(false);
+  assert.equal(stays.res.status, 'failed');
+  assert.equal(stays.taps, 1, 'stay_in_app: Allow is not tapped');
+});
+
 test('a step that starts outside the app may only launch it first', async () => {
   for (const foregroundApp of ['com.android.chrome', '']) {
     {

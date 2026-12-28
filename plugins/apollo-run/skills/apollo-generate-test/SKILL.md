@@ -172,6 +172,7 @@ platforms: [android, ios]                # omit for both; other platforms skip t
 timeout_s: 180                           # wall-clock limit for one attempt
 max_cost_usd: 0.30                       # model budget for one attempt
 max_actions: 60                          # device actions for the whole test
+stay_in_app: true                        # rarely needed: the agent may not leave the app (default: it may)
 assert_timeout_s: 20                     # optional: how long an assert: waits (default 5)
 retries: 1                               # extra attempts after a failure (0 to 10)
 setup:                                   # run first; a failure here fails the test early
@@ -215,16 +216,20 @@ scroll, drag, pinch, go back, hide the keyboard, press keys, wait, and launch or
 test (the env file's `app` ids). Write steps with these verbs: "Tap", "Type ... into the ... field",
 "Scroll down to ...", "Go back", "Wait for the list to load".
 
-On iOS the only keys are Return, Delete and Home (Home needs the `leave-app` opt-in), and the
-keyboard can be hidden only when it has a dismiss key, which an iPhone keyboard usually lacks. For
-iOS, write a step around the app's own Done button or a tap outside the field, not "Hide the
+A step may leave the app: tap "Allow" on a permission dialog, change something in the Settings app, go
+to the home screen and come back. Say how to answer a permission dialog when it matters ("Tap
+\"Take photo\" and allow the camera"). When the check after it is about the dialog itself, say "and
+leave the permission dialog open". Start another app from the home screen: only the app under test
+can be launched directly.
+
+On iOS the only keys are Return, Delete and Home, and the keyboard can be hidden only when it has a
+dismiss key, which an iPhone keyboard usually lacks. For iOS, write a step around the app's own Done button or a tap outside the field, not "Hide the
 keyboard".
 
-The runner refuses, by policy, actions outside the app under test: going to the home screen, other
-apps, deep links, granting permissions, clearing the app's data, and device settings (rotation,
-location, dark mode, locale, network, biometrics). Do not write steps that need them without the
-user's opt-in (below). Reach the state through the app's own UI, or use a `device:` step, which needs
-no opt-in:
+The runner refuses, by policy, deep links, setting permissions without the dialog, clearing the app's
+data, and changing device settings directly (rotation, location, dark mode, locale, network,
+biometrics). Do not write steps that need them without the user's opt-in (below). Reach the state
+through the app's own UI, or use a `device:` step, which needs no opt-in:
 
 ```yaml
 - device: { network: offline }               # Android: wifi and data off; also online, or {speed, delay} presets on emulators
@@ -241,7 +246,7 @@ file's secrets. Images are PNG or JPEG files inside the project.
 
 When neither the app's UI nor a `device:` step can reach the state (a deep link, granting or
 resetting a permission, clearing the app's data), a step can do it with an opt-in: `clear-state`, `device-settings`,
-`biometrics`, `deep-links`, `set-permissions` or `leave-app`. The user grants it, with
+`biometrics`, `deep-links` or `set-permissions`. The user grants it, with
 `apollo-run run --allow <name>` or `allow:` in their user-level config, not the test or the
 workspace. Tell them which opt-in the test needs and why, note it in a comment in the test, and leave
 granting it to them. On iOS a locale change succeeds while the running app keeps its old language:

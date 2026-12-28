@@ -120,7 +120,7 @@ apollo-run report                                 # serve the last run's reports
 | `--models <file>` | Models config (trusted unless it is inside the workspace or its git checkout) |
 | `--cache replay\|update\|off` | Replay cache mode: `off` skips it, `update` runs every step live and rewrites it |
 | `--no-install` | Do not install the env's `app_file` (the app is already installed) |
-| `--allow <list>` | Let the agent do what it may not by default, comma-separated: `clear-state`, `device-settings`, `biometrics`, `deep-links`, `set-permissions`, `leave-app` (added to the user config's `allow:`) |
+| `--allow <list>` | Let the agent do what it may not by default, comma-separated: `clear-state`, `device-settings`, `biometrics`, `deep-links`, `set-permissions` (added to the user config's `allow:`) |
 | `--record-video` | Record each device's screen per test attempt, for the report viewer |
 | `--capture-network` | Record each test's plain HTTP traffic (Android; HTTPS passes through unrecorded) into a redacted `network.har`; needs `mitmdump` |
 | `--last-failed` | Only the tests that did not pass in the previous run (read from `summary.json` in the artifacts dir); paths, `--suite` and tags narrow it, and what they leave out is run by a later one |

@@ -8,7 +8,7 @@ import { insideWorkspace, isFile, type WorkspaceFrom } from './models-config.js'
  * beyond the default policy, for `apollo-run run --allow <list>`, the user-level config's top-level
  * `allow:` (loadAllowConfig), the MCP server's runs and its host mode (acquire_device / act). Each
  * name maps to the ActionPolicy field it sets, or to null for an opt-in that is no policy field. By
- * default the agent may do none of these. The CLI parses `--allow` with parseAllow and passes the
+ * default the agent may do none of these (but a run's tests may leave the app, see `leave-app`). The CLI parses `--allow` with parseAllow and passes the
  * names as `RunFromOptions.allow`; runFromOptions merges them with the user-level config's. The MCP
  * server takes none from tool input: its runs and host sessions get only the user-level config's.
  */
@@ -23,8 +23,9 @@ export const ALLOW_NAMES = {
   /** `set_permissions`; in host mode also more than back on a permission prompt. */
   'set-permissions': 'allowSetPermissions',
   /**
-   * `home` and `press_key` with a key that leaves the app; in host mode also touches in the system
-   * bars, staying outside the app and a session with no app.
+   * Host mode only: `home` and `press_key` with a key that leaves the app, touches in the system
+   * bars, staying outside the app and a session with no app. A run needs no opt-in for leaving the
+   * app: its tests may unless they set `stay_in_app` (runTest), which this name does not override.
    */
   'leave-app': 'allowLeaveApp',
   /**

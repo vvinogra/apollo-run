@@ -1,9 +1,10 @@
-import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type ActionPolicy, type ActionScreens, type EarlierSteps, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@apollo-run/agent';
+import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type ActionPolicy, type ActionScreens, type EarlierSteps, type FlashEvent, type Profile, type ResolvedAction, type StepResult, type StructuredLlm } from '@apollo-run/agent';
 import type { Driver, Observation, Platform } from '@apollo-run/devices';
 import { UNKNOWN_APP_VERSION, stepKeys, type CacheScope, type CachedStep, type StepEntryInput } from '@apollo-run/replay';
 import { usdOver, usdReached, type CostMeter, type Role } from '@apollo-run/providers';
 import { addTiming, type PhaseTimings } from './timings.js';
 import { containsSecretPlaceholder, type Assertion, type CompiledTest, type DeviceStepAction, type ResolvedStep, type SecretVault, type SourceRef, noStepLeft, testForPlatforms } from '@apollo-run/spec';
+import { evaluateAssertion, readText } from '@apollo-run/assertions';
 import { checkAssertionDuration, createAssertionRunner, createTextReader, type AssertionDiff, type AssertionRunner, type TextReader } from './assertion-runner.js';
 import { MemoryError, redactDeep, TestMemory } from './memory.js';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
@@ -632,7 +633,8 @@ export interface RunTestInput {
   /**
    * The live agent's opt-ins beyond the test's app ids (ActionPolicy, such as `allowClearState`);
    * default none. Replay keeps the default policy, so a cached action that needs one is a miss and
-   * its step runs live.
+   * its step runs live. `allowLeaveApp` is not read here: a test may leave its app (answer a
+   * permission dialog, open Settings) unless it sets `stay_in_app`, live and replayed alike.
    */
   allow?: Omit<ActionPolicy, 'appIds'>;
   /** Most actions one planner turn may give (FlashStepInput.maxBatch; models config `batch_actions`). Default 1. */
@@ -785,6 +787,11 @@ interface Planned {
   goal?: string;
   /** Pro: shown to the verifier. */
   expected?: string;
+  /**
+   * What reads the screen after this action step, on its device, before the next step whose agent can
+   * act. The model is never told what these are: they only decide FlashStepInput.needsApp.
+   */
+  unattended?: readonly ResolvedStep[];
   /** Flash: the expected_state text the step's cache key holds, as pro's does; a later step checks it. */
   keyExpected?: string;
   /** The check-only step right after an action step: it is shown what that step's last action produced. */
@@ -922,6 +929,15 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     if (!input.vault || !someString(value, containsSecretPlaceholder)) return value;
     const scoped = runtimeVault ?? input.vault.forTest(test.secrets);
     return mapStrings(value, (s) => scoped.resolve(s));
+  };
+  /** Whether a step that only reads the screen would pass on `obs`; false when that cannot be told (the check-only step needs a model). */
+  const holdsOn = (step: ResolvedStep, obs: Observation, platform?: Platform): boolean => {
+    try {
+      if (step.kind === 'assert') return evaluateAssertion(withSecrets(mapStrings(step.assert, (t) => memory.fill(t))), obs, platform ? { platform } : {}).passed;
+      return step.kind === 'remember' && readText(withSecrets(memory.fill(step.selector)), obs).passed;
+    } catch {
+      return false;
+    }
   };
   const { maxActionsPerStep: perStep, maxActionsPerTest: perTest } = budget.limits;
   let llm: StructuredLlm | undefined;
@@ -1076,7 +1092,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     stepSignal: AbortSignal,
     maxActions: number,
     record: StepRecord,
-    live: (maxActions: number, check?: string) => Promise<StepResult>,
+    live: (maxActions: number, check?: string, performed?: readonly ResolvedAction[]) => Promise<StepResult>,
     text: string,
   ): Promise<StepResult> => {
     const note = (status: 'hit' | 'miss', actions: number, reason?: string): void => {
@@ -1132,6 +1148,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       signal: stepSignal,
       maxActions,
       ...(input.appIds ? { appIds: input.appIds } : {}),
+      leaveApp: !test.stay_in_app,
       ...(resolve ? { resolve } : {}),
       ...(input.vault ? { scrub } : {}),
       ...(first ? { first } : {}),
@@ -1169,7 +1186,8 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         actions: outcome.actions, actionsUsed: used, usage: zero(),
       };
     }
-    const rest = await live(maxActions - used);
+    // Told what the replay did, the planner does not do it again (a second tap can dismiss a permission dialog).
+    const rest = await live(maxActions - used, undefined, outcome.actions);
     return { ...rest, actions: [...outcome.actions, ...rest.actions], actionsUsed: used + (rest.actionsUsed ?? rest.actions.length) };
   };
 
@@ -1305,7 +1323,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       const replayed = (): EarlierSteps['steps'][number] => (
         { number: index + 1, ...(record.device ? { device: record.device } : {}), text: step.kind === 'action' ? memory.fill(step.text) : goal });
       /** The step's own turn or, with `check`, the goal of a look at the screen after its replayed actions. */
-      const live = (maxActions: number, check?: string): Promise<StepResult> => {
+      const live = (maxActions: number, check?: string, performed?: readonly ResolvedAction[]): Promise<StepResult> => {
         // Only the expected state is judged with the step among the earlier ones: a check of the step's
         // own text would read as a new step to carry out again.
         const behind = check !== undefined && filled.expected !== undefined ? [...earlier.steps, replayed()] : [...earlier.steps];
@@ -1323,13 +1341,15 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         signal: stepSignal,
         // An observe-only step takes no action, so a test with none left still has its check.
         maxActions: Math.max(1, maxActions),
+        ...(performed?.length ? { performed } : {}),
+        ...(planned.unattended && check === undefined ? { needsApp: (obs) => planned.unattended!.some((s) => !holdsOn(s, obs, dev.platform)) } : {}),
         testId: ctx.testId,
         step: String(index),
         profile: planned.phase === 'check' && input.verifyExpected ? 'pro' : profile,
         ...(dev.appIds ? { appIds: dev.appIds } : {}),
         ...(dev.platform ? { platform: dev.platform } : {}),
         ...(input.stable ? { stable: input.stable } : {}),
-        ...(input.allow ? { allow: input.allow } : {}),
+        allow: { ...input.allow, allowLeaveApp: !test.stay_in_app },
         ...(input.maxBatch !== undefined && input.maxBatch > 1 ? { maxBatch: input.maxBatch } : {}),
         ...(input.vault ? { secrets: { vault: input.vault, testSecrets: test.secrets, ...(runtimeVault ? { scoped: runtimeVault } : {}) } } : {}),
         onEvent: (event) => {
@@ -1417,6 +1437,14 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     plan.push({ step: { kind: 'action', text: expected, source: first.source, ...(on !== undefined ? { device: on } : {}) }, phase: 'check', goal: `Verify (observe only): ${expected}`, expected, ...(last >= 0 ? { sees: true as const } : {}) });
   }
   plan.push(...test.expected_state.filter((s) => s.kind === 'assert').map((step): Planned => ({ step, phase: 'expected' })));
+  const roleOf = (s: ResolvedStep): string | undefined => s.device ?? test.devices?.[0]?.role;
+  for (const [i, p] of plan.entries()) {
+    if (p.step.kind !== 'action' || p.phase === 'check') continue;
+    const after = plan.slice(i + 1).filter((n) => roleOf(n.step) === roleOf(p.step));
+    const nextAgent = after.findIndex((n) => n.step.kind === 'action' && n.phase !== 'check');
+    const reads = (nextAgent < 0 ? after : after.slice(0, nextAgent)).map((n) => n.step).filter((s) => s.kind !== 'device');
+    if (reads.length) p.unattended = reads;
+  }
   // With expected-state text, the last action step's heal waits until everything after it has passed:
   // a wrong action there is what the check (on a later, check-only step) is there to catch.
   const lastAction = test.steps.findLastIndex((s) => s.kind === 'action');

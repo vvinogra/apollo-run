@@ -47,14 +47,30 @@ private fun isLineBreak(c: Char) = c == '\n' || c == '\r'
 /** A line break sends or submits in many fields. */
 private val String.hasLineBreak get() = any(::isLineBreak)
 
-/** Whether [part] is the end of [whole] from just after a line break, a space or a comma. Spaces at the end do not count. */
+private fun isSeparator(c: Char) = c == ',' || c.isWhitespace()
+
+/**
+ * Whether [part] is the end of [whole] from just after a line break, a space or a comma that something
+ * else came before: separators alone are nothing an app would take. Spaces at the end do not count.
+ */
 private fun followsSeparator(part: String, whole: String): Boolean {
     val end = part.trimEnd()
     val all = whole.trimEnd()
     if (end.isEmpty() || end.length >= all.length || !all.endsWith(end)) return false
-    val before = all[all.length - end.length - 1]
-    return before == ',' || before.isWhitespace()
+    val before = all.dropLast(end.length)
+    return isSeparator(before.last()) && !before.all(::isSeparator)
 }
+
+/**
+ * Whether all of [part] could have been typed after a comma that something came before: a tag field
+ * takes what is before the comma, and a key lost after it leaves a part that [followsSeparator] does not.
+ */
+private fun mayFollowTag(part: String, whole: String) = whole.indices.any { at ->
+    whole[at] == ',' && !whole.take(at).all(::isSeparator) && isSubsequence(part, whole.substring(at + 1))
+}
+
+/** [text] without what a field that formats a phone or card number or an amount may drop. */
+private fun unformatted(text: String) = text.filterNot { it in " ()-+," }
 
 /** [text] without what a field that submits on a line break uses up: the breaks, and the spaces at the end. */
 private fun withoutBreaks(text: String) = text.filterNot(::isLineBreak).trimEnd()
@@ -144,9 +160,10 @@ fun typeIntoClearedField(field: TypedField, value: String, log: (String) -> Unit
  * characters again, and its result is kept; a keyboard that lost a key does not, and whatever is still
  * missing is then set.
  *
- * A text with a line break is never typed again, as the break may have sent what came before it: it fails
- * when characters other than breaks and spaces at the end are missing. A field that holds only what
- * followed a line break, a space or a comma is left alone.
+ * A text with a line break is never typed again, as the break may have sent what came before it. It goes
+ * in in one go (pasted or set), so no key is lost, and what the field made of it is left so. A field that
+ * holds only what followed a line break, a space or a comma is left alone, and one that may have made a
+ * tag at a comma and then lost a key fails.
  *
  * Throws when the field declares a length limit and kept only the start, or when what it holds cannot
  * be put right. The messages give counts only (the text may be a secret).
@@ -175,8 +192,12 @@ fun checkBlindTyping(field: TypedField, value: String, log: (String) -> Unit) {
         }
         // A code split over boxes leaves a few characters in the last one: lost keys are judged only
         // where more than half the text is.
-        TypedText.CUT_OFF, TypedText.GAPPED ->
+        TypedText.CUT_OFF, TypedText.GAPPED -> {
+            // A text with a line break is pasted in one go, and a field may drop what formats a number:
+            // neither is keys lost.
+            if (value.hasLineBreak || (!field.masked && unformatted(part) == unformatted(value))) return
             check(!field.tellsHint || part.length * 2 <= value.length) { "$count in a field that took focus while they were typed" }
+        }
     }
 }
 
@@ -300,13 +321,18 @@ private class Typing(
             TypedText.TOO_LONG -> throw cutByLimit(first, value, field.maxLength)
             TypedText.REORDERED -> setInstead("keys arrived out of order", first, full)
             TypedText.CUT_OFF, TypedText.GAPPED -> {
-                // The break may have sent or submitted what came before it: typed again, it would twice.
-                check(!value.hasLineBreak) {
-                    "${first.length} of the ${value.length} characters arrived, and a text with a line break is not typed again"
-                }
+                // Pasted or set in one go, so what is missing is the field's own; and the break may have
+                // sent or submitted what came before it.
+                if (value.hasLineBreak) return
+                checkNoTag(first)
                 typeAgain(first, full)
             }
         }
+    }
+
+    /** Typed or set again, a tag made from what came before a comma would be made twice. */
+    private fun checkNoTag(part: String) = check(field.masked || !mayFollowTag(part, value)) {
+        "${part.length} of the ${value.length} characters arrived, and the field may have made a tag at a comma, so they are not typed again"
     }
 
     /** Sets the text where typing [first] of it went wrong; the field reads [full] by now. */
@@ -386,7 +412,8 @@ private class Typing(
             // Something else the app made of it is kept, also a field that took the text and emptied
             // itself; nothing there and no change reported means the keys were lost.
             TypedText.CHANGED -> if (second.isNotEmpty() || changed) return
-            TypedText.REORDERED, TypedText.CUT_OFF, TypedText.GAPPED -> {}
+            TypedText.CUT_OFF, TypedText.GAPPED -> checkNoTag(second)
+            TypedText.REORDERED -> {}
         }
         setInstead("keys were lost again (${second.length} of ${value.length})", first, again)
     }

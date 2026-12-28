@@ -86,6 +86,8 @@ export interface CompiledTest {
   max_cost_usd?: number;
   /** Device actions for the whole test; the runner clamps it by its cap. */
   max_actions?: number;
+  /** The agent may not leave the app under test; undefined (it may) unless the test sets it. */
+  stay_in_app?: true;
   retries: number;
   /** The test's own waits and per-step cap (see the schema); unset keeps the run's defaults. */
   assert_timeout_s?: number;
@@ -222,6 +224,7 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
       timeout_s: test.timeout_s,
       max_cost_usd: test.max_cost_usd,
       max_actions: test.max_actions,
+      ...(test.stay_in_app ? { stay_in_app: true as const } : {}),
       retries: test.retries,
       ...(test.assert_timeout_s !== undefined ? { assert_timeout_s: test.assert_timeout_s } : {}),
       ...(test.teardown_timeout_s !== undefined ? { teardown_timeout_s: test.teardown_timeout_s } : {}),

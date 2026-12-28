@@ -30,6 +30,7 @@ import { apnsPayload, assertPushContent } from '../core/push.js';
 import { ImageStage } from '../core/image.js';
 import { Simctl, SIMCTL_PRIVACY } from './simctl.js';
 import { AppMetadataError, validateIosApp } from './app-metadata.js';
+import { foregroundLookupOrder } from './springboard.js';
 
 export const IOS_DRIVER_RUNNER_BUNDLE_ID = 'app.apollo.iosUITests.xctrunner';
 
@@ -190,7 +191,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       throw new DriverActionError('updateAppIds', `listing installed apps failed: ${(e as Error).message}`, { cause: e });
     }
     if (ids.length === 0) return;
-    const res = await this.rpc.call('updateAppIds', { appIds: ids }, { signal, timeoutMs: 15_000 });
+    const res = await this.rpc.call('updateAppIds', { appIds: foregroundLookupOrder(ids) }, { signal, timeoutMs: 15_000 });
     if (!res.success) throw new DriverActionError('updateAppIds', res.message ?? 'driver reported failure');
   }
 

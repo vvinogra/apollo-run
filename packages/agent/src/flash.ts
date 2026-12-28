@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { LlmError, type Usage } from '@apollo-run/providers';
-import { DriverNotReadyError, type Driver, type DriverAction, type Observation, type PermissionState, type Platform, type Point, type UiNode } from '@apollo-run/devices';
+import { DriverNotReadyError, frontApp, type Driver, type DriverAction, type Observation, type PermissionState, type Platform, type Point, type UiNode } from '@apollo-run/devices';
 import type { Profile, ResolvedAction, Selector, StepResult, StepAction } from './index.js';
 import { targetsOf, type ActionIntent, type TargetRef } from './intents.js';
 import { formatObservation, screenSize, type ObservationLimits, type Scrub } from './observation.js';
@@ -280,6 +280,13 @@ export interface FlashStepInput {
   goal: string;
   /** The outcome the test expects after the step, when it states one apart from the goal. Pro: shown to the verifier. */
   expected?: string;
+  /**
+   * True when what the test does right after this step, with no agent to act (an `assert:`, a
+   * `remember:`, the check-only step), would not hold on this screen. Asked only when another app
+   * comes in front through this step's own action: the planner is then told to answer a permission
+   * prompt before `done`, without being told what the test checks.
+   */
+  needsApp?: (observation: Observation) => boolean;
   /** What the earlier steps of the test were told to do and kept: shown to the planner, and in pro to the verifier. */
   earlier?: EarlierSteps;
   driver: Driver;
@@ -292,6 +299,12 @@ export interface FlashStepInput {
    * a planned action whose target could not be located.
    */
   maxActions: number;
+  /**
+   * Actions a replay already performed for this step before it stopped (they are not in the step's
+   * result, and `maxActions` is what is left after them). They open the planner's history and the
+   * verifier's action list, so the planner goes on from there instead of doing them again.
+   */
+  performed?: readonly ResolvedAction[];
   /**
    * The step only looks: the planner may `wait` for the screen (at most MAX_OBSERVE_WAITS times,
    * counted against nothing) and judge. Any other action it sends is not performed and fails the
@@ -612,6 +625,14 @@ function historyLine(intent: ActionIntent, result: string): string {
   return `${intent.type}${detail}${target ? ` on ${target}` : ''} -> ${result}`;
 }
 
+/** The history line of an action a replay performed: the element as the screen named it, not a planner's description. */
+function replayedLine({ action: a, selector: s }: ResolvedAction, result: string): string {
+  const name = s?.text ?? s?.label ?? s?.hint ?? s?.id;
+  const detail = 'text' in a ? ` ${JSON.stringify(a.text)}` : 'url' in a ? ` ${JSON.stringify(a.url)}` : 'appId' in a ? ` ${a.appId}` : 'key' in a ? ` ${JSON.stringify(a.key)}` : '';
+  const target = s ? ` on ${s.role ?? 'element'}${name === undefined ? '' : ` ${JSON.stringify(name)}`}` : '';
+  return `${a.type}${detail}${target} -> ${result} (this step already did it, replayed from an earlier run)`;
+}
+
 /** The elements the planner was shown on `observation`, by index (the list groundTargets resolves a planner index in). */
 function plannerListedOf(observation: Observation, input: FlashStepInput, scrub: Scrub, limits: ObservationLimits | undefined): ReadonlyMap<number, UiNode> {
   return formatObservation(observation, {
@@ -812,6 +833,8 @@ const needsValidation = (groundings: readonly TargetGrounding[]): boolean => gro
  * step may start on the home screen or follow kill_app with launch_app. But while outside, the
  * only action allowed is `launch_app` of one of the app ids: any other action fails the step
  * before it is performed, and so does a `done` verdict (a step cannot pass outside the app).
+ * With `allow.allowLeaveApp` neither rule applies; when another app comes in front, the history says so
+ * and the rest of a batch is dropped, so the planner looks at that screen before it acts on it.
  *
  * The no-progress guard (`progress`, on by default) watches whether actions change the screen.
  * Every unchanged turn says so in the history with how close the guard is (`screen unchanged (3
@@ -893,9 +916,21 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
     if (policy.allowLeaveApp || allowedApps.length === 0) return undefined;
     // iOS reports "" for any app it was not told about (SpringBoard included), Android when it cannot tell.
     if (!obs.foregroundApp) return `foreground app unknown ${when} (allowed: ${allowedApps.join(', ')})`;
-    if (allowedApps.includes(obs.foregroundApp)) return undefined;
-    return `outside the app under test: ${JSON.stringify(obs.foregroundApp)} is in the foreground ${when} (allowed: ${allowedApps.join(', ')})`;
+    const front = frontApp(obs);
+    if (allowedApps.includes(front)) return undefined;
+    return `outside the app under test: ${JSON.stringify(front)} is in the foreground ${when} (allowed: ${allowedApps.join(', ')})`;
   };
+  /** With `allowLeaveApp`: says that another app is in front, or undefined when one of the test's is (or it has none). */
+  const otherApp = (obs: Observation): string | undefined => {
+    const front = frontApp(obs);
+    if (!policy.allowLeaveApp || allowedApps.length === 0 || allowedApps.includes(front)) return undefined;
+    // iOS: the app is still there, under the alert; naming SpringBoard would read as if it had closed.
+    if (front !== obs.foregroundApp && allowedApps.includes(obs.foregroundApp)) return 'a system alert is in front of the app under test';
+    return `${front ? `${JSON.stringify(front)} is` : 'an unknown app is'} in the foreground, not the app under test (${allowedApps.join(', ')})`;
+  };
+  /** Added to that note when this step's action brought the other app up and the test goes on without an agent. */
+  const answerFirst = (obs: Observation): string => (
+    input.needsApp?.(obs) ? '; if it is a permission prompt, answer it before `done`: the test goes on in the app, with nobody to answer it' : '');
   const relaunches = (intent: ActionIntent): boolean => intent.type === 'launch_app' && allowedApps.includes(intent.appId);
   // Every driver call checks the signal first: after an abort no new call reaches the device, even
   // when the abort fired during a model call whose reply the loop is still acting on.
@@ -964,9 +999,18 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       input.onEvent?.({ type: 'batch-dropped', dropped, reason: why });
       return `the ${dropped} remaining action(s) of your last turn were not performed: ${why}`;
     };
+    for (const p of input.performed ?? []) {
+      const changed = p.before !== p.after;
+      note(replayedLine(p, changed ? 'done' : 'done, screen unchanged'), changed ? 'ok' : 'unchanged');
+      verified.push({ type: p.action.type as ActionIntent['type'], ...(p.selector?.role ? { target: { role: p.selector.role } } : {}), outcome: changed ? 'ok' : 'screen unchanged' });
+    }
     /** Set while the foreground app is outside the app ids: only launch_app of one of them may follow. */
     let outside = outsideApp(current, 'at the start of the step');
     if (outside) note(outside, 'note', `the next action must be launch_app of ${allowedApps.join(' or ')}`);
+    /** With `allowLeaveApp`: set while another app is in front, so that only the change is reported. */
+    let other = otherApp(current);
+    // After a partial replay the replayed actions are this step's own.
+    if (other) note(`${other}${input.performed?.length ? answerFirst(current) : ''}`, 'note');
     for (;;) {
       let before = screenshotHash(current);
       input.onEvent?.({ type: 'observe', observation: current, hash: before });
@@ -1261,6 +1305,9 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       // A hostile screen, a wrong tap or kill_app can leave the app under test: from there only
       // launch_app of a test app may follow (checked on the next planner turn).
       outside = outsideApp(current, `after ${intent.type}`);
+      const others = otherApp(current);
+      const left = other ? undefined : others;
+      other = others;
       const progress = guard?.status();
       const screen = changed ? '' : progress ? `, screen unchanged (${progress})` : ', screen unchanged';
       const outcome = failure ? `FAILED: ${failure}${screen}` : `done${screen}`;
@@ -1273,11 +1320,12 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
           ? `${outside}; a done verdict cannot pass outside the app under test`
           : `${outside}; the next action must be launch_app of ${allowedApps.join(' or ')}`);
       }
-      // The rest of a batch runs only after an action that went through and changed the screen, inside the app.
+      if (left) hints.push(`${left}${answerFirst(current)}`);
+      // The rest of a batch runs only after an action that went through and changed the screen, and did not leave the app.
       // A tap that changed nothing (a chip or option already selected) keeps the batch: each later
       // action is still checked against the screen before it runs.
-      if (failure || (!changed && intent.type !== 'tap') || stuck || outside) {
-        const dropped = dropQueue(failure ? `${intent.type} failed` : stuck ? 'no progress' : outside ? 'the app under test is not in front' : `${intent.type} did not change the screen`);
+      if (failure || (!changed && intent.type !== 'tap') || stuck || outside || left) {
+        const dropped = dropQueue(failure ? `${intent.type} failed` : stuck ? 'no progress' : outside || left ? 'the app under test is not in front' : `${intent.type} did not change the screen`);
         if (dropped) hints.push(dropped);
       }
       note(historyLine(intent, outcome), failure ? 'failed' : changed ? 'ok' : 'unchanged', hints.join('; ') || undefined);

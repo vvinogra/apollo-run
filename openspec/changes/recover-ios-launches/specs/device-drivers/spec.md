@@ -16,4 +16,4 @@ A runner that replaces another of the same driver SHALL keep the locale it was t
 
 #### Scenario: A restart between a change and its restore
 - **WHEN** the runner is replaced after it set the appearance or orientation
-- **THEN** putting it back gives the value from before the change
+- **THEN** releasing the driver puts back the value from before the change

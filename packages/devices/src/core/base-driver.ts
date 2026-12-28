@@ -247,17 +247,6 @@ export abstract class GrpcDriverBase implements Driver {
     return this.capabilities.has(name);
   }
 
-  /** A setting whose old value the on-device driver keeps: a driver that was restarted has forgotten it. */
-  protected restoreByDriver(what: string, restore: Restore): Promise<void> {
-    return this.restoreAtDispose(what, async () => {
-      const generation = this.generation;
-      return async (signal) => {
-        if (generation !== this.generation) throw new Error('left changed: the driver restarted and no longer knows the value from before');
-        await restore(signal);
-      };
-    });
-  }
-
   /** An app keeps the language it was launched in: those launched after a change are stopped at dispose. */
   protected restoreLanguageOfApps(stop: (appId: string, signal: AbortSignal) => Promise<void>): Promise<void> {
     return this.restoreAtDispose('apps launched in the changed language', async () => {

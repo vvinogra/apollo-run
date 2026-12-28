@@ -327,7 +327,8 @@ export class IosSimulatorDriver extends GrpcDriverBase {
         return false;
       }
       case 'rotate':
-        await this.restoreByDriver('orientation', async (s) => { await this.write('setOrientation', { orientation: 'ORIENTATION_UNSPECIFIED' }, s); });
+        // The runner keeps the value from before, over a restart too (SessionState.swift): it is always asked.
+        await this.restoreAtDispose('orientation', async () => async (s) => { await this.write('setOrientation', { orientation: 'ORIENTATION_UNSPECIFIED' }, s); });
         return false;
       case 'set_permissions':
         await this.applyPermissions(action.appId, action.permissions, signal);

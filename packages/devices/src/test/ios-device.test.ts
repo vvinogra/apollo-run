@@ -621,3 +621,20 @@ test('a real device takes APOLLO_READINESS_TIMEOUT_MS as its budget, and names i
     else process.env['APOLLO_READINESS_TIMEOUT_MS'] = before;
   }
 });
+
+test('a runner replaced mid-session is still asked to put the appearance and orientation back', async () => {
+  const { driver, rpc } = makeDevice({ state: { apps: [{ bundleIdentifier: IOS_DRIVER_RUNNER_BUNDLE_ID, url: RUNNER_URL }, { bundleIdentifier: 'com.example.app', url: 'file:///private/var/containers/Bundle/Application/B/Example.app/' }] } });
+  rpc.on('setOrientation', () => ({ success: true, orientation: 'Landscape' }));
+  await driver.start();
+  await driver.perform({ type: 'set_appearance', mode: 'dark' });
+  await driver.perform({ type: 'rotate', orientation: 'landscape' });
+  rpc.on('launchApp', () => { throw Object.assign(new Error('4 DEADLINE_EXCEEDED'), { code: 4 }); });
+  // devicectl lists no com.apple app: nothing of it can be stopped, and the message does not say it was.
+  await assert.rejects(driver.perform({ type: 'launch_app', appId: 'com.apple.mobilesafari' }),
+    { message: 'launchApp failed: com.apple.mobilesafari did not finish launching in time; the driver was restarted, but the app could not be stopped' });
+  await assert.rejects(driver.perform({ type: 'launch_app', appId: 'com.example.app' }), { message: /it was stopped and the driver restarted$/ });
+  const before = rpc.calls.length;
+  await driver.dispose();
+  const restores = rpc.calls.slice(before).filter((c) => c.method === 'setAppearance' || c.method === 'setOrientation').map((c) => Object.values(c.req as object)[0]);
+  assert.deepEqual(restores, ['ORIENTATION_UNSPECIFIED', 'APPEARANCE_UNSPECIFIED']);
+});

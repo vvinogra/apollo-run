@@ -214,13 +214,14 @@ test('ios simulator: rotation is put back by the runner', async () => {
     ['ORIENTATION_LANDSCAPE', 'ORIENTATION_PORTRAIT', 'ORIENTATION_UNSPECIFIED']);
 });
 
-test('ios simulator: a runner that restarted has forgotten the orientation, and release says so', async () => {
+test('ios simulator: a runner that restarted keeps the orientation from before, so release still asks for it', async () => {
   const { driver, rpc } = makeIos();
   await driver.start();
   await driver.perform({ type: 'rotate', orientation: 'landscape' });
   rpc.on('tap', () => { throw Object.assign(new Error('gone'), { code: 14 }); });
   await assert.rejects(driver.perform({ type: 'tap', target: { x: 1, y: 1 } }), /restarted/);
-  await assert.rejects(driver.dispose(), /restore orientation: left changed: the driver restarted/);
+  await driver.dispose();
+  assert.equal((rpc.calls.filter((c) => c.method === 'setOrientation').at(-1)?.req as { orientation: string }).orientation, 'ORIENTATION_UNSPECIFIED');
 });
 
 test('ios simulator: a Face ID enrollment the session made is undone, one that was there stays', async () => {

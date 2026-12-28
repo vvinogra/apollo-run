@@ -213,6 +213,8 @@ Every field is always present unless the table says otherwise; a value that does
 | `outcome` | string or null | The name of `exitCode`: `passed`, `failed`, `config_error`, `infra_error` or `stopped`. Null while `state` is `running`; otherwise null only from a writer that did not know it, and `apollo-run run` always does. `config_error` is rare in a file, as a run whose configuration fails before its first test writes none. |
 | `exitCode` | `0` to `4`, or null | The exit code of `apollo-run run`: 0 every test passed, 1 a test failed, 2 a usage or configuration error, 3 an infrastructure error (a device, driver, install or provider), 4 the run was stopped (its cost limit, or a cancel). When several apply, the first of 2, 4, 3, 1 wins. Null while `state` is `running`. A failure to write the reports themselves is in the process exit code only. |
 | `suiteName` | string | The run's name: the name of the workspace directory. |
+| `suite` | object, absent without `--suite` | The suite the run took: `name` (string) and `description` (string or null), as the suite file has them. |
+| `flows` | array, absent when no flow is called | The flows the run's tests call, once each, sorted by `flow`: `flow` (the value of `flow:`), `name` and `description` (string or null, as the flow file has them). A test skipped for its platform adds none; a `flow:` call limited to another `platform:` is still listed. |
 | `startedAt` | string or null | When the run started: ISO 8601, UTC, to the second (`2026-12-20T09:30:00Z`). |
 | `durationMs` | number or null | How long the run took, in milliseconds (so far, while `state` is `running`). |
 | `totals` | object | How many tests ended how; see below. |
@@ -369,6 +371,8 @@ A new version gets a new schema file beside the old one (`summary.v3.schema.json
 notes say what changed. Version 1 (apollo-run 0.1) had no `outcome` or `exitCode`, and no schema.
 
 Added to version 2 since it was first published, each as an addition under the rule above:
+
+- `suite` and `flows`, what the run's suite and flows call themselves; `suiteName` is unchanged.
 
 - `state`, `totals.notFinished` and the `type` value `not-finished`, when `summary.json` began to
   be written while a run goes. A test without a result yet is `skipped`, as "it did not run, and

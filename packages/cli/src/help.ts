@@ -548,8 +548,9 @@ Runs nothing, takes no device or model, and reads no secret.
 A test file that does not compile is listed with its error, and so are two files with one test id.
 With no paths, --suite, --tag, --exclude-tag or --platform, every suite, flow and env file is
 checked too. In a folder that holds more than one kind of file (the workspace root, or one folder
-for two of tests, flows, env and suites), flows and env files are not checked on their own, and
-only a file with a tests: key is checked as a suite.
+for two of tests, flows, env and suites), only a file with a tests: key is a suite and env files
+are not checked on their own. Flows are checked there only in the subfolders of a folder shared
+just with suites or env files, and only the files with a steps: key.
 
   --suite <name|file>     Only what a run of this suite runs: a name in the suites dir, or a suite
                           file path relative to the current directory; paths and tags narrow it

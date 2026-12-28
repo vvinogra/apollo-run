@@ -24,7 +24,7 @@ test('Android: no java.time (API 26+) in a driver with minSdk 23', () => {
 test('Android: clearing a field without a count uses ACTION_SET_TEXT, not 100 key events', () => {
   const impl = read(android, 'grpc/DriverServiceImpl.kt');
   assert.doesNotMatch(impl, /request\.eraseCount else 100/);
-  assert.match(impl, /ApolloActions\.clearFocusedField\(\)\s*\n\s*typeIntoEmptyField\(request\.value\)/);
+  assert.match(impl, /ApolloActions\.clearFocusedField\(\)\s*\n\s*typeChecked\(request\.value, cleared = true\)/);
   assert.match(impl, /\} else \{\s*\n\s*DeviceActions\.enterText\(text, false, 0\)/);
 });
 
@@ -44,19 +44,18 @@ test('Android: long text goes in whole, and a cut-off text is put right or repor
   assert.match(device, /const val INPUT_TEXT_MAX_CHARS = 40/);
   assert.match(device, /val pasteLong = text\.length > INPUT_TEXT_MAX_CHARS && Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.N/);
   const impl = read(android, 'grpc/DriverServiceImpl.kt');
-  // An empty field gets a long text with ACTION_SET_TEXT, and the field focused before typing is checked.
-  assert.match(impl, /val field = ApolloActions\.focusedField\(\)[\s\S]{0,300}if \(field != null && text\.length > DeviceActions\.INPUT_TEXT_MAX_CHARS\)/);
-  // The same way in both times, so a second try does not paste what was set the first time.
-  assert.match(impl, /enter\(value\)\s*\n\s*ApolloActions\.repairTypedText\(field, value, enter\)/);
+  // A text that replaces all the field holds is set in one go; a second try goes in the same way.
+  assert.match(impl, /val field = ApolloActions\.focusedField\(\)[\s\S]{0,300}if \(replacesAll && text\.length > DeviceActions\.INPUT_TEXT_MAX_CHARS\)/);
+  assert.match(impl, /ApolloActions\.typeChecked\(field, value, cleared\)/);
   assert.doesNotMatch(impl, /debugLog\([^)]*request\.value\}/, 'the typed text is not logged');
   const actions = read(android, 'action/ApolloActions.kt');
-  assert.match(actions, /if \(node != field \|\| node\.isPassword\) return null/, 'focus moved: not checked');
+  assert.match(actions, /focusedTextField\(\)\?\.takeIf \{ it == field \} \?: return null/, 'focus moved: not checked');
   // What the field holds is judged in TypedText.kt, which the driver's JVM unit tests cover.
-  assert.match(actions, /checkTypedText\(typed, expected, ::debugLog\)/);
+  assert.match(actions, /typeIntoClearedField\(typed, value, ::debugLog\)[\s\S]{0,60}\} else \{\s*typeIntoField\(typed, value, ::debugLog\)/);
   const judge = read(root, 'drivers/android/app/src/main/java/app/apollo/android/action/TypedText.kt');
   assert.match(judge, /prefix && maxLength in 0 until expected\.length && actual\.length >= maxLength/, 'reported only for a declared length limit');
   // Counts only: the typed text may be a secret.
-  for (const source of [actions, judge]) assert.doesNotMatch(source, /(IllegalStateException|debugLog|log)\([^)]*\$\{?(expected|actual|again)(?!\.length)/);
+  for (const source of [actions, judge]) assert.doesNotMatch(source, /(IllegalStateException|debugLog|log|check(NotNull)?)\b[^\n]*\$\{?(value|expected|actual|held|full|first|second|part|whole)\b(?!\.length)/);
 });
 
 test('Android: session token interceptor, device id echoed, keyboard check sees windows, unset permission', () => {

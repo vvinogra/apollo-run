@@ -561,7 +561,7 @@ When mitmdump is installed in a usable version, `doctor` SHALL start and stop it
 - **THEN** the mitmdump check is a warning that says it did not start and why
 
 ### Requirement: A listing accepts shared folders
-`apollo-run list` SHALL NOT report a file as a broken flow, env or suite file only because its folder also holds another kind of file: the workspace root, or a folder configured for two of tests, flows, env and suites. In such a folder it SHALL NOT check flow or env files on their own, and SHALL check as suites only the files with a `tests:` key.
+`apollo-run list` SHALL NOT report a file as a broken flow, env or suite file only because its folder also holds another kind of file: the workspace root, or a folder configured for two of tests, flows, env and suites. In such a folder it SHALL NOT check env files on their own, and SHALL check flow files on their own only where "A listing reads a shared folder by what a file can only be" says so.
 
 #### Scenario: Flows with the tests
 - **WHEN** `paths.flows` and `paths.tests` are one folder, or `paths.flows` is the workspace root, and `apollo-run list` runs without a selection
@@ -570,3 +570,18 @@ When mitmdump is installed in a usable version, `doctor` SHALL start and stop it
 #### Scenario: A broken suite in a shared folder
 - **WHEN** a file with a `tests:` key in a shared suites folder does not load as a suite
 - **THEN** it is reported once
+
+### Requirement: A listing reads a shared folder by what a file can only be
+In a folder that holds more than one kind of file, `apollo-run list` SHALL name as suites only the files with a `tests:` key. When the flows folder is shared only with the suites or env folder, a listing without a selection SHALL still check the files in its subfolders that have a `steps:` key.
+
+#### Scenario: Suite names
+- **WHEN** the suites folder is also the tests or flows folder, or the workspace root
+- **THEN** `apollo-run list` names no flow, test or unrelated YAML file as a suite
+
+#### Scenario: A broken flow below the top
+- **WHEN** `paths.flows` is also `paths.suites` or `paths.env` and a flow in a subfolder of it does not load
+- **THEN** `apollo-run list` without a selection reports it and exits 2
+
+#### Scenario: A suite or an env file below the top
+- **WHEN** such a subfolder holds a suite or an env file that a run takes by path
+- **THEN** `apollo-run list` reports nothing about it

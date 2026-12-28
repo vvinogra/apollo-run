@@ -11,7 +11,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Named, not `-latest`: it fixes the ffmpeg release the report viewer's video test records with.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -32,8 +33,17 @@ jobs:
       - run: npm run check:signing
       - run: npm run check:plugin
       - run: npm run build
+      # The report viewer's browser tests (part of `npm test`): the Chromium of the Playwright version
+      # in package-lock.json, and ffmpeg with libx264 for the recording they play.
+      - name: Install Chromium and ffmpeg for the report viewer tests
+        run: |
+          npx playwright install --with-deps --only-shell chromium
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends 'ffmpeg=7:6.1.*'
       # Tests run with a private TMPDIR, and fail CI when they leave apollo-* temp dirs behind (appolo-gmd.5).
       - name: npm test (and check for leaked temp dirs)
+        env:
+          APOLLO_E2E_REQUIRE_BROWSER: '1'
         run: |
           export TMPDIR="$RUNNER_TEMP/apollo-tests"
           mkdir -p "$TMPDIR"

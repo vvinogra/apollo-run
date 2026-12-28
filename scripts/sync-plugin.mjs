@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Keeps the Claude Code and Cursor plugin in plugins/apollo-run/ in step with the repository:
+// Keeps the Claude Code, Cursor and Codex plugin in plugins/apollo-run/ in step with the repository:
 // - copies skills/<name>/ into plugins/apollo-run/skills/<name>/ (the plugin folder must hold
 //   every file it ships; the marketplaces don't accept symbolic links),
 // - copies LICENSE,
-// - sets `version` in both plugin manifests and the marketplace files, and pins the npm package
+// - sets `version` in the plugin manifests and the marketplace files, and pins the npm package
 //   the MCP entries run (`npx -y apollo-run@<version>`) to the root package.json version, because
 //   Claude's plugin directory blocks an unpinned launcher.
 //
@@ -72,7 +72,7 @@ put(path.join(pluginDir, 'LICENSE'), readFileSync(path.join(root, 'LICENSE'), 'u
 
 // Versions and the pinned package.
 const pin = (args) => args.map((a) => (/^apollo-run(@.*)?$/.test(a) ? `apollo-run@${version}` : a));
-for (const manifest of ['.claude-plugin/plugin.json', '.cursor-plugin/plugin.json']) {
+for (const manifest of ['.claude-plugin/plugin.json', '.cursor-plugin/plugin.json', '.codex-plugin/plugin.json']) {
   editJson(path.join(pluginDir, manifest), (j) => { j.version = version; });
 }
 for (const mcp of ['.mcp.json', 'mcp.json']) {

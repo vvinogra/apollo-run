@@ -41,7 +41,7 @@ test('network capture on an emulator: the app\'s requests to 10.0.2.2 and to a r
   t.after(() => pool.release(driver!));
   await driver!.installApp!(apk!, { expectedAppId: SAMPLE });
   await adb.checked(serial!, ['reverse', `tcp:${DEVICE_PORT}`, `tcp:${port}`]);
-  t.after(() => adb.removeReverse(serial!, DEVICE_PORT).catch(() => undefined));
+  t.after(() => adb.removeReverse(serial!, DEVICE_PORT, undefined, port).catch(() => undefined));
   const run = await RunNetworkCapture.open({ signalCleanup: null });
   t.after(() => run.dispose());
 

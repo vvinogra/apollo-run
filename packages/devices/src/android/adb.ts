@@ -162,8 +162,8 @@ export class Adb {
   }
 
   /**
-   * Remove one reverse forward made by `reverse` (a device port to the same host port). A missing
-   * one is fine.
+   * Remove one reverse forward, from the device's `port` to `hostPort` (the same one, as `reverse`
+   * makes it). A missing one is fine.
    *
    * The adb server stops allowing the device to connect to the host port as soon as it reads the
    * request, before the device has closed its listener. A connection made in between aborts the
@@ -171,10 +171,11 @@ export class Adb {
    * every forward and reverse of every device. So a second reverse, which nothing connects to,
    * names the same host port until the first is gone.
    */
-  async removeReverse(serial: string, port: number, signal?: AbortSignal): Promise<void> {
+  async removeReverse(serial: string, port: number, signal?: AbortSignal, hostPort = port): Promise<void> {
     assertPort(port);
+    assertPort(hostPort);
     const keeper = `localabstract:apollo-keep-${port}`;
-    const kept = await this.run(serial, ['reverse', keeper, `tcp:${port}`], { signal, timeoutMs: 15_000 }).catch(() => undefined);
+    const kept = await this.run(serial, ['reverse', keeper, `tcp:${hostPort}`], { signal, timeoutMs: 15_000 }).catch(() => undefined);
     const r = await this.run(serial, ['reverse', '--remove', `tcp:${port}`], { signal, timeoutMs: 15_000 });
     if (r.code !== 0 && !/not found|no devices|offline/i.test(r.stderr + r.stdout)) {
       // The listener may still be there: leave the second reverse, so that it cannot abort the server.

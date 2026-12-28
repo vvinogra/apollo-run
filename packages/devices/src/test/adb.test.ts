@@ -133,6 +133,10 @@ test('media push and reverse forwards use fixed argument shapes', async () => {
     ['-s', 'S', 'reverse', '--remove', 'tcp:8080'],
     ['-s', 'S', 'reverse', '--remove', 'localabstract:apollo-keep-8080'],
   ]);
+  // The host port may differ from the device's: that is the one to keep allowed.
+  const other = host.calls.length;
+  await adb.removeReverse('S', 8080, undefined, 9090);
+  assert.deepEqual(host.calls[other]!.args, ['-s', 'S', 'reverse', 'localabstract:apollo-keep-8080', 'tcp:9090']);
   await assert.rejects(adb.reverse('S', 0), /invalid port/);
   host.hooks.unshift((c) => (c.args.join(' ') === '-s L reverse --list' ? { code: 0, stdout: 'UsbFfs tcp:7777 tcp:7777\nhost-19 tcp:3000 tcp:8081\n(reverse) localabstract:x tcp:5000\n\n', stderr: '' } : undefined));
   assert.deepEqual(await adb.reverses('L'), [{ device: 7777, host: 7777 }, { device: 3000, host: 8081 }]);

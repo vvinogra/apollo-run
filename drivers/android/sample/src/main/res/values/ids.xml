@@ -9,4 +9,5 @@
     <item name="code" type="id" />
     <item name="details" type="id" />
     <item name="details_title" type="id" />
+    <item name="launched" type="id" />
 </resources>

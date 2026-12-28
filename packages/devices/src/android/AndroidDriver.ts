@@ -26,7 +26,7 @@ import { AppMetadataError } from '../ios/app-metadata.js';
 import { assertPushContent } from '../core/push.js';
 import { ImageStage } from '../core/image.js';
 import { DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
-import { GrpcDriverBase, toProtoPermissions, type BaseDriverOptions, type Restore } from '../core/base-driver.js';
+import { GrpcDriverBase, toProtoArguments, toProtoPermissions, type BaseDriverOptions, type Restore } from '../core/base-driver.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { CaptureProcess, RecordingSlot, ScreenRecording } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
@@ -428,8 +428,8 @@ export class AndroidDriver extends GrpcDriverBase {
 
   /**
    * `pm clear` removes the app's tasks, and Android then kills every process the package has
-   * ("remove task"): once their screens are gone, or 1 s later. Returning before that would let
-   * the kill take the process launched next, so nothing may still be closing.
+   * ("remove task"): once their screens are gone, or 1 s later. It also returns while a force-stop
+   * of its own may still be queued. Either would take what is launched next, so wait for both.
    */
   private async clearAppState(appId: string, signal?: AbortSignal): Promise<void> {
     const s = this.serial;
@@ -439,7 +439,13 @@ export class AndroidDriver extends GrpcDriverBase {
     // Its own screens first: one that loses its process while it closes leaves the 1 s timer running.
     await this.adb.forceStop(s, appId, signal);
     await this.adb.waitForActivitiesGone(s, ofApp, undefined, undefined, signal, this.clock);
+    const stops = await this.adb.forceStopLines(s, appId, signal);
     await this.adb.clearData(s, appId, signal);
+    // The queued force-stop removes a screen started before it, even of an app that was closed.
+    if (stops && await this.adb.waitForClearForceStop(s, appId, stops, undefined, undefined, signal, this.clock)) {
+      // Its line is written as it starts. This one needs the same lock, so returns once it is done.
+      await this.adb.forceStop(s, appId, signal);
+    }
     // Its task can hold another app's screen (a permission dialog, a picker), which only this closes.
     if (tasks.size > 0) await this.adb.waitForActivitiesGone(s, (a) => tasks.has(a.task), undefined, undefined, signal, this.clock);
   }
@@ -512,7 +518,7 @@ export class AndroidDriver extends GrpcDriverBase {
         if (action.permissions) await this.applyPermissions(action.appId, action.permissions, signal);
         await this.write('launchApp', {
           appUpload: { packageName: action.appId }, allowAllPermissions: false,
-          arguments: Object.fromEntries(Object.entries(action.args ?? {}).map(([k, v]) => [k, { type: 'string', value: v }])),
+          arguments: toProtoArguments(action.args),
           permissions: {}, shouldUninstallBeforeLaunch: false,
         }, signal, 60_000);
         // Report launch failures honestly: the app must actually be in front.

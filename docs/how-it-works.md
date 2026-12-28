@@ -381,11 +381,6 @@ to it) during capture as without it, and the requests are recorded under the add
 too, to the same port on your computer: `adb reverse tcp:3000 tcp:3000` works, but a reverse to a
 different port, or a server running on the device itself, does not while capture is on.
 
-**A dev server on your computer.** An emulator app reaches it at `10.0.2.2` (or a name that resolves
-to it) during capture as without it, and the requests are recorded under the address the app used. The app's `localhost` goes through the proxy
-too, to the same port on your computer: `adb reverse tcp:3000 tcp:3000` works, but a reverse to a
-different port, or a server running on the device itself, does not while capture is on.
-
 Details: [packages/report-web/README.md](../packages/report-web/README.md),
 [packages/network/README.md](../packages/network/README.md),
 [packages/cli/README.md](../packages/cli/README.md).

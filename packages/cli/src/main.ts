@@ -61,10 +61,10 @@ export interface CliDeps {
   liveSummaryIntervalMs?: number;
   /**
    * `apollo-run mcp serve`: runs the MCP server on stdio, looking for the workspace from `cwd`, with
-   * the tools of `toolGroups` (`--tools`). The server owns the process from then on and exits it
+   * the tools of `toolGroups` (`--tools`); with `chooseWorkspace` the agent names the project. The server owns the process from then on and exits it
    * itself, so the default never resolves.
    */
-  serveMcp?(cwd: string, toolGroups: readonly ToolGroup[]): Promise<number>;
+  serveMcp?(cwd: string, toolGroups: readonly ToolGroup[], chooseWorkspace: boolean): Promise<number>;
   /** For `apollo-run mcp install`: the platform (VS Code's user dir) and the node binary the entry runs. */
   platform?: NodeJS.Platform;
   nodePath?: string;
@@ -85,9 +85,9 @@ function defaultDeps(): CliDeps {
     stderr: process.stderr,
     signals: process,
     exit: (code) => process.exit(code),
-    serveMcp: async (cwd, toolGroups) => {
+    serveMcp: async (cwd, toolGroups, chooseWorkspace) => {
       const { serveMcpProcess } = await import('@apollo-run/mcp');
-      serveMcpProcess({ cwd, toolGroups });
+      serveMcpProcess({ cwd, toolGroups, chooseWorkspace });
       return new Promise<number>(() => {});
     },
     platform: process.platform,

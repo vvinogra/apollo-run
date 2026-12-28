@@ -23,7 +23,7 @@ import { CaptureProcess } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
 import { attachRing, defaultSpawner, LineRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
-import { assertAppId, assertCoordinates } from '../core/quote.js';
+import { assertAppId, assertCoordinates, isAppId } from '../core/quote.js';
 import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { Devicectl, assertUdid } from './devicectl.js';
@@ -465,8 +465,8 @@ export class IosDeviceDriver extends GrpcDriverBase {
   }
 
   async expectApps(appIds: readonly string[], signal?: AbortSignal): Promise<void> {
-    for (const id of appIds) assertAppId(id);
-    this.remember(appIds);
+    // A hint, not an action: an id no app can have is left out rather than failing the run that named it.
+    this.remember(appIds.filter(isAppId));
     await this.sendAppIds(this.withLease(signal));
   }
 

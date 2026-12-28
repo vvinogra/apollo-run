@@ -237,7 +237,9 @@ test('app ids: the named and launched ones first, then the listed apps, then the
   assert.deepEqual(sent().slice(0, 2), ['com.example.app', 'com.example.store']);
   for (const id of ['com.apple.mobilesafari', 'com.apple.Preferences', 'com.apple.mobileslideshow']) assert.ok(sent().includes(id), id);
   assert.equal(new Set(sent()).size, sent().length, 'no id is sent twice');
-  await assert.rejects(driver.expectApps(['--evil']), /invalid/);
+  // An id no app can have is left out, not sent and not an error: the run may never launch it.
+  await driver.expectApps(['--evil']);
+  assert.ok(!sent().includes('--evil'));
   await driver.dispose();
 });
 

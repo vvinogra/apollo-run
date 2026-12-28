@@ -16,8 +16,12 @@ export function quoteDeviceArg(arg: string): string {
 }
 
 const APP_ID = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_-]+)+$/;
+export function isAppId(appId: string): boolean {
+  return APP_ID.test(appId) && appId.length <= 255;
+}
+
 export function assertAppId(appId: string): string {
-  if (!APP_ID.test(appId) || appId.length > 255) throw new TypeError(`invalid app id: ${JSON.stringify(appId)}`);
+  if (!isAppId(appId)) throw new TypeError(`invalid app id: ${JSON.stringify(appId)}`);
   return appId;
 }
 

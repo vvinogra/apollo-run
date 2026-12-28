@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: An iOS action that XCTest cannot do leaves the runner up
-The iOS driver SHALL keep serving after XCTest records a failure, other than from launching or switching apps. A tap, swipe, drag or long press SHALL NOT depend on XCTest finding an element. An action that does, and cannot, SHALL fail instead of retrying without end; back and dismissing the keyboard SHALL say the screen is too deep.
+The iOS driver SHALL keep serving after XCTest records a failure, other than from launching or switching apps. A tap, swipe, drag or long press SHALL NOT depend on XCTest finding an element. An action that does, and cannot, SHALL fail instead of retrying without end; back, pinch and dismissing the keyboard SHALL say the screen is too deep.
 
 #### Scenario: Swiping a deep screen
 - **WHEN** the agent swipes on a screen 70 views deep
@@ -14,7 +14,7 @@ The iOS driver SHALL keep serving after XCTest records a failure, other than fro
 ## ADDED Requirements
 
 ### Requirement: An iOS action XCTest records a failure for is answered as failed
-The iOS driver SHALL answer an action for which XCTest records a failure as failed, with that reason. A launch or a switch of app that XCTest cannot do SHALL end the runner, so that the host starts it again, rather than leave it answering nothing.
+The iOS driver SHALL answer as failed, with XCTest's reason, a launch, app switch, Home press, `rotate`, back, pinch, deep link, or appearance or location change that XCTest records a failure for. A launch or a switch of app that XCTest cannot do SHALL end the runner, so that the host starts it again, rather than leave it answering nothing.
 
 #### Scenario: A deep link nothing opens on a real iPhone
 - **WHEN** the agent opens a deep link and XCTest records that it could not

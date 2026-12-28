@@ -563,7 +563,7 @@ The iOS driver SHALL read a view tree that XCTest cannot take in one snapshot in
 - **THEN** the hierarchy holds the content, and `assert: visible` of a field on it passes
 
 ### Requirement: An iOS action that XCTest cannot do leaves the runner up
-The iOS driver SHALL keep serving after XCTest records a failure. A tap, swipe, drag or long press SHALL NOT depend on XCTest finding an element. An action that does, and cannot, SHALL fail instead of retrying without end; back and dismissing the keyboard SHALL say the screen is too deep.
+The iOS driver SHALL keep serving after XCTest records a failure, other than from launching or switching apps. A tap, swipe, drag or long press SHALL NOT depend on XCTest finding an element. An action that does, and cannot, SHALL fail instead of retrying without end; back, pinch and dismissing the keyboard SHALL say the screen is too deep.
 
 #### Scenario: Swiping a deep screen
 - **WHEN** the agent swipes on a screen 70 views deep
@@ -579,3 +579,32 @@ The iOS driver SHALL touch the screen where the view tree places an element, in 
 #### Scenario: A tap in a landscape-only app
 - **WHEN** the app is drawn in landscape on a device held upright and the agent taps the back button where the tree has it
 - **THEN** the app goes back
+
+### Requirement: An iOS action XCTest records a failure for is answered as failed
+The iOS driver SHALL answer as failed, with XCTest's reason, a launch, app switch, Home press, `rotate`, back, pinch, deep link, or appearance or location change that XCTest records a failure for. A launch or a switch of app that XCTest cannot do SHALL end the runner, so that the host starts it again, rather than leave it answering nothing.
+
+#### Scenario: A deep link nothing opens on a real iPhone
+- **WHEN** the agent opens a deep link and XCTest records that it could not
+- **THEN** the action fails and gives XCTest's reason
+
+#### Scenario: Launching an app that is not installed
+- **WHEN** the agent launches an app that is not installed
+- **THEN** the action fails and the next one is served
+
+### Requirement: A failed iOS launch is recovered and explained
+The iOS driver SHALL stop the app and replace the runner when a launch does not return in time, and SHALL say that the app is not installed when a launch failed for that, except for Apple's own apps on a real iPhone. An `act_on_device` call that launches an app SHALL be given longer than the launch's own limit, so that the recovery runs.
+
+#### Scenario: An app that hangs as it starts
+- **WHEN** the agent launches an app whose main thread never returns from starting
+- **THEN** the action fails, and the next one is served
+
+#### Scenario: An app that is not installed
+- **WHEN** the agent launches a bundle id that is not installed
+- **THEN** the action fails and says it is not installed
+
+### Requirement: A restarted iOS runner keeps what its session set
+A runner that replaces another of the same driver SHALL keep the locale it was told, and what the appearance and orientation were before the first change.
+
+#### Scenario: A restart between a change and its restore
+- **WHEN** the runner is replaced after it set the appearance or orientation
+- **THEN** putting it back gives the value from before the change

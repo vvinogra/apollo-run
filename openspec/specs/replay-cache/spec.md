@@ -170,7 +170,7 @@ A step whose text asks to check, verify or wait to see something SHALL NOT pass 
 - **THEN** its replay makes no model call
 
 ### Requirement: The look at a replayed step
-The look SHALL be shown the screens around the last replayed action, as the check after the last step is, and what it writes down SHALL NOT count as a value the step kept.
+The look SHALL be shown the screens around the last replayed action (a wait that changed nothing is not counted as one), as the check after the last step is, and what it writes down SHALL NOT count as a value the step kept.
 
 #### Scenario: A toast from a replayed action
 - **WHEN** a replayed step shows a toast that is gone when the look is made

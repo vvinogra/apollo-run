@@ -311,7 +311,7 @@ Loading SHALL fail on a `{ns.` or `$ns.` with a reference where its name should 
 - **THEN** loading suggests `${memory.a}` and no secret name
 
 ### Requirement: The check is shown what the last action produced
-When the check-only step follows a plain-language step whose last action (a wait included) changed the screen, it SHALL also be shown the screens before and after that action, if they say more than the current one. A short-lived message the action produced SHALL count, though gone since, only when it was not on the screen before the action and nothing on the current screen contradicts it.
+When the check-only step follows a plain-language step whose last action changed the screen (a wait that changed nothing is not counted as one), it SHALL also be shown the screens before and after that action, if they say more than the current one. A short-lived message the action produced SHALL count, though gone since, only when it was not on the screen before the action and nothing on the current screen contradicts it.
 
 #### Scenario: A toast from the last step
 - **WHEN** the last step's last action shows a toast that is gone when the check looks, and `expected_state` asks for it

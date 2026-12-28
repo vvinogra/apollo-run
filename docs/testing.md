@@ -56,7 +56,7 @@ apollo then installs it before the first test, and the replay cache starts worki
 apollo-run devices  # lists the devices you can test on
 apollo-run doctor   # checks tools, devices, the driver, the model and keys, and says how to fix each problem
 apollo-run run      # with an emulator, simulator or phone connected
-apollo-run report   # opens the results in the report viewer
+apollo-run report   # serves the results; open the printed URL
 ```
 
 Results go to `./artifacts`: `junit.xml`, `summary.md`, `summary.json`, and events and screenshots

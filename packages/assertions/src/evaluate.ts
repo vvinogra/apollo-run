@@ -173,9 +173,9 @@ export function evaluateAssertion(assertion: Assertion, obs: Observation, opts: 
   }
   if ('unchecked' in assertion) {
     const sel = assertion.unchecked;
-    // Only a checkbox or switch reports a state: a label beside a switch must not pass as "off".
+    // Only a checkbox, switch or radio button reports a state: a label beside a switch must not pass as "off".
     return state(sel, (n) => (n.checked === false ? says(sel, true, 'is unchecked')
-      : says(sel, false, n.checked === true ? 'is checked' : 'is not a checkbox or switch')));
+      : says(sel, false, n.checked === true ? 'is checked' : 'is not a checkbox, switch or radio button')));
   }
   if ('enabled' in assertion) {
     const sel = assertion.enabled;

@@ -214,6 +214,11 @@ scroll, drag, pinch, go back, hide the keyboard, press keys, wait, and launch or
 test (the env file's `app` ids). Write steps with these verbs: "Tap", "Type ... into the ... field",
 "Scroll down to ...", "Go back", "Wait for the list to load".
 
+On iOS the only keys are Return, Delete and Home (Home needs the `leave-app` opt-in), and the
+keyboard can be hidden only when it has a dismiss key, which an iPhone keyboard usually lacks. For
+iOS, write a step around the app's own Done button or a tap outside the field, not "Hide the
+keyboard".
+
 The runner refuses, by policy, actions outside the app under test: going to the home screen, other
 apps, deep links, granting permissions, clearing the app's data, and device settings (rotation,
 location, dark mode, locale, network, biometrics). Do not write steps that need them without the
@@ -247,8 +252,8 @@ granting it to them.
 | `visible: <selector>` | at least one on-screen element matches |
 | `not_visible: <selector>` | none matches (confirmed on two readings) |
 | `text_equals: { target: <selector>, value: "text" }` | exactly one element matches and its text or label equals `value` |
-| `checked: <selector>` | exactly one element matches and it is checked (a switch or checkbox) |
-| `unchecked: <selector>` | exactly one element matches and it is off (a switch or checkbox) |
+| `checked: <selector>` | exactly one element matches and it is checked (a switch, checkbox or radio button) |
+| `unchecked: <selector>` | exactly one element matches and it is off (a switch, checkbox or radio button) |
 | `enabled: <selector>` / `disabled: <selector>` | exactly one element matches and it is enabled / disabled |
 | `app_in_foreground: com.example.app` | that app is in the foreground; `{ android: ..., ios: ... }` when the ids differ |
 

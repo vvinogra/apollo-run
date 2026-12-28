@@ -78,8 +78,8 @@ independent verifier model in `pro`.
 | `{ text_equals: { target: "label", value: "text" } }` | the target element's text equals `value` |
 | `{ app_in_foreground: "com.example.app" }` | that app is in the foreground |
 | `{ app_in_foreground: { android: "com.example.app", ios: "com.example.App" } }` | the same, with the app id of the device's platform |
-| `{ checked: "label" }` | the target checkbox or switch is on |
-| `{ unchecked: "label" }` | the target checkbox or switch is off |
+| `{ checked: "label" }` | the target checkbox, switch or radio button is on |
+| `{ unchecked: "label" }` | the target checkbox, switch or radio button is off |
 | `{ enabled: "label" }` | the target control is enabled |
 | `{ disabled: "label" }` | the target control is disabled |
 
@@ -98,6 +98,10 @@ If an `assert:` fails, the test fails, whatever the model says.
 
 Every object form takes `on: <role>` in a multi-device test, and `platform: android` or
 `platform: ios` to run only there (see below).
+
+On iOS the agent's only keys are Return, Delete and Home (Home needs the `leave-app` opt-in), and it
+can hide the keyboard only when the keyboard has a dismiss key (an iPhone keyboard usually has
+none). Write such a step around the app's own Done button or a tap outside the field.
 
 ### Platform-limited steps
 
@@ -137,8 +141,8 @@ An `otp` step stores the code as the runtime secret `${secrets.<save_as>}` for t
 attempt (see Runtime secrets). `totp` names the secret that holds the base32 seed; `email` names an
 entry of the env file's `inboxes:` (below). An `image` file is relative to the folder of the file
 that holds the step (a test or a flow) and must exist when the test loads. On an Android emulator
-`biometric: enroll` enrolls nothing: it passes only when finger 1 is already enrolled. What each
-platform supports is in `openspec/specs/environment-actions/spec.md`.
+`biometric: enroll` enrolls nothing: it passes when a fingerprint is already enrolled (`match` touches
+finger 1, so enroll that one). What each platform supports is in `openspec/specs/environment-actions/spec.md`.
 
 ### What loading checks
 

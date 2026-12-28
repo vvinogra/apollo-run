@@ -214,7 +214,7 @@ A tap with `repeat` above 1 SHALL reach the app as that many taps at one point. 
 - **THEN** the host sends one tap request for each tap
 
 ### Requirement: Typing without shell processes
-The Android driver SHALL type, paste and delete by injecting key events, and SHALL NOT start a shell `input` process for them.
+The Android driver SHALL NOT start a shell `input` process to type, paste or delete. It SHALL send typed characters, pastes and counted deletes as injected key events, and SHALL set the field's text in one call (`ACTION_SET_TEXT`) to clear a whole field and to put a long text into an empty one.
 
 #### Scenario: Typing an email address
 - **WHEN** the agent types `qa@example.com` into a focused field
@@ -330,3 +330,25 @@ The driver protocol SHALL NOT declare a clipboard call, since no driver implemen
 #### Scenario: Protocol
 - **WHEN** `proto/apollo/driver.proto` is read
 - **THEN** it declares neither `CopyText` nor `PasteText`
+
+### Requirement: Launch arguments reach the app
+`launch_app` `args` SHALL reach the app: on Android as String intent extras, on iOS as `-key value` launch arguments, with the text unchanged. The Android driver SHALL fail the action for an argument it cannot put in the intent, naming its key and type and not its value, and SHALL NOT start the app without it.
+
+#### Scenario: Android arguments
+- **WHEN** `launch_app` carries `args` on Android
+- **THEN** the app's intent holds each as a String extra with the same text
+
+#### Scenario: Unsupported type
+- **WHEN** the Android driver is sent an argument of a type it does not know
+- **THEN** the launch fails naming the key and the type
+
+#### Scenario: iOS arguments
+- **WHEN** `launch_app` carries `args` on iOS
+- **THEN** the app is started with `-key value` for each
+
+### Requirement: Launch starts a new process
+`launch_app` SHALL start the app in a new process on Android and iOS, stopping a running one first, so nothing the app held only in memory survives it. Data the app stored SHALL survive unless `clearState` is asked for.
+
+#### Scenario: A value kept only in memory
+- **WHEN** the app is running, holds a value it never stored, and `launch_app` runs
+- **THEN** the app starts without that value

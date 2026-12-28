@@ -675,7 +675,9 @@ it; `release_device { session }` gives it back.
   long_press, input_text, erase_text, swipe (a scroll: the finger's direction), drag, pinch, back,
   home, hide_keyboard, press_key, rotate, deep_link, launch_app, kill_app, set_location,
   set_appearance, set_locale, set_permissions, set_network, biometric, wait), with each `target` /
-  `to` an element `{ index }` or a point `{ x, y }` in screen units. Its schema
+  `to` an element `{ index }` or a point `{ x, y }` in screen units. On iOS `press_key` takes only
+  `home`, `enter` / `return` and `delete` / `backspace`, and `hide_keyboard` works only when the
+  keyboard has a dismiss key (an iPhone keyboard usually has none); otherwise the action fails. Its schema
   (`HostActionArg` in `host-action.ts`) is generated from those variants as one flat object
   with no `oneOf`, `anyOf`, `allOf`, `const` or `$ref`: `type` is an enum whose description has
   one line per action, and every other field is defined once, optional, with the actions that use

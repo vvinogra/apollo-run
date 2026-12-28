@@ -96,7 +96,7 @@ apollo-run run --suite smoke --dry-run --json     # what would run, and whether 
 apollo-run run --suite smoke --quiet --json       # stdout: one JSON document, the result
 apollo-run list --json                            # the tests and suites, without running anything
 apollo-run devices --json                         # the devices this machine can test on
-apollo-run report                                 # open the last run's reports in the local viewer
+apollo-run report                                 # serve the last run's reports; prints a URL, Ctrl-C stops
 ```
 
 | Flag | Meaning |
@@ -199,7 +199,8 @@ Read before you summarize:
    `<artifacts>/tests/<test id>/`, the id's `/` as subdirectories; one JSON event per line: steps,
    actions, assertions, verdicts) and the screenshots next to it; retries are under
    `<artifacts>/attempts/<n>/<test id>/`. MCP runs write to `artifacts/mcp/<run id>/` in the
-   workspace. `apollo-run report [dir]` opens the same files in the local viewer.
+   workspace. `apollo-run report [dir]` serves the same files in the local viewer: it prints a URL and
+   runs until Ctrl-C.
 
 Then explain what the test tried to do, where it failed, what the screen showed, and whether the
 app, the test or the environment is at fault (see **apollo-test-and-fix**). Do not ask the user to
@@ -208,8 +209,8 @@ find artifact files: the paths are in the results.
 | Verdict source | Means |
 | --- | --- |
 | `assertion` | an `assert:` failed (or could not be evaluated): deterministic, the screen did not match |
-| `verifier` | the verifier model judged an expected state false |
-| `step` | the agent could not complete a step: element not found, stuck, the step's action cap, a refused action, a model or device error |
+| `verifier` | the verifier model (`pro` profile) judged an expected state false |
+| `step` | the agent could not complete a step: element not found, stuck, the step's action cap, a refused action, a model or device error. In the default `flash` profile also a false expected state |
 | `replay` | a step replayed from the cache with no model call |
 | `budget` | a time, cost or action limit was reached, or the run was cancelled |
 | `infra` | no device, a driver, install or config failure |

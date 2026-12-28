@@ -101,7 +101,8 @@ inbox declared under `inboxes:` in the env file. It is stored as a runtime secre
 attempt only, so it is masked everywhere like any other secret.
 
 `biometric: enroll` enrolls on an iOS simulator only. On an Android emulator it enrolls nothing: it
-passes when finger 1 is already enrolled, and otherwise fails saying how to enroll one in the AVD.
+passes when a fingerprint is already enrolled (`match` touches finger 1), and otherwise fails saying
+how to enroll one in the AVD.
 Which device can do what (for example, network shaping on Android only, camera images on the Android
 emulator, only `otp` on a real iPhone) is in `openspec/specs/environment-actions/spec.md`.
 
@@ -163,8 +164,9 @@ What a test changes is also put back when it gives the device back, whether it p
 appearance, language, rotation and app permissions, and on the iOS simulator a location set with
 `set_location` and a Face ID / Touch ID enrollment made with `biometric: enroll`. A setting the test did
 not change is not read or written, and one that cannot be restored is a warning. Three limits: the iOS
-simulator cannot report a permission, so a changed one goes back to "never asked" (also one a script had
-granted before: grant it in the test's `launch_app`); the Android mock location is not restored; and a
+simulator cannot report a permission, so a changed one goes back to "never asked", also one a script had
+granted before the run (a later test that needs it can grant it in a plain-language step, with
+`--allow set-permissions`); the Android mock location is not restored; and a
 process that is killed outright restores nothing.
 
 Permission names (the `set_permissions` action) mean the same on both platforms where the platform has
@@ -215,7 +217,8 @@ action phase, so you can compare both settings on your own tests.
 give a short run of actions in one turn, such as typing into every field of a form and then tapping
 Save. Only taps, typing, keys, hiding the keyboard and back may follow the first action, each naming
 its element by index. A later action runs only while its element is still where the planner saw it
-and above the keyboard, and only after the action before it went through and changed the screen;
+and above the keyboard, and only after the action before it went through and, unless it was a tap,
+changed the screen;
 otherwise the rest is dropped and the planner looks again. Every action still counts against the
 budget.
 

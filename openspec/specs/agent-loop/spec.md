@@ -119,7 +119,7 @@ With `batch_actions` above 1 (models config, or `APOLLO_BATCH_ACTIONS`), a plann
 - **THEN** the three actions run with no planner or grounder call in between, and the next planner turn sees one history line for each
 
 ### Requirement: A batch stops when the screen is not as planned
-The loop SHALL perform a later action of a batch only when the action before it went through and changed the screen, the app under test is in front, and each of its targets, named by an element index of the planning turn, is still on screen as that turn showed it and above the keyboard. Otherwise it SHALL drop the rest, count none of it, tell the planner on its next turn, and plan again.
+The loop SHALL perform a later action of a batch only when the action before it went through and, unless it was a tap, changed the screen, the app under test is in front, and each of its targets, named by an element index of the planning turn, is still on screen as that turn showed it and above the keyboard. Otherwise it SHALL drop the rest, count none of it, tell the planner on its next turn, and plan again.
 
 #### Scenario: The screen changed under the batch
 - **WHEN** a later action's element is no longer on screen as the planning turn showed it

@@ -580,6 +580,24 @@
 //   packages/mcp/src/host-report.test.ts > export_bug_report: a captureNetwork session lists its failed requests, redacted
 // Scenario: Waiting for an HTTPS request
 //   packages/mcp/src/host.test.ts > get_network_requests: a captureNetwork session lists the requests since the last act_on_device call, redacted; the proxy is reset at release; off without it
+// Requirement: Exploration skill
+// Scenario: Seen once
+//   packages/mcp/src/install/install.test.ts > apollo-explore-app states its rules: a bug is confirmed from a fresh start, no harm, no test that would pass
+// Requirement: Explored bugs become failing tests
+// Scenario: A crash is found
+//   packages/mcp/src/install/install.test.ts > apollo-explore-app states its rules: a bug is confirmed from a fresh start, no harm, no test that would pass
+//   packages/mcp/src/host-record.test.ts > stepsOf: stopping an app and launching it again right after is one step, else each act is its own
+// Scenario: A bug no test can check
+//   packages/mcp/src/install/install.test.ts > apollo-explore-app states its rules: a bug is confirmed from a fresh start, no harm, no test that would pass
+// Requirement: Exploration does no harm
+// Scenario: An irreversible action
+//   packages/mcp/src/install/install.test.ts > apollo-explore-app states its rules: a bug is confirmed from a fresh start, no harm, no test that would pass
+// Requirement: Saved restart is one step
+// Scenario: Restart recorded
+//   packages/mcp/src/host-record.test.ts > stepsOf: stopping an app and launching it again right after is one step, else each act is its own
+// Requirement: Saved checks are tried on the screen
+// Scenario: A check that would pass with the bug
+//   packages/mcp/src/host.test.ts > save_as_test: the session\'s steps become a compiling YAML test in the tests dir; masked values, paths and overwrites are guarded
 //
 // Requirement text with no scenario of its own: SIGHUP and SIGINT (stdio.test.ts > ${signal} shuts the
 // server down gracefully), no secret value in results (runs.test.ts > secrets: env secret values never

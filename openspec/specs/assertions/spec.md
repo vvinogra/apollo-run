@@ -111,7 +111,7 @@ An assertion in `teardown` SHALL be reported in the teardown result and SHALL NO
 - **THEN** the assertion passes and no output contains the value
 
 ### Requirement: Control state checks
-`unchecked: <selector>` SHALL pass only when exactly one element matches and it is a checkbox or switch that reports unchecked. `enabled: <selector>` and `disabled: <selector>` SHALL pass only when exactly one element matches and it reports that state. An element is disabled when it or an element above it reports disabled.
+`unchecked: <selector>` SHALL pass only when exactly one element matches and it is a checkbox, switch or radio button that reports unchecked. `enabled: <selector>` and `disabled: <selector>` SHALL pass only when exactly one element matches and it reports that state. An element is disabled when it or an element above it reports disabled.
 
 #### Scenario: Switch turned off
 - **WHEN** a test asserts `unchecked: role:switch` and the switch is off
@@ -119,7 +119,7 @@ An assertion in `teardown` SHALL be reported in the teardown result and SHALL NO
 
 #### Scenario: Element that cannot be checked
 - **WHEN** `unchecked:` matches a text label
-- **THEN** the test is failed and the message says it is not a checkbox or switch
+- **THEN** the test is failed and the message says it is not a checkbox, switch or radio button
 
 #### Scenario: Text inside a disabled control
 - **WHEN** `Pay` is the text of an element that reports enabled, inside a button that reports disabled
@@ -148,7 +148,7 @@ A `role:` selector SHALL find the same kind of control on both platforms for `ch
 - **THEN** the assertion fails
 
 ### Requirement: Misspelled role names
-Loading a test SHALL fail on a role name one edit away from a known role name and suggest it. Other unknown names SHALL be accepted, since Android roles follow view class names.
+Loading a test SHALL fail on a role name of four or more characters that is one edit away from a known role name of four or more, and suggest it. Other unknown names SHALL be accepted, since Android roles follow view class names.
 
 #### Scenario: Typo
 - **WHEN** a test asserts `not_visible: role:checkbx`

@@ -4,11 +4,11 @@
 # It is not run in the apollo-run repository itself. See examples/ci/README.md for exit codes,
 # artifacts, flaky tests and sharding.
 #
-# The job checks out apollo-run at a pinned commit into ./apollo, builds it, and runs
-# `node apollo/packages/cli/dist/bin.js` from your repository's root. The published package works
-# as well: `npm install -g apollo-run@<exact version>` (it ships the Android driver APKs, so the
-# Java and driver build steps are not needed). Never install `@apollo-run/*` from the registry:
-# that scope is not owned by this project.
+# The job checks out apollo-run into ./apollo (`ref: main` as written; pin it to a commit SHA you
+# have reviewed), builds it, and runs `node apollo/packages/cli/dist/bin.js` from your repository's
+# root. The published package works as well: `npm install -g apollo-run@<exact version>` (it ships
+# the Android driver APKs, so the Java and driver build steps are not needed). Never install
+# `@apollo-run/*` from the registry: that scope is not owned by this project.
 #
 # Assumes your repository:
 #   - has an apollo workspace (apollo.config.yaml or .apollo/) whose `models:` section names a
@@ -43,7 +43,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The apollo CLI, pinned to a commit of apollo-run (adjust: a full commit SHA you have reviewed;
+      # The apollo CLI (adjust `ref:` below to a full commit SHA you have reviewed;
       # --max-run-cost-usd and --no-install below need a commit that includes them).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

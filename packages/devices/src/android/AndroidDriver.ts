@@ -26,7 +26,7 @@ import { AppMetadataError } from '../ios/app-metadata.js';
 import { assertPushContent } from '../core/push.js';
 import { ImageStage } from '../core/image.js';
 import { DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
-import { GrpcDriverBase, toProtoPermissions, type BaseDriverOptions, type Restore } from '../core/base-driver.js';
+import { GrpcDriverBase, toProtoArguments, toProtoPermissions, type BaseDriverOptions, type Restore } from '../core/base-driver.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { CaptureProcess, RecordingSlot, ScreenRecording } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
@@ -504,11 +504,15 @@ export class AndroidDriver extends GrpcDriverBase {
           try {
             await this.clearAppState(action.appId, signal);
           } catch (e) { throw new DriverActionError('launch_app', `clear state: ${(e as Error).message}`, { cause: e }); }
+        } else {
+          // Launch means a new process: the launch intent alone clears the app's screens but brings
+          // back a running process with everything it holds in memory. (Clearing the data stops it too.)
+          await this.adb.forceStop(s, action.appId, signal);
         }
         if (action.permissions) await this.applyPermissions(action.appId, action.permissions, signal);
         await this.write('launchApp', {
           appUpload: { packageName: action.appId }, allowAllPermissions: false,
-          arguments: Object.fromEntries(Object.entries(action.args ?? {}).map(([k, v]) => [k, { type: 'string', value: v }])),
+          arguments: toProtoArguments(action.args),
           permissions: {}, shouldUninstallBeforeLaunch: false,
         }, signal, 60_000);
         // Report launch failures honestly: the app must actually be in front.

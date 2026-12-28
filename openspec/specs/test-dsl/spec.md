@@ -82,7 +82,7 @@ When an env file names a build (`app_file.<platform>`) but no app id (`app.<plat
 - **THEN** the run and a host session use the bundle id in its `Info.plist`
 
 ### Requirement: Misspelled references
-Loading a test or an env variable SHALL fail when text holds a near miss of a `${variables.x}`, `${params.x}`, `${secrets.x}` or `${memory.x}` reference, naming the file, line and field and the reference that was probably meant. Text that resembles none of them, such as `${user.name}`, `${HOME}`, `${memory_size}` or `$${params.price}`, SHALL stay as written, and a test's `description` SHALL NOT be checked.
+Loading a test or an env variable SHALL fail when text holds a near miss of a `${variables.x}`, `${params.x}`, `${secrets.x}` or `${memory.x}` reference, naming the file, line and field and the reference that was probably meant. Text that resembles none of them, such as `${user.name}`, `${HOME}` or `${memory_size}`, SHALL stay as written, and a test's `description` SHALL NOT be checked.
 
 #### Scenario: Singular namespace
 - **WHEN** a step types `${secret.password}`

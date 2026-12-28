@@ -4,6 +4,7 @@
 - [x] 1.2 Backslash escape, in tests, params, flows and env variables
 - [x] 1.3 Unclosed alias at the end of the text
 - [x] 1.4 Role warnings under `not_visible`
+- [x] 1.5 References built around another, in every spelling, with no part of a name suggested
 
 ## 2. Devices and assertions
 

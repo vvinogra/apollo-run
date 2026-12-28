@@ -58,3 +58,14 @@ A test whose leased devices leave out every step of `steps` SHALL NOT pass: it i
 #### Scenario: Unpinned role on the other platform
 - **WHEN** a role without `platform:` gets an Android device and every step of the test is `platform: ios` on that role
 - **THEN** the test is an error and no step is performed
+
+### Requirement: References built around another
+Loading SHALL fail on a `{ns.` or `$ns.` with a reference where its name should be, as on a `${ns.` with one. Where a reference is built around another, or a brace carries a name on, no part of that name SHALL be suggested, and a near miss inside SHALL be reported too.
+
+#### Scenario: A reference as the name
+- **WHEN** a step types `$secrets.${memory.a}`
+- **THEN** loading fails and says a reference cannot be built around another
+
+#### Scenario: A misspelled reference inside
+- **WHEN** a step types `${secrets.otp_${memry.a}}`
+- **THEN** loading suggests `${memory.a}` and no secret name

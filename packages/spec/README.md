@@ -146,7 +146,9 @@ must exist when the test loads. What each platform supports is in
 `list` and `run --dry-run` report these, so they do not wait for the step that would meet them:
 
 - a near miss of a reference, which would be typed or matched as written: `${secret.password}`,
-  `${variable.user}`, `{secrets.x}`, `$secrets.x`, `{secret.password`. `description` is not checked;
+  `${variable.user}`, `{secrets.x}`, `$secrets.x`, `{secret.password`. A reference built around
+  another (`${secrets.otp_${memory.n}}`, `$secrets.${memory.n}`) is refused too, and no name is
+  suggested for its parts. `description` is not checked;
 - an empty or malformed selector in an `assert:` or a `remember`'s `text_of`;
 - push content no device accepts: an empty or multi-line `title` or `body`, a bad `data` key, a
   bad `android_action`;

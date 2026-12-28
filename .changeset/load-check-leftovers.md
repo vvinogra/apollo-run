@@ -14,3 +14,5 @@ Warnings are printed by `list` and `run`, listed by MCP `list_tests` and in a ru
 A backslash before reference-like text now keeps it as written (`\${env.HOME}`, `\$vars.user`), where it was rejected before; a test that had a backslash right before a real reference loses it. `role:secure_text_field` also finds Android password fields.
 
 Also: a test can no longer pass with every step left out (flow limits that contradict each other are a load error; devices that leave nothing to run make the test an error), a secret used only by a step that never runs is not required, a value remembered on both platforms of one role can be used by another, and `role:text_view` no longer finds an iOS label (`role:text` still does).
+
+A reference in place of a name (`{secrets.${memory.a}}`, `$secrets.${memory.a}`) is now rejected, and no part of a name is suggested for one built around another reference.

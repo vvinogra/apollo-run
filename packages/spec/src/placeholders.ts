@@ -139,32 +139,55 @@ export function misspelledReferences(text: string): string[] {
       : `${name ? `did you mean \${${ns}.${name}}?` : `a reference is written \${${ns}.<name>}, with letters, digits, _ and - in the name`} (to keep it as written, put a backslash before it)`;
     found.add(`"${shown}" is not a reference, so it would be used as written; ${fix}`);
   };
-  // `${secret.x}`, `${ Secrets.x }`, `${secrets:x}`, `${secrets}`, `${secrets.x`
-  for (const m of rest.matchAll(/\$\{\s*([A-Za-z]+)([^{}\n\0]*)\}?/g)) {
+  /** Whether a brace starts right at `at`, so that a name which ends there goes on. */
+  const braceAt = (at: number): boolean => /^\$?\{/.test(rest.slice(at));
+  /**
+   * Whether a blanked reference at `at` stands for the rest of `name`: there is no name, or it
+   * stops at a joiner.
+   */
+  const referenceAt = (at: number, name: string): boolean => rest[at] === '\0' && (!name || /[_-]$/.test(name));
+  // `${secret.x}`, `${ Secrets.x }`, `${secrets:x}`, `${secrets}`, `${secrets.x`. The `$` of a `${`
+  // inside is left to that one, so that it is looked at too.
+  for (const m of rest.matchAll(/\$\{\s*([A-Za-z]+)((?:(?!\$\{)[^{}\n\0])*)\}?/g)) {
     const like = namespaceLike(m[1]!);
     const tail = m[2]!;
     if (!like) continue;
     // A word that only resembles a namespace needs the `.name` that makes it a reference.
-    if (!/^\s*\./.test(tail) && !(like.exact && /^($|[\s:[/])/.test(tail))) continue;
+    const bare = tail || (rest.startsWith('${', m.index + m[0].length) ? '$' : '');
+    if (!/^\s*\./.test(tail) && !(like.exact && /^($|[\s:[/])/.test(bare))) continue;
     if (m[0].endsWith('}')) {
       flag(m[0], like.ns, /^\s*[.:/[]?\s*['"]?([A-Za-z0-9_-]+)['"]?\]?\s*$/.exec(tail)?.[1]);
     } else {
       // Never closed: the rest of the line is not part of it.
       const lead = /^\s*\.\s*([A-Za-z0-9_-]+)/.exec(tail);
-      flag(lead ? m[0].slice(0, m[0].length - tail.length + lead[0].length) : m[0], like.ns, lead?.[1], builtAround(rest.slice(m.index)));
+      const written = lead ? m[0].slice(0, m[0].length - tail.length + lead[0].length) : m[0];
+      const end = m.index + written.length;
+      const part = lead !== null && (braceAt(end) || referenceAt(end, lead[1]!));
+      flag(written, like.ns, lead?.[1], part || builtAround(rest.slice(m.index)));
     }
   }
   // `{secrets.x}`: the `$` is missing. A word that only resembles a namespace also needs the `}`,
   // or to end the text: `{env.prod && x)` is code.
-  for (const m of rest.matchAll(/(?<!\$)\{\s*([A-Za-z]+)\s*\.\s*([A-Za-z0-9_-]+)\s*\}?/g)) {
+  for (const m of rest.matchAll(/(?<!\$)\{\s*([A-Za-z]+)\s*\.\s*([A-Za-z0-9_-]*)\s*\}?/g)) {
     const like = namespaceLike(m[1]!);
-    if (like && (like.exact || m[0].endsWith('}') || m.index + m[0].length === rest.length)) flag(m[0], like.ns, m[2], builtAround(rest.slice(m.index)));
+    if (!like) continue;
+    const name = m[2]!;
+    const end = m.index + m[0].length;
+    const around = builtAround(rest.slice(m.index));
+    const held = referenceAt(end, name) && (!name || m[0].endsWith(name));
+    // With no name there is nothing to report, unless a reference stands in its place.
+    if (!name && !held && !around) continue;
+    if (!(like.exact || held || m[0].endsWith('}') || end === rest.length)) continue;
+    flag(m[0], like.ns, name, around || held || (m[0].endsWith(name) && braceAt(end)));
   }
   // `$secrets.x`: the braces are missing.
-  for (const m of rest.matchAll(/\$([A-Za-z]+)\.([A-Za-z0-9_-]+)/g)) {
+  for (const m of rest.matchAll(/\$([A-Za-z]+)\.([A-Za-z0-9_-]*)/g)) {
     const like = namespaceLike(m[1]!);
-    // Without braces, only a name that stops at a joiner shows that a reference is part of it.
-    if (like) flag(m[0], like.ns, m[2], /[_-]$/.test(m[2]!) && rest[m.index + m[0].length] === '\0');
+    const name = m[2]!;
+    const end = m.index + m[0].length;
+    // Without braces, only a name that is missing or stops at a joiner shows a reference is in it.
+    const held = referenceAt(end, name);
+    if (like && (name || held)) flag(m[0], like.ns, name, held || braceAt(end));
   }
   return [...found];
 }

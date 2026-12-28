@@ -1143,7 +1143,7 @@ test('a check-only step that acts leaves the last action step out of the cache; 
     return cachedSteps(store).map((e) => e.index).sort();
   };
   assert.deepEqual(await stored([tapNext(), done()]), [0]);
-  assert.deepEqual(await stored([act({ type: 'wait', seconds: 1 }), done()]), [0, 1]);
+  assert.deepEqual(await stored([act({ type: 'wait', seconds: 0.001 }), done()]), [0, 1]);
 
   // The same for a self-heal: the check finished the step's work, so the healed actions are not the path.
   const store = newStore();

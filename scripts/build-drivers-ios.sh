@@ -166,7 +166,8 @@ test -f "$GENERATED/apollo/driver.grpc.swift"
 if [[ "${APOLLO_IOS_ANY_CODEGEN:-}" != 1 ]] && grep -qE '^[[:space:]]*type: \.' "$GENERATED/apollo/driver.grpc.swift"; then
   cat >&2 <<HINT
 protoc-gen-grpc-swift-2 was built against a newer grpc-swift-2 than the driver pins: the generated code would not compile.
-Build it again with the driver's versions:
+Build it again with the driver's versions (from an empty .build: SwiftPM cannot take an old one back to them):
+  rm -rf grpc-swift-protobuf/.build
   cp "$RESOLVED" grpc-swift-protobuf/Package.resolved
   swift build -c release --package-path grpc-swift-protobuf --product protoc-gen-grpc-swift-2
 HINT

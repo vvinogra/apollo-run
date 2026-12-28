@@ -95,6 +95,7 @@ test('build script: a Swift code generator that does not match the pins stops th
     `for a in "$@"; do case "$a" in --swift_out=*) d="\${a#*=}/apollo"; mkdir -p "$d"; : > "$d/driver.pb.swift"; echo '${line}' > "$d/driver.grpc.swift";; esac; done`);
   writes('    type: .unary');
   assert.match(run().err, /built against a newer grpc-swift-2/);
+  assert.match(run().err, /rm -rf grpc-swift-protobuf\/\.build\n\s+cp ".*Package\.resolved"/);
   writes('    method: "Tap"');
   assert.doesNotMatch(run().err, /newer grpc-swift-2/);
 });

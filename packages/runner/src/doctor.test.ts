@@ -415,3 +415,25 @@ test('doctor: a section of apollo.config.yaml that is not read is a warning', as
   assert.equal(byId.workspace!.status, 'warn');
   assert.match(byId.workspace!.summary, /workspace at .*unknown section path: is ignored \(did you mean paths:\?\)/);
 });
+
+test('doctor: devices of an adb server on another computer are not called ready, and it says why', async (t) => {
+  for (const devices of [{ 'emulator-5554': 'device' }, {}] as Record<string, string>[]) {
+    const { report, byId } = await doctor(t, adb(devices), { env: { ANDROID_ADB_SERVER_ADDRESS: '10.0.0.2' } });
+    const c = byId['android-devices']!;
+    assert.equal(c.status, 'fail');
+    assert.match(c.summary, /adb's server counts as on another computer \(10\.0\.0\.2\).*cannot drive.*`adb forward`/);
+    assert.doesNotMatch(c.summary, /ready/);
+    if ('emulator-5554' in devices) assert.match(c.summary, /emulator-5554/);
+    assert.match(c.fix ?? '', /Run apollo-run on that computer.*name it `localhost`/);
+    assert.equal(report.ok, false);
+  }
+});
+
+test('doctor: a server on this computer, however it is named, keeps its devices ready', async (t) => {
+  // The last one counts as remote for paths and forwards, but names no other computer.
+  for (const env of [{ ANDROID_ADB_SERVER_ADDRESS: '127.1' }, { ADB_SERVER_SOCKET: 'tcp:LOCALHOST:5037' }, { ADB_SERVER_SOCKET: 'localfilesystem:/tmp/adb.sock' }] as Record<string, string>[]) {
+    const { byId } = await doctor(t, adb({ 'emulator-5554': 'device' }), { env });
+    assert.equal(byId['android-devices']!.status, 'ok', JSON.stringify(env));
+    assert.match(byId['android-devices']!.summary, /^1 device ready/);
+  }
+});

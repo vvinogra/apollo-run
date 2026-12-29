@@ -514,12 +514,23 @@ class Doctor {
   async androidDevices(adbPath: string): Promise<DoctorCheck> {
     const base = { id: 'android-devices', title: 'Android devices', platform: 'android' as const };
     let devices: DeviceInfo[];
+    const adb = new Adb({ env: this.env as NodeJS.ProcessEnv, run: this.run, adbPath });
     try {
-      const adb = new Adb({ env: this.env as NodeJS.ProcessEnv, run: this.run, adbPath });
       devices = await discoverAndroid(adb, this.opts.signal, { timeoutMs: this.timeoutMs });
     } catch (err) {
       this.opts.signal?.throwIfAborted();
       return this.blocker({ ...base, status: this.severity('android'), summary: `listing devices failed: ${messageOf(err)}`, fix: 'Restart the adb server: `adb kill-server`, then `adb start-server`.' });
+    }
+    // Its `adb forward` opens the driver's port over there. A server that names no other computer
+    // (a socket file) counts as remote too, but is here and works.
+    if (adb.remoteHost !== undefined) {
+      const listed = devices.length ? `its ${plural(devices.length, 'device')} (${devices.map((d) => d.id).join(', ')})` : 'devices there';
+      return this.blocker({
+        ...base,
+        status: this.severity('android'),
+        summary: `adb's server counts as on another computer (${adb.remoteHost}): if it is one, Android tests cannot drive or record ${listed}, since \`adb forward\` opens the driver's port there`,
+        fix: 'Run apollo-run on that computer. If the server is on this one, name it `localhost`; to use devices here, unset ADB_SERVER_HOST, ANDROID_ADB_SERVER_ADDRESS and ADB_SERVER_SOCKET.',
+      });
     }
     return this.deviceCheck(base, devices, {
       none: 'Start an emulator (Android Studio > Device Manager, or `emulator -list-avds` then `emulator -avd <name>`), or plug in a device with USB debugging on.',

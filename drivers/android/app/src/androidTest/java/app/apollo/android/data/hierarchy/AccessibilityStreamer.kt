@@ -2,6 +2,7 @@
 
 package app.apollo.android.data.hierarchy
 
+import android.app.UiAutomation
 import android.content.Context
 import android.graphics.Rect
 import android.os.Build
@@ -15,6 +16,7 @@ import android.widget.GridView
 import android.widget.ListView
 import android.widget.TableLayout
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
 import app.apollo.android.data.DeviceCache
 import app.apollo.android.debugLog
 import app.apollo.android.errorLog
@@ -25,6 +27,9 @@ import java.util.UUID
 
 object AccessibilityStreamer {
     private const val LOGTAG = "AccessibilityStreamer"
+
+    /** apollo-run: the longest a plain read of the elements waits for a quiet screen before it reads anyway. */
+    private const val PLAIN_QUIET_WAIT_MS = 2_000L
 
     // NAF excluded classes
     private val NAF_EXCLUDED_CLASSES = arrayOf(
@@ -145,8 +150,8 @@ object AccessibilityStreamer {
     }
 
     /**
-     * AN UNFILTERED TRAVERSAL over REFRESHED window roots (`getWindowRoots`,
-     * which refreshes the accessibility cache first). Same node set as
+     * AN UNFILTERED TRAVERSAL over REFRESHED window roots (the accessibility
+     * cache is cleared before they are read). Same node set as
      * [getHierarchyForStreaming]; the difference is cache freshness, which costs
      * a refresh per call and is why it is reserved for one-off requests.
      *
@@ -156,13 +161,13 @@ object AccessibilityStreamer {
      * [getHierarchy] — see its doc comment for the divergence and why it stands.
      */
     /**
-     * apollo-run: [waitForIdle] false skips the 500 ms idle wait before the cache refresh, for a
-     * caller that has just waited for the UI to go idle itself (StableObserver). UiDevice still waits
-     * for an idle screen when the window roots are read, up to Configurator's idle timeout.
+     * apollo-run: waits for a quiet screen (500 ms with no event) for at most [maxQuietWaitMs], then
+     * reads it, quiet or not.
      */
-    fun getHierarchyForStreamingRefreshed(screenWidth: Int, screenHeight: Int, waitForIdle: Boolean = true): JSONArray {
+    fun getHierarchyForStreamingRefreshed(screenWidth: Int, screenHeight: Int, maxQuietWaitMs: Long = PLAIN_QUIET_WAIT_MS): JSONArray {
         val jsonArray = JSONArray()
-        val roots = getWindowRootsInternal(true, waitForIdle)
+        refreshAccessibilityCache(maxQuietWaitMs)
+        val roots = readWindowRoots()
         for (root in roots) {
             if (root != null) {
                 val nodeInfoJsonArr =
@@ -373,9 +378,9 @@ object AccessibilityStreamer {
         return null
     }
 
-    private fun refreshAccessibilityCache(waitForIdle: Boolean = true) {
+    private fun refreshAccessibilityCache(maxQuietWaitMs: Long = 500) {
         try {
-            if (waitForIdle) DeviceCache.uiDevice.waitForIdle(500)
+            DeviceCache.uiDevice.waitForIdle(maxQuietWaitMs)
             InstrumentationRegistry.getInstrumentation().uiAutomation.serviceInfo = null
         } catch (_: NullPointerException) {
         }
@@ -384,9 +389,9 @@ object AccessibilityStreamer {
     /**
      * Get window roots using reflection with fallback
      */
-    private fun getWindowRootsInternal(refreshCache: Boolean, waitForIdle: Boolean = true): List<AccessibilityNodeInfo?> {
+    private fun getWindowRootsInternal(refreshCache: Boolean): List<AccessibilityNodeInfo?> {
         if(refreshCache) {
-            refreshAccessibilityCache(waitForIdle)
+            refreshAccessibilityCache()
         }
         val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
 
@@ -403,6 +408,31 @@ object AccessibilityStreamer {
             errorLog(LOGTAG, "Unable to call getWindowRoots: ${e.message}")
             listOf(uiAutomation.rootInActiveWindow)
         }
+    }
+
+    /**
+     * apollo-run: the roots UiDevice.getWindowRoots lists, without the wait for a quiet screen it
+     * makes first. That wait lasts up to 10 s, and only a setting for the whole process shortens it.
+     */
+    private fun readWindowRoots(): List<AccessibilityNodeInfo?> = try {
+        // UiDevice's own UiAutomation, which it has set up to list every window.
+        val uiAutomation = UiDevice::class.java.getDeclaredMethod("getUiAutomation")
+            .apply { isAccessible = true }
+            .invoke(DeviceCache.uiDevice) as UiAutomation
+        val windows = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val byDisplay = uiAutomation.windowsOnAllDisplays
+            (0 until byDisplay.size()).flatMap { byDisplay.valueAt(it) }
+        } else {
+            uiAutomation.windows
+        }
+        // A HashSet as UiDevice uses, so the elements keep the order they had.
+        val roots = HashSet<AccessibilityNodeInfo>()
+        uiAutomation.rootInActiveWindow?.let { roots.add(it) }
+        windows.forEach { window -> window.root?.let { roots.add(it) } }
+        roots.toList()
+    } catch (e: Exception) {
+        errorLog(LOGTAG, "Unable to read the window roots: ${e.message}")
+        listOf(InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow)
     }
 
     /**

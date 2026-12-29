@@ -154,9 +154,14 @@ Android:
   right holds the number when its separator and digits do.
 - `ObserveWhenStable` settles the screen on the device (`StableObserver.kt`, `SettledRead.kt`)
   and ends at its cap. `UiAutomation.waitForIdle` sleeps past its timeout when asked whether
-  it has been quiet for a long time, so that question is given up after 100 ms. The wait
-  UiDevice makes before it reads the window roots (10 s otherwise) lasts only as long as the
-  cap leaves, and at least 500 ms.
+  it has been quiet for a long time, so that question is given up after 100 ms.
+- A read of the elements (`GetHierarchy`, `GetScreenshotAndHierarchy`, each read in a settle
+  wait) waits for a quiet screen for its own limit and then lists the window roots itself:
+  `UiDevice.getWindowRoots` waits up to 10 s first, on a setting for the whole process. A plain
+  read gives the wait 2 s; a settle wait gives what its cap leaves, at least 500 ms.
+- Toasts are not listed as elements, and `ApAccessibilityListener` is not started: Android
+  sends the toast event even for a toast it then fails to draw, with no bounds and no word of
+  when it goes.
 - `SetLocale` borrows the shell's `WRITE_SETTINGS` as well as
   `CHANGE_CONFIGURATION` (Android 14 refuses the change without it), and takes a
   comma-separated list, which is what the host sends to put the languages back.

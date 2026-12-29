@@ -147,6 +147,8 @@ test('smoke: iOS simulator', { skip: !ios && 'set APOLLO_SMOKE_IOS=<udid>' }, as
     await driver.perform({ type: 'launch_app', appId: 'com.apple.Preferences' });
     await driver.waitForStable({ capMs: 5_000 });
     await assert.rejects(driver.perform({ type: 'press_key', key: 'delete' }), /no field has the keyboard/);
+    await assert.rejects(driver.perform({ type: 'input_text', text: 'nowhere' }), /no field has the keyboard/);
+    await assert.rejects(driver.perform({ type: 'erase_text', count: 2 }), /no field has the keyboard/);
   } finally {
     await driver.dispose();
   }

@@ -466,7 +466,7 @@ class XCViewHierarchyManager {
     
     /// apollo-run: set by a read that needed pieces. XCTest takes about 2 s to fail on such a screen,
     /// so it is not asked first again until the pieces show a tree one request can read.
-    static private var readInPieces = false
+    static private(set) var readInPieces = false
     
     /// apollo-run: whether XCTest can find elements of `app`. On a screen too deep for one snapshot
     /// it cannot, and an action on an XCUIElement there retries for ever.
@@ -475,9 +475,16 @@ class XCViewHierarchyManager {
     }
     
     /// apollo-run: the size of `app` in points. `frame` needs XCTest to find the app, which fails on
-    /// a screen too deep to read in one piece; a request of one level does not.
+    /// a screen too deep to read in one piece; a request of one level does not. Without that request
+    /// (it is private to XCTest) the screen's size is used, which needs no app.
     static func screenSize(of app: XCUIApplication) -> CGSize {
-        DeepSnapshot.frame(of: app)?.size ?? app.frame.size
+        DeepSnapshot.frame(of: app)?.size ?? wholeScreenSize()
+    }
+
+    /// The screen in points, as a screenshot of it has them. That can be a hair off the whole number.
+    private static func wholeScreenSize() -> CGSize {
+        let size: CGSize = XCUIScreen.main.screenshot().image.size
+        return CGSize(width: size.width.rounded(), height: size.height.rounded())
     }
     
     /// Detects system-level alerts (like permission dialogs) that appear over apps

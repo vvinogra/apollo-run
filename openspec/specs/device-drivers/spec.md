@@ -370,7 +370,7 @@ On iOS, a runner that no longer answers at release SHALL be replaced when restor
 - **THEN** release starts no runner
 
 ### Requirement: iOS text clearing
-On iOS, `input_text` with `clear` and `erase_text` without a count SHALL remove all text of the focused field, whatever its length and cursor position, and SHALL fail when they cannot confirm the field is empty. `input_text` with `clear` SHALL NOT type when clearing failed. A given `count` SHALL delete exactly that many characters before the cursor.
+On iOS, `input_text` with `clear` and `erase_text` without a count SHALL remove all text of the focused field, whatever its length and cursor position, and SHALL fail when they cannot confirm the field is empty; the empty line a web editor keeps is empty. `input_text` with `clear` SHALL NOT type when clearing failed. A given `count` SHALL delete exactly that many characters before the cursor.
 
 #### Scenario: Retype with clear
 - **WHEN** a field holds `wrong@example.com` and the test types `right@example.com` with `clear`
@@ -383,6 +383,17 @@ On iOS, `input_text` with `clear` and `erase_text` without a count SHALL remove 
 #### Scenario: No field has focus
 - **WHEN** `erase_text` without a count runs while no field has the keyboard
 - **THEN** the action fails and says so
+
+#### Scenario: A web editor
+- **WHEN** `erase_text` without a count runs on a `contenteditable` editor, which then reads one line break
+- **THEN** the action succeeds
+
+### Requirement: iOS text needs a field
+On iOS, `input_text` with text, and `erase_text` with a count, SHALL fail and say so where the driver is certain that no field has the keyboard.
+
+#### Scenario: Typing with nothing focused
+- **WHEN** the agent types while no field has the keyboard
+- **THEN** the action fails and asks for a tap on the field
 
 ### Requirement: iOS back navigation
 On iOS, `back` SHALL tap only a navigation bar's back button, and SHALL fail without tapping anything when none is on screen.
@@ -609,6 +620,17 @@ The iOS driver SHALL read a view tree that XCTest cannot take in one snapshot in
 #### Scenario: More branches than are read
 - **WHEN** a deep screen needs more than 200 further reads
 - **THEN** the observation holds what was read and says it is only part of the screen
+
+### Requirement: The iOS runner starts on an iPad simulator
+The iOS simulator runner SHALL be built with a launch screen, without which XCTest cannot put it in the background on an iPad. Where XCTest cannot, the start SHALL fail and say that erasing the simulator clears what iPadOS remembered of an older runner.
+
+#### Scenario: A new iPad simulator
+- **WHEN** a session starts on an iPad simulator that never ran the runner
+- **THEN** the driver starts
+
+#### Scenario: An iPad simulator that ran an older runner
+- **WHEN** XCTest reports it could not background the runner
+- **THEN** the error says how to erase the simulator
 
 ### Requirement: An iOS action that XCTest cannot do leaves the runner up
 The iOS driver SHALL keep serving after XCTest records a failure, other than from launching or switching apps. A tap, swipe, drag or long press SHALL NOT depend on XCTest finding an element. An action that does, and cannot, SHALL fail instead of retrying without end. On a screen too deep for that, back, pinch and dismissing the keyboard SHALL find their controls in the tree read in pieces and touch them there, and SHALL fail without touching when the tree cannot show what to touch.

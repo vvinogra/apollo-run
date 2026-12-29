@@ -10,7 +10,16 @@
 //   swiftc drivers/ios/apollo-ios-test/TypedText.swift drivers/ios/unit-tests/typed-text/main.swift -o /tmp/typed-text
 //   /tmp/typed-text "" qa@example.com q@example.com     # prints missing 13 false
 
+import Foundation
+
 var arguments = Array(CommandLine.arguments.dropFirst())
+// `--cleared`: pairs of "one-line" or "multiline" and the text left, each printing true or false.
+if arguments.first == "--cleared" {
+    for at in stride(from: 1, to: arguments.count, by: 2) {
+        print(TypedText.isCleared(arguments[at + 1], multiline: arguments[at] == "multiline"))
+    }
+    exit(0)
+}
 let secure = arguments.first == "--secure"
 if secure { arguments.removeFirst() }
 guard arguments.count % 3 == 0 else { fatalError("arguments come in groups of three") }

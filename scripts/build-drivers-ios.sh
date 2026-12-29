@@ -269,6 +269,10 @@ done
 # The runner is launched without xcodebuild, so XCTest must be inside it (see XCODE_SETTINGS).
 [[ -d "$RUNNER_PATH/Frameworks/XCTest.framework" ]] || {
   printf 'XCTest.framework is missing from %s/Frameworks: the runner would not launch\n' "$RUNNER_PATH" >&2; exit 1; }
+# Xcode's runner template has no launch screen, and without one XCTest cannot put the runner in the
+# background on an iPad ("Failed to background test runner"), so it never starts. Its signature, if
+# any, does not cover Info.plist.
+plutil -replace UILaunchScreen -xml '<dict/>' "$RUNNER_PATH/Info.plist"
 
 mkdir -p "$OUTPUT_ROOT"
 rm -rf "$OUTPUT_ROOT/apollo-ios-test-Runner.app"

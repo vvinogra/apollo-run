@@ -311,7 +311,11 @@ test('iOS: keys are refused only where there is a field to tap, and nothing is s
   const rule = /func keyTaker\(\) -> KeyTaker \{([\s\S]*?)\n\}/.exec(server)?.[1] ?? '';
   // On a screen read in pieces nothing is certain, and asking XCTest costs seconds a query.
   assert.match(rule, /^\s*(?:\/\/[^\n]*\n\s*)*if XCViewHierarchyManager\.readInPieces \{ return \.possible \}/);
-  assert.match(rule, /front\.id != XCViewHierarchyManager\.springboardBundleId\s*else \{ return \.possible \}/);
+  assert.match(rule, /guard let front = XCViewHierarchyManager\.foreground\(XCViewHierarchyManager\.availableAppIds\) else \{ return \.possible \}/);
+  // SpringBoard in front: nothing is refused there, and keys nothing is seen to take say so, but not on
+  // the home screen's search, an app of its own with the keyboard.
+  assert.match(rule, /waitForExistence[\s\S]*if springboard \{ return homeSearchHasKeyboard\(\) \? \.possible : \.unseen \}[\s\S]*app\.textFields/);
+  assert.match(server, /XCUIApplication\(bundleIdentifier: "com\.apple\.Spotlight"\)/);
   assert.match(rule, /hasKeyboardFocus == true/);
   assert.match(rule, /guard \(try\? app\.snapshot\(\)\) != nil else \{ return \.possible \}/);
   assert.match(rule, /field\.waitForExistence\(timeout: 2\) \|\| keyboard\.exists\s*\|\| XCViewHierarchyManager\.springboardApplication\.keyboards/);
@@ -378,7 +382,10 @@ test('iOS: a screen too deep for queries is acted on and typed into from the tre
   const server = read(ios, 'GrpcDriverServer.swift');
   // The focused field: by a query, else as the tree read in pieces has it.
   assert.match(server, /DeepSnapshot\.focused\(inPiece: piece\) \?\? DeepSnapshot\.read\(app\)\?\.focused/, 'the piece that held it, else the whole screen');
-  assert.match(server, /guard let current = focusedElement\(in: app\), let snapshot = current\(\)/);
+  assert.match(server, /guard let current = focusedElement\(in: app, nothingSeen: &nothingSeen\), let snapshot = current\(\)/);
+  // Nothing focused there and no keyboard, seen in a whole read: the keys sent say so.
+  assert.match(server, /reading\.complete \{\s*nothingSeen = !XCViewHierarchyManager\.holds\(reading\.tree, \.keyboard\)/);
+  assert.match(server, /return \(true, said\.isEmpty && nothingSeen && !left\.isEmpty \? nothingSeenToTakeKeys : said\)/);
   const actions = read(ios, 'ApolloActions.swift');
   // A keyboard not in a tree that holds only part of the screen is not "no keyboard".
   assert.match(actions, /guard DeepControls\.hasKeyboard\(tree\) else \{ return reading\.complete \? \(true, ""\) : \(false, cannotTell\) \}/);
@@ -390,9 +397,19 @@ test('iOS: a screen too deep for queries is acted on and typed into from the tre
 
 test('iOS: what can be checked of a text with a tab or a line break is, and a field left as it was is said so', () => {
   const server = read(ios, 'GrpcDriverServer.swift');
-  assert.match(server, /text\.firstIndex \{ "\\t\\u\{8\}\\u\{7F\}"\.contains\(\$0\) \|\| \(!field\.isMultiline && \$0\.isNewline\) \}/);
-  assert.match(server, /let typed = typeChecked\(first, into: field\)\s*guard typed\.0, !rest\.isEmpty else \{ return typed \}\s*guard performEnterTextSync\(text: rest\)/);
+  // Where a stretch ends is TypedText.endsCheck, which the Swift unit tests cover (ios-typed-text.test.ts).
+  assert.match(server, /let end = left\.firstIndex \{ TypedText\.endsCheck\(\$0, multiline: multiline\) \} \?\? left\.endIndex/);
+  assert.match(server, /let typed = typeChecked\(String\(left\[\.\.<end\]\), into: field\)/);
+  // The keys that move on go by themselves, and the keyboard is given time to move before the next stretch.
+  assert.match(server, /performEnterTextSync\(text: String\(left\[\.\.<next\]\)\)[\s\S]{0,200}if !left\.isEmpty \{ waitForFocusToSettle\(in: app\) \}/);
   assert.match(server, /return \(true, unchanged \? "the field reads as it did before typing" : ""\)/);
+});
+
+test('iOS: a toolbar button inside a wrapper of no size is listed, and a hidden input is not told to be tapped', () => {
+  const manager = read(ios, 'Managers/XCViewHierarchyManager.swift');
+  assert.match(manager, /let bar = inBar \|\| hierarchy\.elementType == Int\(XCUIElement\.ElementType\.toolbar\.rawValue\)\s*if filtered && !bar \{\s*return \[\]/);
+  assert.match(manager, /return filtered && below\.isEmpty \? \[\] : \[hierarchy\] \+ below/);
+  assert.match(read(ios, 'GrpcDriverServer.swift'), /"cannot clear: no field has the keyboard that can be read; tap a field first, or, for an input the app hides, use erase_text with a count"/);
 });
 
 test('iOS: a screen read only in part says so, and what queries still reach is read when pieces cannot be', () => {

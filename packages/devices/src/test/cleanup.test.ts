@@ -69,7 +69,7 @@ test('Ctrl-C after the forward exists removes it (iOS: runner stopped)', async (
   await ios.sig.signals.handle('SIGINT');
   await assert.rejects(s2, { reason: 'aborted' });
   assert.ok(ios.host.spawned.every((c) => c.hasExited()));
-  assert.ok(ios.host.simctlCommands().includes('simctl terminate AAAA-BBBB app.apollo.iosUITests.xctrunner'));
+  assert.ok(ios.host.simctlCommands().includes('simctl terminate AAAA-BBBB app.apollo.iosUITests.simrunner.xctrunner'));
   assert.deepEqual(readdirSync(ios.tempRoot), []);
 });
 

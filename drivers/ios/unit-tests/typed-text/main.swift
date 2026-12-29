@@ -13,6 +13,15 @@
 import Foundation
 
 var arguments = Array(CommandLine.arguments.dropFirst())
+// `--checked`: pairs of "one-line" or "multiline" and a text, each printing how many of its
+// characters can be checked in the field before a key that moves on or takes away.
+if arguments.first == "--checked" {
+    for at in stride(from: 1, to: arguments.count, by: 2) {
+        let text = arguments[at + 1]
+        print(text.prefix { !TypedText.endsCheck($0, multiline: arguments[at] == "multiline") }.count)
+    }
+    exit(0)
+}
 // `--cleared`: pairs of "one-line" or "multiline" and the text left, each printing true or false.
 if arguments.first == "--cleared" {
     for at in stride(from: 1, to: arguments.count, by: 2) {

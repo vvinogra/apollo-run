@@ -119,8 +119,9 @@ export class Devicectl {
     await this.json(['device', 'uninstall', 'app', '--device', assertUdid(udid), bundleId], { signal, timeoutMs: 120_000 });
   }
 
-  async listApps(udid: string, signal?: AbortSignal): Promise<DeviceApp[]> {
-    const result = await this.json(['device', 'info', 'apps', '--device', assertUdid(udid)], { signal, timeoutMs: 60_000 });
+  /** The apps a developer installed; with `all`, Apple's own and the rest as well. */
+  async listApps(udid: string, signal?: AbortSignal, opts: { all?: boolean } = {}): Promise<DeviceApp[]> {
+    const result = await this.json(['device', 'info', 'apps', '--device', assertUdid(udid), ...(opts.all ? ['--include-all-apps'] : [])], { signal, timeoutMs: 60_000 });
     return parseDeviceApps(result);
   }
 

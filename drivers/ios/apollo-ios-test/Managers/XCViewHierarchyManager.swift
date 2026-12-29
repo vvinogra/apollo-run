@@ -329,22 +329,26 @@ class XCViewHierarchyManager {
         return flattenedHierarchy
     }
     
-    static private func dfs(xcViewElement: XCViewElement, screenDimensions: (width: Int, height: Int)) -> [XCViewHierarchy] {
+    static private func dfs(xcViewElement: XCViewElement, screenDimensions: (width: Int, height: Int), inBar: Bool = false) -> [XCViewHierarchy] {
         let hierarchy = XCViewHierarchy(xcViewElement.root, uuid: xcViewElement.uuid, parentUUID: xcViewElement.parentUUID, children: xcViewElement.children)
         
         // Check if current element should be filtered (using passed dimensions, no recalculation)
-        if shouldFilterElement(hierarchy, screenWidth: screenDimensions.width, screenHeight: screenDimensions.height) {
+        let filtered = shouldFilterElement(hierarchy, screenWidth: screenDimensions.width, screenHeight: screenDimensions.height)
+        // apollo-run: iOS 26 holds a toolbar's buttons in a wrapper of no size, and the Done over the
+        // keyboard went with it. Inside a toolbar, such a wrapper is kept for what it holds.
+        let bar = inBar || hierarchy.elementType == Int(XCUIElement.ElementType.toolbar.rawValue)
+        if filtered && !bar {
             return []
         }
         
-        var result: [XCViewHierarchy] = [hierarchy]
+        var below: [XCViewHierarchy] = []
         
         if let children = xcViewElement.xcChildren {
             for childData in children {
-                result += dfs(xcViewElement: childData, screenDimensions: screenDimensions)
+                below += dfs(xcViewElement: childData, screenDimensions: screenDimensions, inBar: bar)
             }
         }
-        return result
+        return filtered && below.isEmpty ? [] : [hierarchy] + below
     }
     
     /// apollo-run: mark the app's elements that lie under the on-screen keyboard as not visible.
@@ -450,18 +454,20 @@ class XCViewHierarchyManager {
     /// private request is gone): the windows that one read holds, the keyboard and an alert.
     static private func reachableParts(_ app: XCUIApplication) -> [XCViewElement] {
         var parts: [XCViewElement] = app.windows.allElementsBoundByIndex.compactMap { try? elementHierarchy(xcuiElement: $0) }
-        func holds(_ tree: XCViewElement, _ type: Int) -> Bool {
-            if tree.root[XCUIElement.AttributeName(rawValue: "elementType")] as? Int == type { return true }
-            return (tree.xcChildren ?? []).contains { holds($0, type) }
-        }
         let others: [(XCUIElementQuery, XCUIElement.ElementType)] = [(app.keyboards, .keyboard), (app.alerts, .alert)]
         for (query, type) in others {
             let element = query.firstMatch
             // One that a window just read holds is not listed twice.
-            if parts.contains(where: { holds($0, Int(type.rawValue)) }) || !element.exists { continue }
+            if parts.contains(where: { holds($0, type) }) || !element.exists { continue }
             if let part = try? elementHierarchy(xcuiElement: element) { parts.append(part) }
         }
         return parts
+    }
+    
+    /// apollo-run: whether `tree` is or holds an element of `type`.
+    static func holds(_ tree: XCViewElement, _ type: XCUIElement.ElementType) -> Bool {
+        if tree.root[XCUIElement.AttributeName(rawValue: "elementType")] as? Int == Int(type.rawValue) { return true }
+        return (tree.xcChildren ?? []).contains { holds($0, type) }
     }
     
     /// apollo-run: set by a read that needed pieces. XCTest takes about 2 s to fail on such a screen,

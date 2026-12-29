@@ -1217,14 +1217,21 @@ private func fieldText(_ snapshot: XCUIElementSnapshot) -> String {
 }
 
 /// What has the keyboard, read afresh at each call: by a query, or, on a screen too deep for XCTest
-/// to answer one, from the tree read in pieces. Nil when nothing has it.
+/// to answer one, from the tree read in pieces. Nil when nothing has it; `nothingSeen` is then set
+/// if a whole read in pieces showed no keyboard either.
 @MainActor
-private func focusedElement(in app: XCUIApplication) -> (@MainActor () -> XCUIElementSnapshot?)? {
+private func focusedElement(in app: XCUIApplication, nothingSeen: inout Bool) -> (@MainActor () -> XCUIElementSnapshot?)? {
     let element = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
     // Right after a tap the focus may still be on its way, and keys sent before it are lost.
     if element.waitForExistence(timeout: 2) { return { try? element.snapshot() } }
     let reading: DeepSnapshot.Reading? = DeepSnapshot.read(app)
-    guard let first = reading?.focused, let piece = reading?.focusedPiece else { return nil }
+    guard let first = reading?.focused, let piece = reading?.focusedPiece else {
+        if XCViewHierarchyManager.readInPieces, let reading, reading.complete {
+            nothingSeen = !XCViewHierarchyManager.holds(reading.tree, .keyboard)
+                && !XCViewHierarchyManager.springboardApplication.keyboards.firstMatch.exists
+        }
+        return nil
+    }
     // A read of a very deep screen takes seconds: the one that found the field is the first answer,
     // and the next ask only for the piece it was in (the whole screen once the field left it).
     var unused = true
@@ -1248,8 +1255,8 @@ private struct TypingField {
     var isSecure: Bool { original.elementType == .secureTextField }
     var isMultiline: Bool { original.elementType == .textView }
 
-    init?(in app: XCUIApplication) {
-        guard let current = focusedElement(in: app), let snapshot = current(),
+    init?(in app: XCUIApplication, nothingSeen: inout Bool) {
+        guard let current = focusedElement(in: app, nothingSeen: &nothingSeen), let snapshot = current(),
               DeepSnapshot.textTypes.contains(snapshot.elementType)
         else { return nil }
         self.current = current
@@ -1294,21 +1301,62 @@ private struct TypingField {
 @MainActor
 private func typeCheckedSync(_ value: String) -> (Bool, String) {
     // XCUITest types CR LF as two returns: a composer would send an empty message after each line.
-    let text = value.replacingOccurrences(of: "\r\n", with: "\n")
-    let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds)
-        ?? XCViewHierarchyManager.springboardApplication
-    // A field the driver cannot read is typed into unchecked.
-    guard !text.isEmpty, let field = TypingField(in: app) else { return (performEnterTextSync(text: text), "") }
-    // A tab moves on, a delete takes away and, in a one-line field, a newline submits: what arrived
-    // cannot be read after one. What stands before the first of them is checked, the rest follows.
-    let end: String.Index = text.firstIndex { "\t\u{8}\u{7F}".contains($0) || (!field.isMultiline && $0.isNewline) } ?? text.endIndex
-    let first = String(text[..<end])
-    let rest = String(text[end...])
-    guard !first.isEmpty else { return (performEnterTextSync(text: text), "") }
-    let typed = typeChecked(first, into: field)
-    guard typed.0, !rest.isEmpty else { return typed }
-    guard performEnterTextSync(text: rest) else { return (false, "") }
-    return typed
+    var left = value.replacingOccurrences(of: "\r\n", with: "\n")[...]
+    var said = ""
+    var moved = false
+    while true {
+        let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds)
+            ?? XCViewHierarchyManager.springboardApplication
+        var nothingSeen = false
+        // A field the driver cannot read is typed into unchecked.
+        guard !left.isEmpty, let field = TypingField(in: app, nothingSeen: &nothingSeen) else {
+            guard performEnterTextSync(text: String(left)) else { return (false, "") }
+            // On a screen read in pieces nothing is asked about who takes keys before they are sent
+            // (keyTaker), so it is said from the read just made.
+            return (true, said.isEmpty && nothingSeen && !left.isEmpty ? nothingSeenToTakeKeys : said)
+        }
+        // A tab moves on, a delete takes away and, in a one-line field, a newline submits: what arrived
+        // cannot be read after one. What stands before the first of them is checked.
+        let multiline = field.isMultiline
+        let end = left.firstIndex { TypedText.endsCheck($0, multiline: multiline) } ?? left.endIndex
+        if end > left.startIndex {
+            let typed = typeChecked(String(left[..<end]), into: field)
+            guard typed.0 else {
+                return (false, moved && !typed.1.isEmpty ? "\(typed.1) (of what followed a Return, a tab or a delete)" : typed.1)
+            }
+            if said.isEmpty { said = typed.1 }
+            left = left[end...]
+        }
+        // Those keys go by themselves, and what follows them is checked in the field that then has
+        // the keyboard: never in this one before the keyboard had time to leave it.
+        let next = left.firstIndex { !TypedText.endsCheck($0, multiline: multiline) } ?? left.endIndex
+        if next > left.startIndex {
+            guard performEnterTextSync(text: String(left[..<next])) else { return (false, "") }
+            left = left[next...]
+            moved = true
+            if !left.isEmpty { waitForFocusToSettle(in: app) }
+        }
+        if left.isEmpty { return (true, said) }
+    }
+}
+
+/// Until two looks find the same element with the keyboard, or none both times.
+@MainActor
+private func waitForFocusToSettle(in app: XCUIApplication) {
+    // A look takes seconds on a screen read in pieces: one pause is all it gets.
+    if XCViewHierarchyManager.readInPieces { Thread.sleep(forTimeInterval: 0.5); return }
+    func holder() -> String {
+        let element = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
+        guard element.exists, let now = try? element.snapshot() else { return "" }
+        return "\(now.elementType.rawValue) \(now.identifier) \(now.frame)"
+    }
+    var last = holder()
+    for _ in 0..<10 {
+        Thread.sleep(forTimeInterval: 0.3)
+        let now = holder()
+        if now == last { return }
+        last = now
+    }
 }
 
 /// Type `text` into `field` and compare what it then holds with what was typed.
@@ -1403,6 +1451,14 @@ private func noted(_ result: (Bool, String), _ taker: KeyTaker) -> (Bool, String
     taker == .unseen && result.0 && result.1.isEmpty ? (true, nothingSeenToTakeKeys) : result
 }
 
+/// Search on the home screen is an app of its own, with the field and the keyboard, while SpringBoard
+/// says it is in front.
+@MainActor
+private func homeSearchHasKeyboard() -> Bool {
+    let search = XCUIApplication(bundleIdentifier: "com.apple.Spotlight")
+    return (search.state == .runningForeground || search.state == .runningBackground) && search.keyboards.firstMatch.exists
+}
+
 /// An input that is hidden, clear or of no size is not in XCTest's tree, and keys reach it all the
 /// same, with no keyboard up when the app has keys of its own or a hardware keyboard is connected.
 /// So typing is refused only where there is a field to tap instead.
@@ -1410,10 +1466,10 @@ private func noted(_ result: (Bool, String), _ taker: KeyTaker) -> (Bool, String
 private func keyTaker() -> KeyTaker {
     // Not on a screen last read in pieces: each query there takes seconds to fail.
     if XCViewHierarchyManager.readInPieces { return .possible }
-    // SpringBoard can say it is in front while an app the runner does not know is open: not certain.
-    guard let front = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds),
-          front.id != XCViewHierarchyManager.springboardBundleId
-    else { return .possible }
+    guard let front = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds) else { return .possible }
+    // SpringBoard can say it is in front while an app the runner does not know is open: not certain,
+    // so nothing is refused there, and keys nothing is seen to take are only said to be.
+    let springboard = front.id == XCViewHierarchyManager.springboardBundleId
     let app = front.app
     let field = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
     let keyboard = app.keyboards.firstMatch
@@ -1424,6 +1480,7 @@ private func keyTaker() -> KeyTaker {
     // Right after a tap the focus may still be on its way.
     if field.waitForExistence(timeout: 2) || keyboard.exists
         || XCViewHierarchyManager.springboardApplication.keyboards.firstMatch.exists { return .possible }
+    if springboard { return homeSearchHasKeyboard() ? .possible : .unseen }
     // Not a text view, which may be one that is only read, such as terms with links in them.
     let enabled = NSPredicate(format: "enabled == true")
     let toTap = [app.textFields, app.secureTextFields, app.searchFields]
@@ -1436,8 +1493,11 @@ private func keyTaker() -> KeyTaker {
 private func clearFocusedField() -> (Bool, String) {
     let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds)
         ?? XCViewHierarchyManager.springboardApplication
-    guard let field = focusedElement(in: app) else {
-        return (false, "cannot clear: no field has the keyboard; tap the field first")
+    var nothingSeen = false
+    guard let field = focusedElement(in: app, nothingSeen: &nothingSeen) else {
+        // An input the app hides can have the keyboard and is in no list XCTest makes: tapping cannot
+        // help there, and erasing a count of characters does not need to read it.
+        return (false, "cannot clear: no field has the keyboard that can be read; tap a field first, or, for an input the app hides, use erase_text with a count")
     }
     // One snapshot a read: querying a field that went away records a test failure and reads as empty.
     /// The field's value, the text in it and whether it holds lines; nil once no field has the keyboard.

@@ -91,7 +91,7 @@ test('Android: an instrumentation that does not stop turns a reset into DeviceRe
 
 test('iOS: a runner that simctl cannot terminate turns a reset into DeviceResetError; without a reset it is a cleanup error', async () => {
   const failTerminate = (host: FakeHost): void => {
-    host.hooks.unshift((call) => (call.args.includes('terminate') && call.args.includes('app.apollo.iosUITests.xctrunner')
+    host.hooks.unshift((call) => (call.args.includes('terminate') && call.args.includes('app.apollo.iosUITests.simrunner.xctrunner')
       ? { code: 1, stdout: '', stderr: 'CoreSimulatorService connection became invalid' } : undefined));
   };
   const { driver, host } = makeIos();

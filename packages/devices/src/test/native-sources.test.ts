@@ -348,7 +348,7 @@ test('iOS: a screen too deep for queries is acted on and typed into from the tre
   assert.match(read(root, 'drivers/ios/apollo-ios.xcodeproj/project.pbxproj'), /DeepControls\.swift in Sources/);
   const server = read(ios, 'GrpcDriverServer.swift');
   // The focused field: by a query, else as the tree read in pieces has it.
-  assert.match(server, /DeepSnapshot\.read\(app\)\?\.focused/);
+  assert.match(server, /DeepSnapshot\.focused\(inPiece: piece\) \?\? DeepSnapshot\.read\(app\)\?\.focused/, 'the piece that held it, else the whole screen');
   assert.match(server, /guard let current = focusedElement\(in: app\), let snapshot = current\(\)/);
   const actions = read(ios, 'ApolloActions.swift');
   // A keyboard not in a tree that holds only part of the screen is not "no keyboard".

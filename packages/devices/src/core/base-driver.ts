@@ -426,8 +426,10 @@ export abstract class GrpcDriverBase implements Driver {
         await this.write('longPress', { point: round(action.target), durationMs: action.durationMs ?? 1000 }, signal);
         return;
       case 'input_text': {
-        // The driver types a text a second time when characters went missing: a long one needs longer.
-        const typed = await this.write('enterText', { value: action.text, shouldEraseText: action.clear ?? false }, signal, 30_000 + action.text.length * 50);
+        // The driver types a text a second time when characters went missing: a long one needs longer,
+        // and so does iOS, which takes seconds for each read of a very deep screen.
+        const limit = (this.device.platform === 'ios' ? 60_000 : 30_000) + action.text.length * 50;
+        const typed = await this.write('enterText', { value: action.text, shouldEraseText: action.clear ?? false }, signal, limit);
         // iOS says here when nothing arrived; what an Android driver answers with is not for the caller.
         return this.device.platform === 'ios' && typed.message ? { note: typed.message } : undefined;
       }

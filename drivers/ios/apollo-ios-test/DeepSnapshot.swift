@@ -16,25 +16,48 @@ enum DeepSnapshot {
     /// What a field that takes typing can be.
     static let textTypes: [XCUIElement.ElementType] = [.textField, .secureTextField, .searchField, .textView, .comboBox]
 
-    /// A read in pieces: the tree, whether all of it is there, and the field that has the keyboard.
+    /// A read in pieces: the tree, whether all of it is there, the field that has the keyboard and
+    /// the element whose piece held it.
     struct Reading {
         let tree: XCViewElement
         let complete: Bool
         let focused: XCUIElementSnapshot?
+        let focusedPiece: AnyObject?
     }
 
     static func read(_ app: XCUIApplication) -> Reading? {
         guard let element = accessibilityElement(of: app), let top = piece(under: element) else { return nil }
         var focused: XCUIElementSnapshot? = nil
+        var focusedPiece: AnyObject? = nil
         let read: (tree: XCViewElement, complete: Bool) = DeepTree.assemble(
             top, levels: levels, reads: pieces,
             children: { (node: Node) -> [Node] in node.children },
             read: { (node: Node) -> Node? in accessibilityElement(of: node.snapshot).flatMap { piece(under: $0) } },
             make: { (node: Node, children: [XCViewElement]) -> XCViewElement in
-                if focused == nil, textTypes.contains(node.snapshot.elementType), hasKeyboard(node.snapshot) { focused = node.snapshot }
+                if focused == nil, takesTyping(node.snapshot) {
+                    focused = node.snapshot
+                    focusedPiece = node.piece
+                }
                 return XCViewElement(attributes: node.attributes, children: children)
             })
-        return Reading(tree: read.tree, complete: read.complete, focused: focused)
+        return Reading(tree: read.tree, complete: read.complete, focused: focused, focusedPiece: focusedPiece)
+    }
+
+    /// The focused field again, from the one piece it was found in: a whole read of a very deep
+    /// screen takes seconds, and typing is checked with several reads.
+    static func focused(inPiece element: AnyObject) -> XCUIElementSnapshot? {
+        func find(_ snapshot: XCUIElementSnapshot) -> XCUIElementSnapshot? {
+            if takesTyping(snapshot) { return snapshot }
+            for child in snapshot.children {
+                if let found = find(child) { return found }
+            }
+            return nil
+        }
+        return snapshot(of: element, levels: levels).flatMap { find($0) }
+    }
+
+    private static func takesTyping(_ snapshot: XCUIElementSnapshot) -> Bool {
+        textTypes.contains(snapshot.elementType) && hasKeyboard(snapshot)
     }
 
     /// What a query asks for as `hasKeyboardFocus`, of one snapshot.
@@ -70,15 +93,17 @@ enum DeepSnapshot {
     private struct Node {
         let snapshot: XCUIElementSnapshot
         let attributes: [XCUIElement.AttributeName: Any]
+        /// The element the piece this node is from was asked of.
+        let piece: AnyObject
 
         var children: [Node] {
             let below = attributes[XCUIElement.AttributeName(rawValue: "children")] as? [[XCUIElement.AttributeName: Any]] ?? []
-            return zip(snapshot.children, below).map { Node(snapshot: $0, attributes: $1) }
+            return zip(snapshot.children, below).map { Node(snapshot: $0, attributes: $1, piece: piece) }
         }
     }
 
     private static func piece(under element: AnyObject) -> Node? {
-        snapshot(of: element, levels: levels).map { Node(snapshot: $0, attributes: $0.dictionaryRepresentation) }
+        snapshot(of: element, levels: levels).map { Node(snapshot: $0, attributes: $0.dictionaryRepresentation, piece: element) }
     }
 
     private static func accessibilityElement(of object: Any) -> AnyObject? {

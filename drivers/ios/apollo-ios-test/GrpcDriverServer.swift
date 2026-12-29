@@ -1216,14 +1216,17 @@ private func focusedElement(in app: XCUIApplication) -> (@MainActor () -> XCUIEl
     let element = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
     // Right after a tap the focus may still be on its way, and keys sent before it are lost.
     if element.waitForExistence(timeout: 2) { return { try? element.snapshot() } }
-    let inPieces: @MainActor () -> XCUIElementSnapshot? = { DeepSnapshot.read(app)?.focused }
-    // A read of a deep screen takes seconds: the one that found the field is the first answer.
-    var found: XCUIElementSnapshot? = inPieces()
-    guard found != nil else { return nil }
+    let reading: DeepSnapshot.Reading? = DeepSnapshot.read(app)
+    guard let first = reading?.focused, let piece = reading?.focusedPiece else { return nil }
+    // A read of a very deep screen takes seconds: the one that found the field is the first answer,
+    // and the next ask only for the piece it was in (the whole screen once the field left it).
+    var unused = true
     return {
-        guard let first = found else { return inPieces() }
-        found = nil
-        return first
+        if unused {
+            unused = false
+            return first
+        }
+        return DeepSnapshot.focused(inPiece: piece) ?? DeepSnapshot.read(app)?.focused
     }
 }
 

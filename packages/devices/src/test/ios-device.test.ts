@@ -704,8 +704,10 @@ test('what the iOS driver says about a text that did not arrive is passed on', a
   await driver.start();
   rpc.on('enterText', () => ({ success: true, message: 'the field reads as it did before typing' }));
   assert.deepEqual(await driver.perform({ type: 'input_text', text: 'abc' }), { note: 'the field reads as it did before typing' });
-  rpc.on('enterText', () => ({ success: true }));
+  let limit = 0;
+  rpc.on('enterText', (_req, opts) => { limit = opts?.timeoutMs ?? 0; return { success: true }; });
   assert.equal(await driver.perform({ type: 'input_text', text: 'abc' }), undefined);
+  assert.ok(limit >= 60_000, `a very deep screen takes seconds to read, several times over: ${limit}`);
   await driver.dispose();
 });
 

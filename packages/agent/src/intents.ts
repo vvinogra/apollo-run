@@ -69,7 +69,7 @@ export const ACTION_VARIANTS = [
   v('press_key', 'Press a hardware or keyboard key, e.g. "enter".', { key: nonEmpty('key') }),
   v('rotate', 'Rotate the device. Only when the goal asks for it.', { orientation: z.enum(['portrait', 'landscape']) }),
   v('deep_link', 'Open a URL or deep link. Copy ${secrets.*} placeholders verbatim.', { url: nonEmpty('url') }),
-  v('launch_app', 'Launch or restart an app by id. `clearState` only when the goal asks for a fresh start.', {
+  v('launch_app', 'Start an app by id from scratch: a running one is stopped first and loses what it held. `clearState` only when the goal asks for a fresh start.', {
     appId: nonEmpty('appId'),
     clearState: opt(z.boolean()),
   }),

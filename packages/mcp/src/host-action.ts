@@ -61,7 +61,7 @@ export const HOST_ACTION_DESCRIPTIONS: Readonly<Record<ActionIntentType, string>
   press_key: 'Press `key`, a hardware or keyboard key, e.g. "enter". A key that leaves the app (home, app_switch, search, lock, ...) needs the leave-app opt-in.',
   rotate: 'Rotate the device to `orientation`. Needs the device-settings opt-in.',
   deep_link: 'Open `url`, a URL or deep link (on Android in the session\'s app only). Needs the deep-links opt-in.',
-  launch_app: 'Launch or restart the session\'s app (`appId`: one of acquire_device\'s appIds). `clearState` wipes its data first and needs the clear-state opt-in.',
+  launch_app: 'Restart the session\'s app, losing state (`appId`: one of acquire_device\'s appIds). `clearState` wipes data too and needs the clear-state opt-in.',
   kill_app: 'Force-stop the session\'s app (`appId`).',
   set_location: 'Set the device GPS location (`lat`, `lon`). Needs the device-settings opt-in.',
   set_appearance: 'Switch to light or dark `mode`. Needs the device-settings opt-in.',

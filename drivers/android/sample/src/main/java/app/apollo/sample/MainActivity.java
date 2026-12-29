@@ -12,6 +12,7 @@ import android.text.Selection;
 import android.text.Spanned;
 import android.text.TextWatcher;
 import android.text.method.DigitsKeyListener;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -38,6 +39,18 @@ public class MainActivity extends Activity {
         if (digits.length() <= 3) return digits.isEmpty() ? "" : "(" + digits;
         if (digits.length() <= 6) return "(" + digits.substring(0, 3) + ") " + digits.substring(3);
         return "(" + digits.substring(0, 3) + ") " + digits.substring(3, 6) + "-" + digits.substring(6);
+    }
+
+    /** Launched with draws_keys: the status, which then counts the keys the screen is given. */
+    private TextView counted;
+    private int keys;
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (counted != null && event.getAction() == KeyEvent.ACTION_DOWN && event.getUnicodeChar() != 0) {
+            counted.setText("Keys: " + ++keys);
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override
@@ -83,8 +96,10 @@ public class MainActivity extends Activity {
         help.setText("Need help?");
         help.setPadding(0, pad / 2, 0, pad / 2);
 
-        // Launched with no_focus, nothing on the screen can take focus, so typed keys go nowhere.
-        final boolean noFocus = getIntent().hasExtra("no_focus");
+        // Launched with no_focus, nothing on the screen can take focus, so typed keys go nowhere; with
+        // draws_keys, the screen takes them itself, as a game does.
+        final boolean drawsKeys = getIntent().hasExtra("draws_keys");
+        final boolean noFocus = drawsKeys || getIntent().hasExtra("no_focus");
 
         // Launched with refuse_a, the email field refuses every typed "a", as android:digits does.
         if (getIntent().hasExtra("refuse_a")) {
@@ -101,6 +116,7 @@ public class MainActivity extends Activity {
         final TextView status = new TextView(this);
         status.setId(R.id.status);
         status.setText("Signed out");
+        if (drawsKeys) counted = status;
 
         help.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { status.setText("Help opened"); }
@@ -155,6 +171,25 @@ public class MainActivity extends Activity {
                     if (!oneMore || lost >= lose) return null;
                     lost++;
                     status.setText("A key was lost");
+                    return dest.subSequence(dstart, dend);
+                }
+            } });
+        }
+
+        // Launched with late_first_try, the first 8 keys typed into the email field show only as the ninth is
+        // typed, ahead of it: a first try that arrives after all.
+        if (getIntent().hasExtra("late_first_try")) {
+            email.setFilters(new InputFilter[] { new InputFilter() {
+                private final StringBuilder held = new StringBuilder();
+                private int typed;
+
+                @Override
+                public CharSequence filter(CharSequence source, int start, int end, Spanned dest, int dstart, int dend) {
+                    boolean oneMore = (end - start) - (dend - dstart) == 1;
+                    if (!oneMore || ++typed > 9) return null;
+                    if (typed == 9) return held.toString() + source.subSequence(start, end);
+                    held.append(source.subSequence(end - 1, end));
+                    status.setText("A key was held back");
                     return dest.subSequence(dstart, dend);
                 }
             } });

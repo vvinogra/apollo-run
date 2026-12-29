@@ -1183,15 +1183,19 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     note('miss', outcome.actions.length, outcome.reason);
     if (outcome.detoured) detoured.add(index);
     if (used === 0) return live(maxActions);
-    if (maxActions - used < 1) {
-      return {
-        status: 'failed', cause: 'max-actions', reason: scrub(`max actions (${maxActions}) reached while replaying: ${outcome.reason}`),
-        actions: outcome.actions, actionsUsed: used, usage: zero(),
-      };
+    const left = maxActions - used;
+    const capped = scrub(`max actions (${maxActions}) reached while replaying: ${outcome.reason}`);
+    // Keys nothing was seen to take were sent, and only a look tells whether they had an effect: the
+    // planner gets that look also with no action left, as after the last action of a live step.
+    if (left < 1 && !outcome.unseen) {
+      return { status: 'failed', cause: 'max-actions', reason: capped, actions: outcome.actions, actionsUsed: used, usage: zero() };
     }
     // Told what the replay did, the planner does not do it again (a second tap can dismiss a permission dialog).
-    const rest = await live(maxActions - used, undefined, outcome.actions, outcome.note);
-    return { ...rest, actions: [...outcome.actions, ...rest.actions], actionsUsed: used + (rest.actionsUsed ?? rest.actions.length) };
+    const rest = await live(left, undefined, outcome.actions, outcome.note);
+    return {
+      ...rest, ...(left < 1 && rest.cause === 'max-actions' ? { reason: capped } : {}),
+      actions: [...outcome.actions, ...rest.actions], actionsUsed: used + (rest.actionsUsed ?? rest.actions.length),
+    };
   };
 
   /**
@@ -1344,8 +1348,9 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         driver: dev.driver,
         llm: llm!,
         signal: stepSignal,
-        // An observe-only step takes no action, so a test with none left still has its check.
-        maxActions: Math.max(1, maxActions),
+        // An observe-only step takes no action, so a test with none left still has its check. A turn after
+        // a replay that used every action is given none: it judges, and can act no more.
+        maxActions: performed?.length ? maxActions : Math.max(1, maxActions),
         ...(performed?.length ? { performed } : {}),
         ...(performedNote !== undefined ? { performedNote } : {}),
         ...(planned.unattended && check === undefined ? { needsApp: (obs) => planned.unattended!.some((s) => !holdsOn(s, obs, dev.platform)) } : {}),

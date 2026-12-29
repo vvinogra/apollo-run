@@ -301,7 +301,8 @@ export interface FlashStepInput {
   maxActions: number;
   /**
    * Actions a replay already performed for this step before it stopped (they are not in the step's
-   * result, and `maxActions` is what is left after them). They open the planner's history and the
+   * result, and `maxActions` is what is left after them, which may be none: the planner then only judges
+   * the screen, as after its own last action). They open the planner's history and the
    * verifier's action list, so the planner goes on from there instead of doing them again.
    */
   performed?: readonly ResolvedAction[];
@@ -925,7 +926,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
     input = { ...input, resolve: fromVault.resolve, scrub: input.scrub ? (t) => callerScrub(fromVault.scrub(t)) : fromVault.scrub };
   }
   const { goal, driver, llm, signal, maxActions } = input;
-  if (!Number.isInteger(maxActions) || maxActions < 1) throw new RangeError(`maxActions must be a positive integer, got ${maxActions}`);
+  // None left after what a replay performed: the planner still gets its turn, to judge the screen.
+  if (!Number.isInteger(maxActions) || maxActions < (input.performed?.length ? 0 : 1)) throw new RangeError(`maxActions must be a positive integer, got ${maxActions}`);
   const policy = flashPolicy(input);
   const allowedApps = policy.appIds ?? [];
   const unsupported = driver.unsupportedActions?.length ? { unsupported: driver.unsupportedActions } : {};

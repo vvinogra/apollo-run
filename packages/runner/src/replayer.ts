@@ -96,8 +96,11 @@ export interface ReplayStepInput {
 
 export type ReplayStepOutcome =
   | { kind: 'hit'; actions: ResolvedAction[]; used: number }
-  /** `note`: what the driver said of the last action performed, for whoever takes the step over. */
-  | { kind: 'miss'; reason: string; actions: ResolvedAction[]; used: number; detoured: boolean; note?: string }
+  /**
+   * `unseen`: the last action performed is typing or a key that nothing was seen to take, and `note` is
+   * what the driver said of it, for whoever takes the step over.
+   */
+  | { kind: 'miss'; reason: string; actions: ResolvedAction[]; used: number; detoured: boolean; unseen?: boolean; note?: string }
   /** The signal fired: `actions` are those performed before it. */
   | { kind: 'aborted'; actions: ResolvedAction[]; used: number };
 
@@ -190,7 +193,7 @@ const ABSENT_POLL_MS = 500;
 const textOf = (a: StepAction): string | undefined => (a.type === 'input_text' ? a.text : a.type === 'deep_link' ? a.url : undefined);
 
 class Miss extends Error {
-  constructor(message: string, readonly detoured = false, readonly note?: string) {
+  constructor(message: string, readonly detoured = false, readonly unseen = false, readonly note?: string) {
     super(message);
   }
 }
@@ -335,13 +338,13 @@ export async function replayStep(input: ReplayStepInput): Promise<ReplayStepOutc
       const selector = node ? selectorOf(node, input.scrub) : undefined;
       actions.push({ action, ...(selector ? { selector } : {}), before, after: screenshotHash(obs) });
       // The screen may have stopped taking keys since the recording, or the input may be one the app hides.
-      if (done?.unseen) throw new Miss(`${what}: ${done.note}`, true, done.note);
+      if (done?.unseen) throw new Miss(`${what}: ${done.note}`, true, true, done.note);
     }
     if (outside(obs)) throw new Miss(`the step ended outside the app under test (${JSON.stringify(frontApp(obs))} in the foreground)`);
     return { kind: 'hit', actions, used };
   } catch (err) {
     if (signal.aborted) return { kind: 'aborted', actions, used };
-    if (err instanceof Miss) return { kind: 'miss', reason: err.message, actions, used, detoured: err.detoured, ...(err.note ? { note: err.note } : {}) };
+    if (err instanceof Miss) return { kind: 'miss', reason: err.message, actions, used, detoured: err.detoured, ...(err.unseen ? { unseen: true } : {}), ...(err.note ? { note: err.note } : {}) };
     // An observation that failed (not an abort): the live loop takes over from here.
     return { kind: 'miss', reason: `replay failed: ${err instanceof Error ? err.message : String(err)}`, actions, used, detoured: false };
   }

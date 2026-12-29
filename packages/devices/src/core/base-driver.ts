@@ -79,7 +79,7 @@ export abstract class GrpcDriverBase implements Driver {
   private readonly quality: number;
   private disposed = false;
   private started = false;
-  private readonly leaseSignal: AbortSignal | undefined;
+  protected readonly leaseSignal: AbortSignal | undefined;
   /** The one in-flight driver restart; concurrent failures share it. */
   private restarting: Promise<void> | null = null;
   /**
@@ -180,7 +180,9 @@ export abstract class GrpcDriverBase implements Driver {
     // follows may still have to reset the device.
     const onSignal = new CleanupStack();
     onSignal.add(`of ${this.device.id}`, () => this.cleanUpForSignal());
-    this.unregisterSignals = this.signals.register(onSignal);
+    const unregister = this.signals.register(onSignal);
+    const untell = this.signals.tellsWhatIsLeft(() => this.whatIsLeft());
+    this.unregisterSignals = () => { unregister(); untell(); };
     const onAbort = (): void => this.lifetime.abort(signal?.reason);
     signal?.addEventListener('abort', onAbort, { once: true });
     if (signal?.aborted) onAbort();
@@ -293,7 +295,7 @@ export abstract class GrpcDriverBase implements Driver {
         if (!throughDriver || this.isShutDown()) throw e;
         // The driver can die or hang under a restore: it is replaced, and the restore made again.
         await this.restarting?.catch(() => undefined); // one the failed call began
-        if (generation === this.generation) await this.reviveForRestores();
+        if (generation === this.generation) await this.reviveForRestores(e);
         if (generation === this.generation) throw e;
         await restore(AbortSignal.timeout(RESTORE_TIMEOUT_MS));
       }
@@ -627,6 +629,20 @@ export abstract class GrpcDriverBase implements Driver {
     }
   }
 
+  /** Whether the cleanup entry of this name puts a device setting back: a forced exit lists those. */
+  protected putsBack(name: string): boolean {
+    return name.startsWith('restore ');
+  }
+
+  /** What is left changed or running where the process exits before the release is over. */
+  private whatIsLeft(): string[] {
+    const left = this.cleanup.leftOver();
+    const said = left.filter(({ name }) => this.putsBack(name)).map(({ name, why }) => `cleanup ${name}: ${why}`);
+    // The on-device driver's entry on Android, and on iOS.
+    if (left.some(({ name }) => name === 'instrumentation' || name === 'runner')) said.push('the driver on the device may still be running');
+    return said.map((line) => `${this.device.id}: ${line}`);
+  }
+
   private async cleanUpForSignal(): Promise<void> {
     this.releasing = true;
     const errors: Error[] = [];
@@ -671,18 +687,30 @@ export abstract class GrpcDriverBase implements Driver {
   }
 
   /**
+   * Whether the on-device driver can no longer act on the device, although it may still answer.
+   * `failure` is what a restore through it has just failed with.
+   */
+  protected lostTheDevice(_failure?: unknown): boolean {
+    return false;
+  }
+
+  /**
    * Replaces a driver that died since the last call, while that is still possible: none is started once
    * dispose has, and the restores it serves would fail. A restart that fails leaves them to report it.
    */
-  private async reviveForRestores(): Promise<void> {
+  private async reviveForRestores(failure?: unknown): Promise<void> {
     if (this.leaseSignal?.aborted) return;
     const generation = this.generation;
-    try {
-      await this.rpc.call('getDriverInfo', {}, { timeoutMs: 5_000 });
-    } catch (e) {
-      // A driver that no longer answers in time is as much use to the restores as a dead one.
-      if (isDriverGone(e) || (e as { code?: unknown }).code === 4 /* DEADLINE_EXCEEDED */) await this.restartOnce(undefined, generation).catch(() => undefined);
+    if (!this.lostTheDevice(failure)) {
+      try {
+        await this.rpc.call('getDriverInfo', {}, { timeoutMs: 5_000 });
+        return;
+      } catch (e) {
+        // A driver that no longer answers in time is as much use to the restores as a dead one.
+        if (!isDriverGone(e) && (e as { code?: unknown }).code !== 4 /* DEADLINE_EXCEEDED */) return;
+      }
     }
+    await this.restartOnce(undefined, generation).catch(() => undefined);
   }
 
   /** A setting the on-device driver puts back, from what it kept: release needs a living driver for it. */

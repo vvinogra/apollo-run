@@ -86,7 +86,7 @@ const DEFAULT_KILL_GRACE_MS = 2000;
  */
 const liveGroups = new Set<number>();
 let exitHookInstalled = false;
-const FORWARDED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+const FORWARDED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'] as const;
 type ForwardedSignal = (typeof FORWARDED_SIGNALS)[number];
 const signalHandlers = new Map<ForwardedSignal, () => void>();
 
@@ -130,6 +130,17 @@ function trackGroup(pid: number): void {
 function untrackGroup(pid: number): void {
   liveGroups.delete(pid);
   if (liveGroups.size === 0) uninstallSignalHandlers();
+}
+
+/**
+ * For a long-lived child the caller started in a process group of its own (`detached`), so that a
+ * signal sent to this process's group does not reach it: its group is killed when this process
+ * exits, or dies of a signal nothing handles. Returns what to call once the child has exited.
+ */
+export function killGroupWithProcess(pid: number): () => void {
+  if (IS_WINDOWS) return () => {};
+  trackGroup(pid);
+  return () => untrackGroup(pid);
 }
 
 /** Kill `pid` and every descendant in its process group (POSIX) or tree (Windows). */

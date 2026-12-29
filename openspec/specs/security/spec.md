@@ -28,7 +28,7 @@ The report and any API server SHALL bind to 127.0.0.1 and require a per-session 
 - **THEN** it gets 401
 
 ### Requirement: A handled signal kills no command
-When the application has its own listener for SIGINT, SIGTERM or SIGHUP, the process runner SHALL NOT kill commands on that signal. With no such listener it SHALL kill every command under way and let the process die of the signal. Commands still running when the process exits SHALL be killed.
+When the application has its own listener for SIGINT, SIGTERM, SIGHUP or SIGQUIT, the process runner SHALL NOT kill commands on that signal. With no such listener it SHALL kill every command under way and let the process die of the signal. Commands still running when the process exits SHALL be killed.
 
 #### Scenario: Cleanup after a signal
 - **WHEN** a signal arrives while a command runs, and the application's handler runs a command to put a setting back
@@ -43,7 +43,7 @@ When the application has its own listener for SIGINT, SIGTERM or SIGHUP, the pro
 - **THEN** the commands are killed and the process dies of the signal
 
 ### Requirement: A restore that a stop signal ends is run again
-A signal sent to the process group can still end a command in the moment it starts. A command that puts a setting back, cleans up or resets a device, and that SIGHUP, SIGINT or SIGTERM ends, SHALL be run again, at most twice. Other commands SHALL NOT be run again.
+A signal sent to the process group can still end a command in the moment it starts. A command that puts a setting back, cleans up or resets a device, and that SIGHUP, SIGINT, SIGTERM or SIGQUIT ends, SHALL be run again, at most twice. Other commands SHALL NOT be run again.
 
 #### Scenario: SIGHUP as a restore starts
 - **WHEN** SIGHUP reaches the process group as the command that puts a setting back starts

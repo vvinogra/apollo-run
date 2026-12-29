@@ -1,6 +1,6 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import type { Readable } from 'node:stream';
-import { run as securityRun, type RunOptions, type RunResult } from '@apollo-run/security';
+import { killGroupWithProcess, run as securityRun, type RunOptions, type RunResult } from '@apollo-run/security';
 
 /**
  * Process seams for the device adapters. Short commands go through
@@ -44,15 +44,19 @@ export const defaultSpawner: Spawner = (file, args, opts = {}) => {
   for (const a of [file, ...args]) {
     if (typeof a !== 'string' || a.includes('\0')) throw new TypeError(`invalid argument: ${JSON.stringify(a)}`);
   }
-  const child = nodeSpawn(file, args, { cwd: opts.cwd, env: opts.env, shell: false, windowsHide: true, stdio: [opts.stdin ?? 'ignore', 'pipe', 'pipe'] });
+  // Its own process group on POSIX: a terminal's Ctrl-C, or its closing, signals this process's
+  // group and must not reach the instrumentation or the runner, which the restores still need.
+  const detached = process.platform !== 'win32';
+  const child = nodeSpawn(file, args, { cwd: opts.cwd, env: opts.env, shell: false, windowsHide: true, detached, stdio: [opts.stdin ?? 'ignore', 'pipe', 'pipe'] });
+  const release = detached && child.pid !== undefined ? killGroupWithProcess(child.pid) : () => {};
   // Never written to; an EPIPE once the child has gone must not throw.
   child.stdin?.on('error', () => undefined);
   let exited = false;
   let code: number | null | undefined;
   let startError: Error | undefined;
   const done = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
-    child.once('error', (err) => { startError = err; exited = true; code = -1; resolve({ code: -1, signal: null }); });
-    child.once('exit', (c, s) => { exited = true; code = c; resolve({ code: c, signal: s }); });
+    child.once('error', (err) => { release(); startError = err; exited = true; code = -1; resolve({ code: -1, signal: null }); });
+    child.once('exit', (c, s) => { release(); exited = true; code = c; resolve({ code: c, signal: s }); });
   });
   return {
     pid: child.pid,

@@ -101,6 +101,9 @@ export function resolveAndroidArtifacts(env: NodeJS.ProcessEnv = process.env): A
   };
 }
 
+/** The cleanup entry that puts the rotation back again after the instrumentation's. */
+const ROTATION_ONCE_STOPPED = 'rotation, once the driver stopped';
+
 export class AndroidDriver extends GrpcDriverBase {
   /**
    * Fingerprint simulation is an emulator console command. Over a network serial (`adb connect`,
@@ -116,6 +119,8 @@ export class AndroidDriver extends GrpcDriverBase {
   private readonly readinessPollMs: number;
   private readonly helperInstall: Required<HelperInstallOptions>;
   private instrumentation: ChildHandle | null = null;
+  /** Set by the first rotation: puts the rotation settings back again and checks them. */
+  private rotationOnceStopped?: (signal: AbortSignal) => Promise<void>;
   private instrumentationLog = new LineRing(80);
   private port = 0;
   /** The local port whose forward this driver created (or may have, if aborted mid-command). */
@@ -250,6 +255,11 @@ export class AndroidDriver extends GrpcDriverBase {
       const port = this.forwardedPort;
       this.forwardedPort = null;
       if (port !== null) await this.adb.removeForward(this.serial, port);
+    });
+    // The driver's UiAutomation puts back the rotation it found as it goes, which can undo the restore
+    // made while it lived. Added before the instrumentation's entry, so it runs after that one.
+    this.cleanup.add(ROTATION_ONCE_STOPPED, async () => {
+      if (!this.leaseSignal?.aborted) await this.rotationOnceStopped?.(AbortSignal.timeout(10_000));
     });
     // Not confirmed gone (still running, or adb could not tell): a dispose with reset quarantines the device.
     this.cleanup.add('instrumentation', async () => {
@@ -451,6 +461,21 @@ export class AndroidDriver extends GrpcDriverBase {
     await this.adb.clearData(this.serial, ANDROID_TEST_PACKAGE, signal).catch(() => undefined);
     // The instrumentation runs in the target package's process (app.apollo.android), not in the test package's.
     return this.adb.waitForProcessGone(this.serial, ANDROID_DRIVER_PACKAGE, Math.min(5_000, capMs), 250, signal, this.clock);
+  }
+
+  protected override putsBack(name: string): boolean {
+    // The proxy and the radios are settings of the device too. The late rotation step has nothing to
+    // put back unless the session rotated.
+    return super.putsBack(name) || name === 'network' || name === 'network-proxy' || (name === ROTATION_ONCE_STOPPED && !!this.rotationOnceStopped);
+  }
+
+  /**
+   * `am instrument -w` holds the UiAutomation the driver acts through: once it has exited, or the
+   * device says that connection is dead, the driver still answers and can change nothing.
+   */
+  protected override lostTheDevice(failure?: unknown): boolean {
+    // The second message is the driver's own, for a read-back that came back empty.
+    return this.instrumentation?.hasExited() === true || /Dead(System|Object)Exception|could not read the permissions of /.test(failure instanceof Error ? failure.message : '');
   }
 
   protected async restartDriver(signal: AbortSignal): Promise<void> {
@@ -1046,11 +1071,22 @@ export class AndroidDriver extends GrpcDriverBase {
       if (value !== 'null' && !/^[0-3]$/.test(value)) throw new Error(`setting ${key} is ${JSON.stringify(value.slice(0, 100))}`);
       before.push([key, value]);
     }
-    return async (s) => {
+    const restore = async (s: AbortSignal): Promise<void> => {
       for (const [key, value] of before) {
         await this.baseAdb.shellChecked(this.serial, value === 'null' ? ['settings', 'delete', 'system', key] : ['settings', 'put', 'system', key, value], { signal: s });
       }
     };
+    this.rotationOnceStopped = async (s) => {
+      await restore(s);
+      // Read back auto-rotate, and the user's rotation where that is what holds the screen.
+      const held = new Map(before).get('accelerometer_rotation') === '0';
+      for (const [key, value] of before) {
+        if (value === 'null' || (key === 'user_rotation' && !held)) continue;
+        const now = (await this.baseAdb.shellChecked(this.serial, ['settings', 'get', 'system', key], { signal: s })).trim();
+        if (now !== value) throw new Error(`left changed: ${key} is ${JSON.stringify(now.slice(0, 100))}, it was ${value}`);
+      }
+    };
+    return restore;
   }
 
   /** The system's locale list. Put back through the driver: writing the setting alone changes nothing. */

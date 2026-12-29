@@ -615,6 +615,9 @@ object ApolloActions {
      */
     private fun permissionStates(packageName: String): Map<String, PermissionState> {
         val dump = shell("dumpsys", "package", packageName)
+        // Nothing comes back once the UiAutomation connection is gone: that is no answer, not a
+        // package that requested no permission.
+        check(dump.contains("Package [$packageName]")) { "could not read the permissions of $packageName back: dumpsys package did not list it" }
         val line = Regex("""^\s*([A-Za-z0-9_.]+): granted=(true|false)(?:, flags=\[\s*([^\]]*)\])?""")
         val out = mutableMapOf<String, PermissionState>()
         var inRuntime = false

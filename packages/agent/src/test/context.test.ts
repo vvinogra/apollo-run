@@ -770,3 +770,12 @@ test('an end screen drawn as the current screen is does not send that image twic
   // Drawn differently, it is sent.
   assert.deepEqual(shotIds(plannerMessage({ goal: 'g', observation: screen(3), observeOnly: true, ended })), [2, 3]);
 });
+
+test('no screenshot is reported dropped when the end screen is the current one', () => {
+  const alone = { goal: 'g', observation: screen(1), observeOnly: true, platform: 'android' as const };
+  const floor = fitPlannerPrompt(alone, []);
+  assert.ok(floor.ok);
+  const none = fitPlannerPrompt({ ...alone, ended: { before: screen(2), after: screen(1) } }, [], cap(floor.tokens + 50));
+  assert.ok(none.ok && none.reduced);
+  assert.equal(none.reduced.droppedScreenshot, undefined);
+});

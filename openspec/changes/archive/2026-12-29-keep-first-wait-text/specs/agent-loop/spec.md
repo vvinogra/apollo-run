@@ -8,7 +8,7 @@ The element list of the screen after a check's own first wait SHALL be left out 
 - **THEN** the planner is still given that text in a list
 
 ### Requirement: A check's planner is not sent the current image twice
-When the screen an action or a first wait ended on is drawn exactly as the current screen is, a check's planner SHALL be told so rather than be sent that screenshot again.
+When the screen the step before ended on (after its last action, or its first wait if it only waited) is drawn exactly as the current screen is, a check's planner SHALL be told so rather than be sent that screenshot again.
 
 #### Scenario: Nothing was drawn since
 - **WHEN** the screen the last action ended on is still the one on the device

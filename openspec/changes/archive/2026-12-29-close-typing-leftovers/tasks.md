@@ -1,0 +1,2 @@
+- [x] Fix the typing cases and note unseen blind typing, with JVM, host and device tests
+- [x] Say that `launch_app` restarts the app in the prompts, tool descriptions and docs

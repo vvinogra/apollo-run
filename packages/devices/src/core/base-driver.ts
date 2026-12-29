@@ -540,6 +540,9 @@ export abstract class GrpcDriverBase implements Driver {
         // and so does iOS, which takes seconds for each read of a very deep screen.
         const limit = (this.device.platform === 'ios' ? 60_000 : 30_000) + action.text.length * 50;
         const typed = await this.write('enterText', { value: action.text, shouldEraseText: action.clear ?? false }, signal, limit);
+        // Android: no field was seen to hold the text. Not `unseen`, as for a game or a terminal that
+        // is how typing goes: a replay would miss every time.
+        if (this.device.platform === 'android') return typed.message ? { note: typed.message } : undefined;
         return this.iosNote(typed);
       }
       case 'erase_text':
@@ -746,7 +749,8 @@ export abstract class GrpcDriverBase implements Driver {
 
   /**
    * iOS says on a success what the caller should know: that nothing arrived, or that nothing was
-   * seen to take it. What an Android driver answers with is not for the caller.
+   * seen to take it. What an Android driver answers with is not for the caller, except to
+   * `input_text` (see `perform`).
    */
   private iosNote(res: { message?: string }): PerformResult | undefined {
     if (this.device.platform !== 'ios' || !res.message) return undefined;

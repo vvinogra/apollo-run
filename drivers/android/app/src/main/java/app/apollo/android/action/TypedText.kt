@@ -162,7 +162,8 @@ fun typeIntoClearedField(field: TypedField, value: String, log: (String) -> Unit
  *
  * Nothing is judged while the field still changes, so keys that are late are not typed again. A field
  * that holds keys of the text before or after the whole text got them twice, and is set to the text; so is, after a second typing, one that
- * holds a start of the text and then all of it but one or two keys.
+ * holds a start of the text and then all of it but one or two keys. A password, which shows only a
+ * length, fails where after a second typing it shows the text's length twice over.
  *
  * A text with a line break is never typed again, as the break may have sent what came before it. It goes
  * in in one go (pasted or set), so no key is lost, and what the field made of it is left so. A field that
@@ -266,6 +267,9 @@ private fun holdsWhole(before: FieldText?, now: FieldText, value: String): Boole
     }
 }
 
+/** What [checkBlindTyping] answers when it passes without having seen the text arrive. */
+const val TEXT_NOT_SEEN = "no field was seen to hold the text as typed: check that the input had an effect"
+
 /**
  * Checks what arrived when no field had focus as typing started: a key can give a field focus before the
  * keyboard is connected to it, and the keys then arrive out of order or partly, and typing can move on
@@ -279,15 +283,17 @@ private fun holdsWhole(before: FieldText?, now: FieldText, value: String): Boole
  * Keys out of order in one field are set right. Lost ones fail, but not before API 26, where a hint
  * reads like a value. When no field took anything and the screen looks as it did, the text went nowhere
  * and that fails too; a screen that changed is a game's or a terminal's, and is not checked.
+ *
+ * Returns null when the text was seen to arrive, and [TEXT_NOT_SEEN] when it passes without that.
  */
-fun checkBlindTyping(screen: BlindScreen, before: List<FieldText>, value: String, log: (String) -> Unit) {
+fun checkBlindTyping(screen: BlindScreen, before: List<FieldText>, value: String, log: (String) -> Unit): String? {
     val was = before.associateBy { it.id }
     fun seen() = screen.fields().filter { it.id in was || it.focused }
     // In one field, or split over several.
     fun whole(fields: List<FieldText>) = fields.any { holdsWhole(was[it.id], it, value) } ||
         fields.joinToString("") { newText(was[it.id], it).text } == value
     var fields = seen()
-    if (whole(fields)) return
+    if (whole(fields)) return null
     // Looked at as the keys land too: a toast or an error they brought up may be gone later.
     var changed = screen.changed()
     var rounds = 0
@@ -297,8 +303,9 @@ fun checkBlindTyping(screen: BlindScreen, before: List<FieldText>, value: String
         fields = seen()
         if (fields.isEmpty() && rounds % ROUNDS_A_LOOK == 0) changed = changed || screen.changed()
     }
-    if (whole(fields)) return
+    if (whole(fields)) return null
 
+    fun formatted(text: String) = unformatted(text) == unformatted(value)
     var news = fields.map { newText(was[it.id], it) }.filter { it.text.isNotEmpty() }
     // A password the keys replaced may show no more dots than before, so nothing in it is new: the only
     // filled one, if focused, is then judged by all it shows, where that is more than half of the text and
@@ -314,7 +321,7 @@ fun checkBlindTyping(screen: BlindScreen, before: List<FieldText>, value: String
         check(value.isBlank() || changed || screen.changed()) {
             "none of the ${value.length} characters typed reached a field, and the screen did not change"
         }
-        return
+        return TEXT_NOT_SEEN.takeUnless { value.isBlank() }
     }
     val one = news.singleOrNull()
     val masked = news.any { it.field.masked }
@@ -326,7 +333,8 @@ fun checkBlindTyping(screen: BlindScreen, before: List<FieldText>, value: String
     val limit = one?.field?.maxLength ?: -1
     val room = if (one == null || limit < 0) -1 else maxOf(0, limit - (one.field.text.length - one.text.length))
     when (judgePart(masked, part, value, room)) {
-        TypedText.WHOLE, TypedText.CHANGED -> return
+        TypedText.WHOLE -> return null
+        TypedText.CHANGED -> return TEXT_NOT_SEEN.takeUnless { !masked && formatted(part) }
         TypedText.TOO_LONG -> throw cutByLimit(part, value, limit)
         TypedText.REORDERED -> {
             val failed = "$count out of order, and the field did not take the text set"
@@ -342,11 +350,13 @@ fun checkBlindTyping(screen: BlindScreen, before: List<FieldText>, value: String
         TypedText.CUT_OFF, TypedText.GAPPED -> {
             // A text with a line break is pasted in one go, and a field may drop what formats a number:
             // neither is keys lost.
-            if (value.hasLineBreak || (!masked && unformatted(part) == unformatted(value))) return
-            if (appeared && part.length * 2 <= value.length) return
+            if (!masked && formatted(part)) return null
+            if (value.hasLineBreak || (appeared && part.length * 2 <= value.length)) return TEXT_NOT_SEEN
             check(!screen.tellsHint) { "$count in a field that took focus while they were typed" }
+            return TEXT_NOT_SEEN
         }
     }
+    return null
 }
 
 /** How often a field that still changes is waited for before it is judged as it is; kept well within the host's deadline. */
@@ -425,13 +435,19 @@ private class Typing(
                 typedAgain = true
                 changed = field.type(value, replacesAll)
                 full = look(field.read(whole)) ?: return
-                check(changed || !nothingNew(full)) { "none of the ${value.length} characters typed reached the field" }
-                if (!field.masked && same(full, whole)) full = lookForBoth() ?: return
+                // A field that draws its own text may have taken both tries and show neither.
+                check(changed || !nothingNew(full)) {
+                    "none of the ${value.length} characters typed reached the field as far as it reads, although " +
+                        "they were typed twice: it may hold them twice, so look at it before typing again"
+                }
+                if (same(full, whole)) full = lookForBoth() ?: return
             }
+            checkNotTypedTwice(full)
             part = part(full) ?: return
         }
         if (!same(full, whole)) {
             full = atRest(full) ?: return
+            checkNotTypedTwice(full)
             part = part(full) ?: return
         }
         if (swallowedByPrefix(part, full)) typeAfterPrefix() else putRight(part, full)
@@ -461,6 +477,20 @@ private class Typing(
         val later = look(field.read(head + value + value + tail)) ?: return null
         // Only more text says the first try came in after all: a field that took the text may cut or empty it.
         return if (later.length > whole.length) later else whole
+    }
+
+    /**
+     * A password shows only a length. After a second typing, the text's length twice over is the first
+     * try having arrived after all; less than that may be what a field that formats its value shows, and
+     * is left alone. The password is not set right: the app may have acted on what arrived, and would
+     * again.
+     */
+    private fun checkNotTypedTwice(full: String) {
+        val shown = full.length - head.length - tail.length
+        check(!field.masked || !typedAgain || shown != 2 * value.length) {
+            "$shown characters arrived for the ${value.length} typed: they were typed twice, so look at the " +
+                "screen before emptying the field and typing again"
+        }
     }
 
     /**
@@ -633,8 +663,9 @@ private class Typing(
         typedAgain = true
         val changed = field.type(value, replacesAll)
         var again = look(field.read(whole)) ?: return
-        if (!field.masked && same(again, whole)) again = lookForBoth() ?: return
+        if (same(again, whole)) again = lookForBoth() ?: return
         if (!same(again, whole)) again = atRest(again) ?: return
+        checkNotTypedTwice(again)
         val second = part(again) ?: return
         if (arrivedTwice(second)) return setOnce(second, again)
         // The same again: the field's own rule.

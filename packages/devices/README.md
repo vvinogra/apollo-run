@@ -46,12 +46,17 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
   `simctl io recordVideo`, `log stream`) through a `Spawner` that also refuses a
   shell. Arguments for `adb shell` are quoted for the device's `sh`, and app ids,
   locales and URLs are validated.
+- **adb**: the one under `ANDROID_HOME` / `ANDROID_SDK_ROOT`, else on `PATH`, run by its full
+  path; `scrcpy` is given it in `ADB`, and every `adb` process gets the `Adb`'s environment.
 - **adb server**: `-H`/`-P` come from options or `ADB_SERVER_HOST` /
   `ANDROID_ADB_SERVER_PORT`, and `-s <serial>` is always passed. `adb` itself also reads
   `ADB_SERVER_SOCKET` (only when given no `-H` or `-P`) and `ANDROID_ADB_SERVER_ADDRESS`; a server
   that they or `-H` name on another computer is treated as remote (no host paths for it, no
   forwards for network capture). `scrcpy` is told what `-H` and `-P` say through `adb`'s own
-  variables, so a recording asks the same server.
+  variables, so a recording asks the same server. The driver's port is reached on `127.0.0.1`
+  and `scrcpy` gets no `--tunnel-host`, so neither works through a server on another computer, and
+  their errors say so: connecting straight there would send the session token, typed text and the
+  screen unencrypted.
 - **Ports**: one allocator per process; the same port is used on both sides of
   the forward, the forward is checked in `adb forward --list`, and only our own
   forward is removed (never `--remove-all`).

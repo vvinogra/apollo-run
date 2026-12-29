@@ -370,7 +370,7 @@ On iOS, a runner that no longer answers at release SHALL be replaced when restor
 - **THEN** release starts no runner
 
 ### Requirement: iOS text clearing
-On iOS, `input_text` with `clear` and `erase_text` without a count SHALL remove all text of the focused field, whatever its length and cursor position, and SHALL fail when they cannot confirm the field is empty. `input_text` with `clear` SHALL NOT type when clearing failed. A given `count` SHALL delete exactly that many characters before the cursor.
+On iOS, `input_text` with `clear` and `erase_text` without a count SHALL remove all text of the focused field, whatever its length and cursor position, and SHALL fail when they cannot confirm the field is empty; the empty line a web editor keeps is empty. `input_text` with `clear` SHALL NOT type when clearing failed. A given `count` SHALL delete exactly that many characters before the cursor.
 
 #### Scenario: Retype with clear
 - **WHEN** a field holds `wrong@example.com` and the test types `right@example.com` with `clear`
@@ -383,6 +383,17 @@ On iOS, `input_text` with `clear` and `erase_text` without a count SHALL remove 
 #### Scenario: No field has focus
 - **WHEN** `erase_text` without a count runs while no field has the keyboard
 - **THEN** the action fails and says so
+
+#### Scenario: A web editor
+- **WHEN** `erase_text` without a count runs on a `contenteditable` editor, which then reads one line break
+- **THEN** the action succeeds
+
+### Requirement: iOS text needs a field
+On iOS, `input_text` with text, and `erase_text` with a count, SHALL fail and say so where the driver is certain that no field has the keyboard.
+
+#### Scenario: Typing with nothing focused
+- **WHEN** the agent types while no field has the keyboard
+- **THEN** the action fails and asks for a tap on the field
 
 ### Requirement: iOS back navigation
 On iOS, `back` SHALL tap only a navigation bar's back button, and SHALL fail without tapping anything when none is on screen.
@@ -610,6 +621,17 @@ The iOS driver SHALL read a view tree that XCTest cannot take in one snapshot in
 - **WHEN** a deep screen needs more than 200 further reads
 - **THEN** the observation holds what was read and says it is only part of the screen
 
+### Requirement: The iOS runner starts on an iPad simulator
+The iOS simulator runner SHALL be built with a launch screen, without which XCTest cannot put it in the background on an iPad. Where XCTest cannot, the start SHALL fail and say that erasing the simulator clears what iPadOS remembered of an older runner.
+
+#### Scenario: A new iPad simulator
+- **WHEN** a session starts on an iPad simulator that never ran the runner
+- **THEN** the driver starts
+
+#### Scenario: An iPad simulator that ran an older runner
+- **WHEN** XCTest reports it could not background the runner
+- **THEN** the error says how to erase the simulator
+
 ### Requirement: An iOS action that XCTest cannot do leaves the runner up
 The iOS driver SHALL keep serving after XCTest records a failure, other than from launching or switching apps. A tap, swipe, drag or long press SHALL NOT depend on XCTest finding an element. An action that does, and cannot, SHALL fail instead of retrying without end. On a screen too deep for that, back, pinch and dismissing the keyboard SHALL find their controls in the tree read in pieces and touch them there, and SHALL fail without touching when the tree cannot show what to touch.
 
@@ -793,7 +815,7 @@ After a second Ctrl-C during `apollo-run run`, a runner or port-forward process 
 - **THEN** it is killed before the process exits
 
 ### Requirement: An Android recording asks the same adb server
-apollo-run SHALL start `scrcpy` so that its `adb` asks the server apollo-run's own commands ask. When apollo-run passes `-H` or `-P`, `scrcpy` SHALL get the same in `ANDROID_ADB_SERVER_ADDRESS` and `ANDROID_ADB_SERVER_PORT`, without `ADB_SERVER_SOCKET`.
+apollo-run SHALL start `scrcpy` so that its `adb` asks the server apollo-run's own commands ask. When apollo-run passes `-H` or `-P`, `scrcpy` SHALL get the same in `ANDROID_ADB_SERVER_ADDRESS` and `ANDROID_ADB_SERVER_PORT`, without `ADB_SERVER_SOCKET`. For a server on another computer, a recording that fails, or writes no video, SHALL fail saying that the server is on another computer.
 
 #### Scenario: A port beside a socket
 - **WHEN** a recording starts with `ADB_SERVER_SOCKET` naming one server and `ANDROID_ADB_SERVER_PORT` set
@@ -802,6 +824,36 @@ apollo-run SHALL start `scrcpy` so that its `adb` asks the server apollo-run's o
 #### Scenario: A host named by ADB_SERVER_HOST
 - **WHEN** a recording starts with `ADB_SERVER_HOST` set
 - **THEN** `scrcpy` gets that host in `ANDROID_ADB_SERVER_ADDRESS`
+
+#### Scenario: A recorder that gives up behind a server on another computer
+- **WHEN** `scrcpy` fails and the server counts as on another computer
+- **THEN** the error names that computer and says to run apollo-run on it
+
+#### Scenario: A stop before the recorder has given up
+- **WHEN** a recording through a server on another computer stops cleanly with no video file
+- **THEN** stopping fails, saying no video was written and why
+
+### Requirement: apollo-run runs one adb
+apollo-run SHALL run `adb` by the full path of `$ANDROID_HOME/platform-tools/adb`, else `$ANDROID_SDK_ROOT`'s, else the one on `PATH`, and SHALL give that path to a program that runs `adb` itself (`ADB` for `scrcpy`). Every `adb` process SHALL get the environment by which apollo-run judged where the server is.
+
+#### Scenario: A recording with an SDK adb
+- **WHEN** `ANDROID_HOME` has an `adb` and `PATH` has another
+- **THEN** `scrcpy` gets the SDK's `adb` in `ADB`
+
+#### Scenario: A recording with the adb on PATH
+- **WHEN** neither SDK variable is set
+- **THEN** `scrcpy` gets the full path of the `adb` on `PATH`
+
+### Requirement: The driver's forwarded port is reached on this computer
+apollo-run SHALL connect to the Android driver on `127.0.0.1` and never through an HTTP proxy. When the driver does not answer and the adb server counts as on another computer, the error SHALL say that `adb forward` opened the driver's port on that computer.
+
+#### Scenario: Nothing answers behind a server on another computer
+- **WHEN** `ADB_SERVER_HOST` is `10.0.0.2` and nothing answers on the driver's port
+- **THEN** the error names that computer, the port and `127.0.0.1`
+
+#### Scenario: A proxy in the environment
+- **WHEN** `http_proxy` is set
+- **THEN** the driver is still reached directly
 
 ### Requirement: Settle wait ends at its cap
 A settle wait on an Android driver with `observe_when_stable` SHALL end at its cap. Past it, the driver SHALL wait for a quiet screen only up to half a second before each read of the elements; the rest of the call SHALL be the time that capturing, reading and encoding take.

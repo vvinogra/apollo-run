@@ -145,6 +145,19 @@ test('iOS runner that exits during startup is reported as process_exited', async
   await assert.rejects(driver.start(), { reason: 'process_exited' });
 });
 
+test('iOS runner that XCTest cannot put in the background says how to get the simulator out of it', async () => {
+  const { driver, rpc, host } = makeIos({ readinessTimeoutMs: 500 });
+  rpc.on('getHierarchy', () => {
+    const runner = host.spawned.at(-1)!;
+    if (!runner.hasExited()) {
+      runner.stderr.write('Failed to initialize for UI testing: Error Domain=com.apple.dt.xctest.ui-testing.error Code=10300 "Failed to background test runner within 30.0s."\n');
+      setImmediate(() => runner.exit(0));
+    }
+    throw Object.assign(new Error('UNAVAILABLE'), { code: 14 });
+  });
+  await assert.rejects(driver.start(), { reason: 'process_exited', message: /Hint: .*xcrun simctl erase AAAA-BBBB, which deletes its apps and data/ });
+});
+
 test('a started driver records how long it took to answer, and on which launch', async () => {
   for (const make of [makeAndroid, makeIos]) {
     const quick = make({ clock: new FakeClock() });

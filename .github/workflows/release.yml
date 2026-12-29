@@ -22,9 +22,10 @@ name: release
 # it. The package gets a provenance statement linking it to this run.
 #
 # The workflow's parts: `version` reads the version and decides whether this
-# push is a release; `ios-runner` (macOS), `report-viewer` and `build` have no
-# secrets and no OIDC token: they build the drivers, test and pack, and on a manual
-# run (workflow_dispatch) `build` stops there with `npm publish --dry-run`.
+# push is a release; `ios-runner` (macOS), `report-viewer`, `capture-tests` and
+# `build` have no secrets and no OIDC token: they build the drivers, test and
+# pack, and on a manual run (workflow_dispatch) `build` stops there with
+# `npm publish --dry-run`.
 # `publish` runs in the `npm` environment (allow `main` in its deployment
 # rules) with `id-token: write` and only uploads the tarball `build` made;
 # `github-release` then tags the commit and creates the GitHub release, and
@@ -194,8 +195,42 @@ jobs:
           APOLLO_E2E_REQUIRE_BROWSER: '1'
         run: npm run test:e2e-report
 
+  # The suite again with mitmproxy, so the network capture and addon tests run instead of skipping as
+  # they do in `build`. pip installs it, so it is kept out of the job that makes what gets published.
+  capture-tests:
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    # Named, not `-latest`, as in ci.yml: every pull request runs mitmproxy on this image's Python.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: npm ci
+      # mitmproxy, pinned as in ci.yml.
+      - name: Install mitmproxy
+        run: |
+          python3 -m venv "$RUNNER_TEMP/mitm"
+          "$RUNNER_TEMP/mitm/bin/pip" install --quiet mitmproxy==12.3.1
+          "$RUNNER_TEMP/mitm/bin/mitmdump" --version
+          "$RUNNER_TEMP/mitm/bin/python" -c 'import mitmproxy.test.taddons'
+          echo "$RUNNER_TEMP/mitm/bin" >> "$GITHUB_PATH"
+          echo "APOLLO_MITM_PYTHON=$RUNNER_TEMP/mitm/bin/python" >> "$GITHUB_ENV"
+      # The whole suite, so that a test that needs mitmproxy runs whichever package it is in.
+      - name: npm test
+        run: |
+          export TMPDIR="$RUNNER_TEMP/apollo-tests"
+          mkdir -p "$TMPDIR"
+          npm test
+
   build:
-    needs: [version, ios-runner, report-viewer]
+    needs: [version, ios-runner, report-viewer, capture-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -213,14 +248,6 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
-      # mitmproxy, pinned as in ci.yml, so the network capture and addon tests run below instead of
-      # skipping. Only that step gets it: the steps that make the package do not.
-      - name: Install mitmproxy
-        run: |
-          python3 -m venv "$RUNNER_TEMP/mitm"
-          "$RUNNER_TEMP/mitm/bin/pip" install --quiet mitmproxy==12.3.1
-          "$RUNNER_TEMP/mitm/bin/mitmdump" --version
-          "$RUNNER_TEMP/mitm/bin/python" -c 'import mitmproxy.test.taddons'
       # The full suite runs on a clean checkout, as in CI, before any driver is built or unpacked
       # into the tree.
       - name: npm test
@@ -228,7 +255,7 @@ jobs:
           npm run build
           export TMPDIR="$RUNNER_TEMP/apollo-tests"
           mkdir -p "$TMPDIR"
-          PATH="$RUNNER_TEMP/mitm/bin:$PATH" APOLLO_MITM_PYTHON="$RUNNER_TEMP/mitm/bin/python" npm test
+          npm test
       # ubuntu-latest ships the Android SDK in ANDROID_HOME.
       - name: Build the Android driver APKs
         run: scripts/build-drivers-android.sh

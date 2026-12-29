@@ -467,6 +467,9 @@ export class IosDeviceDriver extends GrpcDriverBase {
       throw e;
     }
     const file = resolve(path);
+    // A mend still ending an app or replacing the runner would hold up what follows.
+    await this.mended(signal);
+    this.assertAlive(); // released while waiting: nothing is installed then
     await this.deviceInstall(file, signal);
     this.installed.set(meta.bundleId, file);
     await this.syncAppIds(signal);

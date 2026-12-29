@@ -1,8 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { launchFailure, type LaunchRecovery } from '../ios/launch-failure.js';
 import { DriverActionError } from '../types.js';
-import { makeIos } from './helpers.js';
+import { makeXmlPlist } from './fixtures-zip-plist.js';
+import { makeIos, testTempDir } from './helpers.js';
 
 const gone = (): Error => Object.assign(new Error('14 UNAVAILABLE: Connection dropped'), { code: 14 });
 const late = (): Error => Object.assign(new Error('4 DEADLINE_EXCEEDED: Deadline exceeded after 60.002s'), { code: 4 });
@@ -105,6 +108,43 @@ test('iOS: a launch the caller gave up on does not leave the runner held', async
   assert.equal(servedBy, 2, 'the call after it waits for the new runner');
   assert.ok(host.calls.slice(before).some((c) => c.args.join(' ').startsWith('simctl terminate') && c.args.at(-1) === 'com.example.app'), 'the app is stopped');
   await driver.dispose();
+});
+
+test('iOS: an install after a launch the caller gave up on waits for the new runner', async () => {
+  const { driver, rpc, host } = makeIos();
+  await driver.start();
+  const app = join(testTempDir('apollo-simapp-'), 'Example.app');
+  mkdirSync(app);
+  writeFileSync(join(app, 'Info.plist'), makeXmlPlist({ CFBundleIdentifier: 'com.example.app', CFBundleSupportedPlatforms: ['iPhoneSimulator'], DTPlatformName: 'iphonesimulator', MinimumOSVersion: '17.0', CFBundleShortVersionString: '1.0' }));
+  const abort = new AbortController();
+  rpc.on('launchApp', cancelledLaunch(abort));
+  // XCTest keeps the runner inside the launch: it answers nothing until another one is up.
+  const held = (): void => { if (runners(host.spawned) === 1) throw late(); };
+  rpc.on('getDriverInfo', () => {
+    held();
+    return { success: true, protocolVersion: 'apollo.driver/1', platform: 'ios', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: rpc.deviceId ?? '' };
+  });
+  rpc.on('updateAppIds', () => { held(); return { success: true }; });
+  await assert.rejects(driver.perform(launch('com.example.app'), abort.signal));
+  await driver.installApp(app);
+  assert.equal(runners(host.spawned), 2);
+  await driver.dispose();
+});
+
+test('iOS: a release while an install waits for a mend leaves nothing installed', async () => {
+  const { driver, rpc, host } = makeIos();
+  await driver.start();
+  const app = join(testTempDir('apollo-simapp-'), 'Example.app');
+  mkdirSync(app);
+  writeFileSync(join(app, 'Info.plist'), makeXmlPlist({ CFBundleIdentifier: 'com.example.app', CFBundleSupportedPlatforms: ['iPhoneSimulator'], DTPlatformName: 'iphonesimulator', MinimumOSVersion: '17.0', CFBundleShortVersionString: '1.0' }));
+  const abort = new AbortController();
+  rpc.on('launchApp', cancelledLaunch(abort));
+  rpc.on('getDriverInfo', () => { throw late(); });
+  await assert.rejects(driver.perform(launch('com.example.app'), abort.signal));
+  const installing = assert.rejects(driver.installApp(app), /disposed/);
+  await driver.dispose();
+  await installing;
+  assert.deepEqual(host.calls.filter((c) => c.args.includes('install') && c.args.includes(app)), []);
 });
 
 test('iOS: a cancelled launch that the runner came out of restarts nothing', async () => {

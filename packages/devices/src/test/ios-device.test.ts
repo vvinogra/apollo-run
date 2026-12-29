@@ -872,3 +872,25 @@ test('the log stream of a phone is killed before a second signal ends the proces
   assert.deepEqual(host.spawned.filter((child) => !child.hasExited()).map((child) => child.file), []);
   await driver.dispose().catch(() => undefined);
 });
+
+test('an install after a launch the caller gave up on waits for the new runner', async () => {
+  const { driver, rpc, host } = makeDevice();
+  await driver.start();
+  const app = join(testTempDir('apollo-devapp-'), 'Example.app');
+  mkdirSync(app);
+  writeFileSync(join(app, 'Info.plist'), makeXmlPlist({ CFBundleIdentifier: 'com.example.app', CFBundleSupportedPlatforms: ['iPhoneOS'], DTPlatformName: 'iphoneos', MinimumOSVersion: '17.0', CFBundleShortVersionString: '1.0' }));
+  const runners = spawned(host, 'xcodebuild').length;
+  const abort = new AbortController();
+  rpc.on('launchApp', (_req, opts) => new Promise<never>((_, reject) => {
+    opts?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('1 CANCELLED: Cancelled on client'), { code: 1 })), { once: true });
+    abort.abort(new Error('cancelled'));
+  }));
+  // XCTest keeps the runner inside the launch: it answers nothing until another one is up.
+  const held = (): void => { if (spawned(host, 'xcodebuild').length === runners) throw Object.assign(new Error('4 DEADLINE_EXCEEDED'), { code: 4 }); };
+  rpc.on('getDriverInfo', () => { held(); return { success: true, protocolVersion: 'apollo.driver/1', platform: 'ios', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: UDID }; });
+  rpc.on('updateAppIds', () => { held(); return { success: true }; });
+  await assert.rejects(driver.perform({ type: 'launch_app', appId: 'com.example.app' }, abort.signal));
+  await driver.installApp(app);
+  assert.equal(spawned(host, 'xcodebuild').length, runners + 1);
+  await driver.dispose();
+});

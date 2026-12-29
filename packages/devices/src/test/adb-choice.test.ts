@@ -1,0 +1,193 @@
+// Every adb apollo-run runs, or has run for it, is the same binary and asks the same server.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { delimiter, join, relative } from 'node:path';
+import { Adb, resolveAdbPath } from '../android/adb.js';
+import { FakeHost } from '../testing/fakes.js';
+import { makeAndroid, testTempDir } from './helpers.js';
+
+const EXE = process.platform === 'win32' ? 'adb.exe' : 'adb';
+
+/** A temp dir with a runnable `adb` in it. */
+function withAdb(...sub: string[]): string {
+  const dir = join(testTempDir('apollo-adb-bin-'), ...sub);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, EXE), '', { mode: 0o755 });
+  return dir;
+}
+
+test('adb is named by its full path, wherever it is found', () => {
+  const onPath = withAdb();
+  const notRunnable = testTempDir('apollo-adb-plain-');
+  writeFileSync(join(notRunnable, EXE), '', { mode: 0o644 });
+  const aDirectory = testTempDir('apollo-adb-dir-');
+  mkdirSync(join(aDirectory, EXE));
+  const PATH = [join(onPath, 'missing'), aDirectory, ...(process.platform === 'win32' ? [] : [notRunnable]), onPath].join(delimiter);
+  assert.equal(resolveAdbPath({ PATH }), join(onPath, EXE));
+  // The SDK's still comes first, also when ANDROID_HOME is relative.
+  const platformTools = withAdb('platform-tools');
+  const sdk = join(platformTools, '..');
+  assert.equal(resolveAdbPath({ ANDROID_HOME: relative(process.cwd(), sdk), PATH }), join(platformTools, EXE));
+  // Not found anywhere: the bare name, so that running it says so.
+  assert.equal(resolveAdbPath({ PATH: join(onPath, 'missing') }), 'adb');
+  assert.equal(resolveAdbPath({}), 'adb');
+});
+
+test('on Windows the adb on PATH comes before one in the current directory', () => {
+  const onPath = testTempDir('apollo-adb-win-');
+  const here = testTempDir('apollo-adb-cwd-');
+  for (const dir of [onPath, here]) writeFileSync(join(dir, 'adb.exe'), '', { mode: 0o755 });
+  const before = process.cwd();
+  process.chdir(here);
+  try {
+    assert.equal(resolveAdbPath({ PATH: onPath }, 'win32'), join(onPath, 'adb.exe'));
+    // With none on PATH, the one a bare spawn would have run.
+    assert.equal(resolveAdbPath({ PATH: join(onPath, 'missing') }, 'win32'), join(process.cwd(), 'adb.exe'));
+  } finally {
+    process.chdir(before);
+  }
+});
+
+test('a program that runs adb itself is told the adb apollo-run runs', () => {
+  const host = new FakeHost();
+  const childEnv = new Adb({ adbPath: '/sdk/platform-tools/adb', run: host.run, env: { PATH: '/bin', ADB: '/old/adb' } }).childEnv();
+  assert.deepEqual(childEnv, { PATH: '/bin', ADB: '/sdk/platform-tools/adb' });
+});
+
+test('every adb command gets the environment the server was judged by', async () => {
+  const host = new FakeHost();
+  const env = { ANDROID_ADB_SERVER_ADDRESS: '10.0.0.2' };
+  await new Adb({ adbPath: 'adb', run: host.run, env }).forceStop('R58M', 'com.example.app');
+  assert.equal(host.calls[0]!.opts?.env, env);
+});
+
+test('the other computer adb\'s server is on is named where adb goes by it', () => {
+  const host = new FakeHost();
+  const where = (env: NodeJS.ProcessEnv): string | undefined => new Adb({ adbPath: 'adb', run: host.run, env }).remoteHost;
+  assert.equal(where({}), undefined);
+  assert.equal(where({ ADB_SERVER_HOST: '10.0.0.2' }), '10.0.0.2');
+  assert.equal(where({ ADB_SERVER_HOST: '127.0.0.1' }), undefined);
+  assert.equal(where({ ANDROID_ADB_SERVER_ADDRESS: 'build.example' }), 'build.example');
+  assert.equal(where({ ADB_SERVER_SOCKET: 'tcp:build.example:5037' }), 'build.example');
+  assert.equal(where({ ADB_SERVER_SOCKET: 'tcp:[fd00::2]:5037' }), 'fd00::2');
+  assert.equal(where({ ADB_SERVER_SOCKET: 'tcp:localhost:5037' }), undefined);
+  assert.equal(where({ ADB_SERVER_SOCKET: 'tcp:5037' }), undefined);
+  // No computer is named by this one; it still counts as remote (see remoteServer).
+  assert.equal(where({ ADB_SERVER_SOCKET: 'localfilesystem:/tmp/adb.sock' }), undefined);
+});
+
+const adbFor = (host: FakeHost, env: NodeJS.ProcessEnv): Adb => new Adb({ adbPath: '/sdk/adb', run: host.run, env });
+
+test('android: a driver that does not answer behind a server on another computer says why', async () => {
+  const failing = async (env: NodeJS.ProcessEnv): Promise<{ message: string; reached: string | undefined }> => {
+    const host = new FakeHost();
+    const { driver, rpc } = makeAndroid({ host, adb: adbFor(host, env), readinessTimeoutMs: 100 });
+    let reached: string | undefined;
+    rpc.on('getHierarchy', () => { reached = rpc.connected?.host; throw Object.assign(new Error('connect ECONNREFUSED'), { code: 14 }); });
+    const error = await driver.start().then(() => assert.fail('it started'), (e: Error & { reason?: string }) => e);
+    assert.equal(error.reason, 'grpc_unreachable');
+    await driver.dispose();
+    return { message: error.message, reached };
+  };
+  const remote = await failing({ ADB_SERVER_HOST: '10.0.0.2' });
+  // Not refused up front, and not reached over the network: a tunnel or a name can make 127.0.0.1 right.
+  assert.equal(remote.reached, '127.0.0.1');
+  assert.match(remote.message, /ECONNREFUSED/);
+  assert.match(remote.message, /adb's server counts as on another computer \(10\.0\.0\.2\).*`adb forward` opened the driver's port \(\d+\) there.*127\.0\.0\.1/);
+  assert.doesNotMatch((await failing({})).message, /another computer/);
+});
+
+test('android: the long-running adb commands get the same environment', async () => {
+  const host = new FakeHost();
+  const env = { ANDROID_ADB_SERVER_ADDRESS: '127.0.0.1' };
+  const { driver } = makeAndroid({ host, adb: adbFor(host, env) });
+  await driver.start();
+  await driver.startLogCapture(join(testTempDir('apollo-log-'), 'logcat.txt'));
+  host.hooks.push((c) => {
+    const line = c.args.join(' ');
+    if (line.includes('ls -lad a.txt')) return { code: 0, stdout: '-rw-rw---- 1 u0_a1 u0_a1 2 2024-05-01 12:02 a.txt\n', stderr: '' };
+    return undefined;
+  });
+  const read = driver.readAppData('com.example.app', 'a.txt', { maxBytes: 2 });
+  const reading = () => host.spawned.find((c) => c.args.includes('exec-out'));
+  for (let i = 0; i < 2_000 && !reading(); i++) await new Promise((r) => setTimeout(r, 5));
+  reading()!.stdout.write('ok');
+  await read;
+  const started = host.spawned.filter((c) => c.file === '/sdk/adb');
+  assert.deepEqual(started.map((c) => c.args.find((a) => a === 'shell' || a === 'logcat' || a === 'exec-out')), ['shell', 'logcat', 'exec-out']);
+  for (const child of started) assert.equal(child.env, env);
+  await driver.stopLogCapture();
+  await driver.dispose();
+});
+
+/** The scrcpy a recording starts, with `env` as apollo-run's environment. */
+async function scrcpy(env: NodeJS.ProcessEnv): Promise<{ args: readonly string[]; env: NodeJS.ProcessEnv | undefined }> {
+  const host = new FakeHost();
+  const { driver } = makeAndroid({ host, adb: adbFor(host, env) });
+  await driver.start();
+  try {
+    const video = join(testTempDir('apollo-rec-'), 'v.mp4');
+    await driver.startRecording(video);
+    writeFileSync(video, 'video');
+    await driver.stopRecording();
+    const child = host.spawned.find((c) => c.file === 'scrcpy')!;
+    return { args: child.args, env: child.env };
+  } finally {
+    await driver.dispose();
+  }
+}
+
+test('android recording: scrcpy runs the adb apollo-run runs, and is asked for no tunnel elsewhere', async () => {
+  for (const env of [{ PATH: '/bin' }, { ADB_SERVER_HOST: '10.0.0.2' }, { ADB_SERVER_SOCKET: 'tcp:10.0.0.9:5037' }]) {
+    const started = await scrcpy(env);
+    assert.equal(started.env?.['ADB'], '/sdk/adb');
+    assert.deepEqual(started.args.filter((a) => a.startsWith('--tunnel')), []);
+  }
+});
+
+/** The error of a recording whose scrcpy does `ends`, or undefined when both calls resolve. */
+async function failure(env: NodeJS.ProcessEnv, ends: 'not installed' | 'at once' | 'later' | 'nothing written' | 'video'): Promise<string | undefined> {
+  const host = new FakeHost();
+  const { driver } = makeAndroid({ host, adb: adbFor(host, env) });
+  await driver.start();
+  try {
+    const video = join(testTempDir('apollo-rec-'), 'v.mp4');
+    const child = () => host.spawned.find((c) => c.file === 'scrcpy')!;
+    const starting = driver.startRecording(video);
+    if (ends === 'at once') setTimeout(() => { child().stderr.write('ERROR: Server connection failed\n'); child().exit(1); }, 20);
+    if (ends === 'not installed') setTimeout(() => { Object.assign(child(), { spawnError: () => new Error('spawn scrcpy ENOENT') }); child().exit(-1); }, 20);
+    await starting;
+    if (ends === 'later') child().exit(1);
+    if (ends === 'video') writeFileSync(video, 'video');
+    await driver.stopRecording();
+    return undefined;
+  } catch (e) {
+    return (e as Error).message;
+  } finally {
+    await driver.dispose();
+  }
+}
+
+test('android recording: a failure behind a server on another computer says why no video can come back', async () => {
+  const remote = { ADB_SERVER_HOST: '10.0.0.2' };
+  const why = /adb's server counts as on another computer \(10\.0\.0\.2\).*Run apollo-run on that computer/;
+  const atOnce = await failure(remote, 'at once');
+  assert.match(atOnce!, /exited during startup.*Server connection failed/);
+  assert.match(atOnce!, why);
+  const later = await failure(remote, 'later');
+  assert.match(later!, /^stopRecording failed: scrcpy recording did not stop cleanly/);
+  assert.match(later!, why);
+  // Stopped before scrcpy gave up: it exits 0 and has written nothing.
+  const early = await failure(remote, 'nothing written');
+  assert.match(early!, /^stopRecording failed: scrcpy recording wrote no video/);
+  assert.match(early!, why);
+  assert.equal(await failure(remote, 'video'), undefined);
+  // A recorder that never ran has nothing to do with the server.
+  assert.match((await failure(remote, 'not installed'))!, /spawn scrcpy ENOENT$/);
+  // record_screen appends its own clause after a `;`.
+  for (const message of [atOnce, later, early]) assert.doesNotMatch(message!, /\.$/);
+  // On this computer, nothing changes.
+  assert.doesNotMatch((await failure({}, 'later'))!, /another computer/);
+  assert.equal(await failure({}, 'nothing written'), undefined);
+});

@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createServer, type AddressInfo } from 'node:net';
 import path from 'node:path';
 import type { Runner } from '@apollo-run/devices';
 import { MITMDUMP_INSTALL_HINT } from '@apollo-run/network';
@@ -427,6 +428,31 @@ test('doctor: devices of an adb server on another computer are not called ready,
     assert.match(c.fix ?? '', /Run apollo-run on that computer.*name it `localhost`/);
     assert.equal(report.ok, false);
   }
+});
+
+test('doctor: devices of a tunneled adb server are not called ready', async (t) => {
+  // A tunneled server lists the check's forward, yet nothing listens on its port here.
+  const closed = createServer();
+  await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
+  const { port } = closed.address() as AddressInfo;
+  await new Promise((resolve) => closed.close(resolve));
+  let held = '';
+  const table: Record<string, Answer> = {
+    ...adb({ 'emulator-5554': 'device' }),
+    'adb forward --list': () => ({ stdout: held }),
+    'adb -s': (args) => {
+      if (args[2] === 'forward' && args[3] === 'tcp:0') { held = `${args[1]} tcp:${port} ${args[4]}\n`; return { stdout: `${port}\n` }; }
+      if (args[2] === 'forward') { held = ''; return { stdout: '' }; }
+      return (adb({ 'emulator-5554': 'device' })['adb -s'] as (a: readonly string[]) => Partial<RunResult>)(args);
+    },
+  };
+  const { report, byId } = await doctor(t, table);
+  const c = byId['android-devices']!;
+  assert.equal(c.status, 'fail');
+  assert.match(c.summary, /adb's server seems to be reached through a tunnel.*cannot drive or record its 1 device \(emulator-5554\).*`adb forward`/);
+  assert.equal(c.fix, 'Run apollo-run where the adb server runs.');
+  assert.equal(report.ok, false);
+  assert.equal(held, '', 'the forward is removed');
 });
 
 test('doctor: a server on this computer, however it is named, keeps its devices ready', async (t) => {

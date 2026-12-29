@@ -264,7 +264,7 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
           pool = defaultCreatePool(poolOptions);
         }
         try {
-          return await pool.list();
+          return await pool.list(undefined, { checkTunnel: true });
         } finally {
           await pool.releaseAll?.();
         }

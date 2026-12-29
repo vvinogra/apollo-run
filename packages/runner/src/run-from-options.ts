@@ -307,8 +307,8 @@ const someOf = (names: readonly string[]): string =>
 /** Longest discovery reason (`stateReason`) a skip reason quotes. */
 const MAX_STATE_REASON = 100;
 
-/** Whether `d` is not usable only for being behind a remote adb server (`shownDevice`). */
-const behindRemoteAdb = (d: DeviceInfo): boolean => d.remoteAdbHost !== undefined && d.state === 'needs_action';
+/** Whether `d` is not usable only for being behind an adb server elsewhere (`shownDevice`). */
+const behindAdbElsewhere = (d: DeviceInfo): boolean => (d.remoteAdbHost !== undefined || d.adbTunneled === true) && d.state === 'needs_action';
 
 /**
  * A device that cannot be leased, in a few words, and what to do about it: discovery's
@@ -317,8 +317,8 @@ const behindRemoteAdb = (d: DeviceInfo): boolean => d.remoteAdbHost !== undefine
 function unusable(d: DeviceInfo, quarantined: boolean): { what: string; hint?: string } {
   if (quarantined) return { what: 'is quarantined', hint: 'its reset failed; check it, then restart the server to use it again' };
   // One line, and short: the reason may quote what the device reports (its OS version). The one for
-  // a remote adb server (`shownDevice`) quotes only that server's name and ends with what to do.
-  const reason = d.stateReason?.replace(/[\p{Cc}\s]+/gu, ' ').trim().slice(0, behindRemoteAdb(d) ? undefined : MAX_STATE_REASON) || undefined;
+  // an adb server elsewhere (`shownDevice`) quotes at most that server's name and ends with what to do.
+  const reason = d.stateReason?.replace(/[\p{Cc}\s]+/gu, ' ').trim().slice(0, behindAdbElsewhere(d) ? undefined : MAX_STATE_REASON) || undefined;
   switch (d.state) {
     case 'shutdown': return { what: 'is shut down', hint: reason ?? 'boot it first' };
     case 'unauthorized': return { what: 'is unauthorized', hint: reason ?? (d.platform === 'ios' ? 'unlock the device and tap Trust' : 'accept the USB debugging prompt on the device') };
@@ -336,7 +336,7 @@ function unusable(d: DeviceInfo, quarantined: boolean): { what: string; hint?: s
  */
 function noUsable(p: Platform | undefined, listed: readonly DeviceInfo[], quarantined: ReadonlyMap<string, string>, others: readonly Platform[]): string {
   // Every Android device comes from the one adb server: behind a remote one, another does not help.
-  const more = p === 'android' && listed.length > 0 && listed.every(behindRemoteAdb) ? '' : 'connect or boot one';
+  const more = p === 'android' && listed.length > 0 && listed.every(behindAdbElsewhere) ? '' : 'connect or boot one';
   const todo = [more, others.length === 1 ? `pass --platform ${others[0]} to run only the ${others[0]} tests` : ''].filter(Boolean).join(', or ');
   const device = p ? `${p} device` : 'device';
   if (listed.length === 0) return `no ${device} connected; ${todo}`;
@@ -672,7 +672,8 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
       try {
         const pool = deps.pool();
         debug?.('devices: listing the devices of the pool');
-        const devices = await pool.list(deps.signal);
+        // A dry run tells the user what a run would get, so it also looks for a tunneled adb server.
+        const devices = await pool.list(deps.signal, mode.dryRun ? { checkTunnel: true } : undefined);
         debug?.(`devices: ${devices.length} listed${devices.length ? `: ${devices.slice(0, 12).map((d) => `${d.id} (${d.platform} ${d.kind}, ${d.state ?? 'ready'})`).join(', ')}${devices.length > 12 ? ', ...' : ''}` : ''}`);
         return { devices, quarantined: new Map(pool.quarantinedDevices?.() ?? []) };
       } catch (err) {

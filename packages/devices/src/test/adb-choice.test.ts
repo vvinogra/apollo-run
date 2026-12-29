@@ -98,7 +98,8 @@ test('android: a driver that does not answer behind a server on another computer
   // Not refused up front, and not reached over the network: a tunnel or a name can make 127.0.0.1 right.
   assert.equal(remote.reached, '127.0.0.1');
   assert.match(remote.message, /ECONNREFUSED/);
-  assert.match(remote.message, /adb's server counts as on another computer \(192\.0\.2\.2\).*`adb forward` opened the driver's port \(\d+\) there.*127\.0\.0\.1/);
+  assert.match(remote.message, /run apollo-run where the adb server runs, as it counts as on another computer \(192\.0\.2\.2\)\. If it is one, `adb forward` opened the driver's port \(\d+\) there.*127\.0\.0\.1/);
+  assert.match(cut(remote.message), /run apollo-run where the adb server runs/);
   assert.doesNotMatch((await failing({})).message, /another computer/);
 });
 
@@ -259,6 +260,9 @@ test('android: an adb command that timed out says so', async () => {
   await assert.rejects(adb.install('emulator-5554', '/tmp/a.apk'), /adb install \/tmp\/a\.apk failed: timed out after 180 s/);
 });
 
+/** A test's message as its progress line and summary.md show it. */
+const cut = (message: string): string => `not run: no device: ${message}`.slice(0, 199);
+
 test('android: a driver that does not answer behind a tunneled adb server says why', async () => {
   // A tunneled server counts as local. It lists the forward, yet nothing listens on that port here.
   const failing = async (env: NodeJS.ProcessEnv, listening: boolean, lost = false): Promise<string> => {
@@ -275,7 +279,9 @@ test('android: a driver that does not answer behind a tunneled adb server says w
     return error.message;
   };
   for (const env of [{}, { ADB_SERVER_SOCKET: 'tcp:localhost:5038' }, { ADB_SERVER_SOCKET: 'localfilesystem:/tmp/adb.sock' }]) {
-    assert.match(await failing(env, false), /ECONNREFUSED.*lists the forward of port \d+.*nothing listens.*tunnel.*Run apollo-run where the adb server runs/s);
+    const tunneled = await failing(env, false);
+    assert.match(tunneled, /tunnel: run apollo-run where the adb server runs\..*lists the forward of port \d+.*nothing listens.*ECONNREFUSED/s);
+    assert.match(cut(tunneled), /tunnel: run apollo-run where the adb server runs/);
     assert.doesNotMatch(await failing(env, true), /tunnel/);
     assert.doesNotMatch(await failing(env, false, true), /tunnel/);
   }

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AcquireOptions, DeviceFilter, DeviceInfo, DevicePool, Driver, ReleaseOptions } from './types.js';
+import type { AcquireOptions, DeviceFilter, DeviceInfo, DevicePool, Driver, ListOptions, ReleaseOptions } from './types.js';
 import { DeviceResetError } from './types.js';
 import { sleep, throwIfAborted } from './core/process.js';
 
@@ -331,7 +331,7 @@ export function defaultLockDir(): string {
 }
 
 export interface LocalDevicePoolOptions {
-  discover: (signal?: AbortSignal) => Promise<DeviceInfo[]>;
+  discover: (signal?: AbortSignal, opts?: ListOptions) => Promise<DeviceInfo[]>;
   /**
    * Create the driver for a leased device. `lease.signal` aborts (with
    * `DeviceLockLostError`) if the device lock is lost, e.g. taken over after
@@ -393,16 +393,29 @@ export function usableDevices<D extends Pick<DeviceInfo, 'id' | 'state'>>(device
 }
 
 /**
- * `d` as a user is told of it. A device behind an adb server that counts as remote
- * (`remoteAdbHost`) that a run would lease or wait for is `needs_action`, with why. Only for
- * telling: the pool still leases it, as that name may reach this computer.
+ * `d` as a user is told of it. A device that a run would lease or wait for is `needs_action`, with
+ * why, when its adb server counts as remote (`remoteAdbHost`) or was found to be tunneled
+ * (`adbTunneled`). Only for telling: the pool still leases it, as a remote name may reach this
+ * computer, and a run's own listing does not look for a tunnel.
  */
 export function shownDevice(d: DeviceInfo): DeviceInfo {
-  if (d.remoteAdbHost === undefined || !leasable(d)) return d;
-  const stateReason =
-    `adb's server counts as on another computer (${d.remoteAdbHost}): if it is one, Android tests cannot drive or record this device, since \`adb forward\` opens ` +
-    'the driver\'s port there. Run apollo-run on that computer; if the server is on this one, name it `localhost`.';
+  if ((d.remoteAdbHost === undefined && !d.adbTunneled) || !leasable(d)) return d;
+  const stateReason = d.remoteAdbHost !== undefined
+    ? `adb's server counts as on another computer (${d.remoteAdbHost}): if it is one, Android tests cannot drive or record this device, since \`adb forward\` opens ` +
+      'the driver\'s port there. Run apollo-run on that computer; if the server is on this one, name it `localhost`.'
+    : 'adb\'s server seems to be reached through a tunnel or a forwarded port: Android tests cannot drive or record this device, since `adb forward` opens ' +
+      'the driver\'s port where the server runs. Run apollo-run there.';
   return { ...d, state: 'needs_action', stateReason };
+}
+
+/**
+ * The devices of `devices` a choice is made from: those not behind an adb server on another
+ * computer, or all of them when there is no other. Give it the ones an acquire would lease or wait
+ * for (`usableDevices`, or a leased one).
+ */
+export function preferNear<D extends Pick<DeviceInfo, 'remoteAdbHost'>>(devices: readonly D[]): readonly D[] {
+  const near = devices.filter((d) => d.remoteAdbHost === undefined);
+  return near.length > 0 ? near : devices;
 }
 
 function notReadyReason(d: DeviceInfo): string {
@@ -447,8 +460,8 @@ export class LocalDevicePool implements DevicePool {
 
   constructor(private readonly opts: LocalDevicePoolOptions) {}
 
-  list(signal?: AbortSignal): Promise<DeviceInfo[]> {
-    return this.opts.discover(signal);
+  list(signal?: AbortSignal, opts?: ListOptions): Promise<DeviceInfo[]> {
+    return this.opts.discover(signal, opts);
   }
 
   /** Devices this process currently leases. */

@@ -20,7 +20,7 @@ import { keyboardTop } from './keyboard.js';
 import { validateTarget } from './validator.js';
 import { verify, type VerifierAction } from './verifier.js';
 import { checkContextOptions, fitGrounderPrompt, fitPlannerPrompt, fitVerifierPrompt, type ContextOptions, type ContextReduction, type HistoryTurn } from './context.js';
-import { actionCost, actionsCost, changesOnlyPixels, deviceActionCount, NoProgressGuard, screenFingerprint, type ProgressOptions, type Stuck } from './progress.js';
+import { actionCost, actionsCost, changesOnlyPixels, deviceActionCount, elementFingerprint, NoProgressGuard, screenFingerprint, type ProgressOptions, type Stuck } from './progress.js';
 import { MIN_SCRUBBABLE_SECRET_LENGTH } from '@apollo-run/spec';
 import { scrubEvents, secretsForStep, type ScrubEventsOptions, type StepSecretsSource } from './secrets.js';
 
@@ -624,8 +624,8 @@ const samePixels = (a: Observation, b: Observation): boolean => a === b || scree
 /**
  * The screens to look back on after one more turn. A device action starts over. A wait adds what was
  * seen before and after it to the screens of the action before it: in `waits` where the elements are
- * new, in `drawn` where only the pixels are. With no action before it, the wait's first screen stands
- * for one, when `starts` says so or the wait changed the pixels.
+ * new, in `drawn` where only the pixels are. With no action before it, the first wait stands for one,
+ * when `starts` says so or it changed the pixels.
  */
 export function screensAfter(
   previous: ActionScreens | undefined,
@@ -634,13 +634,14 @@ export function screensAfter(
 ): ActionScreens | undefined {
   const { wait, before, after, changed } = turn;
   if (!wait) return { before, after, changed };
-  const last = previous ?? (starts || !samePixels(before, after) ? { before, after: before, changed: false, waited: true } : undefined);
+  const last = previous ?? (starts || !samePixels(before, after) ? { before, after, changed, waited: true } : undefined);
   if (!last) return undefined;
   let waits = last.waits ?? [];
   let drawn = last.drawn ?? [];
   for (const seen of [before, after]) {
-    const print = screenFingerprint(seen);
-    if ([last.before, last.after, ...waits].every((o) => screenFingerprint(o) !== print)) waits = [...waits, seen].slice(-MAX_WAIT_SCREENS);
+    // By the elements alone: on an opaque screen the fingerprint holds the pixels too.
+    const print = elementFingerprint(seen);
+    if ([last.before, last.after, ...waits].every((o) => elementFingerprint(o) !== print)) waits = [...waits, seen].slice(-MAX_WAIT_SCREENS);
     else if ([last.before, last.after, ...waits, ...drawn].every((o) => !samePixels(o, seen))) drawn = [...drawn, seen].slice(-MAX_DRAWN_SCREENS);
   }
   return { ...last, waits, drawn };
@@ -1031,6 +1032,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
     const waits: Observation[] = [];
     for (const seen of lastAct.waits ?? []) if ([before, after, now, ...waits].every((o) => differs(seen, o))) waits.push(seen);
     const drawn = (lastAct.drawn ?? []).filter((seen) => [before, after, now, ...waits].every((o) => !samePixels(seen, o)));
+    // With no element changed, a toast outside the list may be on the action's end screen and no other.
+    if (!changed && !samePixels(before, after) && !samePixels(after, now)) drawn.unshift(after);
     if (input.observeOnly && !waits.length && !drawn.length && !(changed && differs(after, now))) return undefined;
     return { before, after, changed, waits, drawn, ...(waited ? { waited } : {}) };
   };

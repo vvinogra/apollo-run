@@ -152,6 +152,11 @@ Android:
   into only with focus, and the focused one is judged by all its dots when nothing else
   is new and they are more than half the text; an amount or time that fills from the
   right holds the number when its separator and digits do.
+- `ObserveWhenStable` settles the screen on the device (`StableObserver.kt`, `SettledRead.kt`)
+  and ends at its cap. `UiAutomation.waitForIdle` sleeps past its timeout when asked whether
+  it has been quiet for a long time, so that question is given up after 100 ms. The wait
+  UiDevice makes before it reads the window roots (10 s otherwise) lasts only as long as the
+  cap leaves, and at least 500 ms.
 - `SetLocale` borrows the shell's `WRITE_SETTINGS` as well as
   `CHANGE_CONFIGURATION` (Android 14 refuses the change without it), and takes a
   comma-separated list, which is what the host sends to put the languages back.

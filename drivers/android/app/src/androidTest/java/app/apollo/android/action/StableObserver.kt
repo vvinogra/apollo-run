@@ -5,6 +5,7 @@ package app.apollo.android.action
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.SystemClock
+import androidx.test.uiautomator.Configurator
 import app.apollo.android.data.DeviceCache
 import app.apollo.android.data.hierarchy.AccessibilityStreamer
 import app.apollo.android.debugLog
@@ -12,6 +13,7 @@ import org.json.JSONArray
 import java.util.concurrent.TimeoutException
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -27,7 +29,8 @@ import kotlin.math.roundToInt
  *
  * The settled frame itself is returned as the screenshot. The hierarchy is read between the two
  * matching frames, so both show the same screen, and without the 500 ms idle wait the plain
- * observation does (the wait here already covered it).
+ * observation does (the wait here already covered it). The wait for a quiet screen that UiAutomator
+ * makes of its own before every read lasts at most as long as the cap leaves.
  */
 object StableObserver {
     const val DEFAULT_POLL_MS = 100L
@@ -35,6 +38,10 @@ object StableObserver {
     const val THUMB_LONG_EDGE = 160
     const val CELL_THRESHOLD = 24
     private const val QUIET_CHECK_MS = 10L
+    private const val QUIET_ANSWER_MS = 100L
+
+    /** UiAutomator's own limit on its wait for a quiet screen (10 s), read before it is first changed. */
+    private val idleTimeoutMs by lazy { Configurator.getInstance().waitForIdleTimeout }
 
     class Result(
         val screenshot: String,
@@ -105,14 +112,27 @@ object StableObserver {
         /**
          * UiAutomation keeps the time of the last event but shows it only through waitForIdle, which
          * returns at once when the last event is at least the idle time ago. Asking for
-         * [QUIET_CHECK_MS] more than has passed since [since] can't be met by waiting that long.
+         * [QUIET_CHECK_MS] more than has passed since [since] is met only if nothing came since. When
+         * something did, the call can sleep far past its timeout ([answerWithin]): it is not waited for.
          */
-        override fun quietSince(since: Long) = waitForIdle(now() - since + QUIET_CHECK_MS, QUIET_CHECK_MS)
+        override fun quietSince(since: Long) =
+            answerWithin(QUIET_ANSWER_MS) { waitForIdle(now() - since + QUIET_CHECK_MS, QUIET_CHECK_MS) }
 
         override fun capture(): Frame? = DeviceActions.takeScreenshotWithRetry()?.let { Frame(it, thumbnail(it)) }
         override fun same(a: Frame, b: Frame) = StableObserver.same(a.thumb, b.thumb)
         override fun release(frame: Frame) = frame.bitmap.recycle()
-        override fun readTree() = AccessibilityStreamer.getHierarchyForStreamingRefreshed(width, height, waitForIdle = false)
+
+        /** UiDevice.getWindowRoots, which the read uses, waits for a quiet screen whoever calls it. */
+        override fun readTree(maxWaitMs: Long): JSONArray {
+            val configurator = Configurator.getInstance()
+            configurator.setWaitForIdleTimeout(min(maxWaitMs, idleTimeoutMs))
+            try {
+                return AccessibilityStreamer.getHierarchyForStreamingRefreshed(width, height, waitForIdle = false)
+            } finally {
+                configurator.setWaitForIdleTimeout(idleTimeoutMs)
+            }
+        }
+
         override fun encode(frame: Frame) = DeviceActions.encodeScreenshot(frame.bitmap, quality)
     }
 

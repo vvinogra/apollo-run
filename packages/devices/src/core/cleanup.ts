@@ -1,3 +1,5 @@
+import { rerunningSignalled } from '@apollo-run/security';
+
 /**
  * Resource cleanup for drivers: port forwards, recordings, child processes,
  * temp files. Every resource is registered the moment it exists, so success,
@@ -27,7 +29,7 @@ export class CleanupStack {
     const idx = this.entries.map((e) => e.name).lastIndexOf(name);
     if (idx < 0) return;
     const [entry] = this.entries.splice(idx, 1);
-    await entry?.fn();
+    await rerunningSignalled(() => entry?.fn());
   }
 
   /** Run all disposers in reverse order. Never throws; returns the errors. Concurrent calls share one run. */
@@ -39,7 +41,7 @@ export class CleanupStack {
       while (this.entries.length > 0) {
         const entry = this.entries.pop()!;
         try {
-          await entry.fn();
+          await rerunningSignalled(() => entry.fn());
         } catch (e) {
           errors.push(new Error(`cleanup ${entry.name}: ${e instanceof Error ? e.message : String(e)}`, { cause: e }));
         }

@@ -152,6 +152,12 @@ export class SignalCleanup {
 let shared: SignalCleanup | undefined;
 /** Process-wide registry used by drivers unless one is injected. */
 export function sharedSignalCleanup(): SignalCleanup {
-  shared ??= new SignalCleanup();
+  if (!shared) {
+    const cleanup = new SignalCleanup();
+    // However the process comes to exit (a cleanup out of time, or an owner with its own exit, as
+    // the MCP server on a second signal), what its drivers still run must not outlive it.
+    process.on('exit', () => cleanup.killNow());
+    shared = cleanup;
+  }
   return shared;
 }

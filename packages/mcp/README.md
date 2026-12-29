@@ -42,8 +42,9 @@ host goes away: stdin closes or fails, stdout breaks (`EPIPE`), or the connectio
 line over the 10 MiB limit). It exits 129 on SIGHUP (the terminal or session went away), 130 on
 SIGINT and 143 on SIGTERM. Shutdown aborts every running tool's signal, then waits up to 5 s for
 those calls to finish their cleanup before it exits; calls that arrive meanwhile are refused. A
-second signal exits at once. A write to a closed stdout or stderr is never a crash: logs stop and
-the shutdown above runs. An uncaught exception or unhandled rejection is logged to stderr
+second signal exits at once. However the server exits, a runner, port forward, screen recorder or
+log stream its drivers still run is killed first. A write to a closed stdout or stderr is never a
+crash: logs stop and the shutdown above runs. An uncaught exception or unhandled rejection is logged to stderr
 (redacted) and always exits 1, within a second: it aborts every running tool's signal first, so
 their abort listeners run, but does not wait for their cleanup.
 

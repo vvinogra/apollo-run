@@ -634,6 +634,10 @@
 //   packages/mcp/src/host.test.ts > host-agent: install_app sends progress while the build installs, and none to a call that did not ask
 // Scenario: An install without a progress token
 //   packages/mcp/src/host.test.ts > host-agent: install_app sends progress while the build installs, and none to a call that did not ask
+// Requirement: An exiting server leaves no driver process running
+// Scenario: A second signal
+//   packages/mcp/src/stdio.test.ts > a second signal (${second}) leaves no driver process running
+//   packages/devices/src/test/exit.test.ts > a process that exits on a signal leaves nothing its drivers run
 //
 // Requirement text with no scenario of its own: SIGHUP and SIGINT (stdio.test.ts > ${signal} shuts the
 // server down gracefully), no secret value in results (runs.test.ts > secrets: env secret values never

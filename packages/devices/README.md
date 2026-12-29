@@ -93,7 +93,9 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
 - **Signals**: drivers register their cleanup with a `SignalCleanup`
   (`createDevicePool({ signals })`; default `sharedSignalCleanup()`, which exits
   the process after cleanup). The CLI passes one that never exits, so its own
-  cancel finishes each test's artifacts before the process ends.
+  cancel finishes each test's artifacts before the process ends. When a process
+  using the shared one exits, however it comes to, what its drivers still run is
+  killed first; with a registry of your own, call its `killNow` before you exit.
 - **Recovery**: if the driver dies, read-only calls (observe, screenshots) are
   retried once after a restart; state-changing actions are never replayed: they
   fail with "not replayed" after the restart. Restarts are

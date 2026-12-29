@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
@@ -222,6 +223,31 @@ for (const signal of ['SIGTERM', 'SIGHUP'] as const) {
     assert.deepEqual(await child.exited, { code: SIGNAL_EXIT[signal], signal: null });
     assert.match(child.stderr(), new RegExp(`shutting down: ${signal}`));
     assert.equal(child.stdout(), '');
+  });
+}
+
+const alive = (pid: number): boolean => {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+};
+
+// SIGHUP too: no driver listens for it, and a command that runs just then must not make it fatal
+// before the process has killed what it holds.
+for (const second of ['SIGTERM', 'SIGHUP'] as const) {
+  test(`a second signal (${second}) leaves no driver process running`, POSIX_SIGNALS, async (t) => {
+    const child = start(t, workspace(t), FIXTURE_BIN);
+    await initialize(child);
+    child.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'hold', arguments: {} } });
+    await child.waitForStderr(/fixture: holding \d+\n/);
+    const pid = Number(/fixture: holding (\d+)/.exec(child.stderr())![1]);
+    // The one this test started, if it was left behind.
+    t.after(() => { if (alive(pid)) process.kill(pid, 'SIGKILL'); });
+    child.proc.kill('SIGTERM');
+    await child.waitForStderr(/fixture: command started/);
+    child.proc.kill(second);
+    assert.deepEqual(await child.exited, { code: SIGNAL_EXIT[second], signal: null });
+    // It was sent SIGKILL before the exit; the system may take a moment to take it away.
+    for (let i = 0; i < 100 && alive(pid); i++) await sleep(20);
+    assert.equal(alive(pid), false, 'the driver process is killed');
   });
 }
 

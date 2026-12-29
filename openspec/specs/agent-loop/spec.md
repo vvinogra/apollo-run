@@ -247,3 +247,17 @@ When the screen an action or a check's first wait ended on lists the same as the
 #### Scenario: A first wait that changed only what is drawn
 - **WHEN** a check after an assert waits, and the first wait changes what is drawn but no element
 - **THEN** the elements are listed once, and the screenshot of the first wait is still shown
+
+### Requirement: A first-wait list is left out only when the prompt holds it
+The element list of the screen after a check's own first wait SHALL be left out only when the prompt holds that same list. Of the current screen the planner's prompt holds the interactive elements only.
+
+#### Scenario: Text that is no interactive element
+- **WHEN** a check's own first wait ends on a screen that lists what the current screen does, a text among it
+- **THEN** the planner is still given that text in a list
+
+### Requirement: A check's planner is not sent the current image twice
+When the screen an action or a first wait ended on is drawn exactly as the current screen is, a check's planner SHALL be told so rather than be sent that screenshot again.
+
+#### Scenario: Nothing was drawn since
+- **WHEN** the screen the last action ended on is still the one on the device
+- **THEN** the planner is sent its screenshot once, as the current screenshot

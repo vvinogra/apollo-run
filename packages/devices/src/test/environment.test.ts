@@ -713,11 +713,11 @@ test('android recording: scrcpy gets the adb server that -H and -P give adb, thr
   };
   const socket = { ADB_SERVER_SOCKET: 'tcp:10.0.0.9:5037', PATH: '/bin' };
   // scrcpy runs adb without flags: the socket adb passes over for -P must not reach it.
-  assert.deepEqual(await scrcpyEnv({ ...socket, ANDROID_ADB_SERVER_PORT: '5038' }), { PATH: '/bin', ANDROID_ADB_SERVER_PORT: '5038' });
+  assert.deepEqual(await scrcpyEnv({ ...socket, ANDROID_ADB_SERVER_PORT: '5038' }), { PATH: '/bin', ANDROID_ADB_SERVER_PORT: '5038', ADB: 'adb' });
   // ADB_SERVER_HOST is apollo-run's variable, so scrcpy's adb is told in its own.
-  assert.deepEqual(await scrcpyEnv({ ...socket, ADB_SERVER_HOST: '10.0.0.2' }), { PATH: '/bin', ADB_SERVER_HOST: '10.0.0.2', ANDROID_ADB_SERVER_ADDRESS: '10.0.0.2' });
-  // Neither -H nor -P: the inherited environment says the same to both.
-  assert.equal(await scrcpyEnv(socket), undefined);
+  assert.deepEqual(await scrcpyEnv({ ...socket, ADB_SERVER_HOST: '10.0.0.2' }), { PATH: '/bin', ADB_SERVER_HOST: '10.0.0.2', ANDROID_ADB_SERVER_ADDRESS: '10.0.0.2', ADB: 'adb' });
+  // Neither -H nor -P: the environment says the same to both, socket and all.
+  assert.deepEqual(await scrcpyEnv(socket), { ...socket, ADB: 'adb' });
 });
 
 test('android capture proxy: dispose resets it; detaching while offline keeps the device unproxied when it comes back', async () => {

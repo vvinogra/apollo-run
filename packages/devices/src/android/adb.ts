@@ -8,8 +8,8 @@
 // stolen.
 //
 // Licensed under the Apache License, Version 2.0.
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { accessSync, constants, existsSync, statSync } from 'node:fs';
+import { delimiter, join, resolve } from 'node:path';
 import { AdbShellPolicy, androidMediaPath, assertPackageName, emuConsoleArgs, type RunOptions, type RunResult } from '@apollo-run/security';
 import { defaultRunner, type Runner } from '../core/process.js';
 import { systemClock, type Clock } from '../core/clock.js';
@@ -23,7 +23,7 @@ export const ANDROID_TEST_PACKAGE = 'app.apollo.android.test';
 export const ANDROID_HELPER_PACKAGES: readonly string[] = [ANDROID_DRIVER_PACKAGE, ANDROID_TEST_PACKAGE];
 
 export interface AdbOptions {
-  /** Path to adb. Default: $ANDROID_HOME/platform-tools/adb, else `adb` on PATH. */
+  /** Path to adb. Default: see `resolveAdbPath`. */
   adbPath?: string;
   /** adb server host (`-H`). Default: $ADB_SERVER_HOST; unset: adb's own choice (see the constructor). */
   serverHost?: string;
@@ -37,13 +37,35 @@ export interface AdbOptions {
 
 export interface AdbDevice { serial: string; state: string; model?: string; product?: string; transportId?: string }
 
+/**
+ * $ANDROID_HOME/platform-tools/adb, else $ANDROID_SDK_ROOT's, else the `adb` on PATH; always by
+ * its full path, so that every program told it (scrcpy) runs that same file. `adb` when none is
+ * found.
+ */
 export function resolveAdbPath(env: NodeJS.ProcessEnv = process.env): string {
+  const exe = process.platform === 'win32' ? 'adb.exe' : 'adb';
   for (const root of [env['ANDROID_HOME'], env['ANDROID_SDK_ROOT']]) {
     if (!root) continue;
-    const p = join(root, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb');
-    if (existsSync(p)) return p;
+    const p = join(root, 'platform-tools', exe);
+    if (existsSync(p)) return resolve(p);
   }
-  return 'adb';
+  return onPath(exe, env) ?? 'adb';
+}
+
+/** The file a bare `name` runs, looked up as a spawn does: on Windows the current directory first. */
+function onPath(name: string, env: NodeJS.ProcessEnv): string | undefined {
+  const path = env['PATH'] ?? env['Path'];
+  if (path === undefined) return undefined;
+  for (const dir of [...(process.platform === 'win32' ? ['.'] : []), ...path.split(delimiter)]) {
+    const file = resolve(dir || '.', name);
+    try {
+      accessSync(file, constants.X_OK);
+      if (statSync(file).isFile()) return file;
+    } catch {
+      // Not here, or not runnable.
+    }
+  }
+  return undefined;
 }
 
 /** An activity a task holds, from `dumpsys activity activities`. */
@@ -58,8 +80,8 @@ export class Adb {
   readonly policy: AdbShellPolicy;
   private readonly serverArgs: string[];
   private readonly runFn: Runner;
-  /** `childEnv()`. */
-  private readonly serverEnv: NodeJS.ProcessEnv | undefined;
+  /** `childEnv()` without the adb path. */
+  private readonly serverEnv: NodeJS.ProcessEnv;
 
   constructor(private readonly opts: AdbOptions = {}) {
     this.policy = opts.policy ?? new AdbShellPolicy({ helperPackages: ANDROID_HELPER_PACKAGES });
@@ -72,24 +94,38 @@ export class Adb {
       throw new TypeError(`invalid adb server port: ${String(portRaw)}`);
     }
     this.serverArgs = [...(host ? ['-H', host] : []), ...(portRaw !== undefined ? ['-P', String(portRaw)] : [])];
-    if (this.serverArgs.length > 0) {
-      // -H and -P said with adb's own variables, without the socket they make adb pass over.
-      const child: NodeJS.ProcessEnv = { ...env, ...(host ? { ANDROID_ADB_SERVER_ADDRESS: host } : {}), ...(portRaw !== undefined ? { ANDROID_ADB_SERVER_PORT: String(portRaw) } : {}) };
-      delete child['ADB_SERVER_SOCKET'];
-      this.serverEnv = child;
-    }
+    // -H and -P said with adb's own variables, without the socket they make adb pass over.
+    const child: NodeJS.ProcessEnv = { ...env, ...(host ? { ANDROID_ADB_SERVER_ADDRESS: host } : {}), ...(portRaw !== undefined ? { ANDROID_ADB_SERVER_PORT: String(portRaw) } : {}) };
+    if (this.serverArgs.length > 0) delete child['ADB_SERVER_SOCKET'];
+    this.serverEnv = child;
     const socket = env['ADB_SERVER_SOCKET'];
     // As adb picks its server: ADB_SERVER_SOCKET names it unless -H or -P is given, which make adb
     // pass the socket over; otherwise -H does, else ANDROID_ADB_SERVER_ADDRESS, else it is local.
     if (socket && !host && portRaw === undefined) {
       this.remote = !/^tcp:((localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):)?\d+$/.test(socket);
+      const named = /^tcp:(?:\[([^\]]+)\]|([^:[\]]+)):\d+$/.exec(socket);
+      this.remoteHost = this.remote ? (named?.[1] ?? named?.[2]) : undefined;
     } else {
       const name = host || env['ANDROID_ADB_SERVER_ADDRESS'];
       this.remote = !!name && !isLoopbackHost(name);
+      this.remoteHost = this.remote ? name : undefined;
     }
   }
 
   private readonly remote: boolean;
+  /**
+   * The other computer the server is on (see `remoteServer`), where the ports `adb forward` opens
+   * are. Undefined for a server on this computer, and for a socket that names no computer.
+   */
+  readonly remoteHost: string | undefined;
+
+  /**
+   * The environment given to adb itself, so that it goes by what `path` and `remoteServer` were
+   * judged by; undefined to inherit this process's.
+   */
+  get env(): NodeJS.ProcessEnv | undefined {
+    return this.opts.env;
+  }
 
   /** The same adb (path, server, runner) with another shell policy, e.g. one locked to the app under test. */
   withPolicy(policy: AdbShellPolicy): Adb {
@@ -97,11 +133,11 @@ export class Adb {
   }
 
   /**
-   * The environment for a program that runs adb itself (scrcpy), so that its adb asks the same
-   * server; undefined when the inherited environment already does (no `-H` or `-P`).
+   * The environment for a program that runs adb itself (scrcpy): it runs this adb (`ADB`), and that
+   * adb asks the same server.
    */
-  childEnv(): NodeJS.ProcessEnv | undefined {
-    return this.serverEnv;
+  childEnv(): NodeJS.ProcessEnv {
+    return { ...this.serverEnv, ADB: this.path };
   }
 
   /** Arguments that prefix every command: server and, when given, the serial. */
@@ -110,7 +146,7 @@ export class Adb {
   }
 
   run(serial: string | undefined, args: readonly string[], opts?: RunOptions): Promise<RunResult> {
-    return this.runFn(this.path, [...this.prefix(serial), ...args], { timeoutMs: 60_000, ...opts });
+    return this.runFn(this.path, [...this.prefix(serial), ...args], { timeoutMs: 60_000, ...(this.env ? { env: this.env } : {}), ...opts });
   }
 
   async checked(serial: string | undefined, args: readonly string[], opts?: RunOptions): Promise<string> {

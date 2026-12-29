@@ -63,7 +63,19 @@ async function nativeSize(udid: string): Promise<ImageSize> {
 const android = process.env['APOLLO_SMOKE_ANDROID'];
 test('smoke: Android emulator', { skip: !android && 'set APOLLO_SMOKE_ANDROID=<serial>' }, async (t) => {
   const driver = await new AndroidDriver({ device: { id: android!, platform: 'android', kind: 'emulator', name: android!, osVersion: '' }, helperInstall: {} }).start();
-  try { await smoke(driver, t); } finally { await driver.dispose(); }
+  try {
+    await smoke(driver, t);
+    // The host pings every 10 s while a call runs; a server that allows one ping in 5 minutes drops the call after 30 s.
+    await t.test('a call the driver stays quiet on for over 30 s keeps its connection', async () => {
+      // Two frames 40 s apart: the driver sends nothing until it has both.
+      const { waitedMs } = await driver.waitForStable({ pollMs: 40_000, capMs: 45_000 });
+      assert.ok(waitedMs >= 35_000, `answered after ${waitedMs} ms`);
+      // Waited on the device, in one call: a driver that says it cannot is polled by the host instead.
+      assert.ok((driver as unknown as { hasCapability(name: string): boolean }).hasCapability('observe_when_stable'));
+    });
+  } finally {
+    await driver.dispose();
+  }
 });
 
 const ios = process.env['APOLLO_SMOKE_IOS'];

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import type { TestContext } from 'node:test';
 import { promisify } from 'node:util';
+import { resolveAdbPath } from '../android/adb.js';
 
 /**
  * A freshly booted CI emulator can change its configuration well after boot, which relaunches the app
@@ -13,10 +14,11 @@ import { promisify } from 'node:util';
 /** Runs adb on the device under test and returns what it prints. */
 export type DeviceAdb = (...args: string[]) => Promise<string>;
 
-/** adb for the device with this serial, with room for a whole event log. */
+/** adb for the device with this serial, the same file the driver runs, with room for a whole event log. */
 export function deviceAdb(serial: string): DeviceAdb {
   const run = promisify(execFile);
-  return async (...args) => (await run('adb', ['-s', serial, ...args], { maxBuffer: 32 * 1024 * 1024, timeout: 30_000 })).stdout;
+  const adb = resolveAdbPath();
+  return async (...args) => (await run(adb, ['-s', serial, ...args], { maxBuffer: 32 * 1024 * 1024, timeout: 30_000 })).stdout;
 }
 
 /**

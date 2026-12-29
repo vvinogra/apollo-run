@@ -631,3 +631,13 @@ test('screenshots of pixel-only wait screens are the first the verifier prompt d
   assert.notEqual(without.value.finishedScreenshot, false, 'the screen the action ended on keeps its screenshot');
   assert.equal(without.value.limits?.maxElements, undefined, 'the element lists are not trimmed for them');
 });
+
+test('an end screen shown only for its pixels loses its screenshot with the one from before', () => {
+  const after = screen(2);
+  const input = { goal: 'g', observation: screen(1), platform: 'android' as const, observeOnly: true, ended: { before: screen(0), after, drawn: [after] } };
+  const all = fitPlannerPrompt(input, []);
+  assert.ok(all.ok && !all.reduced);
+  const without = fitPlannerPrompt(input, [], cap(all.tokens - 500));
+  assert.ok(without.ok && without.reduced?.droppedScreenshot);
+  assert.deepEqual([without.value.ended?.drawn, without.value.endedScreenshot], [[], false]);
+});

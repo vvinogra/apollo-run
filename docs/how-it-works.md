@@ -81,7 +81,8 @@ wait counts too. With `--verify-expected` the verifier judges them as well. In `
 verifier judges them together with the last step when that is a plain-language one, else in such a
 look-only step. From the waits, screens whose elements differ are kept, and of those that differ only
 in pixels (a toast drawn outside the element tree) the two newest, sent as screenshots with the one
-from before the action; the prompt budget drops those screenshots before anything else.
+from before the action. The screen the action ended on is sent the same way when only its pixels
+differ. The prompt budget drops those screenshots before anything else.
 The `assert:` entries are checked deterministically after that.
 
 References: `${variables.x}` and `${params.x}` are filled in when the file loads. `${secrets.x}` is

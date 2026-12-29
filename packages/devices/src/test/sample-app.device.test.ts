@@ -354,6 +354,13 @@ test('sample app on Android: a lost key is put right in a field that holds text,
       await driver.perform({ type: 'tap', target: centre(byId(obs, 'sign_in')) });
       await assertText(driver, 'status', 'Welcome, s3cretpw');
     });
+    await appSubtest(t, 'a password field whose first try arrives with the second', async () => {
+      await tapField(driver, 'email', 'password', 'late_first_try');
+      await driver.perform({ type: 'input_text', text: 's3cretpw' });
+      const obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'sign_in'));
+      await driver.perform({ type: 'tap', target: centre(byId(obs, 'sign_in')) });
+      await assertText(driver, 'status', 'Welcome, s3cretpw');
+    });
   } finally {
     await driver.dispose();
   }
@@ -434,6 +441,15 @@ appTest('sample app on Android: input_text with no field focused fails when noth
     await startSampleWith('no_focus');
     await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
     await assert.rejects(driver.perform({ type: 'input_text', text: 'qa@example.com' }), /reached a field, and the screen did not change/);
+
+    // A screen that takes the keys itself, as a game does: no field shows the text, and the action says so.
+    await startSampleWith('draws_keys');
+    await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
+    assert.deepEqual(
+      await driver.perform({ type: 'input_text', text: '123' }),
+      { note: 'no field was seen to hold the text as typed: check that the input had an effect' },
+    );
+    await assertText(driver, 'status', 'Keys: 3');
 
     // The keys above left touch mode: a touch brings it back, or the next screen gives a field focus by itself.
     await tapField(driver, 'status', 'prefilled');

@@ -30,7 +30,7 @@ test('Android: no java.time (API 26+) in a driver with minSdk 23', () => {
 test('Android: clearing a field without a count uses ACTION_SET_TEXT, not 100 key events', () => {
   const impl = read(android, 'grpc/DriverServiceImpl.kt');
   assert.doesNotMatch(impl, /request\.eraseCount else 100/);
-  assert.match(impl, /ApolloActions\.clearFocusedField\(\)\s*\n\s*typeChecked\(request\.value, cleared = true\)/);
+  assert.match(impl, /ApolloActions\.clearFocusedField\(\)\s*\n\s*note = typeChecked\(request\.value, cleared = true\)/);
   assert.match(impl, /\} else \{\s*\n\s*DeviceActions\.enterText\(text, false, 0\)/);
 });
 

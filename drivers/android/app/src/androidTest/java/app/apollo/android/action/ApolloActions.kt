@@ -253,9 +253,9 @@ object ApolloActions {
 
     /**
      * Types [value] with [type] while no field has focus, then checks where it went: see
-     * [app.apollo.android.action.checkBlindTyping].
+     * [app.apollo.android.action.checkBlindTyping], whose note is returned.
      */
-    fun typeBlind(value: String, type: () -> Unit) {
+    fun typeBlind(value: String, type: () -> Unit): String? {
         val before = textFields().map { it.second }
         val picture = screenPicture()
         type()
@@ -279,7 +279,7 @@ object ApolloActions {
 
             override fun pause() = SystemClock.sleep(100)
         }
-        checkBlindTyping(screen, before, value, ::debugLog)
+        return checkBlindTyping(screen, before, value, ::debugLog)
     }
 
     /** Every text field on screen, in screen order, the on-screen keyboard's own aside. */

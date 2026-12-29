@@ -11,6 +11,8 @@ import org.junit.Test
 class TypedTextTest {
     private val email = "qa@example.com"
 
+    private val unchanged = " as far as it reads, although they were typed twice: it may hold them twice, so look at it before typing again"
+
     private fun read(actual: String, expected: String = email, maxLength: Int = -1) = typedText(actual, expected, maxLength)
 
     /**
@@ -73,7 +75,7 @@ class TypedTextTest {
 
         override fun read(expected: String): String? {
             // As on a device, a wait ends at once when the field already reads what is expected.
-            if (behind && typed > 1 && now() != expected) arriveAll()
+            if (behind && typed > 1 && !reads(expected)) arriveAll()
             if (afterwards != null && !changedSince && typed > 1 && now() != expected) {
                 changedSince = true
                 text = afterwards.invoke(text)
@@ -82,6 +84,9 @@ class TypedTextTest {
             }
             return now()
         }
+
+        private fun reads(expected: String) =
+            if (masked) now()?.length == expected.length else now() == expected
 
         /** Puts what is still on its way into the field. */
         fun arriveAll() {
@@ -421,7 +426,7 @@ class TypedTextTest {
     @Test
     fun noKeyInAHintedFieldBeforeApi26Fails() {
         val field = FakeField("", tellsHint = false, hint = "Amount")
-        assertEquals("none of the 3 characters typed reached the field", failure { field.typeIn("123") })
+        assertEquals("none of the 3 characters typed reached the field$unchanged", failure { field.typeIn("123") })
         assertEquals(listOf("type 123", "type 123"), field.done)
     }
 
@@ -437,7 +442,7 @@ class TypedTextTest {
     fun noKeyArrivingTwiceFails() {
         // Not set: a field that refuses every character looks the same.
         val field = FakeField("")
-        assertEquals("none of the 14 characters typed reached the field", failure { field.typeIn(email) })
+        assertEquals("none of the 14 characters typed reached the field$unchanged", failure { field.typeIn(email) })
         assertEquals(listOf("type $email", "type $email"), field.done)
     }
 
@@ -581,7 +586,7 @@ class TypedTextTest {
     @Test
     fun noKeyInAFieldWithTextFails() {
         val field = FakeField("", text = "me@")
-        assertEquals("none of the 11 characters typed reached the field", failure { field.typeIn("example.com") })
+        assertEquals("none of the 11 characters typed reached the field$unchanged", failure { field.typeIn("example.com") })
         assertEquals("me@", field.text)
     }
 
@@ -607,6 +612,46 @@ class TypedTextTest {
         field.typeIn("s3cretpw")
         assertEquals(listOf("type s3cretpw", "set ", "type s3cretpw"), field.done)
         assertEquals("s3cretpw", field.text)
+    }
+
+    @Test
+    fun aPasswordThatArrivedTwiceIsSetToTheText() {
+        // The first try arrives after all, whole or in part, ahead of the second or behind it: only the
+        // number of the characters tells.
+        for (field in listOf(
+            FakeField(masked = true, stuck = 8),
+            FakeField(masked = true, stuck = 3),
+            FakeField(masked = true, behind = true),
+        )) {
+            field.typeIn("s3cretpw")
+            assertEquals("s3cretpw", field.text)
+            assertEquals(listOf("type s3cretpw", "type s3cretpw", "set s3cretpw"), field.done)
+        }
+    }
+
+    @Test
+    fun aPasswordThatArrivedTwiceAfterALostKeyIsSetToTheText() {
+        val field = FakeField("s3cretw", "s3cretws3cretpw", masked = true)
+        field.typeIn("s3cretpw")
+        assertEquals("s3cretpw", field.text)
+        assertEquals(listOf("type s3cretpw", "set ", "type s3cretpw", "set s3cretpw"), field.done)
+    }
+
+    @Test
+    fun aPasswordThatArrivedOnceAtTheSecondTryIsLeftAlone() {
+        val field = FakeField("", "s3cretpw", masked = true)
+        field.typeIn("s3cretpw")
+        assertEquals(listOf("type s3cretpw", "type s3cretpw"), field.done)
+    }
+
+    @Test
+    fun aPasswordTypedTwiceBesideWhatTheFieldHeldFails() {
+        val field = FakeField(text = "ab", masked = true, stuck = 2)
+        assertEquals(
+            "6 characters arrived for the 4 typed in a password field that already held text: empty it and type again",
+            failure { field.typeIn("cdef") },
+        )
+        assertEquals(listOf("type cdef", "type cdef"), field.done)
     }
 
     @Test
@@ -1059,6 +1104,46 @@ class TypedTextTest {
         )) {
             blindly(FakeScreen(listOf(field(shown))), value, listOf(field(old, focused = false)))
         }
+    }
+
+    @Test
+    fun blindKeysLostBeforeApi26FailWhereAFieldReadsOnlyTheText() {
+        // A hint reads like a value there, and may end as the text does.
+        for (hint in listOf("Email", "you@host.com")) {
+            val screen = FakeScreen(listOf(field("qa@exampe.com")), tellsHint = false)
+            assertEquals(
+                "13 of the 14 characters $lostOnTheWay",
+                failure { blindly(screen, before = listOf(field(hint, focused = false))) },
+            )
+        }
+        // Half of the text or less may be the field's own, and so may what stands beside what it held.
+        blindly(FakeScreen(listOf(field("qa@")), tellsHint = false), before = listOf(field("Email", focused = false)))
+        blindly(
+            FakeScreen(listOf(field("me: qa@exampe.com")), tellsHint = false),
+            before = listOf(field("me: ", focused = false)),
+        )
+        // Nothing but a hint that stayed.
+        blindly(FakeScreen(listOf(field("qa@example")), changes = true, tellsHint = false), before = listOf(field("qa@example")))
+    }
+
+    @Test
+    fun blindTypingThatNoFieldWasSeenToHoldSaysSo() {
+        // A game or a terminal, a field that made something else of the text, one that was not there before
+        // and holds little of it, and, before API 26, keys that may be lost beside what the field held.
+        for (note in listOf(
+            blindly(FakeScreen(emptyList(), changes = true), before = emptyList()),
+            blindly(FakeScreen(listOf(field("QA@EXAMPLE.COM")))),
+            blindly(FakeScreen(listOf(field("qa@", id = 7)), changes = true)),
+            blindly(FakeScreen(listOf(field("me: qa@exampe.com")), tellsHint = false), before = listOf(field("me: "))),
+        )) {
+            assertEquals(TEXT_NOT_SEEN, note)
+        }
+        // Seen: whole, formatted as a number is, or set right. And a blank changes nothing to see.
+        assertEquals(null, blindly(FakeScreen(listOf(field(email)))))
+        assertEquals(null, blindly(FakeScreen(listOf(field("15551234567"))), "+1 (555) 123-4567"))
+        assertEquals(null, blindly(FakeScreen(listOf(field("(555) 123-4567"))), "5551234567"))
+        assertEquals(null, blindly(FakeScreen(listOf(field("q@aexample.com")))))
+        assertEquals(null, blindly(FakeScreen(emptyList()), "\n", emptyList()))
     }
 
     @Test

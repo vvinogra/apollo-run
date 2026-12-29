@@ -690,4 +690,9 @@ test('markdown summary: the run\'s warnings are listed, and only the warnings', 
   assert.ok(!runSummaryMarkdown(run([result({ testId: 'a' })])).includes('### Warnings'));
   const many = Array.from({ length: 53 }, (_, i) => ({ kind: 'spec' as const, code: 'load_warning' as const, warning: true, message: `w${i}` }));
   assert.ok(runSummaryMarkdown(run([], { problems: many })).includes('- w49\n- 3 more not shown\n'));
+  // Over the limit, a warning that many tests share crowds no other one out.
+  const shared = Array.from({ length: 60 }, (_, i) => ({ kind: 'spec' as const, code: 'load_warning' as const, warning: true, testId: `t${i}`, message: 'flows/f.yaml: refused' }));
+  const crowded = runSummaryMarkdown(run([], { problems: [...shared, { kind: 'device', code: 'device_quarantined', warning: true, message: 'emulator-5554 was set aside' }] }));
+  assert.ok(crowded.includes('\n### Warnings\n\n- t0: flows/f.yaml: refused\n- emulator-5554 was set aside\n- t1: flows/f.yaml: refused\n'), crowded);
+  assert.ok(crowded.includes('- t48: flows/f.yaml: refused\n- 11 more not shown\n'), crowded);
 });

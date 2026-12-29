@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { FINGER_HOLD_MS, fingerprintEnrolled, isWirelessAdbSerial } from '../android/AndroidDriver.js';
 import { FakeClock, FakeHost } from '../testing/fakes.js';
 import { DriverActionError, DriverNotReadyError } from '../types.js';
-import { androidDevice, makeAndroid, makeIos } from './helpers.js';
+import { androidDevice, makeAndroid, makeIos, testTempDir } from './helpers.js';
 
 const ENROLLED = 'Fingerprint Manager state:\n{"service":"Fingerprint Manager","prints":[{"id":0,"count":1,"accept":3,"reject":0,"acceptCrypto":0,"rejectCrypto":0,"lockout":0,"permanentLockout":0}]}';
 const EMPTY = '{"service":"Fingerprint Manager","prints":[{"id":0,"count":0,"accept":0,"reject":0}]}';
@@ -706,7 +706,7 @@ test('android recording: scrcpy gets the adb server that -H and -P give adb, thr
   const scrcpyEnv = async (env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv | undefined> => {
     const host = new FakeHost();
     const { driver } = makeAndroid({ host, adb: new Adb({ adbPath: 'adb', run: host.run, env }) });
-    await driver.startRecording(join(mkdtempSync(join(tmpdir(), 'apollo-rec-')), 'v.mp4'));
+    await driver.startRecording(join(testTempDir('apollo-rec-'), 'v.mp4'));
     await driver.stopRecording();
     await driver.dispose();
     return host.spawned.find((c) => c.file === 'scrcpy')!.env;

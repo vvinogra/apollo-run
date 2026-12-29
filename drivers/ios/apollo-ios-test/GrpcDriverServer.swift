@@ -390,6 +390,11 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             var success = true
             var message = ""
             
+            // apollo-run: with nothing to take them these keys go nowhere, and XCTest still calls them typed.
+            if ["enter", "return", "delete", "backspace"].contains(key), nothingHasTheKeyboard() {
+                return (false, "no field has the keyboard; tap the field first")
+            }
+
             switch key {
             case "home":
                 if let why = ApolloActions.failure(of: { XCUIDevice.shared.press(.home) }) {
@@ -1337,6 +1342,27 @@ private func performShortcutSync(_ key: String, modifiers: KeyModifierFlags) {
     let semaphore = DispatchSemaphore(value: 0)
     RunnerDaemonProxy().synthesize(eventRecord: eventRecord) { _ in semaphore.signal() }
     _ = semaphore.wait(timeout: .now() + 5.0)
+}
+
+/// Whether nothing takes keys, said only when that is certain: the app in front is known, nothing in
+/// it has the keyboard, no keyboard is up (an input of an app's own shows in no other way) and its
+/// screen can be read.
+@MainActor
+private func nothingHasTheKeyboard() -> Bool {
+    // SpringBoard can say it is in front while an app the runner does not know is open: not certain.
+    guard let front = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds),
+          front.id != XCViewHierarchyManager.springboardBundleId
+    else { return false }
+    let app = front.app
+    let field = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
+    let keyboard = app.keyboards.firstMatch
+    // The ordinary case, answered at once: a wait takes a second before it first looks.
+    if field.exists || keyboard.exists { return false }
+    // On a screen too deep for XCTest a query finds nothing that is there.
+    guard (try? app.snapshot()) != nil else { return false }
+    // Right after a tap the focus may still be on its way.
+    return !field.waitForExistence(timeout: 2) && !keyboard.exists
+        && !XCViewHierarchyManager.springboardApplication.keyboards.firstMatch.exists
 }
 
 /// Empty the field that has the keyboard, and check that it is empty.

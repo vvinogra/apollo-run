@@ -280,6 +280,17 @@ test('iOS: Return and Delete are typed as text is, which waits and can fail', ()
   assert.match(server, /case "delete", "backspace":\s*\(success, message\) = performDeleteSync\(count: 1\)/);
 });
 
+test('iOS: Return and Delete with nothing to take them are refused, only when that is certain', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  assert.match(server, /\["enter", "return", "delete", "backspace"\]\.contains\(key\), nothingHasTheKeyboard\(\) \{\s*return \(false, "no field has the keyboard/);
+  // No focused element, no keyboard up, and a screen XCTest can read: a query finds nothing on one too deep.
+  const rule = /func nothingHasTheKeyboard\(\) -> Bool \{([\s\S]*?)\n\}/.exec(server)?.[1] ?? '';
+  assert.match(rule, /front\.id != XCViewHierarchyManager\.springboardBundleId\s*else \{ return false \}/);
+  assert.match(rule, /hasKeyboardFocus == true/);
+  assert.match(rule, /guard \(try\? app\.snapshot\(\)\) != nil else \{ return false \}/);
+  assert.match(rule, /!field\.waitForExistence\(timeout: 2\) && !keyboard\.exists\s*&& !XCViewHierarchyManager\.springboardApplication\.keyboards/);
+});
+
 test('iOS: what a restart of the runner must not lose is kept for its session', () => {
   const actions = read(ios, 'ApolloActions.swift');
   for (const name of ['locale', 'appearance', 'orientation']) assert.match(actions, new RegExp(`set \\{ session\\["${name}"\\] = `), name);

@@ -45,17 +45,17 @@ export class Simctl {
     return this.checked(['install', udid, appPath], { signal, timeoutMs: 180_000 });
   }
 
-  async terminate(udid: string, bundleId: string): Promise<void> {
-    const r = await this.run(['terminate', udid, bundleId], { timeoutMs: 15_000 });
+  async terminate(udid: string, bundleId: string, signal?: AbortSignal): Promise<void> {
+    const r = await this.run(['terminate', udid, bundleId], { signal, timeoutMs: 15_000 });
     // "found nothing to terminate" is success for our purposes.
     if (r.code !== 0 && !/found nothing to terminate|not running/i.test(r.stderr)) {
       throw new Error(`simctl terminate ${bundleId} failed: ${r.stderr.trim()}`);
     }
   }
 
-  async listAppIds(udid: string): Promise<string[]> {
-    const plist = await this.checked(['listapps', udid], { timeoutMs: 30_000 });
-    const r = await this.runFn('plutil', ['-convert', 'json', '-', '-o', '-'], { input: plist, timeoutMs: 15_000 });
+  async listAppIds(udid: string, signal?: AbortSignal): Promise<string[]> {
+    const plist = await this.checked(['listapps', udid], { signal, timeoutMs: 30_000 });
+    const r = await this.runFn('plutil', ['-convert', 'json', '-', '-o', '-'], { signal, input: plist, timeoutMs: 15_000 });
     if (r.code !== 0) throw new Error(`plutil failed: ${r.stderr.trim()}`);
     return Object.keys(JSON.parse(r.stdout) as Record<string, unknown>);
   }
@@ -80,8 +80,8 @@ export class Simctl {
     return r.code === 0 ? parseVmmapFootprintKb(r.stdout) : null;
   }
 
-  async appDataContainer(udid: string, bundleId: string): Promise<string> {
-    return (await this.checked(['get_app_container', udid, bundleId, 'data'], { timeoutMs: 15_000 })).trim();
+  async appDataContainer(udid: string, bundleId: string, signal?: AbortSignal): Promise<string> {
+    return (await this.checked(['get_app_container', udid, bundleId, 'data'], { signal, timeoutMs: 15_000 })).trim();
   }
 }
 

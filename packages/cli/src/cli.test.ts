@@ -522,9 +522,39 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   });
 }
 
-test('a write that fails just before the run hears the signal does not end it', async (t) => {
+// `apollo-run run | head -1`: no signal, only a reader that has seen enough.
+for (const lostOne of ['stdout', 'stderr'] as const) {
+  test(`a run whose ${lostOne} reader leaves without a signal is cancelled and releases its devices`, async (t) => {
+    const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A'), '.apollo/tests/b.yaml': TEST_YAML('B') });
+    let gone = false;
+    const streams = { stdout: losableStream('EPIPE', () => gone && lostOne === 'stdout'), stderr: losableStream('EPIPE', () => gone && lostOne === 'stderr') };
+    let said = '';
+    const stderr = streams.stderr.write.bind(streams.stderr);
+    streams.stderr.write = (text: string): void => { said += text; stderr(text); };
+    Object.assign(w.deps, streams);
+    const log: string[] = [];
+    w.deps.createPool = () => loggingPool(log, (app) => {
+      const perform = app.perform.bind(app);
+      app.perform = async (a, s) => {
+        gone = true;
+        streams[lostOne].emit('error', writeError('EPIPE'));
+        await perform(a, s);
+      };
+    });
+    assert.equal(await main(['run'], w.deps), 4, said);
+    assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
+    assert.equal(said.match(/the reader of its output is gone; cancelling the run/g)?.length, 1, said);
+    assert.equal((await readSummary(w)).totals.tests, 2);
+    // Any other failure to write still ends the command as before.
+    assert.throws(() => streams[lostOne].emit('error', writeError('ENOSPC')), /ENOSPC/);
+  });
+}
+
+test('a signal after the reader left counts as the first one', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
   const stderr = losableStream('EPIPE', () => false);
+  let said = '';
+  stderr.write = (text: string): void => { said += text; };
   Object.assign(w.deps, { stderr });
   const log: string[] = [];
   w.deps.createPool = () => loggingPool(log, (app) => {
@@ -538,19 +568,21 @@ test('a write that fails just before the run hears the signal does not end it', 
     };
   });
   assert.equal(await main(['run'], w.deps), 4);
+  assert.deepEqual(w.exits, [], said);
+  assert.doesNotMatch(said, /exiting now/);
   assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
-  // Past the wait for a signal: the failed write ends nothing.
-  await new Promise((done) => setTimeout(done, 200));
 });
 
-test('without a signal, a broken pipe still ends the command', async (t) => {
+test('a reader that leaves once the run is over changes nothing', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
-  const [stdout, stderr] = [losableStream('EPIPE', () => false), losableStream('EPIPE', () => false)];
+  const [stdout, stderr] = [losableStream('EPIPE', () => true), losableStream('EPIPE', () => false)];
+  let said = '';
+  stderr.write = (text: string): void => { said += text; };
   Object.assign(w.deps, { stdout, stderr });
-  assert.equal(await main(['run'], w.deps), 0);
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  stdout.emit('error', writeError('EPIPE'));
-  assert.throws(() => t.mock.timers.tick(100), /EPIPE/);
+  assert.equal(await main(['run', '--json'], w.deps), 0, said);
+  // The one write to stdout is the last thing the command does: it fails after that.
+  await new Promise(setImmediate);
+  assert.doesNotMatch(said, /cancelling/);
 });
 
 test('device reset: a timed-out attempt is reset before the retry leases a device', async (t) => {

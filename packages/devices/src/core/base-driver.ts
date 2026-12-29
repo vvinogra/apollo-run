@@ -284,7 +284,7 @@ export abstract class GrpcDriverBase implements Driver {
     if (throughDriver) this.driverRestores.push(`restore ${what}`);
     this.cleanup.add(`restore ${what}`, async () => {
       if (this.leaseSignal?.aborted) return;
-      if (throughDriver && this.driverGivenUp) throw new Error('left changed: a second signal asked to stop before the driver put it back');
+      if (throughDriver && this.driverGivenUp) throw new Error('left changed: a signal asked to stop before the driver put it back');
       const generation = this.generation;
       try {
         await restore(AbortSignal.timeout(RESTORE_TIMEOUT_MS));
@@ -342,7 +342,7 @@ export abstract class GrpcDriverBase implements Driver {
   /** What a wait given up leaves: what failed, what did not finish, and the restores not tried. */
   private async giveUpOnDriver(): Promise<Error[]> {
     this.driverGivenUp = true;
-    const unfinished = [...this.runningEntries].map((name) => new Error(`cleanup ${name}: not finished: a second signal asked to stop`));
+    const unfinished = [...this.runningEntries].map((name) => new Error(`cleanup ${name}: not finished: a signal asked to stop`));
     // Taken from the stack now, so that nothing else runs one and keeps what it says.
     return [...this.entryErrors, ...unfinished, ...await this.runEntries(this.driverRestores)];
   }
@@ -710,7 +710,7 @@ export abstract class GrpcDriverBase implements Driver {
     if (seenGeneration !== undefined && seenGeneration !== this.generation && !this.restarting) return;
     if (this.notReplaceable) throw new DriverNotReadyError('aborted', `driver for ${this.device.id} could not be replaced during release`);
     const { hurried } = this.signals;
-    if (hurried.aborted) throw new DriverNotReadyError('aborted', `driver for ${this.device.id} is not replaced: a second signal asked to stop`);
+    if (hurried.aborted) throw new DriverNotReadyError('aborted', `driver for ${this.device.id} is not replaced: a signal asked to stop`);
     this.restarting ??= this.restartDriver(AbortSignal.any([this.lifetime.signal, hurried]))
       .then(() => { this.generation++; }, (e: unknown) => {
         if (this.releasing) this.notReplaceable = true;

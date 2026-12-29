@@ -91,7 +91,7 @@ export const ERROR_CODES_HELP: readonly (readonly [code: string, exitCode: numbe
   ['push_not_delivered', null, false, 'A warning: a push step without android_action passed on Android, but only the shell posted a notification; the app never received the push.'],
   ['load_warning', null, false, 'A warning: a test file loaded, but a step of it does less than it reads like, such as a flow call that checks nothing on a platform, or the run\'s platform refuses it.'],
   ['teardown_failed', null, false, 'A warning: a test\'s teardown did not pass; the test\'s own result stands.'],
-  ['cancelled_by_signal', 4, true, 'The run was cancelled (Ctrl-C, SIGTERM or SIGHUP) before it finished.'],
+  ['cancelled_by_signal', 4, true, 'The run was cancelled (Ctrl-C, SIGTERM, SIGHUP, or the reader of its output left) before it finished.'],
   ['cost_limit_reached', 4, false, 'The run reached its cost limit before it finished.'],
 ];
 

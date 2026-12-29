@@ -44,6 +44,10 @@ Typing or a key that the driver says nothing was seen to take SHALL be a replay 
 - **WHEN** a replayed step types where nothing is seen to take the keys
 - **THEN** nothing more is replayed, and the step passes only if the live agent says so
 
+#### Scenario: Keys that used the last action
+- **WHEN** such typing used the last action the step or the test may take
+- **THEN** the live agent still gets a turn to judge the screen, and acts no more
+
 ### Requirement: Record on green
 When a test passes, the runner SHALL store each action step's resolved actions under the step's chained key; a test that does not pass SHALL store nothing except self-healed steps. `--cache off` SHALL neither read nor write the cache; `--cache update` SHALL not read it and, on a pass, SHALL drop entries past the test's last step. A failed cache write SHALL NOT change the test's result.
 

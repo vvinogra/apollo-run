@@ -341,6 +341,13 @@ export interface ActionScreens {
   first?: Observation;
   /** With `first`: how many of `waits`, the newest ones, were seen after it. The others are older. */
   sinceFirst?: number;
+  /**
+   * Screens of `before`, `after`, `waits` or `first` seen again after one listed below them: each is
+   * listed once, at its first place, so the list alone would not say the app came back to it.
+   */
+  again?: readonly Observation[];
+  /** The listed screen seen last, which tells the next one that the app came back. */
+  latest?: Observation;
 }
 
 export interface PlanInput {
@@ -367,7 +374,7 @@ export interface PlanInput {
   /** The turn only checks the screen (FlashStepInput.observeOnly); the planner is told so. */
   observeOnly?: boolean;
   /** With observeOnly: the screens around the last action of the step before (FlashStepInput.ended). */
-  ended?: Pick<ActionScreens, 'before' | 'after' | 'waits' | 'drawn' | 'waited' | 'first' | 'sinceFirst'>;
+  ended?: Pick<ActionScreens, 'before' | 'after' | 'waits' | 'drawn' | 'waited' | 'first' | 'sinceFirst' | 'again'>;
   /**
    * Whether `ended.after` is shown with its screenshot (default true). False: its element list only,
    * which the context budget falls back to when the prompt would not fit otherwise.
@@ -446,6 +453,8 @@ const OBSERVE_ONLY_RULE = `This step only checks: answer done or failed from the
 /** The verifier's rule for a short-lived message, said to a check that looks after the step that made it. */
 const ENDED_RULE = 'The screens below are from the last action performed before this check: the screen it was performed on, the screen it ended on and any seen while waiting since. A short-lived message (a toast, a snackbar) that may be gone now counts as shown only when it is on a screen from after that action was performed, was not on the screen before it, and nothing on the current screen contradicts it. Judge everything else from the current screen.';
 const WAITED_RULE = 'The screens below were seen while waiting, with no other action before the wait: the screen before the first wait and those seen since. A short-lived message (a toast, a snackbar) that may be gone now counts as shown only when it is on one of the later ones, was not on the screen before the first wait, and nothing on the current screen contradicts it. Judge everything else from the current screen.';
+/** Said after the name of a listed screen that was seen again later (ActionScreens.again). */
+export const CAME_BACK = 'the app came back to it later';
 const DRAWN_RULE = 'Some screens list no new element, so compare what is drawn: the screenshot from before follows, then any not shown above. A short-lived message drawn on a later one and not on the one from before was on screen.';
 
 /**
@@ -485,7 +494,8 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
       ...(input.limits ? { limits: input.limits } : {}),
       ...(input.platform ? { platform: input.platform } : {}),
     });
-    const { waited, drawn = [] } = input.ended;
+    const { waited, drawn = [], again = [] } = input.ended;
+    const noted = screenNotes(again);
     const [rule, was, end] = waited
       ? [WAITED_RULE, 'before the first wait', 'after the first wait']
       : [ENDED_RULE, 'before that action', 'that action ended on'];
@@ -493,7 +503,7 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
     const after = listed(input.ended.after);
     // A change that is only drawn leaves the list as it was: said once, the screenshots get the room.
     const ended = after.text === before.text ? `(the same element list as the screen ${was})` : after.text;
-    const head = `${rule}\n\nScreen ${was} (element list only):\n${before.text}\n\nScreen ${end}:\n${ended}`;
+    const head = `${rule}\n\nScreen ${was}${noted(input.ended.before, 'element list only')}:\n${before.text}\n\nScreen ${end}${noted(input.ended.after)}:\n${ended}`;
     // As the verifier, which leaves such a screen out: the same image is not sent twice.
     if (Buffer.compare(input.ended.after.screenshot, input.observation.screenshot) === 0) parts.push({ type: 'text', text: `${head}\n\nThe screenshot ${end} is the current screenshot.` });
     else if (input.endedScreenshot === false) parts.push({ type: 'text', text: head });
@@ -507,8 +517,8 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
       const said = [before, after, ...waits.map(listed), current].some((o) => o.text === seen.text);
       const list = said ? undefined : seen.text;
       if (input.endedScreenshot === false || input.firstScreenshot === false) {
-        if (list) parts.push({ type: 'text', text: `Screen after this check's first wait (element list only):\n${list}` });
-      } else if (list) parts.push({ type: 'text', text: `Screen after this check's first wait:\n${list}\n\nScreenshot after this check's first wait:` }, seen.image);
+        if (list) parts.push({ type: 'text', text: `Screen after this check's first wait${noted(first, 'element list only')}:\n${list}` });
+      } else if (list) parts.push({ type: 'text', text: `Screen after this check's first wait${noted(first)}:\n${list}\n\nScreenshot after this check's first wait:` }, seen.image);
       else parts.push({ type: 'text', text: 'Screenshot after this check\'s first wait, which lists no new element:' }, seen.image);
     };
     // Where it was seen: the screens read as oldest first.
@@ -517,8 +527,8 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
       if (i === firstAt) ownFirst();
       const seen = listed(obs);
       // As the verifier: the newest keeps its screenshot, for what is drawn but in no element list.
-      if (input.endedScreenshot === false || i < waits.length - 1) parts.push({ type: 'text', text: `Screen seen while waiting since (element list only):\n${seen.text}` });
-      else parts.push({ type: 'text', text: `Screen seen while waiting since:\n${seen.text}\n\nScreenshot seen while waiting since:` }, seen.image);
+      if (input.endedScreenshot === false || i < waits.length - 1) parts.push({ type: 'text', text: `Screen seen while waiting since${noted(obs, 'element list only')}:\n${seen.text}` });
+      else parts.push({ type: 'text', text: `Screen seen while waiting since${noted(obs)}:\n${seen.text}\n\nScreenshot seen while waiting since:` }, seen.image);
     }
     if (firstAt === waits.length) ownFirst();
     if (drawn.length) {
@@ -536,6 +546,15 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
   parts.push(...now);
   return parts;
 }
+
+/**
+ * The parenthesis after a listed screen's name: what is left out of it, and that the app came back to
+ * it when `again` has it. Empty with neither.
+ */
+export const screenNotes = (again: readonly Observation[]) => (obs: Observation, about?: string): string => {
+  const notes = [...(about ? [about] : []), ...(again.includes(obs) ? [CAME_BACK] : [])];
+  return notes.length ? ` (${notes.join('; ')})` : '';
+};
 
 /** Whether two image parts hold the same bytes. */
 const sameImage = (a: MessagePart, b: MessagePart): boolean =>

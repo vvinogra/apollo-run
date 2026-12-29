@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { StructuredOutputError, toProviderJsonSchema } from '@apollo-run/providers';
 import { DEVICE_SETTINGS_ACTIONS, EARLIER_KEPT_MAX_CHARS, keepsNotes, plan, plannerMessage, plannerSystemPrompt, PlannerDecision, policyViolation, PolicyViolationError, trimEarlier } from '../planner.js';
 import { ACTION_VARIANTS, ActionIntent, actionCatalog } from '../intents.js';
+import { screensAfter } from '../flash.js';
+import { verifierMessage } from '../verifier.js';
 import { fakeLlm, node, observation, PLANNER_MODEL, promptOf, reply, signal } from '../testing/support.js';
 
 const screen = observation([node({ index: 4, role: 'android.widget.Button', text: 'Sign in' })]);
@@ -268,6 +270,42 @@ test('a previous screenshot drawn as another one of the message is not sent twic
   // The one it was drawn as is not sent: it goes as before.
   const unsent = plannerMessage({ goal: 'g', observeOnly: true, observation: shot('now', 3), previousObservation: shot('end', 5), ended, endedScreenshot: false });
   assert.match(text(unsent), /Previous screenshot \(before your last action\):/);
+});
+
+test('a waited screen the app came back to is marked, as the list keeps its first place', () => {
+  const at = (text: string, n: number) => ({ ...observation([node({ index: 0, role: 'android.widget.TextView', text })]), screenshot: new Uint8Array([0x89, 0x50, 0x4e, 0x47, n]) });
+  const form = at('Form', 1), saved = at('Saved', 2), error = at('Server error', 3), spinner = at('Saving', 4);
+  const wait = (screens: ReturnType<typeof screensAfter>, before: typeof form, after: typeof form) => screensAfter(screens, { wait: true, before, after, changed: true });
+  let screens = screensAfter(undefined, { wait: false, before: form, after: saved, changed: true });
+  screens = wait(screens, saved, error);
+  assert.equal(screens?.again, undefined);
+  // Back to where the action ended, and on to something else: the list alone would end on the error.
+  screens = wait(screens, error, at('Saved', 2));
+  screens = wait(screens, saved, spinner);
+  assert.deepEqual(screens?.again, [saved]);
+  assert.deepEqual(screens?.waits, [error, spinner]);
+  const textOf = (parts: ReturnType<typeof plannerMessage>) => parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n');
+  const planner = textOf(plannerMessage({ goal: 'g', observeOnly: true, observation: at('Home', 5), ended: screens! }));
+  assert.match(planner, /Screen that action ended on \(the app came back to it later\):/);
+  assert.match(planner, /Screen before that action \(element list only\):/);
+  const verifier = textOf(verifierMessage({ goal: 'g', observation: at('Home', 5), before: form, finished: saved, waits: screens!.waits!, again: screens!.again! }));
+  assert.match(verifier, /Screen when the agent finished \(the app came back to it later\):/);
+  // A screen seen while waiting and the one from before the action are marked the same way.
+  screens = wait(screens, spinner, error);
+  screens = wait(screens, error, form);
+  assert.deepEqual(screens?.again, [saved, error, form]);
+  const marked = textOf(verifierMessage({ goal: 'g', observation: at('Home', 5), before: form, waits: screens!.waits!, again: screens!.again! }));
+  assert.match(marked, /Screen before the last action \(element list only, no screenshot; the app came back to it later\):/);
+  assert.match(marked, /Screen seen while waiting \(element list only, no screenshot; the app came back to it later\):\n(?:[^\n]*\n){3}[^\n]*Server error/);
+  // The check's own first wait showed the screen from before the action again: that one is marked too,
+  // whichever of the two the message keeps.
+  let own = screensAfter(undefined, { wait: false, before: form, after: saved, changed: true });
+  own = { ...wait(own, saved, at('Form', 1))!, first: at('Form', 1) };
+  own = wait(own, at('Form', 1), error);
+  own = wait(own, error, form);
+  assert.deepEqual(own?.again, [form, own?.first]);
+  // A first wait with no action before it goes forward: nothing came back.
+  assert.equal(screensAfter(undefined, { wait: true, before: form, after: saved, changed: true })?.again, undefined);
 });
 
 test('invalid model output surfaces StructuredOutputError after the providers repair retry', async () => {

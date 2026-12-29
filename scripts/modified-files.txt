@@ -22,7 +22,6 @@ drivers/android/app/src/androidTest/java/app/apollo/android/data/hierarchy/Acces
 drivers/android/app/src/androidTest/java/app/apollo/android/data/hierarchy/HierarchyNode.kt
 drivers/android/app/src/androidTest/java/app/apollo/android/grpc/DriverServiceImpl.kt
 drivers/android/app/src/androidTest/java/app/apollo/android/grpc/GrpcDriverServer.kt
-drivers/android/app/src/androidTest/java/app/apollo/android/listener/ApAccessibilityListener.kt
 drivers/android/app/src/androidTest/java/app/apollo/android/streaming/ScreenStreamer.kt
 drivers/android/app/src/test/java/app/apollo/android/ExampleUnitTest.kt
 drivers/android/build.gradle.kts

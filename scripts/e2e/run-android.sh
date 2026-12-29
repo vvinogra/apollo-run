@@ -76,5 +76,9 @@ if [ "$status" -ne 0 ]; then
   adb -s "$SERIAL" logcat -d > "$ARTIFACTS/logcat.txt" || true
   echo "--- driver log (tail) ---"
   grep -iE 'apollo|AndroidRuntime|TestRunner' "$ARTIFACTS/logcat.txt" | tail -100 || true
+  # A system dialog over the app fails a launch with only "in front: android": name the window.
+  echo "--- focus and ANRs ---"
+  adb -s "$SERIAL" shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true
+  grep -E 'ANR in|not responding|FATAL EXCEPTION' "$ARTIFACTS/logcat.txt" | tail -20 || true
 fi
 exit "$status"

@@ -58,6 +58,10 @@ export function main({ cwd = process.cwd(), chooseWorkspace = false, ...options 
     }
     stderr.write(line);
   };
+  // Held for the life of the process, beside runStdio's own: a signal with no listener would end the
+  // process with no 'exit' event, and nothing would kill what the drivers still run. That happens on a
+  // second signal while a command runs, which `@apollo-run/security` raises again when nobody listens.
+  for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM'] as const) process.on(signal, () => {});
   process.on('uncaughtException', (err) => crash('uncaught exception', err));
   process.on('unhandledRejection', (reason) => crash('unhandled rejection', reason));
   runStdio(

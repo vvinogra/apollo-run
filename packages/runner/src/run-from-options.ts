@@ -313,8 +313,9 @@ const MAX_STATE_REASON = 100;
  */
 function unusable(d: DeviceInfo, quarantined: boolean): { what: string; hint?: string } {
   if (quarantined) return { what: 'is quarantined', hint: 'its reset failed; check it, then restart the server to use it again' };
-  // One line, and short: the reason may quote what the device reports (its OS version).
-  const reason = d.stateReason?.replace(/[\p{Cc}\s]+/gu, ' ').trim().slice(0, MAX_STATE_REASON) || undefined;
+  // One line, and short: the reason may quote what the device reports (its OS version). The one for
+  // a remote adb server (`shownDevice`) quotes only that server's name and ends with what to do.
+  const reason = d.stateReason?.replace(/[\p{Cc}\s]+/gu, ' ').trim().slice(0, d.remoteAdbHost === undefined ? MAX_STATE_REASON : undefined) || undefined;
   switch (d.state) {
     case 'shutdown': return { what: 'is shut down', hint: reason ?? 'boot it first' };
     case 'unauthorized': return { what: 'is unauthorized', hint: reason ?? (d.platform === 'ios' ? 'unlock the device and tap Trust' : 'accept the USB debugging prompt on the device') };

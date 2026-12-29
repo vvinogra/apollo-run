@@ -246,3 +246,12 @@ test('android: devices of a server on another computer say which computer', asyn
     assert.ok((await discoverAndroid(adbFor(host, env))).every((d) => !('remoteAdbHost' in d)), JSON.stringify(env));
   }
 });
+
+test('android: an adb command that timed out says so', async () => {
+  const host = new FakeHost();
+  host.hooks.push(() => ({ code: -1, stdout: '', stderr: '', timedOut: true }));
+  const adb = adbFor(host, { ANDROID_ADB_SERVER_ADDRESS: '192.0.2.1' });
+  await assert.rejects(adb.devices({ timeoutMs: 10_000 }), /adb devices -l failed \(-1\): timed out after 10 s/);
+  await assert.rejects(adb.shellChecked('emulator-5554', ['getprop', 'ro.x']), /adb shell getprop ro\.x failed \(-1\): timed out after 60 s/);
+  await assert.rejects(adb.install('emulator-5554', '/tmp/a.apk'), /adb install \/tmp\/a\.apk failed: timed out after 180 s/);
+});

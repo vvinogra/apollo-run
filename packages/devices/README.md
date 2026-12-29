@@ -54,7 +54,7 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
   that they or `-H` name on another computer is treated as remote (no host paths for it, no
   forwards for network capture); any way of writing this computer counts as this one, and so does a
   Unix socket (`ADB_SERVER_SOCKET=localfilesystem:...`). Discovery names such a server's computer on
-  each device (`remoteAdbHost`). `scrcpy` is told what `-H` and `-P` say through `adb`'s own
+  each device (`remoteAdbHost`), and `shownDevice` is how a listing tells of one. `scrcpy` is told what `-H` and `-P` say through `adb`'s own
   variables, so a recording asks the same server. The driver's port is reached on `127.0.0.1` and
   `scrcpy` gets no `--tunnel-host`, so neither works through a server on another computer, and their
   errors say so: connecting straight there would send the session token, typed text and the screen

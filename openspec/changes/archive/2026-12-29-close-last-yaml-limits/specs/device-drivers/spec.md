@@ -26,3 +26,4 @@ A driver SHALL restore, when it is released, the appearance, language, rotation 
 #### Scenario: Ctrl-C after the runner died
 - **WHEN** the iOS runner that must put the rotation back has died and the user presses Ctrl-C
 - **THEN** a new runner puts it back, and a restore that fails is printed
+- **AND** where the signal ends the process, waiting for that runner leaves time to clean up the rest

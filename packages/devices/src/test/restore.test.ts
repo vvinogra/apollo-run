@@ -1,6 +1,9 @@
 // What a session changes on a device is put back when its driver is disposed (restore-device-state).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { readdirSync } from 'node:fs';
+import { SignalCleanup } from '../core/cleanup.js';
 import { FakeHost, type FakeRpc, type RunCall } from '../testing/fakes.js';
 import { androidDevice, iosDevice, makeAndroid, makeIos } from './helpers.js';
 
@@ -418,4 +421,23 @@ test('ios simulator: Ctrl-C replaces a runner that died before it puts the orien
   assert.ok(host.spawned.every((c) => c.hasExited()), 'the new runner is stopped too');
   // The release that follows may still reset the device.
   await driver.dispose({ reset: true });
+});
+
+test('ios simulator: where Ctrl-C ends the process, a slow restart of the runner does not hold back the cleanup', async (t) => {
+  const exit = t.mock.method(process, 'exit', (() => {}) as never);
+  const said: string[] = [];
+  const signals = new SignalCleanup(new EventEmitter() as unknown as NodeJS.Process, undefined, 2_000, (m) => said.push(m));
+  const { driver, rpc, tempRoot } = makeIos({ signals, readinessTimeoutMs: 8_000 });
+  await driver.start();
+  await driver.perform({ type: 'rotate', orientation: 'landscape' });
+  // Dead, and the runner that would replace it never gets ready.
+  const gone = (): never => { throw Object.assign(new Error('gone'), { code: 14 }); };
+  rpc.on('getDriverInfo', gone);
+  rpc.on('getHierarchy', gone);
+  rpc.on('setOrientation', gone);
+  await signals.handle('SIGINT');
+  assert.deepEqual(readdirSync(tempRoot), [], 'cleaned up before the process exits');
+  assert.equal(exit.mock.callCount(), 1);
+  assert.match(said.join('\n'), /restore orientation/);
+  await driver.dispose().catch(() => undefined);
 });

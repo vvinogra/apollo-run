@@ -344,6 +344,7 @@ A driver SHALL restore, when it is released, the appearance, language, rotation 
 #### Scenario: Ctrl-C after the runner died
 - **WHEN** the iOS runner that must put the rotation back has died and the user presses Ctrl-C
 - **THEN** a new runner puts it back, and a restore that fails is printed
+- **AND** where the signal ends the process, waiting for that runner leaves time to clean up the rest
 
 ### Requirement: iOS text clearing
 On iOS, `input_text` with `clear` and `erase_text` without a count SHALL remove all text of the focused field, whatever its length and cursor position, and SHALL fail when they cannot confirm the field is empty. `input_text` with `clear` SHALL NOT type when clearing failed. A given `count` SHALL delete exactly that many characters before the cursor.

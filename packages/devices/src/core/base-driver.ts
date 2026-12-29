@@ -477,7 +477,14 @@ export abstract class GrpcDriverBase implements Driver {
   }
 
   private async cleanUpForSignal(): Promise<void> {
-    if (this.restoresNeedDriver) await this.reviveForRestores();
+    if (this.restoresNeedDriver) {
+      const revived = this.reviveForRestores();
+      const limit = this.signals.exitAfterMs;
+      // Where the signal ends the process, half of the time is left for the cleanup itself.
+      let timer: NodeJS.Timeout | undefined;
+      await (limit === undefined ? revived : Promise.race([revived, new Promise((r) => { timer = setTimeout(r, limit / 2); })]));
+      clearTimeout(timer);
+    }
     const errors = await this.cleanup.runAll();
     if (errors.length > 0) throw new Error(errors.map((e) => e.message).join('; '));
   }

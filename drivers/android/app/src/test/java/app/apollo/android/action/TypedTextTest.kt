@@ -864,10 +864,22 @@ class TypedTextTest {
         for (rest in listOf("anana", "banna", "banan")) {
             val field = FakeField(rest, "banana")
             assertEquals(
-                "5 of the 12 characters arrived, and the field may have made a tag at a comma, so they are not typed again",
+                "5 of the 12 characters arrived, and the field may have made a tag at a comma or a space, so they are not typed again",
                 failure { field.typeIn("apple,banana") },
             )
             assertEquals(listOf("type apple,banana"), field.done)
+        }
+    }
+
+    @Test
+    fun aTagTakenAtASpaceIsNotSentAgainWhenAKeyAfterItIsLost() {
+        for (rest in listOf("br", "ar", "ba")) {
+            val field = FakeField(rest, "bar")
+            assertEquals(
+                "2 of the 7 characters arrived, and the field may have made a tag at a comma or a space, so they are not typed again",
+                failure { field.typeIn("foo bar") },
+            )
+            assertEquals(listOf("type foo bar"), field.done)
         }
     }
 
@@ -876,7 +888,7 @@ class TypedTextTest {
         // The comma was lost the first time; the second time it made the tag and a later key was lost.
         val field = FakeField("applebanana", "banna")
         assertEquals(
-            "5 of the 12 characters arrived, and the field may have made a tag at a comma, so they are not typed again",
+            "5 of the 12 characters arrived, and the field may have made a tag at a comma or a space, so they are not typed again",
             failure { field.typeIn("apple,banana") },
         )
         assertEquals(listOf("type apple,banana", "set ", "type apple,banana"), field.done)
@@ -918,12 +930,49 @@ class TypedTextTest {
     fun aLineBreakThatSubmitsIsNotMissedInAFullOrNewlyFocusedField() {
         FakeField("123456", maxLength = 6).typeIn("123456\n")
         val field = FakeField(text = "query")
-        checkBlindTyping(field, "query\n") { field.logged.add(it) }
+        blind(field, "query\n")
         assertTrue(field.done.isEmpty())
     }
 
-    /** Typing started with no field focused; [field] has focus by now. */
-    private fun blind(field: FakeField, value: String = email) = checkBlindTyping(field, value) { field.logged.add(it) }
+    /** A screen whose fields read [now] after the typing. */
+    private class FakeScreen(
+        var now: List<FieldText>,
+        private val changes: Boolean = false,
+        override val tellsHint: Boolean = true,
+        private val takes: Boolean = true,
+    ) : BlindScreen {
+        val set = mutableListOf<String>()
+
+        override fun fields() = now
+
+        override fun changed() = changes
+
+        override fun set(id: Any, text: String): Boolean {
+            set.add(text)
+            if (takes) now = now.map { if (it.id == id) it.copy(text = text) else it }
+            return true
+        }
+
+        override fun pause() {}
+    }
+
+    private fun field(text: String, id: Any = 0, focused: Boolean = true, masked: Boolean = false) =
+        FieldText(id, text, masked = masked, focused = focused)
+
+    private fun blindly(screen: FakeScreen, value: String = email, before: List<FieldText> = listOf(field("", focused = false))) =
+        checkBlindTyping(screen, before, value) {}
+
+    /** Typing started with no field focused; [field], empty until then, has focus by now. */
+    private fun blind(field: FakeField, value: String = email) {
+        val screen = object : BlindScreen {
+            override val tellsHint = field.tellsHint
+            override fun fields() = listOf(FieldText(0, field.now().orEmpty(), field.masked, field.maxLength, focused = true))
+            override fun changed() = true
+            override fun set(id: Any, text: String) = field.set(text)
+            override fun pause() {}
+        }
+        checkBlindTyping(screen, listOf(FieldText(0, "", field.masked, field.maxLength)), value) { field.logged.add(it) }
+    }
 
     @Test
     fun blindKeysOutOfOrderAreSet() {
@@ -934,8 +983,20 @@ class TypedTextTest {
     }
 
     @Test
+    fun blindKeysOutOfOrderAreSetWhereTheyStandInTheFieldsOwnText() {
+        val screen = FakeScreen(listOf(field("Hi wolrd!")))
+        blindly(screen, "world", listOf(field("Hi !", focused = false)))
+        assertEquals(listOf("Hi world!"), screen.set)
+    }
+
+    @Test
     fun blindKeysPartlyLostFail() {
-        for (field in listOf(FakeField(text = "@example.com"), FakeField(text = "q@example.com"), FakeField(text = "12345678", masked = true))) {
+        for (field in listOf(
+            FakeField(text = "@example.com"),
+            FakeField(text = "q@example.com"),
+            FakeField(text = "qa@"),
+            FakeField(text = "12345678", masked = true),
+        )) {
             val error = failure { blind(field) }!!
             assertTrue(error, error.endsWith("of the 14 characters arrived in a field that took focus while they were typed"))
             assertTrue(field.done.isEmpty())
@@ -943,10 +1004,31 @@ class TypedTextTest {
     }
 
     @Test
+    fun blindKeysPartlyLostInAFieldWithTextOfItsOwnFail() {
+        assertEquals(
+            "4 of the 5 characters arrived in a field that took focus while they were typed",
+            failure { blindly(FakeScreen(listOf(field("Hello wrld"))), "world", listOf(field("Hello ", focused = false))) },
+        )
+    }
+
+    @Test
+    fun blindTypingThatArrivedIsNotFailed() {
+        for ((old, shown, value) in listOf(
+            Triple("", email, email),
+            Triple("Hello ", "Hello world", "world"),
+            Triple("ac", "abcc", "bc"),
+            Triple("xq", "xqaq", "qa"),
+            // Typed over a selection that ended as the text does.
+            Triple("old@x.com", email, email),
+        )) {
+            blindly(FakeScreen(listOf(field(shown))), value, listOf(field(old, focused = false)))
+        }
+    }
+
+    @Test
     fun blindTypingThatCannotBeJudgedIsLeftAlone() {
         for (field in listOf(
             FakeField(),
-            FakeField(text = email),
             FakeField(text = "QA@EXAMPLE.COM"),
             FakeField(text = "12345678901234", masked = true),
             FakeField(tellsHint = false, hint = "example"),
@@ -958,11 +1040,31 @@ class TypedTextTest {
     }
 
     @Test
-    fun blindTypingOfACodeSplitOverBoxesIsNotFailed() {
-        // The keys moved on box by box, and focus is in the last one.
-        for ((last, value) in listOf("6" to "123456", "2" to "12", "456" to "123456")) {
-            blind(FakeField(text = last), value)
-        }
+    fun blindTypingThatReachedNothingOnAScreenThatDidNotChangeFails() {
+        val nothing = "none of the 14 characters typed reached a field, and the screen did not change"
+        assertEquals(nothing, failure { blindly(FakeScreen(emptyList()), before = emptyList()) })
+        assertEquals(nothing, failure { blindly(FakeScreen(listOf(field("", focused = false)))) })
+        assertEquals(nothing, failure { blindly(FakeScreen(listOf(field("note"))), before = listOf(field("note", focused = false))) })
+        // A game or a terminal draws what it was given, and a space or a line break may show nothing.
+        blindly(FakeScreen(emptyList(), changes = true), before = emptyList())
+        blindly(FakeScreen(emptyList()), "\n", emptyList())
+    }
+
+    @Test
+    fun blindTypingOfACodeSplitOverBoxesIsJudgedAcrossThem() {
+        fun boxes(digits: String, focus: Int) = (0..5).map { field(digits.getOrNull(it)?.toString().orEmpty(), it, it == focus) }
+        val empty = boxes("", -1)
+        blindly(FakeScreen(boxes("123456", 5)), "123456", empty)
+        assertEquals(
+            "5 of the 6 characters arrived in a field that took focus while they were typed",
+            failure { blindly(FakeScreen(boxes("12346", 4)), "123456", empty) },
+        )
+    }
+
+    @Test
+    fun blindTypingIsNotJudgedByAFieldThatAppearedWithoutFocus() {
+        // The keys opened another screen, whose field holds a text of its own.
+        blindly(FakeScreen(listOf(field("1", id = 7, focused = false)), changes = true), "123456")
     }
 
     @Test

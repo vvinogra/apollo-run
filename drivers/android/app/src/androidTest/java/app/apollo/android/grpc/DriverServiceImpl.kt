@@ -138,8 +138,7 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
         val field = ApolloActions.focusedField()
         if (field == null) {
             // No field to check against, as in a game or a terminal; a key may give one focus on the way.
-            DeviceActions.enterText(value, false, 0)
-            ApolloActions.checkWhatTookFocus(value)
+            ApolloActions.typeBlind(value) { DeviceActions.enterText(value, false, 0) }
             return
         }
         // Also how a second try goes in: a long text is then not pasted, so it stays off the clipboard.

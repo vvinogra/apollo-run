@@ -13,6 +13,7 @@ import android.text.Spanned;
 import android.text.TextWatcher;
 import android.text.method.DigitsKeyListener;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -81,6 +82,9 @@ public class MainActivity extends Activity {
         help.setId(R.id.help);
         help.setText("Need help?");
         help.setPadding(0, pad / 2, 0, pad / 2);
+
+        // Launched with no_focus, nothing on the screen can take focus, so typed keys go nowhere.
+        final boolean noFocus = getIntent().hasExtra("no_focus");
 
         // Launched with refuse_a, the email field refuses every typed "a", as android:digits does.
         if (getIntent().hasExtra("refuse_a")) {
@@ -315,6 +319,7 @@ public class MainActivity extends Activity {
             launched.setText(got.toString().trim());
             root.addView(launched);
         }
+        if (noFocus) root.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         setContentView(root);
 
         // apollosample://get?url=<http url> requests it and shows the status, so a test can see the

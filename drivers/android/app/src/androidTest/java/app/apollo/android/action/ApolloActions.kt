@@ -7,6 +7,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.LocaleList
 import android.os.ParcelFileDescriptor
@@ -251,12 +252,76 @@ object ApolloActions {
     }
 
     /**
-     * After typing with no field focused: checks the one that has focus by now, if any (a key can give a
-     * field focus), with [app.apollo.android.action.checkBlindTyping].
+     * Types [value] with [type] while no field has focus, then checks where it went: see
+     * [app.apollo.android.action.checkBlindTyping].
      */
-    fun checkWhatTookFocus(value: String) {
-        val field = focusedTextField() ?: return
-        checkBlindTyping(typedField(field) { _, _ -> }, value, ::debugLog)
+    fun typeBlind(value: String, type: () -> Unit) {
+        val before = textFields().map { it.second }
+        val picture = screenPicture()
+        type()
+        awaitQuiet()
+        val screen = object : BlindScreen {
+            private val nodes = mutableMapOf<Any, AccessibilityNodeInfo>()
+
+            override val tellsHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+
+            override fun fields() = textFields().map { (node, field) -> field.also { nodes[it.id] = node } }
+
+            override fun changed(): Boolean {
+                val now = screenPicture()
+                return picture == null || now == null || !now.sameAs(picture)
+            }
+
+            override fun set(id: Any, text: String): Boolean {
+                val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+                return nodes[id]?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args) == true
+            }
+
+            override fun pause() = SystemClock.sleep(100)
+        }
+        checkBlindTyping(screen, before, value, ::debugLog)
+    }
+
+    /** Every text field on screen, in screen order, the on-screen keyboard's own aside. */
+    private fun textFields(): List<Pair<AccessibilityNodeInfo, FieldText>> {
+        val automation = DeviceCache.uiAutomation
+        ensureInteractiveWindows()
+        val windows = try { automation.windows } catch (_: Exception) { emptyList<AccessibilityWindowInfo>() }
+        val roots = if (windows.isEmpty()) {
+            listOf(automation.rootInActiveWindow)
+        } else {
+            windows.filter { it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD }.map { it.root }
+        }
+        val found = mutableListOf<Pair<AccessibilityNodeInfo, FieldText>>()
+        fun scan(node: AccessibilityNodeInfo?) {
+            if (node == null) return
+            if (isTextField(node)) {
+                found.add(node to FieldText(node, shownText(node), node.isPassword, node.maxTextLength, node.isFocused))
+            }
+            for (i in 0 until node.childCount) scan(node.getChild(i))
+        }
+        roots.forEach(::scan)
+        return found
+    }
+
+    /**
+     * The screen without the status and navigation bars, whose clock and icons change by themselves. Null
+     * when it cannot tell one screen from another: no picture, or one colour, as a secure window gives.
+     */
+    private fun screenPicture(): Bitmap? {
+        val full = DeviceActions.takeScreenshotWithRetry() ?: return null
+        val resources = DeviceCache.context.resources
+        fun bar(name: String): Int {
+            val id = resources.getIdentifier(name, "dimen", "android")
+            return if (id > 0) resources.getDimensionPixelSize(id) else 0
+        }
+        val top = bar("status_bar_height")
+        val height = full.height - top - bar("navigation_bar_height")
+        if (height <= 0) return null
+        val picture = Bitmap.createBitmap(full, 0, top, full.width, height)
+        val small = Bitmap.createScaledBitmap(picture, 32, 32, true)
+        val plain = (0 until 32).all { x -> (0 until 32).all { y -> small.getPixel(x, y) == small.getPixel(0, 0) } }
+        return picture.takeUnless { plain }
     }
 
     private fun typedField(field: AccessibilityNodeInfo, type: (text: String, replacesAll: Boolean) -> Unit): TypedField =

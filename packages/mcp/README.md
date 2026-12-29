@@ -186,7 +186,7 @@ The order is the one `tools/list` uses: the two always-on tools, then the `tests
 | `acquire_device` | device | Host-agent mode: lease a device for `observe_device` / `act_on_device` (from the runs' pool); returns a session id | destructive (the device log buffer, the device proxy), closed-world |
 | `observe_device` | device | The session's screen: the agent's compact element list, and the screenshot as an image when asked for or when it tells more than the list (with its pixel size and the scale to screen units); `changes: true` returns only the elements added, re-indexed (`moved`, with their new index) and removed since the previous observation (the whole list on a new screen) | read-only, closed-world |
 | `act_on_device` | device | One action of the planner's schema (`action`), or up to 10 run in order (`actions`), each one flat object (`type` and its fields; an element by `[index]` or a point), under the planner's policy; returns a fresh observation | destructive, open-world |
-| `wait_for_condition` | device | Wait (up to 60 s) for one condition: a log line of the app, a captured request, an element that appears or is gone; returns whether it matched, what matched (masked), the time it took and a fresh observation | read-only, closed-world |
+| `wait_for_condition` | device | Wait (up to 60 s) for one condition: a log line of the app, a captured request, an element that appears or is gone (a screen read only in part does not show it is gone); returns whether it matched, what matched (masked), the time it took and a fresh observation | read-only, closed-world |
 | `get_ui_tree` | device | The whole view hierarchy of the session's screen as an indented tree (ids, roles, texts, bounds, flags, window package), masked, no screenshot | read-only, idempotent, closed-world |
 | `install_app` | device | Install a build of the session's app (a workspace file or the env's `app_file`), checked to be that app, then launch it; optional `symbols` for crash symbolication | destructive, open-world |
 | `save_as_test` | device | The host session's performed actions as a YAML test (natural-language steps, `device:` steps, `assert:` checks), compiled, written only inside the tests directory | destructive (overwrite), closed-world |
@@ -613,8 +613,10 @@ an Android device attached with `adb connect` or wireless debugging, `biometric`
   workspace root and must stay inside it (real paths; the real path checked is the one installed);
   without it the session env's `app_file` for the device's platform. Results name the file
   relative to the workspace (an env `app_file` outside it as `app_file.<platform> of env <name>`),
-  and a driver error has that file's path replaced the same way. `clearState` needs `launch`. The
-  call sends no progress: a client with a 60 s request timeout cancels a long install. Then `launch_app` of the app (unless `launch: false`; `clearState`
+  and a driver error has that file's path replaced the same way. `clearState` needs `launch`. A
+  client that asks for progress is told at once, at each step and every 10 s what the call is doing:
+  one with a 60 s request timeout keeps a long install only if it starts that timeout again at each
+  notification. Then `launch_app` of the app (unless `launch: false`; `clearState`
   needs `clear-state`), and a fresh observation. Its time limit is 5 minutes, not 60 s. Restarting
   without a new build stays `act_on_device {type: "launch_app"}`.
 - **Record.** `record_screen { session, command: "start" | "stop", maxDurationS? }` records the session's screen

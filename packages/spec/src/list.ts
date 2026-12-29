@@ -167,7 +167,8 @@ async function hasKey(file: string, key: 'tests' | 'steps'): Promise<boolean> {
     const { data } = await YamlSource.read(file);
     return typeof data === 'object' && data !== null && key in data;
   } catch {
-    return new RegExp(`^${key}[ \\t]*:`, 'm').test(await readFile(file, 'utf8').catch(() => ''));
+    // The key may be quoted, and a byte order mark may come before the first line's.
+    return new RegExp(`^\\uFEFF?(["']?)${key}\\1[ \\t]*:`, 'm').test(await readFile(file, 'utf8').catch(() => ''));
   }
 }
 

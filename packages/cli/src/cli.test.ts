@@ -1973,18 +1973,24 @@ test('exit is called at most once across signals', async (t) => {
 test('second signal releases the pool (best effort) before exiting', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
   const events: string[] = [];
+  let driverSignals: { hurried: AbortSignal } | undefined;
   w.deps.exit = (code) => { events.push(`exit ${code}`); };
-  w.deps.createPool = () => ({
-    ...hangingPool(() => setImmediate(() => {
-      w.signals.emit('SIGINT');
-      w.signals.emit('SIGINT');
-    })),
-    releaseAll: async () => { events.push('releaseAll'); },
-  });
+  w.deps.createPool = ({ signals }) => {
+    driverSignals = signals;
+    return {
+      ...hangingPool(() => setImmediate(() => {
+        w.signals.emit('SIGINT');
+        assert.equal(signals.hurried.aborted, false, 'the first signal lets a dead driver be replaced');
+        w.signals.emit('SIGINT');
+      })),
+      releaseAll: async () => { events.push('releaseAll'); },
+    };
+  };
   await main(['run'], w.deps);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(events[0], 'releaseAll');
   assert.deepEqual(events.filter((e) => e.startsWith('exit')), ['exit 130']);
+  assert.equal(driverSignals?.hurried.aborted, true, 'the drivers wait for no replacement any more');
 });
 
 test('a signal while the devices are released at the end of the run exits 130, after the release; the handlers stay until then', async (t) => {

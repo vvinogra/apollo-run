@@ -79,6 +79,29 @@ test('wait_for_condition gone: matched once no element holds the text', async (t
   await call(w, 'release_device', { session });
 });
 
+test('wait_for_condition gone: an element absent from a screen read only in part is not gone', async (t) => {
+  let part = true;
+  const w = await world(t, {}, {
+    driver: (app) => {
+      const observe = app.observe.bind(app);
+      return Object.assign(app, { observe: async (signal?: AbortSignal) => ({ ...(await observe(signal)), ...(part ? { hierarchyTruncated: true } : {}) }) });
+    },
+  });
+  const session = await acquire(w);
+  const { out } = await call<Waited>(w, 'wait_for_condition', { session, gone: 'Never shown', timeoutS: 1 });
+  assert.equal(out.matched, false);
+  assert.equal(out.detail, 'cannot tell whether it is gone: the screen was read only in part');
+  // Seen on the part that was read: an ordinary miss, with nothing to say.
+  const { out: shown } = await call<Waited>(w, 'wait_for_condition', { session, gone: 'Sign in', timeoutS: 1 });
+  assert.deepEqual([shown.matched, shown.detail], [false, null]);
+  // Once the screen is read whole, it is gone.
+  later(500, () => (part = false));
+  const { out: whole } = await call<Waited>(w, 'wait_for_condition', { session, gone: 'Never shown', timeoutS: 10 });
+  assert.equal(whole.matched, true);
+  assert.ok(whole.elapsedMs >= 400, `elapsed ${whole.elapsedMs}`);
+  await call(w, 'release_device', { session });
+});
+
 test('wait_for_condition log: a line of the app written after the wait began, masked; earlier and other apps\' lines do not count', async (t) => {
   const logs = fakeLogs(logLine(APP_PID, 'I', 'Shop', 'checkout done before'));
   const w = await world(t, { '.apollo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, driver: logs.decorate });

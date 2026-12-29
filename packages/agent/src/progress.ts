@@ -203,6 +203,15 @@ function stableNode(n: UiNode, clockAt: Date | undefined, bandBottom: number): u
  * screenshot is left out (it changes with every cursor blink and clock tick).
  */
 export function screenFingerprint(obs: Observation): string {
+  const h = elementsHash(obs);
+  if (isOpaqueHierarchy(obs.hierarchy, obs.screen)) h.update('\0screenshot:').update(obs.screenshot);
+  return h.digest('hex');
+}
+
+/** screenFingerprint without the screenshot an opaque screen adds: whether two element lists say the same. */
+export const elementFingerprint = (obs: Observation): string => elementsHash(obs).digest('hex');
+
+function elementsHash(obs: Observation): ReturnType<typeof createHash> {
   const h = createHash('sha256');
   const takenAt = Number.isFinite(obs.takenAt) && obs.takenAt > 0 ? obs.takenAt : Date.now();
   const bandBottom = statusBarBottom(screenSize(obs.hierarchy, obs.screen));
@@ -212,8 +221,7 @@ export function screenFingerprint(obs: Observation): string {
     obs.screen ? [obs.screen.width, obs.screen.height] : null,
     obs.hierarchy.map((n) => stableNode(n, clockAt, bandBottom)),
   ]));
-  if (isOpaqueHierarchy(obs.hierarchy, obs.screen)) h.update('\0screenshot:').update(obs.screenshot);
-  return h.digest('hex');
+  return h;
 }
 
 /** What makes two actions identical: the whole action (type, points, text, key...) and the selector of its target. */

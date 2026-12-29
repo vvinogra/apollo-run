@@ -303,7 +303,10 @@ test('iOS: keys are refused only where there is a field to tap, and nothing is s
   assert.match(server, /let taker: KeyTaker = !clearsAll && sendsKeys \? keyTaker\(\) : \.possible\s*if taker == \.untapped \{ return \(false, noFieldHasTheKeyboard\) \}/);
   assert.match(server, /return noted\(typeCheckedSync\(request\.value\), taker\)/);
   assert.match(server, /if taker == \.untapped \{ return \(false, noFieldHasTheKeyboard\) \}\s*return noted\(performDeleteSync\(count: Int\(request\.count\)\), taker\)/);
-  // Success said of keys nothing was seen to take says so.
+  // Success said of keys nothing was seen to take says so, in the words the adapter knows it by.
+  const said = /let nothingSeenToTakeKeys = "([^"]+)"/.exec(server)?.[1];
+  assert.ok(said);
+  assert.equal(said, /const IOS_UNSEEN_NOTE = '([^']+)';/.exec(read(root, 'packages/devices/src/core/base-driver.ts'))?.[1]);
   assert.match(server, /taker == \.unseen && result\.0 && result\.1\.isEmpty \? \(true, nothingSeenToTakeKeys\) : result/);
   const rule = /func keyTaker\(\) -> KeyTaker \{([\s\S]*?)\n\}/.exec(server)?.[1] ?? '';
   // On a screen read in pieces nothing is certain, and asking XCTest costs seconds a query.

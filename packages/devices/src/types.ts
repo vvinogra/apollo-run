@@ -248,6 +248,11 @@ export interface AppPerf {
 /** What a caller should know about an action that went through, such as an effect that does not show yet. */
 export interface PerformResult {
   note?: string;
+  /**
+   * The action went through, but nothing was seen to take its keys (`note` says so), so it may
+   * have had no effect: a caller that judges no screen itself cannot count it as done.
+   */
+  unseen?: boolean;
 }
 
 /** How long the on-device driver took to answer its first real hierarchy read. */

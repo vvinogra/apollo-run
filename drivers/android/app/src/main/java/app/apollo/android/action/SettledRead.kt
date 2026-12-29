@@ -74,7 +74,7 @@ class SettledRead<F : Any, T, S>(private val screen: SettledScreen<F, T, S>) {
     fun run(pollMs: Long, capMs: Long): Result<T, S> {
         val started = screen.now()
         val elapsed = { screen.now() - started }
-        val remaining = { max(capMs - elapsed(), 0L) }
+        val treeWait = { max(capMs - elapsed(), MIN_TREE_WAIT_MS) }
         // False once events never stopped (an animation that reports itself): then frames alone decide.
         var useEvents = screen.waitForIdle(IDLE_MS, capMs)
         var rejectedByEvents = 0
@@ -88,7 +88,7 @@ class SettledRead<F : Any, T, S>(private val screen: SettledScreen<F, T, S>) {
                     screen.capture()?.also { held = it; polls++ }
                 } ?: break
                 val firstTaken = screen.now()
-                val tree = screen.readTree(remaining())
+                val tree = screen.readTree(treeWait())
                 val treeMs = screen.now() - firstTaken
                 // No longer than the time left, so a long poll does not carry the wait past the cap. But
                 // not nothing once that is used up: two frames taken back to back match while changing.
@@ -130,7 +130,7 @@ class SettledRead<F : Any, T, S>(private val screen: SettledScreen<F, T, S>) {
             val waitedMs = elapsed()
             val screenshot = screen.encode(last)
             val treeStarted = screen.now()
-            val tree = screen.readTree(remaining())
+            val tree = screen.readTree(treeWait())
             return Result(screenshot, tree, false, waitedMs, polls, screen.now() - treeStarted)
         } finally {
             held?.let { screen.release(it) }
@@ -141,6 +141,13 @@ class SettledRead<F : Any, T, S>(private val screen: SettledScreen<F, T, S>) {
         const val IDLE_MS = 200L
         const val MAX_EVENT_REJECTIONS = 3
         const val MIN_PAUSE_MS = 100L
+
+        /**
+         * What a tree read may always wait for a quiet screen, even with the cap used up: the quiet
+         * UiAutomator asks for. With none, both frames can fall between a new screen's last event and
+         * its drawing, and the old screen is returned as settled next to the new elements.
+         */
+        const val MIN_TREE_WAIT_MS = 500L
 
         /** Limit of a repeated idle wait, so a screen that starts animating does not use up the whole cap. */
         const val REIDLE_CAP_MS = 1_000L

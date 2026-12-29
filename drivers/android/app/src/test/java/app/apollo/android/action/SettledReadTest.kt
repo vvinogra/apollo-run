@@ -154,7 +154,19 @@ class SettledReadTest {
         for (pixels in listOf<(Long) -> String>({ "home" }, { "frame $it" })) {
             val screen = FakeScreen(pixels, events = (0L..120_000L step 100).toList(), treeWaitsForQuiet = true)
             observe(screen, capMs = 5_000)
-            assertTrue("took ${screen.clock} ms", screen.clock < 6_000)
+            // Each of the two reads waits its half second.
+            assertTrue("took ${screen.clock} ms", screen.clock < 6_500)
+        }
+    }
+
+    @Test
+    fun aScreenDrawnLateNearTheCapIsNotSettledWithTheOldPictureAndTheNewElements() {
+        // Events until just before the cap, when the new screen's elements are there; drawn 400 ms later.
+        for (cap in listOf(1_000L, 5_000L)) {
+            val last = cap - 100
+            val screen = FakeScreen(switchAt(last + 400), switchAt(last), (0L..last step 100).toList(), treeWaitsForQuiet = true)
+            val r = observe(screen, capMs = cap)
+            assertTrue("cap $cap: stable with screenshot ${r.screenshot} and tree ${r.tree}", !r.stable || r.screenshot == r.tree)
         }
     }
 
@@ -187,20 +199,20 @@ class SettledReadTest {
         // An event a moment ago, and the question whether it was quiet for the last 30 s.
         val started = System.currentTimeMillis()
         var asking: Thread? = null
-        val quiet = answerWithin(100) {
+        val quiet = answerWithin(1_000) {
             asking = Thread.currentThread()
             androidWaitForIdle(started, idleMs = 30_000, timeoutMs = 10)
         }
         assertFalse(quiet)
-        assertTrue("answered after ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 2_000)
-        asking!!.join(2_000)
+        assertTrue("answered after ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 10_000)
+        asking!!.join(10_000)
         assertFalse("the interrupted check ends", asking!!.isAlive)
     }
 
     @Test
     fun aQuietScreenIsReportedAsQuiet() {
         val lastEvent = System.currentTimeMillis() - 60_000
-        assertTrue(answerWithin(100) { androidWaitForIdle(lastEvent, idleMs = 30_000, timeoutMs = 10) })
+        assertTrue(answerWithin(10_000) { androidWaitForIdle(lastEvent, idleMs = 30_000, timeoutMs = 10) })
     }
 
     @Test

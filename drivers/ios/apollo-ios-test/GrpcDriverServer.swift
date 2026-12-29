@@ -319,7 +319,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
     }
     
     nonisolated func home(request: APHomeRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
-        let why = await MainActor.run { ApolloActions.failure(of: { XCUIDevice.shared.press(.home) }) }
+        let why = await MainActor.run { pressHome() }
         
         var response = APActionResponse()
         response.success = why == nil
@@ -399,10 +399,11 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             // apollo-run: with nothing to take them these keys go nowhere, and XCTest still calls them typed.
             let taker: KeyTaker = ["enter", "return", "delete", "backspace"].contains(key) ? keyTaker() : .possible
             if taker == .untapped { return (false, noFieldHasTheKeyboard) }
+            logRpc("pressKey", params: "\(key), taker=\(taker)")
 
             switch key {
             case "home":
-                if let why = ApolloActions.failure(of: { XCUIDevice.shared.press(.home) }) {
+                if let why = pressHome() {
                     success = false
                     message = why
                 }
@@ -1449,6 +1450,20 @@ private enum KeyTaker {
 /// Success said of keys that nothing was seen to take says so.
 private func noted(_ result: (Bool, String), _ taker: KeyTaker) -> (Bool, String) {
     taker == .unseen && result.0 && result.1.isEmpty ? (true, nothingSeenToTakeKeys) : result
+}
+
+/// Presses Home and waits for the app that was in front to leave: XCTest returns before it has, and
+/// the next observation and the next keys would be judged against that app. Why the press failed, if it did.
+@MainActor
+private func pressHome() -> String? {
+    let front = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds)
+    if let why = ApolloActions.failure(of: { XCUIDevice.shared.press(.home) }) { return why }
+    guard let front, front.id != XCViewHierarchyManager.springboardBundleId else { return nil }
+    let deadline = Date().addingTimeInterval(5)
+    while front.app.state == .runningForeground && Date() < deadline {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+    }
+    return nil
 }
 
 /// Search on the home screen is an app of its own, with the field and the keyboard, while SpringBoard

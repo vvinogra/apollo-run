@@ -6,6 +6,7 @@ An audit of the notes on merged PRs left iOS items still open (appolo-n2y.71): t
 - Keys nothing is seen to take say so on the home screen and, for text, on a deep screen.
 - A failed launch passes on what XCTest said; a real iPhone lists all apps to deal with one of Apple's.
 - A toolbar button inside a wrapper of no size is listed.
+- A Home press returns once the app in front has left.
 - The simulator runner has a bundle id of its own.
 - `release_device` and `record_screen` stop report progress.
 

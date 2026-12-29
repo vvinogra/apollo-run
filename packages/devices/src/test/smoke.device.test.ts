@@ -231,9 +231,9 @@ test('smoke: iOS simulator', { skip: !ios && 'set APOLLO_SMOKE_IOS=<udid>' }, as
     const seen = (await driver.waitForStable({ capMs: 5_000 })).hierarchy.find((n) => n.id === 'seen');
     assert.equal(seen?.label, 'user=ada pass=12345');
 
-    // On the home screen nothing is there to take a key.
+    // On the home screen nothing is there to take a key, straight after Home too: it returns once
+    // the app, whose field has the keyboard, has left.
     await driver.perform({ type: 'home' });
-    await driver.waitForStable({ capMs: 5_000 });
     assert.equal((await driver.perform({ type: 'press_key', key: 'enter' }))?.unseen, true);
   } finally {
     await driver.dispose();

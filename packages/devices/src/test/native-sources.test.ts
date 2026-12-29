@@ -324,6 +324,15 @@ test('iOS: keys are refused only where there is a field to tap, and nothing is s
   assert.match(rule, /return toTap \? \.untapped : \.unseen/);
 });
 
+test('iOS: Home returns once the app that was in front has left', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  const home = server.slice(server.indexOf('private func pressHome()'), server.indexOf('private func homeSearchHasKeyboard()'));
+  assert.match(home, /press\(\.home\)[\s\S]*while front\.app\.state == \.runningForeground && Date\(\) < deadline/);
+  // Both ways to press it, and no other press that answers at once.
+  assert.equal(server.match(/pressHome\(\)/g)?.length, 3);
+  assert.equal(server.match(/press\(\.home\)/g)?.length, 1);
+});
+
 test('iOS: what a restart of the runner must not lose is kept for its session', () => {
   const actions = read(ios, 'ApolloActions.swift');
   for (const name of ['locale', 'appearance', 'orientation']) assert.match(actions, new RegExp(`set \\{ session\\["${name}"\\] = `), name);

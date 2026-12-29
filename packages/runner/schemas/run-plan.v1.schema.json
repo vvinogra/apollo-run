@@ -405,7 +405,7 @@
               },
               "usable": {
                 "type": "boolean",
-                "description": "Whether a run would lease it or wait for it."
+                "description": "Whether a run would lease it or wait for it, and its driver can be reached: not one behind an adb server on another computer."
               }
             },
             "required": [
@@ -567,7 +567,7 @@
           "properties": {
             "usable": {
               "type": "boolean",
-              "description": "Whether devices that fit `needs` are connected and usable now (ready, or booting, offline or busy, which a run waits for)."
+              "description": "Whether devices that fit `needs` are connected and usable now (ready, or booting, offline or busy, which a run waits for). One behind an adb server on another computer is not."
             },
             "ids": {
               "type": "array",

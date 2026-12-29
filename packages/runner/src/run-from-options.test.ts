@@ -912,3 +912,23 @@ test('a driver that did not stop is warned about once, by the failed reset', asy
   await w.run({ paths: ['a.yaml'] }, { pool: () => ({ ...pool(), release }) });
   assert.equal(w.stderr.text.split('the XCTest runner did not stop').length - 1, 1, w.stderr.text);
 });
+
+test('dry run: a device behind an adb server on another computer is not usable', async (t) => {
+  const emu: DeviceInfo = { id: 'emu-1', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' };
+  for (const state of ['ready', 'booting', 'offline'] as const) {
+    const w = await world(t, {}, [{ ...emu, state, remoteAdbHost: '10.0.0.2' }]);
+    const { plan, exitCode } = await w.dry({ platform: 'android' });
+    assert.equal(exitCode, 3, state);
+    assert.equal(plan.ready, false);
+    assert.equal(plan.tests[0]!.device.usable, false);
+    assert.doesNotMatch(plan.tests[0]!.device.reason ?? '', /connect or boot/, state);
+    assert.match(plan.tests[0]!.device.reason ?? '', /emu-1 needs action: adb's server counts as on another computer \(10\.0\.0\.2\).*name it `localhost`/, state);
+    assert.deepEqual(plan.devices?.map((d) => [d.state, d.usable]), [['needs_action', false]]);
+    assert.deepEqual(plan.problems.map((p) => p.code), ['no_usable_device']);
+    assert.equal(w.acquired(), 0);
+  }
+  // The run itself still leases it: the name may reach this computer.
+  const w = await world(t, {}, [{ ...emu, remoteAdbHost: 'my-mac.local' }]);
+  assert.equal((await w.run({ platform: 'android' })).exitCode, 0);
+  assert.equal(w.acquired(), 1);
+});

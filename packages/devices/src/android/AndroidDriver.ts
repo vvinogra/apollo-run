@@ -285,7 +285,7 @@ export class AndroidDriver extends GrpcDriverBase {
         await this.startAndAwaitReady(signal);
         return;
       } catch (e) {
-        if (!(e instanceof DevicePortTakenError) || attempt + 1 >= DEVICE_PORT_ATTEMPTS || signal.aborted) throw this.whereThePortIs(e);
+        if (!(e instanceof DevicePortTakenError) || attempt + 1 >= DEVICE_PORT_ATTEMPTS || signal.aborted) throw await this.whereThePortIs(e);
         // A live old host would race the next start for UiAutomation.
         if (!(await this.stopInstrumentation(5_000, signal))) throw e;
         const port = this.forwardedPort;
@@ -337,10 +337,28 @@ export class AndroidDriver extends GrpcDriverBase {
     return `adb's server counts as on another computer${this.adb.remoteHost ? ` (${this.adb.remoteHost})` : ''}`;
   }
 
-  /** A driver nothing answers for, with adb's server elsewhere: say where its forwarded port is. */
-  private whereThePortIs(e: unknown): unknown {
-    if (!this.adb.remoteServer || !(e instanceof DriverNotReadyError) || e.reason !== 'grpc_unreachable') return e;
-    return new DriverNotReadyError(e.reason, `${e.message.replace(/^driver not ready \(\w+\): /, '')}. ${this.elsewhere}: if it is one, \`adb forward\` opened the driver's port (${this.port}) there, and apollo-run connects to 127.0.0.1. Run apollo-run on that computer.`, { cause: e });
+  /** A driver nothing answers for, with its forwarded port on another computer: say so. */
+  private async whereThePortIs(e: unknown): Promise<unknown> {
+    if (!(e instanceof DriverNotReadyError) || e.reason !== 'grpc_unreachable') return e;
+    let why: string;
+    if (this.adb.remoteServer) {
+      why = `${this.elsewhere}: if it is one, \`adb forward\` opened the driver's port (${this.port}) there, and apollo-run connects to 127.0.0.1. Run apollo-run on that computer.`;
+    } else if (await this.forwardOpenedElsewhere()) {
+      why = `adb's server lists the forward of port ${this.port}, but nothing listens on it on this computer: the server seems to be reached through a tunnel or a forwarded port, from another computer, a container or a VM, and \`adb forward\` opens the driver's port over there. Run apollo-run where the adb server runs.`;
+    } else {
+      return e;
+    }
+    return new DriverNotReadyError(e.reason, `${e.message.replace(/^driver not ready \(\w+\): /, '')}. ${why}`, { cause: e });
+  }
+
+  /**
+   * Whether a server that counts as local holds this driver's forward elsewhere: it lists the
+   * forward, which makes a server on this computer listen here, yet nothing does.
+   */
+  private async forwardOpenedElsewhere(): Promise<boolean> {
+    if (await this.ports.isListening(this.port)) return false;
+    const held = await this.adb.listForwards(this.serial).catch(() => []);
+    return held.some((f) => f.local === `tcp:${this.port}`);
   }
 
   /**

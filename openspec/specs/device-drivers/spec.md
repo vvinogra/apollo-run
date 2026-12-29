@@ -877,11 +877,15 @@ apollo-run SHALL run `adb` by the full path of `$ANDROID_HOME/platform-tools/adb
 - **THEN** `scrcpy` gets the full path of the `adb` on `PATH`
 
 ### Requirement: The driver's forwarded port is reached on this computer
-apollo-run SHALL connect to the Android driver on `127.0.0.1` and never through an HTTP proxy. When the driver does not answer and the adb server counts as on another computer, the error SHALL say that `adb forward` opened the driver's port on that computer.
+apollo-run SHALL connect to the Android driver on `127.0.0.1`, never through an HTTP proxy. When the driver does not answer, the error SHALL say that `adb forward` opened its port elsewhere if the adb server counts as on another computer, or if it lists that forward while nothing listens on the port here (a tunneled server), and then to run apollo-run where the server runs.
 
 #### Scenario: Nothing answers behind a server on another computer
 - **WHEN** `ADB_SERVER_HOST` is `10.0.0.2` and nothing answers on the driver's port
 - **THEN** the error names that computer, the port and `127.0.0.1`
+
+#### Scenario: A tunneled server
+- **WHEN** the server counts as local, lists the forward, and nothing listens on its port here
+- **THEN** the error says the server seems to be reached through a tunnel, and to run apollo-run where it runs
 
 #### Scenario: A proxy in the environment
 - **WHEN** `http_proxy` is set
@@ -915,3 +919,10 @@ A second Ctrl-C during `apollo-run run` SHALL wait for a device release already 
 #### Scenario: A release is under way
 - **WHEN** a device is being released and the user presses Ctrl-C a second time
 - **THEN** the run exits once that release has ended, or after 2 s
+
+### Requirement: An adb command that timed out says so
+When an `adb` command does not finish within its time limit, the error SHALL say that it timed out and after how long.
+
+#### Scenario: A server that does not answer
+- **WHEN** listing the devices of an adb server that does not answer reaches its time limit
+- **THEN** the error says `timed out after` and the number of seconds

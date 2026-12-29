@@ -150,8 +150,13 @@ export class Adb {
     return [...this.serverArgs, ...(serial ? ['-s', serial] : [])];
   }
 
-  run(serial: string | undefined, args: readonly string[], opts?: RunOptions): Promise<RunResult> {
-    return this.runFn(this.path, [...this.prefix(serial), ...args], { timeoutMs: 60_000, ...(this.env ? { env: this.env } : {}), ...opts });
+  async run(serial: string | undefined, args: readonly string[], opts?: RunOptions): Promise<RunResult> {
+    const all: RunOptions = { timeoutMs: 60_000, ...(this.env ? { env: this.env } : {}), ...opts };
+    const r = await this.runFn(this.path, [...this.prefix(serial), ...args], all);
+    if (!r.timedOut) return r;
+    // Said first in stderr: every error of a command takes its reason from there.
+    const said = `timed out after ${(all.timeoutMs ?? 0) / 1000} s`;
+    return { ...r, stderr: r.stderr.trim() ? `${said}: ${r.stderr.trim()}` : said };
   }
 
   async checked(serial: string | undefined, args: readonly string[], opts?: RunOptions): Promise<string> {

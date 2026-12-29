@@ -237,7 +237,7 @@ export function fakeSignals(): { signals: SignalCleanup; emitter: EventEmitter; 
 }
 
 export function testPorts(): PortAllocator {
-  return new PortAllocator({ start: 50_000, end: 50_010, isBindable: async () => true });
+  return new PortAllocator({ start: 50_000, end: 50_010, isBindable: async () => true, isListening: async () => true });
 }
 
 /** A pending wake-up on a `FakeClock` timeline: a sleep, or the signal of a `timeout()`. */

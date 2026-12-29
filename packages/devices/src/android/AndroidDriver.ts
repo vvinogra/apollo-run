@@ -830,7 +830,7 @@ export class AndroidDriver extends GrpcDriverBase {
         if (this.dropProxyCleanup) {
           this.dropProxyCleanup();
           this.dropProxyCleanup = null;
-          await this.resetProxy(port).catch(() => undefined);
+          await rerunningSignalled(() => this.resetProxy(port)).catch(() => undefined);
         }
         this.proxyPort = null;
         throw e;

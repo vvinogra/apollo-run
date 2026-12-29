@@ -318,15 +318,21 @@ test('no other command is run again', posix, async (t) => {
   assert.equal(otherSignal.starts(), 1);
 });
 
-test('a command that its own time limit or cancel ends is not run again', posix, async (t) => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'apollo-rerun-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const hang = (name: string) => ['-e', "require('node:fs').appendFileSync(process.argv[1], '.'); setInterval(() => {}, 1000)", path.join(dir, name)];
-  const timed = await rerunningSignalled(() => run(node, hang('timed'), { timeoutMs: 2_000 }));
+test('a command that its own time limit or cancel ends is not run again', { ...posix, timeout: 60_000 }, async (t) => {
+  const dir = scratch(t);
+  const hang = (name: string) => ['-e', "require('node:fs').writeFileSync(process.argv[1], '.', { flag: 'a' }); setInterval(() => {}, 1000)", path.join(dir, name)];
+  // The limit is reached only once the command is known to run, however long node takes to start.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const running = rerunningSignalled(() => run(node, hang('timed'), { timeoutMs: 200 }));
+  await written(path.join(dir, 'timed'));
+  t.mock.timers.tick(200);
+  const timed = await running;
+  t.mock.timers.reset();
   assert.deepEqual([timed.timedOut, timed.signal], [true, 'SIGTERM']);
   const controller = new AbortController();
   const cancelled = rerunningSignalled(() => run(node, hang('cancelled'), { signal: controller.signal }));
-  setTimeout(() => controller.abort(), 2_000);
+  await written(path.join(dir, 'cancelled'));
+  controller.abort();
   await assert.rejects(cancelled, { name: 'AbortError' });
   for (const name of ['timed', 'cancelled']) assert.equal(readFileSync(path.join(dir, name), 'utf8'), '.', name);
 });

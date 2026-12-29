@@ -68,6 +68,17 @@ test('android: the capture proxy is reset although SIGHUP ended the command once
   await driver.dispose();
 });
 
+test('android: a failed attach resets the proxy although SIGHUP ended the command once', posix, async () => {
+  const host = new FakeHost();
+  host.hooks.push((call) => (/settings put global http_proxy 127\./.test(call.args.join(' ')) ? { code: 1, stdout: '', stderr: 'no' } : undefined));
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  const reset = hangUpOn(host, /settings put global http_proxy \S*:0\S*$/);
+  await assert.rejects(driver.attachProxy({ port: 8123 }));
+  assert.equal(reset.starts(), 2);
+  await driver.dispose();
+});
+
 test('android: the device is reset although SIGHUP ended a command once', posix, async () => {
   const { driver, host } = makeAndroid();
   await driver.start();

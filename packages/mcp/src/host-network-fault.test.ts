@@ -278,7 +278,7 @@ test('acquire with captureNetwork through an adb server on another computer: the
     return { next: acquired.out.next, warnings: listed.out.warnings };
   };
   const remote = await acquiring(true);
-  assert.match(remote.next, /^Warning: adb's server is on another computer: .*localhost.*Call observe_device/);
+  assert.match(remote.next, /^Warning: adb's server is on another computer, .*localhost.*Call observe_device/);
   assert.ok(remote.warnings.some((x) => x.startsWith('adb\'s server is on another computer')), remote.warnings.join('\n'));
   const local = await acquiring(false);
   assert.doesNotMatch(`${local.next} ${local.warnings.join(' ')}`, /another computer/);

@@ -279,7 +279,7 @@ test('--capture-network warns when adb\'s server is on another computer: the dev
   };
   const result = await w.run({ captureNetwork: true }, extra);
   assert.equal(result.exitCode, 0, w.stderr.text);
-  assert.equal(w.stderr.text.match(/^warning: --capture-network: adb's server is on another computer: .*localhost/gm)?.length, 1, w.stderr.text);
+  assert.equal(w.stderr.text.match(/^warning: --capture-network: adb's server is on another computer, .*localhost/gm)?.length, 1, w.stderr.text);
 });
 
 test('--capture-network warns once, at the start of the run, that HTTPS is not recorded on Android', async (t) => {

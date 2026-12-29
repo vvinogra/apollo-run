@@ -1943,7 +1943,8 @@ test('host-agent: acquire_device sends progress while it waits for a device and 
   assert.equal(result.isError, undefined, result.isError ? text(result) : '');
   assert.ok(progress.every((p, i) => i === 0 || p.progress > progress[i - 1]!.progress), 'progress only grows');
   assert.ok(progress.some((p) => /waiting for a device \(\d+ s\)/.test(p.message ?? '')), progress[0]?.message);
-  assert.ok(progress.some((p) => /starting the driver of emulator-5554 \(\d+ s\)/.test(p.message ?? '')));
+  // The seconds are the step's own: the start has only just begun, however long the wait was.
+  assert.equal(progress.find((p) => p.message?.startsWith('starting'))?.message, 'starting the driver of emulator-5554 (0 s)');
   const seen = progress.length;
   await delay(150);
   assert.equal(progress.length, seen, 'none after the call returned');

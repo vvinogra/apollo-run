@@ -413,7 +413,8 @@ resolves to loopback (a hosts-file entry). The list is read when the capture sta
 test attempt of a run, and at `acquire_device`); a forward added later works too, but a forward
 removed or changed later is not noticed. With an adb server on another computer, both lead to the
 computer that runs apollo-run (a port with no forward to the same port, a forwarded one to the
-forward's port); a run and a host session with capture warn of this.
+forward's port); a run and a host session with capture warn of this. An `ADB_SERVER_SOCKET` that is
+not a loopback `tcp:` address counts as another computer.
 
 Details: [packages/report-web/README.md](../packages/report-web/README.md),
 [packages/network/README.md](../packages/network/README.md),

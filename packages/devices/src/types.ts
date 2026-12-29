@@ -387,7 +387,6 @@ export interface DeviceFilter {
   ids?: readonly string[];
 }
 
-/** Hands out drivers; one lease per device at a time. */
 export interface AcquireOptions {
   /**
    * Called once the pool holds a device for this acquire, before it creates the driver (which can
@@ -397,6 +396,7 @@ export interface AcquireOptions {
   startSignal?(device: DeviceInfo): AbortSignal;
 }
 
+/** Hands out drivers; one lease per device at a time. */
 export interface DevicePool {
   /**
    * The devices discovery finds, in every state (only `leasable` ones can be leased or waited

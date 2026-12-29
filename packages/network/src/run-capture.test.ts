@@ -103,6 +103,7 @@ test('a capture of a device whose adb server is on another computer warns once; 
   const remote = (): FakeDevice => Object.assign(device('android'), { remoteAdbServer: true });
   for (const dir of ['b', 'c']) await (await run.hook(path.join(root, dir)).start(remote(), signal())).finish(scrub);
   assert.deepEqual(warnings, [REMOTE_ADB_CAPTURE_WARNING]);
+  assert.match(REMOTE_ADB_CAPTURE_WARNING, /ADB_SERVER_SOCKET/, 'a local unix socket is taken for another computer, and the words allow for it');
 });
 
 test('a session writes a redacted network.har (0600) and returns its summary; nothing is left behind', async (t) => {

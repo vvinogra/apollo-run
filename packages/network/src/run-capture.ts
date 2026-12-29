@@ -28,7 +28,7 @@ export interface CaptureDriver {
 
 /** What a capture through an adb server on another computer says: the device's own loopback is out of its reach. */
 export const REMOTE_ADB_CAPTURE_WARNING =
-  'adb\'s server is on another computer: during network capture the app\'s requests to its own localhost, the ports adb reverse forwards included, go to the computer running apollo-run, where another server may answer';
+  'adb\'s server is on another computer, or ADB_SERVER_SOCKET names a socket that is not loopback TCP: during network capture the app\'s requests to its own localhost, the ports adb reverse forwards included, go to the computer running apollo-run, where another server may answer';
 
 /** What a finished capture reports (the runner's `NetworkSummary`, structurally). */
 export interface CaptureSummary {

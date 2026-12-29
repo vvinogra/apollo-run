@@ -149,17 +149,17 @@ function hostStartTimeoutMs(device: Pick<DeviceInfo, 'platform' | 'kind'>, env: 
 /**
  * Progress notifications for acquire_device (none when the client asked for none): one at once, one
  * when `doing` changes what it says, and one every `everyMs` until `stop`, so a client that starts
- * its own limit again at each one does not cancel a slow start.
+ * its own limit again at each one does not cancel a slow start. The seconds are the current step's.
  */
 function acquireProgress(send: HostCallContext['progress'], everyMs: number): { doing(what: string): void; stop(): void } {
   if (!send) return { doing: () => undefined, stop: () => undefined };
-  const started = Date.now();
+  let since = Date.now();
   let what = 'waiting for a device';
   let sent = 0;
-  const tell = (): void => send({ progress: ++sent, message: `${what} (${Math.round((Date.now() - started) / 1000)} s)` });
+  const tell = (): void => send({ progress: ++sent, message: `${what} (${Math.round((Date.now() - since) / 1000)} s)` });
   tell();
   const timer = setInterval(tell, everyMs);
-  return { doing: (next) => { what = next; tell(); }, stop: () => clearInterval(timer) };
+  return { doing: (next) => { what = next; since = Date.now(); tell(); }, stop: () => clearInterval(timer) };
 }
 /** Largest screenshot sent inline (1.5 MiB, as inspect_trace); a bigger one is taken once more at HOST_SMALLER_SCREENSHOT_QUALITY, and not sent when still bigger. */
 export const MAX_HOST_SCREENSHOT_BYTES = 1.5 * 1024 * 1024;

@@ -339,6 +339,20 @@ public class MainActivity extends Activity {
         root.addView(code);
         root.addView(details);
 
+        // A screen that is never idle by itself: a count that changes ten times a second.
+        if (getIntent().hasExtra("ticking")) {
+            final TextView ticks = new TextView(this);
+            root.addView(ticks);
+            ticks.post(new Runnable() {
+                private int count;
+
+                @Override public void run() {
+                    ticks.setText(String.valueOf(count++));
+                    ticks.postDelayed(this, 100);
+                }
+            });
+        }
+
         // Shows each intent extra with its type, for the launch_app args test. Below everything, so it
         // moves nothing.
         Bundle extras = getIntent().getExtras();

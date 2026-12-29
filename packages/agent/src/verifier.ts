@@ -180,7 +180,17 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
     picture(shown.image);
   };
   if (input.finished) earlierScreen(input.finished, 'when the agent finished', input.finishedScreenshot !== false);
-  if (input.first) earlierScreen(input.first, 'after the first wait of this check', input.firstScreenshot !== false);
+  if (input.first) {
+    const seen = format(input.first);
+    const shot = input.firstScreenshot !== false;
+    // Not said twice, as in the planner's message.
+    const listsNew = seen.text !== before?.text && seen.text !== (input.finished && format(input.finished).text);
+    if (listsNew) earlierScreen(input.first, 'after the first wait of this check', shot);
+    else if (shot) {
+      paragraph('Screenshot after the first wait of this check, which lists no new element:');
+      picture(seen.image);
+    }
+  }
   const waits = input.waits ?? [];
   waits.forEach((obs, i) => earlierScreen(obs, 'seen while waiting', input.waitScreenshot !== false && i === waits.length - 1));
   for (const obs of drawn) {

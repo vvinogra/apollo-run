@@ -526,13 +526,29 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
       for (const seen of drawn) if (seen !== input.ended.after && seen !== first) parts.push({ type: 'text', text: 'Screenshot seen while waiting since:' }, listed(seen).image);
     }
   }
+  const now: MessagePart[] = [{ type: 'text', text: `Current screen:\n${current.text}\n\nCurrent screenshot:` }, current.image];
   if (input.previousObservation) {
-    parts.push({ type: 'text', text: 'Previous screenshot (before your last action):' });
-    parts.push(formatObservation(input.previousObservation, { mode: 'planner' }).image);
+    const { image } = formatObservation(input.previousObservation, { mode: 'planner' });
+    // An image the message holds already is not sent again: its heading says what else it is. The current
+    // screen is looked at first, as that says nothing drawn changed.
+    if (!sayOn(now, image) && !sayOn(parts, image)) parts.push({ type: 'text', text: 'Previous screenshot (before your last action):' }, image);
   }
-  parts.push({ type: 'text', text: `Current screen:\n${current.text}\n\nCurrent screenshot:` });
-  parts.push(current.image);
+  parts.push(...now);
   return parts;
+}
+
+/** Whether two image parts hold the same bytes. */
+const sameImage = (a: MessagePart, b: MessagePart): boolean =>
+  a.type === 'image' && b.type === 'image' && Buffer.compare(a.image as Uint8Array, b.image as Uint8Array) === 0;
+
+/** Say on the heading of the image of `parts` that is `previous` that it is the previous screenshot too. */
+function sayOn(parts: MessagePart[], previous: MessagePart): boolean {
+  const at = parts.findIndex((p) => sameImage(p, previous));
+  const heading = parts[at - 1];
+  if (heading?.type !== 'text') return false;
+  // A heading ends with the colon its image follows.
+  parts[at - 1] = { ...heading, text: `${heading.text.slice(0, -1)} (your previous screenshot, the screen before your last action, is drawn exactly the same):` };
+  return true;
 }
 
 function describePolicy(p: ActionPolicy, unsupported: readonly string[] = [], platform?: Platform): string {

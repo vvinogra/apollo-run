@@ -246,6 +246,30 @@ test('previous observation adds a second screenshot before the current one', asy
   assert.ok(imgs[0]!.includes('"4":9') && imgs[1]!.includes('"4":1'), 'first image is the previous screenshot');
 });
 
+test('a previous screenshot drawn as another one of the message is not sent twice', () => {
+  const shot = (text: string, n: number) => ({ ...observation([node({ index: 0, role: 'android.widget.TextView', text })]), screenshot: new Uint8Array([0x89, 0x50, 0x4e, 0x47, n]) });
+  const images = (parts: ReturnType<typeof plannerMessage>) => parts.filter((p) => p.type === 'image').length;
+  const text = (parts: ReturnType<typeof plannerMessage>) => parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n');
+  const also = '(your previous screenshot, the screen before your last action, is drawn exactly the same):';
+  // The last action changed nothing drawn.
+  const same = plannerMessage({ goal: 'g', observation: shot('a', 1), previousObservation: shot('a', 1) });
+  assert.equal(images(same), 1);
+  assert.ok(text(same).includes(`Current screenshot ${also}`), text(same));
+  assert.doesNotMatch(text(same), /Previous screenshot/);
+  // A check: the screen before its last wait is one seen while waiting.
+  const ended = { before: shot('start', 4), after: shot('end', 5), changed: true, waits: [shot('toast', 2)] };
+  const check = plannerMessage({ goal: 'g', observeOnly: true, observation: shot('now', 3), previousObservation: shot('toast', 2), ended });
+  assert.equal(images(check), 3);
+  assert.ok(text(check).includes(`Screenshot seen while waiting since ${also}`), text(check));
+  assert.doesNotMatch(text(check), /Previous screenshot/);
+  // Drawn as the current screen and as an earlier one: the current screen says it.
+  const both = plannerMessage({ goal: 'g', observeOnly: true, observation: shot('now', 2), previousObservation: shot('toast', 2), ended });
+  assert.ok(text(both).includes(`Current screenshot ${also}`), text(both));
+  // The one it was drawn as is not sent: it goes as before.
+  const unsent = plannerMessage({ goal: 'g', observeOnly: true, observation: shot('now', 3), previousObservation: shot('end', 5), ended, endedScreenshot: false });
+  assert.match(text(unsent), /Previous screenshot \(before your last action\):/);
+});
+
 test('invalid model output surfaces StructuredOutputError after the providers repair retry', async () => {
   const { llm, calls } = fakeLlm({
     planner: [reply({ ...base, decision: { status: 'act', action: { type: 'teleport' } } }), { text: 'not json at all' }],

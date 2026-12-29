@@ -159,6 +159,13 @@ test('the previous screenshot is dropped last, and an impossible budget ends the
   assert.equal(one.reduced?.droppedScreenshot, true);
   assert.equal(one.value.previousObservation, undefined);
 
+  // One drawn as the current screen costs no image: leaving its note out drops no screenshot.
+  const still = { ...input, previousObservation: screen(1) };
+  const whole = fitPlannerPrompt(still, []);
+  assert.ok(whole.ok && whole.tokens < both.tokens);
+  const noted = fitPlannerPrompt(still, [], cap(whole.tokens - 1));
+  assert.ok(noted.ok && noted.reduced && !noted.reduced.droppedScreenshot);
+
   const { llm, calls } = fakeLlm({ planner: [done()] });
   const res = await runFlashStep({ goal: 'g', driver: new StepDriver(), llm, signal: new AbortController().signal, maxActions: 3, context: cap(500) });
   assert.equal(res.status, 'error');

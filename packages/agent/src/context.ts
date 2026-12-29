@@ -309,9 +309,9 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
   if (input.ended) candidates.push({ ...candidates[candidates.length - 1]!, ended: false });
   // Screenshots that may only show an animation (see ActionScreens.drawn) go before anything else does.
   if (input.ended?.drawn?.length) candidates.splice(1, candidates.length, ...candidates.map((c) => ({ ...c, drawn: false })));
-  // An end screen drawn as the current one is not sent at all: without it only a waited screenshot can go.
-  const endShot = input.ended && (Buffer.compare(input.ended.after.screenshot, input.observation.screenshot) !== 0 || waits > 0);
   let tokens = 0;
+  /** Screenshots in the first message tried, which has all there is to show. */
+  let full = 0;
   for (const [i, c] of candidates.entries()) {
     const h = compactHistory(c.cut ? shortTurns : turns, c.keep);
     const earlier: EarlierSteps | undefined = input.earlier
@@ -338,7 +338,10 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
     if (!value.notes) delete message.notes;
     if (!value.earlier) delete message.earlier;
     if (!value.ended) delete message.ended;
-    tokens = estimatePrompt(system, plannerMessage(message), schema, ctx?.imageTokens);
+    const parts = plannerMessage(message);
+    const shots = parts.filter((p) => p.type === 'image').length;
+    if (i === 0) full = shots;
+    tokens = estimatePrompt(system, parts, schema, ctx?.imageTokens);
     if (tokens <= budget) {
       if (i === 0) return { ok: true, value, tokens };
       const reduced: ContextReduction = {
@@ -347,7 +350,8 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
         summarised: turns.length - h.recent.length,
         kept: h.recent.length,
         ...(c.limits !== input.limits && c.limits?.maxElements !== undefined ? { maxElements: c.limits.maxElements } : {}),
-        ...((input.previousObservation && !c.previous) || (c.endedShot === false && endShot) || c.firstShot === false || c.drawn === false ? { droppedScreenshot: true } : {}),
+        // Counted, not told from what went: a previous screenshot said on another's heading takes none with it.
+        ...(shots < full ? { droppedScreenshot: true } : {}),
         ...(c.cut && shortened ? { shortened } : {}),
         ...(lastPlan && !c.plan ? { droppedPlan: true } : {}),
         ...(notes && !c.notes ? { droppedNotes: true } : notes && c.notes < whole && notes.length > c.notes ? { notesCutTo: c.notes } : {}),

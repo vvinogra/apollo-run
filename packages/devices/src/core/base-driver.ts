@@ -629,10 +629,15 @@ export abstract class GrpcDriverBase implements Driver {
     }
   }
 
+  /** Whether the cleanup entry of this name puts a device setting back: a forced exit lists those. */
+  protected putsBack(name: string): boolean {
+    return name.startsWith('restore ');
+  }
+
   /** What is left changed or running where the process exits before the release is over. */
   private whatIsLeft(): string[] {
     const left = this.cleanup.leftOver();
-    const said = left.filter(({ name }) => name.startsWith('restore ')).map(({ name, why }) => `cleanup ${name}: ${why}`);
+    const said = left.filter(({ name }) => this.putsBack(name)).map(({ name, why }) => `cleanup ${name}: ${why}`);
     // The on-device driver's entry on Android, and on iOS.
     if (left.some(({ name }) => name === 'instrumentation' || name === 'runner')) said.push('the driver on the device may still be running');
     return said.map((line) => `${this.device.id}: ${line}`);

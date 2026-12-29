@@ -86,7 +86,7 @@ const DEFAULT_KILL_GRACE_MS = 2000;
  */
 const liveGroups = new Set<number>();
 let exitHookInstalled = false;
-const FORWARDED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+const FORWARDED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'] as const;
 type ForwardedSignal = (typeof FORWARDED_SIGNALS)[number];
 const signalHandlers = new Map<ForwardedSignal, () => void>();
 

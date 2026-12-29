@@ -101,6 +101,9 @@ export function resolveAndroidArtifacts(env: NodeJS.ProcessEnv = process.env): A
   };
 }
 
+/** The cleanup entry that puts the rotation back again after the instrumentation's. */
+const ROTATION_ONCE_STOPPED = 'rotation, once the driver stopped';
+
 export class AndroidDriver extends GrpcDriverBase {
   /**
    * Fingerprint simulation is an emulator console command. Over a network serial (`adb connect`,
@@ -255,7 +258,7 @@ export class AndroidDriver extends GrpcDriverBase {
     });
     // The driver's UiAutomation puts back the rotation it found as it goes, which can undo the restore
     // made while it lived. Added before the instrumentation's entry, so it runs after that one.
-    this.cleanup.add('rotation, once the driver stopped', async () => {
+    this.cleanup.add(ROTATION_ONCE_STOPPED, async () => {
       if (!this.leaseSignal?.aborted) await this.rotationOnceStopped?.(AbortSignal.timeout(10_000));
     });
     // Not confirmed gone (still running, or adb could not tell): a dispose with reset quarantines the device.
@@ -460,12 +463,19 @@ export class AndroidDriver extends GrpcDriverBase {
     return this.adb.waitForProcessGone(this.serial, ANDROID_DRIVER_PACKAGE, Math.min(5_000, capMs), 250, signal, this.clock);
   }
 
+  protected override putsBack(name: string): boolean {
+    // The proxy and the radios are settings of the device too. The late rotation step has nothing to
+    // put back unless the session rotated.
+    return super.putsBack(name) || name === 'network' || name === 'network-proxy' || (name === ROTATION_ONCE_STOPPED && !!this.rotationOnceStopped);
+  }
+
   /**
    * `am instrument -w` holds the UiAutomation the driver acts through: once it has exited, or the
    * device says that connection is dead, the driver still answers and can change nothing.
    */
   protected override lostTheDevice(failure?: unknown): boolean {
-    return this.instrumentation?.hasExited() === true || /Dead(System|Object)Exception/.test(failure instanceof Error ? failure.message : '');
+    // The second message is the driver's own, for a read-back that came back empty.
+    return this.instrumentation?.hasExited() === true || /Dead(System|Object)Exception|could not read the permissions of /.test(failure instanceof Error ? failure.message : '');
   }
 
   protected async restartDriver(signal: AbortSignal): Promise<void> {

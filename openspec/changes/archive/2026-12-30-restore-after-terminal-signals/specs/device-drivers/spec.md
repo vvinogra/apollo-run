@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A terminal signal reaches only apollo-run
-The processes a driver keeps running (instrumentation, runner, recorders, log streams) SHALL NOT receive the signal a terminal sends to the job of `apollo-run`, and SHALL NOT outlive it.
+On macOS and Linux, the processes a driver keeps running (instrumentation, runner, recorders, log streams) SHALL NOT receive the signal a terminal sends to the job of `apollo-run`. They SHALL NOT outlive it when it exits, or when SIGINT, SIGTERM, SIGHUP or SIGQUIT ends it.
 
 #### Scenario: Ctrl-C after a change of language
 - **WHEN** a test changed the language and permissions and the user presses Ctrl-C in the terminal

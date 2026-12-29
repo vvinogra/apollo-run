@@ -49,7 +49,7 @@ async function owner(t: TestContext, handles: NodeJS.Signals | 'none') {
   return { proc, child, exit, said };
 }
 
-for (const signal of ['SIGINT', 'SIGHUP', 'SIGTERM'] as const) {
+for (const signal of ['SIGINT', 'SIGHUP', 'SIGTERM', 'SIGQUIT'] as const) {
   test(`${signal} to the group of an application that handles it does not reach what a driver runs`, posix, async (t) => {
     const { proc, child, exit, said } = await owner(t, signal);
     process.kill(-proc.pid!, signal);

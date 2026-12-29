@@ -18,6 +18,7 @@ None.
 ### Modified Capabilities
 
 - `device-drivers`: restores survive a terminal signal and a dead driver.
+- `security`: SIGQUIT is passed on to the commands under way like the other stop signals.
 
 ## Impact
 

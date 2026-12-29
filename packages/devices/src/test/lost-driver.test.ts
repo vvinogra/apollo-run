@@ -93,3 +93,37 @@ test('android: what a release has not put back or stopped is told, for a process
   await released;
   assert.deepEqual(signals.whatIsLeft(), []);
 });
+
+test('android: the radios and the rotation the driver can undo are told too, not only the restores', async () => {
+  const signals = new SignalCleanup(new EventEmitter() as unknown as NodeJS.Process, () => {}, 10_000, () => {});
+  const d = device(signals);
+  await d.driver.start();
+  assert.deepEqual(signals.whatIsLeft(), ['emulator-5554: the driver on the device may still be running']);
+  await d.driver.perform({ type: 'set_network', mode: 'offline' });
+  await d.driver.perform({ type: 'rotate', orientation: 'landscape' });
+  assert.deepEqual([...signals.whatIsLeft()].sort(), [
+    'emulator-5554: cleanup network: not finished',
+    'emulator-5554: cleanup restore rotation: not finished',
+    'emulator-5554: cleanup rotation, once the driver stopped: not finished',
+    'emulator-5554: the driver on the device may still be running',
+  ]);
+  await d.driver.dispose();
+  assert.deepEqual(signals.whatIsLeft(), []);
+});
+
+test('android: a permission the driver cannot read back is put back through a new driver', async () => {
+  const d = device();
+  d.host.hooks.push((c) => (c.args.join(' ').endsWith('dumpsys package com.example.app')
+    ? ok('  Package [com.example.app] (abc):\n      runtime permissions:\n        android.permission.CAMERA: granted=true, flags=[ ]\n') : undefined));
+  let camera = 'allow';
+  d.rpc.on('setPermissions', (req) => {
+    if (d.rpc.connects <= d.dead.upTo) return { success: false, message: 'SetPermissions failed: could not read the permissions of com.example.app back: dumpsys package did not list it' };
+    camera = (req as { permissions: Record<string, string> }).permissions['android.permission.CAMERA']!;
+    return { success: true };
+  });
+  await d.driver.start();
+  await d.driver.perform({ type: 'set_permissions', appId: 'com.example.app', permissions: { camera: 'deny' } });
+  d.dead.upTo = d.rpc.connects;
+  await d.driver.dispose();
+  assert.equal(camera, 'allow');
+});

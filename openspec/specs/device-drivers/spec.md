@@ -157,7 +157,7 @@ On Android, `input_text` SHALL leave what the app makes of the whole text at the
 - **THEN** the field holds the prefix followed by the whole text, or the text alone when the text starts with the prefix
 
 #### Scenario: The field takes the start of the text
-- **WHEN** the field sends what stands before a line break, or makes a tag of what stands before a comma, and holds only the rest
+- **WHEN** the field sends what stands before a line break, or makes a tag of what stands before a comma or a space, and holds only the rest
 - **THEN** the driver does not type again
 
 #### Scenario: A field drops characters of a text with a line break
@@ -169,12 +169,20 @@ On Android, `input_text` SHALL leave what the app makes of the whole text at the
 - **THEN** the driver types the text again
 
 #### Scenario: A key is lost after a tag
-- **WHEN** a tag field has made a tag of what stands before a comma and a key typed after it is lost
+- **WHEN** a tag field has made a tag of what stands before a comma or a space and a key typed after it is lost
 - **THEN** the action fails with counts only, and nothing is typed again
 
 #### Scenario: No field has focus
-- **WHEN** no field has focus as the agent types, and one holds the text or part of it afterwards
-- **THEN** keys out of order are set right, and from API 26 the action fails when only part of the text, but more than half, is there, unless a line break or the field's own dropping of spaces, brackets, dashes, plus signs or commas explains it
+- **WHEN** no field has focus as the agent types, and text fields hold the text or part of it afterwards
+- **THEN** what is new in them is judged together: keys out of order in one field are set right, and from API 26 the action fails when only part of the text is there, unless a line break or the field's own dropping of spaces, brackets, dashes, plus signs or commas explains it
+
+#### Scenario: No field has focus and nothing takes the text
+- **WHEN** no field has focus as the agent types, no text field holds anything new and the screen looks as it did
+- **THEN** the action fails with counts only
+
+#### Scenario: No field has focus and the screen takes the keys
+- **WHEN** no field has focus as the agent types, no text field holds anything new and the screen changes, as a game's or a terminal's does
+- **THEN** the driver does not check the text
 
 #### Scenario: No character arrives
 - **WHEN** the field reads as before and reports no change of its text
@@ -456,6 +464,10 @@ When an Android session is released, the driver SHALL remove the mock location p
 - **WHEN** `appops set` is refused, so a location step fails, and the session is released
 - **THEN** the release reports no failure
 
+#### Scenario: The driver died before release
+- **WHEN** an Android test sets a location and the on-device driver dies before the session is released
+- **THEN** the driver is started again and removes the mock location provider
+
 ### Requirement: Emulators attached over the network are recognised
 Device discovery SHALL list an Android device whose properties say it is an emulator as an emulator, whatever its serial is. An action that needs the emulator console on a serial that is not emulator-NNNN, and `network: offline` on a serial reached over the network, SHALL be refused; for an emulator the error SHALL say it needs its own emulator-NNNN serial.
 
@@ -619,3 +631,26 @@ An Android driver whose device is reached over the network (an `adb connect` add
 #### Scenario: A USB device
 - **WHEN** the leased Android device's serial is a USB serial
 - **THEN** `set_network` stays offered
+
+### Requirement: Text that arrived twice is not a success
+On Android, `input_text` SHALL wait for a field to stop changing before it judges what arrived, so that keys still on their way are not typed again. A field that holds keys of the text before or after the whole text SHALL be set to the text, or the action SHALL fail with counts only. This is not asked of a password field, which shows only a length, nor of a text with a line break.
+
+#### Scenario: Keys are late
+- **WHEN** only `qa@` of `qa@example.com` has arrived when the driver first reads, and the rest follows
+- **THEN** nothing is typed again and the field holds `qa@example.com`
+
+#### Scenario: The start arrives twice
+- **WHEN** the field reads `qa@qa@example.com` after `qa@example.com` was typed
+- **THEN** the driver sets the text, and the field holds `qa@example.com`
+
+#### Scenario: Keys arrive again after the text
+- **WHEN** the field reads `qa@example.comqa@` after `qa@example.com` was typed
+- **THEN** the driver sets the text, and the field holds `qa@example.com`
+
+#### Scenario: The app cuts the text after it showed whole
+- **WHEN** a second typing reads whole and the field then holds less of it
+- **THEN** the driver does not type or set it again
+
+#### Scenario: The field does not take the text set
+- **WHEN** keys arrived twice and the field refuses to have the text set
+- **THEN** the action fails with counts only

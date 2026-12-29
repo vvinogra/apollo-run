@@ -10,7 +10,7 @@
 // device command goes through the @apollo-run/security shell allowlist.
 //
 // Licensed under the Apache License, Version 2.0.
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { driverRoot } from '../core/driver-root.js';
@@ -121,6 +121,8 @@ export class AndroidDriver extends GrpcDriverBase {
   /** The local port whose forward this driver created (or may have, if aborted mid-command). */
   private forwardedPort: number | null = null;
   private readonly recording = new RecordingSlot();
+  /** The file of the latest recording, for stopRecording to look for. */
+  private recordingPath: string | null = null;
   private logs: CaptureProcess | null = null;
   /** The capture proxy cleared by `set_network offline`, restored by `online`. */
   private parkedProxy: string | null = null;
@@ -283,7 +285,7 @@ export class AndroidDriver extends GrpcDriverBase {
         await this.startAndAwaitReady(signal);
         return;
       } catch (e) {
-        if (!(e instanceof DevicePortTakenError) || attempt + 1 >= DEVICE_PORT_ATTEMPTS || signal.aborted) throw e;
+        if (!(e instanceof DevicePortTakenError) || attempt + 1 >= DEVICE_PORT_ATTEMPTS || signal.aborted) throw this.whereThePortIs(e);
         // A live old host would race the next start for UiAutomation.
         if (!(await this.stopInstrumentation(5_000, signal))) throw e;
         const port = this.forwardedPort;
@@ -328,6 +330,17 @@ export class AndroidDriver extends GrpcDriverBase {
       return port;
     }
     throw new DriverNotReadyError('grpc_unreachable', `no free port for adb forward after ${FORWARD_ATTEMPTS} attempts: ${lastError instanceof Error ? lastError.message : String(lastError)}`, { cause: lastError });
+  }
+
+  /** How to name adb's server when it counts as on another computer. */
+  private get elsewhere(): string {
+    return `adb's server counts as on another computer${this.adb.remoteHost ? ` (${this.adb.remoteHost})` : ''}`;
+  }
+
+  /** A driver nothing answers for, with adb's server elsewhere: say where its forwarded port is. */
+  private whereThePortIs(e: unknown): unknown {
+    if (!this.adb.remoteServer || !(e instanceof DriverNotReadyError) || e.reason !== 'grpc_unreachable') return e;
+    return new DriverNotReadyError(e.reason, `${e.message.replace(/^driver not ready \(\w+\): /, '')}. ${this.elsewhere}: if it is one, \`adb forward\` opened the driver's port (${this.port}) there, and apollo-run connects to 127.0.0.1. Run apollo-run on that computer.`, { cause: e });
   }
 
   /**
@@ -397,7 +410,7 @@ export class AndroidDriver extends GrpcDriverBase {
     ]);
     this.assertAlive(); // never start a process once dispose began
     this.instrumentationLog = new LineRing(80);
-    const child = this.spawn(this.adb.path, args);
+    const child = this.spawn(this.adb.path, args, { env: this.adb.env });
     attachRing(child, this.instrumentationLog);
     this.instrumentation = child;
   }
@@ -1089,17 +1102,49 @@ export class AndroidDriver extends GrpcDriverBase {
    * start, then stops it. A startRecording while a stop is still finishing waits for that stop
    * before it launches a new recorder (RecordingSlot), and launches none when another stop, dispose
    * or a signal came meanwhile. stopRecording throws when the recorder did not stop cleanly (see
-   * ScreenRecording): the file may be cut short or unplayable.
+   * ScreenRecording): the file may be cut short or unplayable. With adb's server elsewhere, both
+   * say so, and a stop also throws when there is no video (see whyNoVideo).
    */
   async startRecording(path: string): Promise<void> {
-    await this.recording.start(() => {
-      this.assertAlive(); // never launch a recorder once dispose or a signal's cleanup began
-      return new ScreenRecording({ spawn: this.spawn, label: 'scrcpy recording', cleanup: this.cleanup, file: 'scrcpy', args: ['--serial', this.serial, '--no-window', '--no-playback', '--no-control', '--no-audio', '--record', path, '--record-format', 'mp4'], env: this.adb.childEnv() });
-    });
+    let launched = false;
+    try {
+      await this.recording.start(() => {
+        this.assertAlive(); // never launch a recorder once dispose or a signal's cleanup began
+        this.recordingPath = path;
+        launched = true;
+        return new ScreenRecording({ spawn: this.spawn, label: 'scrcpy recording', cleanup: this.cleanup, file: 'scrcpy', args: ['--serial', this.serial, '--no-window', '--no-playback', '--no-control', '--no-audio', '--record', path, '--record-format', 'mp4'], env: this.adb.childEnv() });
+      });
+    } catch (e) {
+      throw launched ? this.whyNoVideo('startRecording', e) : e;
+    }
   }
 
-  stopRecording(): Promise<RecordingStop> {
-    return this.recording.stop();
+  async stopRecording(): Promise<RecordingStop> {
+    const path = this.recordingPath;
+    this.recordingPath = null;
+    let stop: RecordingStop;
+    try {
+      stop = await this.recording.stop();
+    } catch (e) {
+      throw this.whyNoVideo('stopRecording', e);
+    }
+    // Stopped before it gave up on a server elsewhere, scrcpy exits 0 having written nothing.
+    if (this.adb.remoteServer && path !== null && stop.stopSentAt !== undefined && !statSync(path, { throwIfNoEntry: false })?.size) {
+      throw this.whyNoVideo('stopRecording', new Error('scrcpy recording wrote no video'));
+    }
+    return stop;
+  }
+
+  /**
+   * A recorder's error, with why a server elsewhere leaves no video: scrcpy listens here, and what
+   * `adb reverse` gives the device ends on the server's computer. Not refused up front: the server
+   * may only be named as if it were elsewhere.
+   */
+  private whyNoVideo(action: 'startRecording' | 'stopRecording', e: unknown): unknown {
+    const said = (e instanceof Error ? e.message : String(e)).replace(/^\w+Recording failed: /, '');
+    // A recorder that never ran (no scrcpy) has nothing to do with the server.
+    if (!this.adb.remoteServer || /\bspawn \S+ (ENOENT|EACCES)\b/.test(said)) return e;
+    return new DriverActionError(action, `${said}. ${this.elsewhere}: if it is one, scrcpy waits on this computer for the device, whose connection ends on that one, so no video can come back. Run apollo-run on that computer to record`, { cause: e });
   }
 
   async startLogCapture(path: string): Promise<void> {
@@ -1107,7 +1152,7 @@ export class AndroidDriver extends GrpcDriverBase {
     const cap = new CaptureProcess(this.spawn, 'logcat');
     this.cleanup.add('logcat', () => cap.stop().then(() => undefined));
     await this.adb.run(this.serial, ['logcat', '-c']);
-    await cap.start(this.adb.path, [...this.adb.prefix(this.serial), 'logcat', '-v', 'threadtime'], { pipeStdoutTo: path });
+    await cap.start(this.adb.path, [...this.adb.prefix(this.serial), 'logcat', '-v', 'threadtime'], { pipeStdoutTo: path, env: this.adb.env });
     this.logs = cap;
   }
 

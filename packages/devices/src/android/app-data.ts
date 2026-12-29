@@ -126,7 +126,7 @@ export async function androidReadAppData(adb: Adb, spawn: Spawner, serial: strin
  */
 async function streamExecOut(adb: Adb, spawn: Spawner, serial: string, argv: readonly string[], want: number, signal?: AbortSignal): Promise<{ data: Buffer; stderr: string }> {
   signal?.throwIfAborted();
-  const child = spawn(adb.path, adb.execOutSpawnArgs(serial, argv));
+  const child = spawn(adb.path, adb.execOutSpawnArgs(serial, argv), { env: adb.env });
   const chunks: Buffer[] = [];
   let size = 0;
   const stderr: Buffer[] = [];

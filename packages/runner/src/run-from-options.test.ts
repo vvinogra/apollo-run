@@ -914,6 +914,23 @@ test('a driver that did not stop is warned about once, by the failed reset', asy
   assert.equal(w.stderr.text.split('the XCTest runner did not stop').length - 1, 1, w.stderr.text);
 });
 
+test('dry run: a device behind a tunneled adb server is not usable, and only a dry run looks for a tunnel', async (t) => {
+  const emu: DeviceInfo = { id: 'emu-1', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' };
+  const w = await world(t);
+  const asked: (boolean | undefined)[] = [];
+  const pool: DevicePool = { ...w.deps.pool(), list: async (_signal, opts) => { asked.push(opts?.checkTunnel); return [opts?.checkTunnel ? { ...emu, adbTunneled: true } : emu]; } };
+  const { plan, exitCode } = await w.dry({ platform: 'android' }, { pool: () => pool });
+  assert.equal(exitCode, 3);
+  assert.equal(plan.tests[0]!.device.usable, false);
+  assert.match(plan.tests[0]!.device.reason ?? '', /emu-1 needs action: adb's server seems to be reached through a tunnel.*Run apollo-run there/);
+  assert.doesNotMatch(plan.tests[0]!.device.reason ?? '', /connect or boot/);
+  assert.deepEqual(plan.devices?.map((d) => [d.state, d.usable]), [['needs_action', false]]);
+  assert.deepEqual(asked, [true]);
+  asked.length = 0;
+  await w.run({}, { pool: () => pool });
+  assert.ok(asked.every((a) => a === undefined), JSON.stringify(asked));
+});
+
 test('dry run: a device behind an adb server on another computer is not usable', async (t) => {
   const emu: DeviceInfo = { id: 'emu-1', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' };
   for (const state of ['ready', 'booting', 'offline'] as const) {

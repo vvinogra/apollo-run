@@ -61,7 +61,10 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
   through a server on another computer, and their errors say so: connecting straight there would send
   the session token, typed text and the screen unencrypted. A server behind a tunnel counts as this
   computer: a driver that does not answer while the server lists its forward and nothing listens on
-  the port here fails saying so.
+  the port here fails saying so. For telling a user of the devices, `list(signal, { checkTunnel:
+  true })` finds that out before any driver starts and marks them `adbTunneled`: a `forward tcp:0`
+  to a socket name of its own on one ready device, a connection to the port adb chose, and the
+  forward's removal. A pool's own listings while it leases leave it out.
 - **Ports**: one allocator per process; the same port is used on both sides of
   the forward, the forward is checked in `adb forward --list`, and only our own
   forward is removed (never `--remove-all`).

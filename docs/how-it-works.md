@@ -167,11 +167,16 @@ the computer the devices are on. Forwarding the driver's port here with `ssh -L`
 apollo-run takes a port nothing listens on. Any way of writing this computer (`localhost`, `127.1`,
 `[::1]`), one of its addresses and its host name exactly as `hostname` prints it count as this
 computer, and so does a socket file (`ADB_SERVER_SOCKET=localfilesystem:...`). A test that runs on
-either platform takes a device of a remote server only when there is no other it could lease.
+either platform takes a device of a remote server only when there is no other it could lease, and
+the MCP server's `acquire_device` chooses the same way.
 
 So a server reached through a tunnel (`ssh -L` of its port or socket) counts as this computer and
-does not work either. It shows when a driver does not answer: the server lists the forward, yet
-nothing listens on that port here, and the error says to run apollo-run where the server runs.
+does not work either. `doctor`, `apollo-run devices`, `run --dry-run` and `list_devices` find that
+out: on one ready device they have adb forward a port of its choice, try it on this computer and
+remove the forward. When nothing listens here although the server still lists the forward, its
+devices are `needs_action`; a server on this computer is not taken for a tunneled one. A run does
+not look, so a test with no platform may still take such a device: it shows when its driver does
+not answer, and the error says first to run apollo-run where the server runs.
 
 How a device is chosen:
 

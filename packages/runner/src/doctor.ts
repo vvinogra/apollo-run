@@ -547,7 +547,7 @@ class Doctor {
     let devices: DeviceInfo[];
     const adb = new Adb({ env: this.env as NodeJS.ProcessEnv, run: this.run, adbPath });
     try {
-      devices = await discoverAndroid(adb, this.opts.signal, { timeoutMs: this.timeoutMs });
+      devices = await discoverAndroid(adb, this.opts.signal, { timeoutMs: this.timeoutMs, checkTunnel: true });
     } catch (err) {
       this.opts.signal?.throwIfAborted();
       const where = adb.remoteHost !== undefined ? ` (adb's server counts as on another computer: ${adb.remoteHost})` : '';
@@ -561,6 +561,14 @@ class Doctor {
         status: this.severity('android'),
         summary: `adb's server counts as on another computer (${adb.remoteHost}): if it is one, Android tests cannot drive or record ${listed}, since \`adb forward\` opens the driver's port there`,
         fix: REMOTE_ADB_FIX,
+      });
+    }
+    if (devices.some((d) => d.adbTunneled)) {
+      return this.blocker({
+        ...base,
+        status: this.severity('android'),
+        summary: `adb's server seems to be reached through a tunnel or a forwarded port: Android tests cannot drive or record its ${plural(devices.length, 'device')} (${devices.map((d) => d.id).join(', ')}), since \`adb forward\` opens the driver's port where the server runs`,
+        fix: 'Run apollo-run where the adb server runs.',
       });
     }
     return this.deviceCheck(base, devices, {

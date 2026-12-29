@@ -1099,7 +1099,8 @@ test('the verifier of a waiting check gets the last step\'s message and one that
   };
   // Looks after the tap: the step's own, the check's first, the one after its wait, the verifier's.
   const both = await judged({ 1: 'Saved', 3: 'Synced' });
-  const [before, after] = both.split('Screen when the agent finished:') as [string, string];
+  // The toast left and another came: each heading says when its screen was on.
+  const [before, after] = both.split(/Screen when the agent finished \(seen 2nd\):/) as [string, string];
   const [finished, rest] = after.split('Screen seen while waiting') as [string, string];
   const [late, now] = rest.split('Screen now:') as [string, string];
   assert.match(finished, /TextView "Saved"/);
@@ -1295,6 +1296,40 @@ test('the screen after a check\'s own first wait is listed when it was seen, aft
     assert.match(text, /after (this check's first wait|the first wait of this check)/);
     assert.deepEqual(listed, [...listed].sort((a, b) => a - b));
     assert.match(text, /after (this check's first wait|the first wait of this check)[\s\S]*?"Screen 7"[\s\S]*Screen seen while waiting[\s\S]*"Screen 8"/);
+  }
+});
+
+/** A line of text that is no control, on screen once the model was asked that many times. */
+class MessageDriver extends FakeDriver {
+  constructor(private readonly asked: () => number, private readonly from: Record<number, string>) { super(); }
+  override async observe(): Promise<Observation> {
+    const obs = await super.observe();
+    const text = Object.entries(this.from).filter(([n]) => this.asked() >= Number(n)).at(-1)?.[1];
+    if (text === undefined) return obs;
+    const line: UiNode = { index: 2, role: 'android.widget.TextView', text, bounds: { x: 100, y: 2200, width: 400, height: 80 }, enabled: true, children: [] };
+    return { ...obs, screenshot: shot(text === 'Loading' ? 101 : 102), hierarchy: [button, line] };
+  }
+}
+
+test('a check is given the text of the screen its first wait ended on, though it stays on display', async () => {
+  const expected = { expected_state: [action('The upload succeeded')] };
+  const waiting = [action('Tap Next'), action('Wait for the list')];
+  const asserted = [action('Tap Next'), { kind: 'assert', assert: { visible: 'Next' }, source }] satisfies ResolvedStep[];
+  // [name, test, the planner's turns, what is on screen from which question on]
+  const cases: [string, CompiledTest, ReturnType<typeof tap>[], Record<number, string>][] = [
+    ['after an action', compiled(['Tap Next'], expected), [tap(), done(), wait(), done()], { 3: 'Upload failed' }],
+    ['after an assert', compiled([], { steps: asserted, ...expected }), [tap(), done(), wait(), done()], { 3: 'Upload failed' }],
+    ['after a step that only waited', compiled([], { steps: waiting, ...expected }), [tap(), done(), wait(), done(), wait(), done()], { 5: 'Upload failed' }],
+    ['after a step whose wait saw something else', compiled([], { steps: waiting, ...expected }), [tap(), done(), wait(), done(), wait(), done()], { 3: 'Loading', 5: 'Upload failed' }],
+  ];
+  for (const [name, t, turns, from] of cases) {
+    const s = setup(turns, { test: t });
+    const driver = new MessageDriver(() => s.calls.length, from);
+    const res = await runTest({ test: t, driver, llm: s.factory, budget: s.budget, sink: s.sink, assertions: async () => ({ passed: true, message: 'ok' }) });
+    assert.equal(res.status, 'passed', `${name}: ${res.message}`);
+    const text = userText(s.calls.at(-1)!);
+    assert.match(text, /"Upload failed"/, `${name}: ${text}`);
+    assert.equal(text.match(/"Upload failed"/g)!.length, 1, `${name}: ${text}`);
   }
 });
 

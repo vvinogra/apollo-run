@@ -175,7 +175,7 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** the session leases the other device
 
 #### Scenario: Run behind the host session
-- **WHEN** the host session holds every device one of a new run's tests could use (of the run's platform, else of the test's one platform, else of the platforms its env names an app for; a shut-down simulator, an unauthorized phone or a quarantined device is none)
+- **WHEN** the host session holds every device one of a new run's tests could use (of the run's platform, else of the test's one platform, else of the platforms its env names an app for; a shut-down simulator, an unauthorized phone or a quarantined device is none, nor one of a remote adb server while another matches)
 - **THEN** the run is refused, naming release_device
 
 #### Scenario: Call cut short
@@ -601,7 +601,7 @@ When a tool leaves part of its result out, the result SHALL say how to get it. T
 - **THEN** warnings says how many are not listed and names tests, tags and platform
 
 ### Requirement: Truthful tool annotations
-Every tool's hints SHALL match what it does in its widest use. `readOnlyHint` SHALL be true only when a call changes nothing on a device, in the workspace or on this machine, the session's own bookkeeping aside; `destructiveHint` when it may replace or remove something it does not put back; `openWorldHint` when it calls a model provider or makes the app under test run. `idempotentHint` SHALL be false for a read-only tool whose repeated call reads a different window.
+Every tool's hints SHALL match what it does in its widest use. `readOnlyHint` SHALL be true only when a call changes nothing on a device, in the workspace or on this machine, its bookkeeping and an adb probe forward it removes aside; `destructiveHint` when it may replace or remove something it does not put back; `openWorldHint` when it calls a model provider or makes the app under test run. `idempotentHint` SHALL be false for a read-only tool whose repeated call reads a different window.
 
 #### Scenario: Requests listed again and again
 - **WHEN** the agent calls get_network_requests several times in a captured session
@@ -1059,7 +1059,7 @@ However `apollo-run mcp serve` comes to exit (its shutdown done or out of time, 
 - **THEN** the recorder is killed before the server exits
 
 ### Requirement: Devices of an adb server on another computer
-`list_devices` SHALL NOT call a device ready when its adb server counts as on another computer: one a run would lease or wait for is `needs_action`, with why, unless a host session drives it. `acquire_device` SHALL prefer any other ready device, and SHALL still try such a one when it is the only one or is named, since that name may reach this computer.
+`list_devices` SHALL NOT call a device ready when its adb server counts as on another computer or is found tunneled: one a run would lease or wait for is `needs_action`, with why, unless a host session drives it. `acquire_device` SHALL take a device of a server that counts as remote only when it is named or no other can be leased, now or once free or booted, as a run's pool does.
 
 #### Scenario: Listed
 - **WHEN** `ANDROID_ADB_SERVER_ADDRESS` names another computer and `list_devices` is called
@@ -1068,6 +1068,18 @@ However `apollo-run mcp serve` comes to exit (its shutdown done or out of time, 
 #### Scenario: The only device
 - **WHEN** such a device is the only one and `acquire_device` is called
 - **THEN** its driver is started
+
+#### Scenario: Listed behind a tunnel
+- **WHEN** the adb server is tunneled and `list_devices` is called
+- **THEN** its Android devices are `needs_action`, with a reason naming a tunnel
+
+#### Scenario: A nearer device still booting
+- **WHEN** a remote server's device is ready and a local one is booting, and `acquire_device` is called
+- **THEN** the local one is leased once booted
+
+#### Scenario: A nearer device used by a run
+- **WHEN** a run holds the only local device and a remote server has a free one
+- **THEN** `acquire_device` is refused, saying a run uses the device
 
 ### Requirement: A signal during the shutdown lets the devices be released
 When a signal comes while `apollo-run mcp serve` is shutting down, it SHALL release its devices at once and exit when they are released, or after 2 seconds. The signal after that SHALL exit at once. A repeated SIGHUP, as a closing terminal sends it, SHALL count as neither.

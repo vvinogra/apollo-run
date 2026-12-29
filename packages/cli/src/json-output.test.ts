@@ -635,3 +635,15 @@ test('devices: one behind an adb server on another computer is not called ready'
   assert.equal(await w.cli('devices'), 0);
   assert.match(w.stdout.text, /needs_action: adb's server counts as on another computer \(192\.0\.2\.2\)/);
 });
+
+test('devices: the listing asks whether the adb server is tunneled, and calls none behind one ready', async (t) => {
+  const w = await world(t, THREE);
+  const asked: (boolean | undefined)[] = [];
+  const pool = w.deps.createPool!({} as never);
+  w.deps.createPool = () => ({ ...pool, list: async (_signal, opts) => { asked.push(opts?.checkTunnel); return [{ ...EMU, adbTunneled: true }]; } });
+  assert.equal(await w.cli('devices', '--json'), 0);
+  const [d] = w.json<{ devices: { state: string; stateReason: string | null }[] }>().devices;
+  assert.equal(d!.state, 'needs_action');
+  assert.match(d!.stateReason ?? '', /tunnel.*Run apollo-run there/s);
+  assert.deepEqual(asked, [true]);
+});

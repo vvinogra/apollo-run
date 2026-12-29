@@ -643,6 +643,12 @@
 //   packages/mcp/src/host.test.ts > host-agent: a device behind an adb server on another computer is not listed as ready, and a reachable one is preferred
 // Scenario: The only device
 //   packages/mcp/src/host.test.ts > host-agent: acquire_device still tries a device behind a server that counts as remote, as its name may reach this computer
+// Scenario: Listed behind a tunnel
+//   packages/mcp/src/host.test.ts > host-agent: list_devices does not call a device of a tunneled adb server ready
+// Scenario: A nearer device still booting
+//   packages/mcp/src/host.test.ts > host-agent: acquire_device waits for a booting device rather than take a remote server's ready one, as a run does
+// Scenario: A nearer device used by a run
+//   packages/mcp/src/host.test.ts > host-agent: a remote server's device is no free one while a run uses a nearer one
 // Requirement: A signal during the shutdown lets the devices be released
 // Scenario: A signal after stdin closed
 //   packages/mcp/src/stdio.test.ts > a signal during the shutdown (${first}, then SIGTERM) lets a release under way finish before the exit

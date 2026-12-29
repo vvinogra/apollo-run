@@ -1525,7 +1525,7 @@ test('pro: the look at a replayed step gets its action\'s message and one that a
   assert.equal(second.res.status, 'passed', second.res.message);
   assert.equal(second.res.cache!.hits, 1);
   const judged = userText(second.requests.at(-1));
-  assert.match(judged, /Screen when the agent finished:\n[\s\S]*"Saved"[\s\S]*Screen seen while waiting[\s\S]*"Synced"[\s\S]*Screen now:/);
+  assert.match(judged, /Screen when the agent finished \(seen 2nd\):\n[\s\S]*"Saved"[\s\S]*Screen seen while waiting[\s\S]*"Synced"[\s\S]*Screen now:/);
   assert.doesNotMatch(judged.split('Screen now:')[1]!, /"(Saved|Synced)"/);
 });
 
@@ -1655,6 +1655,29 @@ test('typing that nothing was seen to take is not a replay hit: the live agent j
       // (the next one records it), a failing one leaves it.
       assert.equal(r.res.cache!.healQueued, 0);
       assert.equal(cachedSteps(store).length, status === 'passed' ? 0 : 1, type);
+    }
+  }
+});
+
+test('keys nothing was seen to take that used the last action still get the live agent\'s look, which acts no more', async () => {
+  const typed: CachedStep['actions'][number] = { action: { type: 'input_text', text: 'milk' }, before: 'a', after: 'b' };
+  const failed = reply({ ...base, decision: { status: 'failed', reason: 'the screen holds an error message' } });
+  // The step's own cap, and the test's: a step that wants more than the test has left is a budget stop.
+  for (const [caps, overCap] of [[{ maxActionsPerStep: 1 }, 'failed'], [{ maxActionsPerTest: 1 }, 'error']] as const) {
+    for (const [verdict, status] of [[done(), 'passed'], [failed, 'failed'], [tapNext(), overCap]] as const) {
+      const store = newStore();
+      await seed(store, ['Type milk'], { screen: SCOPE.screen!, actions: [typed] });
+      const app = unseenKeys();
+      const r = await run(compiled([step('Type milk')]), [verdict], { cache: { store, appVersion: '1' }, budgetConfig: { caps } }, app);
+      const what = `${Object.keys(caps)[0]}, ${status}`;
+      assert.equal(r.res.status, status, `${what}: ${r.res.message}`);
+      assert.equal(r.calls, 1, what);
+      assert.deepEqual(app.performed, [typed.action], `${what}: nothing is done past the cap`);
+      assert.equal(r.res.steps[0]!.actionsUsed, 1, what);
+      if (verdict !== failed && status !== 'passed') {
+        assert.equal(r.res.steps[0]!.result!.cause, 'max-actions', what);
+        assert.match(r.res.steps[0]!.result!.reason, /max actions \(1\) reached while replaying: .*no field that takes input, is to be seen/, what);
+      }
     }
   }
 });

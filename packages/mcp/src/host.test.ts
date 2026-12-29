@@ -2029,6 +2029,57 @@ test('host-agent: a device behind an adb server on another computer is not liste
   assert.equal(picked.out.device.id, 'SIM-1');
 });
 
+test('host-agent: list_devices does not call a device of a tunneled adb server ready', async (t) => {
+  const w = await world(t, {}, { tunneled: true });
+  const listed = await call<{ devices: { state: string; stateReason: string | null }[] }>(w, 'list_devices', {});
+  assert.deepEqual(listed.out.devices.map((d) => d.state), ['needs_action']);
+  assert.match(listed.out.devices[0]!.stateReason ?? '', /tunnel.*cannot drive.*Run apollo-run there/s);
+});
+
+const REMOTE: DeviceInfo = { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready', remoteAdbHost: '192.0.2.2' };
+
+test('host-agent: acquire_device waits for a booting device rather than take a remote server\'s ready one, as a run does', async (t) => {
+  const near: DeviceInfo = { id: 'emulator-5556', platform: 'android', kind: 'emulator', name: 'Pixel 2', osVersion: '14', state: 'booting' };
+  // The pool waits for it to boot; here it has once the pool looks.
+  const w = await world(t, {}, { devices: [REMOTE, near], beforeLease: async () => { near.state = 'ready'; } });
+  const got = await call<{ device: { id: string } }>(w, 'acquire_device', { app: SHOP_APP });
+  assert.equal(got.out.device.id, 'emulator-5556');
+});
+
+test('host-agent: a remote server\'s device is no free one while a run uses a nearer one', async (t) => {
+  const near: DeviceInfo = { id: 'emulator-5556', platform: 'android', kind: 'emulator', name: 'Pixel 2', osVersion: '14', state: 'ready' };
+  const w = await world(t, { '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n' }, { devices: [REMOTE, near], scripts: { a: ['hang'] } });
+  const { out: run } = await call<{ runId: string }>(w, 'run_tests', { tests: ['a.yaml'] });
+  await until('the run to lease its device', () => w.drivers.length === 1);
+  assert.equal(w.drivers[0]!.device.id, 'emulator-5556');
+  await refused(w, 'acquire_device', { app: SHOP_APP }, /^busy: device emulator-5556 is in use by a run of this server/);
+  // Named, it is still tried.
+  const { out } = await call<{ device: { id: string } }>(w, 'acquire_device', { app: SHOP_APP, device: 'emulator-5554' });
+  assert.equal(out.device.id, 'emulator-5554');
+  await call(w, 'stop_run', { runId: run.runId });
+  await call(w, 'get_run', { runId: run.runId, waitS: 10 });
+});
+
+test('host-agent: the busy refusal does not call a remote server\'s free device busy', async (t) => {
+  const near = (id: string): DeviceInfo => ({ id, platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' });
+  const files = { '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n', '.apollo/tests/b.yaml': 'name: B\nsteps:\n  - Tap Next\n' };
+  const w = await world(t, files, { devices: [REMOTE, near('emulator-5556'), near('emulator-5558')], scripts: { a: ['hang'], b: ['hang'] } });
+  const { out: run } = await call<{ runId: string }>(w, 'run_tests', { tests: ['a.yaml', 'b.yaml'], shards: 2 });
+  await until('the run to lease both nearer devices', () => w.drivers.length === 2);
+  await refused(w, 'acquire_device', { app: SHOP_APP }, /^busy: every usable matching device not behind a remote adb server \(emulator-5556, emulator-5558\) is in use/);
+  await call(w, 'stop_run', { runId: run.runId });
+  await call(w, 'get_run', { runId: run.runId, waitS: 10 });
+});
+
+test('host-agent: a run is refused when only a remote server\'s device is left beside the held one, as it would wait for that one', async (t) => {
+  const sim: DeviceInfo = { id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' };
+  const files = { '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n', '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n' };
+  const w = await world(t, files, { devices: [REMOTE, sim] });
+  const session = await acquire(w, { app: SHOP_APP, platform: 'ios' });
+  await refused(w, 'run_tests', { tests: ['a.yaml'] }, new RegExp(`the only device not behind a remote adb server, sim-1, is held by host session ${session} .*release_device`));
+  assert.equal(w.drivers.length, 1, 'no run leased a device');
+});
+
 test('host-agent: acquire_device still tries a device behind a server that counts as remote, as its name may reach this computer', async (t) => {
   const far = { id: 'emulator-5554', platform: 'android' as const, kind: 'emulator' as const, name: 'Pixel', osVersion: '14', state: 'ready' as const, remoteAdbHost: 'my-mac.local' };
   const w = await world(t, {}, { devices: [far] });

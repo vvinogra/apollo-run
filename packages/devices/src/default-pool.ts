@@ -44,8 +44,9 @@ export function createDevicePool(opts: CreateDevicePoolOptions = {}): LocalDevic
     closeTimeoutMs: opts.closeTimeoutMs,
     // Physical iOS devices are listed only once the device runner is built: until
     // then they could never be used, and listing them would only slow acquires.
-    discover: (signal) => discoverDevices({
+    discover: (signal, listing) => discoverDevices({
       adb, signal,
+      ...(listing?.checkTunnel ? { checkTunnel: true } : {}),
       ...(opts.platform === 'android' ? { ios: false } : {}),
       ...(opts.platform === 'ios' ? { android: false } : {}),
       iosDevices: opts.iosDevices ?? existsSync(resolveIosDeviceArtifacts().xctestrun),

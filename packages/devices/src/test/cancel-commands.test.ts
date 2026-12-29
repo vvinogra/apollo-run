@@ -1,8 +1,7 @@
 // A signal no longer kills the commands the drivers run (the cleanups need them), so a cancel has to
 // end the ones an operation is waiting on: each gets the operation's abort signal.
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { FakeHost, RunCall } from '../testing/fakes.js';
@@ -29,7 +28,7 @@ function cancelDuring(host: FakeHost, abort: AbortController, match: (line: stri
 }
 
 function png(): string {
-  const file = join(mkdtempSync(join(tmpdir(), 'apollo-cancel-')), 'qr.png');
+  const file = join(testTempDir('apollo-cancel-'), 'qr.png');
   writeFileSync(file, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]));
   return realpathSync(file);
 }

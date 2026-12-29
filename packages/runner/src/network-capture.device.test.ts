@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Adb, createDevicePool } from '@apollo-run/devices';
+import { deviceAdb, rerunAfterSystemRelaunch } from '@apollo-run/devices/dist/testing/relaunch.js';
 import { NETWORK_HAR_FILE, RunNetworkCapture } from '@apollo-run/network';
 
 /**
@@ -45,8 +46,6 @@ test('network capture on an emulator: the app\'s requests to 10.0.2.2, to revers
     `http://localhost:${OWN_PORT}/capture-on-the-device`,
   ];
   const adb = new Adb();
-  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-capture-device-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
 
   const pool = createDevicePool({ helperInstall: {} });
   const [driver] = await pool.acquireMany([{ platform: 'android', id: serial! }]);
@@ -59,29 +58,46 @@ test('network capture on an emulator: the app\'s requests to 10.0.2.2, to revers
   t.after(() => adb.run(serial, ['shell', `pkill -f 'nc -s 127.0.0.1 -p ${OWN_PORT}'`]).catch(() => undefined));
   const run = await RunNetworkCapture.open({ signalCleanup: null });
   t.after(() => run.dispose());
+  const removeLate = (): Promise<unknown> => adb.removeReverse(serial!, LATE_PORT, undefined, port).catch(() => undefined);
+  t.after(removeLate);
 
-  const session = await run.hook(dir).start(driver!, t.signal);
-  await adb.checked(serial!, ['reverse', `tcp:${LATE_PORT}`, `tcp:${port}`]);
-  t.after(() => adb.removeReverse(serial!, LATE_PORT, undefined, port).catch(() => undefined));
-  for (const url of urls) {
-    await driver!.perform({ type: 'kill_app', appId: SAMPLE });
-    await driver!.perform({ type: 'deep_link', url: `apollosample://get?url=${encodeURIComponent(url)}` });
-    // What the app shows for its request: "GET 200", or why it failed.
-    const until = Date.now() + 90_000;
-    while (!(await driver!.observe()).hierarchy.some((n) => n.text === 'GET 200')) {
-      assert.ok(Date.now() < until, `the app did not show GET 200 within 90 s for ${url}`);
-      await new Promise((r) => setTimeout(r, 1_000));
+  // A capture of its own each time, so that one the system relaunched the app under can run once more
+  // (packages/devices/src/testing/relaunch.ts): a relaunched app asks again, and the HAR then has both.
+  await rerunAfterSystemRelaunch(t, deviceAdb(serial!), SAMPLE, async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'apollo-capture-device-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const session = await run.hook(dir).start(driver!, t.signal);
+    const requests = async (): Promise<void> => {
+      await adb.checked(serial!, ['reverse', `tcp:${LATE_PORT}`, `tcp:${port}`]);
+      for (const url of urls) {
+        await driver!.perform({ type: 'kill_app', appId: SAMPLE });
+        await driver!.perform({ type: 'deep_link', url: `apollosample://get?url=${encodeURIComponent(url)}` });
+        // What the app shows for its request: "GET 200", or why it failed.
+        const until = Date.now() + 90_000;
+        while (!(await driver!.observe()).hierarchy.some((n) => n.text === 'GET 200')) {
+          assert.ok(Date.now() < until, `the app did not show GET 200 within 90 s for ${url}`);
+          await new Promise((r) => setTimeout(r, 1_000));
+        }
+      }
+    };
+    // A failed request is what the test reports, whatever finishing the capture then says.
+    await requests().catch(async (error: unknown) => {
+      await session.finish((s) => s).catch(() => undefined);
+      // So that the next capture sees this one added again.
+      await removeLate();
+      throw error;
+    });
+    const summary = await session.finish((s) => s);
+    await removeLate();
+
+    assert.equal(summary.problem, undefined);
+    assert.notEqual(summary.proxyReset, false);
+    const har = JSON.parse(await readFile(path.join(dir, NETWORK_HAR_FILE), 'utf8')) as { log: { entries: { request: { url: string }; response: { status: number } }[] } };
+    for (const url of urls) {
+      assert.deepEqual(har.log.entries.filter((e) => e.request.url === url).map((e) => e.response.status), [200], `${url}, as the app asked for it`);
     }
-  }
-  const summary = await session.finish((s) => s);
-
-  assert.equal(summary.problem, undefined);
-  assert.notEqual(summary.proxyReset, false);
-  const har = JSON.parse(await readFile(path.join(dir, NETWORK_HAR_FILE), 'utf8')) as { log: { entries: { request: { url: string }; response: { status: number } }[] } };
-  for (const url of urls) {
-    assert.deepEqual(har.log.entries.filter((e) => e.request.url === url).map((e) => e.response.status), [200], `${url}, as the app asked for it`);
-  }
-  assert.equal((await adb.shellChecked(serial!, ['settings', 'get', 'global', 'http_proxy'])).trim(), ':0', 'the device proxy is reset');
-  const left = (await adb.listForwards(serial!)).filter((f) => [LATE_PORT, OWN_PORT].some((p) => f.remote === `tcp:${p}`));
-  assert.deepEqual(left, [], 'the forwards the capture made are removed');
+    assert.equal((await adb.shellChecked(serial!, ['settings', 'get', 'global', 'http_proxy'])).trim(), ':0', 'the device proxy is reset');
+    const left = (await adb.listForwards(serial!)).filter((f) => [LATE_PORT, OWN_PORT].some((p) => f.remote === `tcp:${p}`));
+    assert.deepEqual(left, [], 'the forwards the capture made are removed');
+  });
 });

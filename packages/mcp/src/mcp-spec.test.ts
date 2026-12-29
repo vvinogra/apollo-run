@@ -638,6 +638,11 @@
 // Scenario: A second signal
 //   packages/mcp/src/stdio.test.ts > a second signal (${second}) leaves no driver process running
 //   packages/devices/src/test/exit.test.ts > a process that exits on a signal leaves nothing its drivers run
+// Requirement: Devices of an adb server on another computer
+// Scenario: Listed
+//   packages/mcp/src/host.test.ts > host-agent: a device behind an adb server on another computer is not listed as ready, and a reachable one is preferred
+// Scenario: The only device
+//   packages/mcp/src/host.test.ts > host-agent: acquire_device still tries a device behind a server that counts as remote, as its name may reach this computer
 //
 // Requirement text with no scenario of its own: SIGHUP and SIGINT (stdio.test.ts > ${signal} shuts the
 // server down gracefully), no secret value in results (runs.test.ts > secrets: env secret values never

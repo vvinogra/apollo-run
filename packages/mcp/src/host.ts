@@ -826,7 +826,10 @@ export class HostSessions {
       const which = busy.length === 1 ? `device ${busy[0]!.id} is` : `${every} (${busy.map((d) => d.id).join(', ')}) is`;
       throw new HostRefusal(`${which} in use by a run of this server; wait for the run to end (get_run) or stop it (stop_run), then acquire again`, 'busy');
     }
-    const ready = free.find((d) => (d.state ?? 'ready') === 'ready');
+    const readies = free.filter((d) => (d.state ?? 'ready') === 'ready');
+    // One behind an adb server that counts as remote is likely out of reach, so any other comes
+    // first; it is still tried when there is no other, as that name may reach this computer.
+    const ready = readies.find((d) => d.remoteAdbHost === undefined) ?? readies[0];
     // None ready: the pool waits for a booting one, or says why none can be used.
     return ready ? { ...filter, id: ready.id } : filter;
   }

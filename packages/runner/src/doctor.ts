@@ -149,6 +149,12 @@ interface CheckGroup {
   done: Promise<void>;
 }
 
+/**
+ * For a server that counts as on another computer. `adb kill-server` is not advised there: it
+ * stops whichever server the variables name, and no server can be started from here in its place.
+ */
+const REMOTE_ADB_FIX = 'Run apollo-run on that computer. If the server is on this one, name it `localhost`; to use devices here, unset ADB_SERVER_HOST, ANDROID_ADB_SERVER_ADDRESS and ADB_SERVER_SOCKET.';
+
 /** What to do when a group of checks did not finish within the deadline. */
 const TIMED_OUT_FIX: Record<string, string> = {
   android: 'Restart the adb server (`adb kill-server`, then `adb start-server`) and reconnect or restart the device that does not answer, then call diagnose again.',
@@ -231,7 +237,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorReport> {
       summary:
         `timed out: the ${g.title} checks did not finish within ${duration(deadlineMs)} (a host command did not answer)` +
         (done.length ? `; finished before: ${done.join(', ')}` : '; none finished'),
-      fix: TIMED_OUT_FIX[g.id] ?? 'Call diagnose again; if it times out again, run that tool by hand to see where it hangs.',
+      fix: (g.id === 'android' && ctx.remoteAdb() ? REMOTE_ADB_FIX : TIMED_OUT_FIX[g.id]) ?? 'Call diagnose again; if it times out again, run that tool by hand to see where it hangs.',
     };
     checks.push(g.platform ? ctx.blocker(timedOut) : timedOut);
   }
@@ -463,8 +469,18 @@ class Doctor {
 
   /** The Android checks, pushed onto `checks` as they finish. */
   async androidChecks(checks: DoctorCheck[] = []): Promise<DoctorCheck[]> {
-    const adbPath = new Adb({ env: this.env as NodeJS.ProcessEnv, run: this.run }).path;
-    const adb = await this.adb(adbPath);
+    let adbPath = '';
+    let unusable = '';
+    try {
+      adbPath = new Adb({ env: this.env as NodeJS.ProcessEnv, run: this.run }).path;
+    } catch (err) {
+      // A server port that is not a number: no adb command can be made.
+      unusable = messageOf(err);
+    }
+    const fix = 'Set ANDROID_ADB_SERVER_PORT to the port the adb server listens on (5037 unless you changed it), or unset it.';
+    const adb = adbPath
+      ? await this.adb(adbPath)
+      : { check: this.blocker({ id: 'adb', title: 'adb', platform: 'android', status: this.severity('android'), summary: unusable, fix }), present: false };
     checks.push(adb.check, this.androidSdk());
     checks.push(adb.present ? await this.androidDevices(adbPath) : this.blocker({
       id: 'android-devices', title: 'Android devices', platform: 'android', status: this.severity('android'), summary: 'not checked: adb is not usable', fix: adb.check.fix,
@@ -472,6 +488,19 @@ class Doctor {
     checks.push(this.androidDriver());
     checks.push(await this.scrcpy());
     return checks;
+  }
+
+  /** Whether adb's server counts as on another computer; false where no adb can be made. */
+  remoteAdb(): boolean {
+    try {
+      return new Adb({ env: this.env as NodeJS.ProcessEnv, run: this.run }).remoteServer;
+    } catch {
+      return false;
+    }
+  }
+
+  private restartAdbFix(): string {
+    return this.remoteAdb() ? REMOTE_ADB_FIX : 'Restart the adb server: `adb kill-server`, then `adb start-server`.';
   }
 
   async adb(adbPath: string): Promise<{ check: DoctorCheck; present: boolean }> {
@@ -486,7 +515,9 @@ class Doctor {
     const r = ran.result;
     if (r.timedOut) {
       const summary = `\`adb version\` timed out after ${Math.round(this.timeoutMs / 1000)} s`;
-      return { check: this.blocker({ ...base, status: this.severity('android'), summary, fix: 'Restart the adb server: `adb kill-server`, then `adb start-server`.' }), present: false };
+      // `adb version` asks no server: a remote one is not why, and is not to be restarted.
+      const fix = this.remoteAdb() ? 'Check that `adb version` answers in a terminal, and reinstall platform-tools if it does not.' : this.restartAdbFix();
+      return { check: this.blocker({ ...base, status: this.severity('android'), summary, fix }), present: false };
     }
     if (r.code !== 0) {
       return { check: this.blocker({ ...base, status: this.severity('android'), summary: `\`adb version\` exited ${r.code}: ${firstLine(r.stderr || r.stdout)}`, fix: ADB_INSTALL }), present: false };
@@ -519,17 +550,17 @@ class Doctor {
       devices = await discoverAndroid(adb, this.opts.signal, { timeoutMs: this.timeoutMs });
     } catch (err) {
       this.opts.signal?.throwIfAborted();
-      return this.blocker({ ...base, status: this.severity('android'), summary: `listing devices failed: ${messageOf(err)}`, fix: 'Restart the adb server: `adb kill-server`, then `adb start-server`.' });
+      const where = adb.remoteHost !== undefined ? ` (adb's server counts as on another computer: ${adb.remoteHost})` : '';
+      return this.blocker({ ...base, status: this.severity('android'), summary: `listing devices failed: ${messageOf(err).replace(/:?\s*$/, '')}${where}`, fix: this.restartAdbFix() });
     }
-    // Its `adb forward` opens the driver's port over there. A server that names no other computer
-    // (a socket file) counts as remote too, but is here and works.
+    // Its `adb forward` opens the driver's port over there.
     if (adb.remoteHost !== undefined) {
       const listed = devices.length ? `its ${plural(devices.length, 'device')} (${devices.map((d) => d.id).join(', ')})` : 'devices there';
       return this.blocker({
         ...base,
         status: this.severity('android'),
         summary: `adb's server counts as on another computer (${adb.remoteHost}): if it is one, Android tests cannot drive or record ${listed}, since \`adb forward\` opens the driver's port there`,
-        fix: 'Run apollo-run on that computer. If the server is on this one, name it `localhost`; to use devices here, unset ADB_SERVER_HOST, ANDROID_ADB_SERVER_ADDRESS and ADB_SERVER_SOCKET.',
+        fix: REMOTE_ADB_FIX,
       });
     }
     return this.deviceCheck(base, devices, {

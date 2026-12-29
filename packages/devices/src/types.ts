@@ -21,6 +21,11 @@ export interface DeviceInfo {
   state?: 'ready' | 'offline' | 'unauthorized' | 'booting' | 'shutdown' | 'unsupported' | 'needs_action';
   /** Why the device is not ready, in words a user can act on. */
   stateReason?: string;
+  /**
+   * Android: the other computer its adb server counts as being on (`Adb.remoteHost`), where the
+   * driver's port opens. The pool still leases the device: that name may reach this computer.
+   */
+  remoteAdbHost?: string;
 }
 
 export interface Point { x: number; y: number }

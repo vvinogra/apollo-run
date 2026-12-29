@@ -339,7 +339,7 @@ Details: [packages/replay/README.md](../packages/replay/README.md).
 | --- | --- |
 | `junit.xml` | One testcase per test, with skips, failures, flaky reruns and warnings. |
 | `summary.json` | Totals, each test's status, verdict source, reason, cost and artifacts, and run problems. Its fields, JSON Schema and compatibility rule: [summary-json.md](summary-json.md). |
-| `summary.md` | The same as a Markdown table, for a CI job summary. |
+| `summary.md` | The same as a Markdown table, with the run's warnings, for a CI job summary. |
 | `tests/<id>/events.jsonl` | Every step, action, grounding, verdict and model call of an attempt, plus its screenshots. A retried test's attempts are in `attempts/<n>/<id>/`. |
 | `video.mp4` | With `--record-video`, next to the attempt's `events.jsonl`: its screen, in step with the events (`video-<role>.mp4` per role of a multi-device test). |
 | `network.har` | With `--capture-network` (Android), next to the attempt's `events.jsonl`: its plain HTTP traffic through mitmdump, redacted (see [Network capture](#network-capture)). |
@@ -544,7 +544,8 @@ run's secret scrubber. `doctor --debug` logs each host command it runs with its 
 prints its stack trace (without it: the message, and how to get the trace).
 
 Ctrl-C (or SIGTERM) cancels the run: the devices stop at once, so the step in progress is cut
-short, the reports are still written and the run exits 4. A second one, or one while the devices
+short, the reports are still written and the run exits 4. What the stop could not put back or
+clean up is printed as a warning. A second one, or one while the devices
 are released at the end, exits 130.
 
 Exit codes: 0 passed, 1 a test failed, 2 usage or config error, 3 a test errored outside its

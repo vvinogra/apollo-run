@@ -552,3 +552,16 @@ test('a provider error does not hold the query values of its base URL', async ()
     return true;
   });
 });
+
+test('a provider error does not hold a key in the path of its base URL', async () => {
+  const config = {
+    default: 'proxy/m', roles: {}, pricing: {}, batchActions: 1, retry: { maxAttempts: 1, baseDelayMs: 1, maxDelayMs: 1 },
+    providers: { proxy: { type: 'openai-compatible' as const, baseUrl: 'http://alice:pa55word@127.0.0.1:1/proxy/sk-live-4f9a8b7c6d5e4f3a2b1c/v1' } },
+  };
+  const client = new LlmClient({ config, env: {} });
+  await assert.rejects(client.generateText({ role: 'planner', messages: [{ role: 'user', content: [{ type: 'text', text: 'x' }] }], signal: signal() }), (err: Error) => {
+    assert.match(err.message, /http:\/\/127\.0\.0\.1:1\/proxy\/\*\*\*\/v1/);
+    assert.doesNotMatch(err.message, /sk-live|4f9a8b7c/);
+    return true;
+  });
+});

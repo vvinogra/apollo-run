@@ -329,7 +329,7 @@ export function resolveProvider(name: string, cfg: ProvidersConfig, env: Env): R
   const ambientCredentials = trust.trusted || !fileUrl || (VENDOR_BASE_URLS[kind] ?? []).some((u) => sameUrl(u, fileUrl));
   if (!ambientCredentials && (kind === 'google-vertex' || kind === 'amazon-bedrock')) {
     throw new ConfigError(
-      `models.providers.${name}.base_url: the workspace config is untrusted and may not send ${kind} credentials to ${fileUrl}; ` +
+      `models.providers.${name}.base_url: the workspace config is untrusted and may not send ${kind} credentials to ${shownBaseUrl(fileUrl)}; ` +
       'set the endpoint in your user config (~/.config/apollo/config.yaml) or the environment instead. See SECURITY.md.',
     );
   }
@@ -352,14 +352,40 @@ function envBaseUrl(kind: ProviderKind, name: string, env: Env): string | undefi
   }
 }
 
-/** A base URL as a message may show it: scheme, host and path, never the user, password, query or fragment. */
+/**
+ * A base URL as a message may show it: scheme, host and path, never the user, password, query or
+ * fragment, and `***` for a path segment that reads like a key.
+ */
 export function shownBaseUrl(url: string): string {
   try {
     const { protocol, host, pathname } = new URL(url);
-    return `${protocol}//${host}${pathname === '/' ? '' : pathname}`;
+    const shownPath = pathname.split('/').map((s) => (readsLikeKey(s) ? '***' : s)).join('/');
+    return `${protocol}//${host}${pathname === '/' ? '' : shownPath}`;
   } catch {
     return '(not a URL)';
   }
+}
+
+/** `text` with `***` for each path segment of `baseUrl` that reads like a key, wherever it is quoted. */
+export function withoutPathKeys(text: string, baseUrl: string | undefined): string {
+  let path: string;
+  try {
+    path = new URL(baseUrl ?? '').pathname;
+  } catch {
+    return text;
+  }
+  return path.split('/').filter(readsLikeKey).reduce((out, segment) => out.split(segment).join('***'), text);
+}
+
+/**
+ * Whether a URL path segment reads like a key or token, which some gateways take there: a UUID, a
+ * run of 16 or more letters and digits holding both, or 24 or more characters mixing both cases and
+ * digits. Version, project, deployment and model names do not.
+ */
+function readsLikeKey(segment: string): boolean {
+  if (/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(segment)) return true;
+  if ((segment.match(/[A-Za-z0-9]{16,}/g) ?? []).some((run) => /[0-9]/.test(run) && /[A-Za-z]/.test(run))) return true;
+  return segment.length >= 24 && /[a-z]/.test(segment) && /[A-Z]/.test(segment) && /[0-9]/.test(segment);
 }
 
 /** Resolve the model for a role: role config, then the default model. */

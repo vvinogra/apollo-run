@@ -10,7 +10,7 @@ import {
 } from 'ai';
 import type { z } from 'zod';
 import { CostMeter, type CallOutcome, type CallRecord, type Reservation, type SpendEstimate } from './budget.js';
-import { MAX_TIMEOUT_MS, configTrust, loadProvidersConfig, resolveProvider, resolveRoleModel, type ConfigTrustOptions, type Env, type ProvidersConfig, type ProvidersConfigInput } from './config.js';
+import { MAX_TIMEOUT_MS, configTrust, loadProvidersConfig, resolveProvider, resolveRoleModel, type ConfigTrustOptions, type Env, type ProvidersConfig, type ProvidersConfigInput, withoutPathKeys } from './config.js';
 import { defaultModelFactory, type AdapterWarn, type CacheStyle, type ModelFactory, type ResolvedModel } from './adapters.js';
 import { createDeadline } from './deadline.js';
 import { estimateTokens } from './estimate.js';
@@ -423,7 +423,7 @@ export class LlmClient implements ModelRouter {
             if (err instanceof LlmError) throw err;
             const info = classifyError(err);
             if (!info.transient || tryNo >= maxAttempts) {
-              throw new LlmProviderError(`${ref.id} failed${info.statusCode ? ` (HTTP ${info.statusCode})` : ''}: ${withoutUrlCredentials((err as Error)?.message ?? String(err))}`, {
+              throw new LlmProviderError(`${ref.id} failed${info.statusCode ? ` (HTTP ${info.statusCode})` : ''}: ${withoutPathKeys(withoutUrlCredentials((err as Error)?.message ?? String(err)), ref.baseUrl)}`, {
                 cause: err,
                 ...(info.statusCode !== undefined ? { statusCode: info.statusCode } : {}),
                 attempts: tryNo,

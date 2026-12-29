@@ -22,9 +22,9 @@ name: release
 # it. The package gets a provenance statement linking it to this run.
 #
 # The workflow's parts: `version` reads the version and decides whether this
-# push is a release; `ios-runner` (macOS) and `build` have no secrets and no
-# OIDC token: they build the drivers, test and pack, and on a manual run
-# (workflow_dispatch) `build` stops there with `npm publish --dry-run`.
+# push is a release; `ios-runner` (macOS), `report-viewer` and `build` have no
+# secrets and no OIDC token: they build the drivers, test and pack, and on a manual
+# run (workflow_dispatch) `build` stops there with `npm publish --dry-run`.
 # `publish` runs in the `npm` environment (allow `main` in its deployment
 # rules) with `id-token: write` and only uploads the tarball `build` made;
 # `github-release` then tags the commit and creates the GitHub release, and
@@ -163,8 +163,39 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The report viewer's browser tests, which `build` skips: they need Chromium and ffmpeg, kept out of
+  # the job that makes what gets published.
+  report-viewer:
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    # Named, not `-latest`, as in ci.yml: it fixes the ffmpeg release the video test records with.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: npm ci
+      # The Chromium of the Playwright version in package-lock.json, and ffmpeg with libx264 for the
+      # recording the tests play.
+      - name: Install Chromium and ffmpeg for the report viewer tests
+        run: |
+          npx playwright install --with-deps --only-shell chromium
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends 'ffmpeg=7:6.1.*'
+      - run: npm run build
+      - name: Report viewer browser tests
+        env:
+          APOLLO_E2E_REQUIRE_BROWSER: '1'
+        run: npm run test:e2e-report
+
   build:
-    needs: [version, ios-runner]
+    needs: [version, ios-runner, report-viewer]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:

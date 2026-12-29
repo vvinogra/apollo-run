@@ -609,6 +609,7 @@
 //   packages/devices/src/test/unsupported-actions.test.ts > Android over the network (adb connect, wireless debugging): no network switch either
 // Requirement: The limit of acquire_device fits a slow driver start
 // Scenario: A slow iOS simulator launch
+//   packages/mcp/src/host.test.ts > host-agent: a driver that takes 230 s to start is leased on an iOS simulator, and refused on a device with no runner launch
 //   packages/mcp/src/host.test.ts > host-agent: acquire_device waits as long as a driver of the device may take to start: an iOS simulator\'s launch and a raised readiness budget are added
 //   packages/devices/src/test/readiness.test.ts > iOS: the time simctl takes to launch the runner does not count against the readiness budget
 // Scenario: A raised readiness budget

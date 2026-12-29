@@ -51,8 +51,8 @@ export interface WorldOptions {
   userConfigInWorkspace?: boolean;
   /** Make the directory holding the workspace and the home directory one git checkout (HOME in the checkout). */
   checkout?: boolean;
-  /** Awaited by the pool's acquire before it leases (a slow device). */
-  beforeLease?: () => Promise<void>;
+  /** Awaited by the pool's acquire before it leases (a slow device); `signal` is the acquire's own. */
+  beforeLease?: (signal?: AbortSignal) => Promise<void>;
   /** Awaited by the pool's release before it records the release (a slow reset). */
   beforeRelease?: () => Promise<void>;
   /** The fake app each leased driver runs (default: loginApp). */
@@ -95,8 +95,8 @@ export async function world(t: { after(fn: () => Promise<void>): void }, files: 
     list: async () => devices,
     leased: () => [...leases.keys()],
     quarantinedDevices: () => w.quarantined,
-    acquire: async (filter) => {
-      await opts.beforeLease?.();
+    acquire: async (filter, signal) => {
+      await opts.beforeLease?.(signal);
       // As LocalDevicePool: a quarantined device is never leased; when it is every matching one, the acquire says so.
       const candidates = devices.filter((d) => matches(d, filter));
       if (candidates.length > 0 && candidates.every((d) => w.quarantined.has(d.id))) {

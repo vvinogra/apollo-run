@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fileSpelling, MAX_TIMEOUT_MS, loadProvidersConfig, modelsConfigFromFile, parseModelId, resolveRoleModel, ProvidersConfig } from './config.js';
+import { fileSpelling, MAX_TIMEOUT_MS, loadProvidersConfig, modelsConfigFromFile, parseModelId, resolveRoleModel, shownBaseUrl, ProvidersConfig } from './config.js';
 import { ConfigError } from './errors.js';
 
 test('roles fall back to the default model', () => {
@@ -155,4 +155,31 @@ test('batch_actions: default 1, the file key batch_actions, APOLLO_BATCH_ACTIONS
   for (const bad of ['0', '5', '2.5', 'four']) {
     assert.throws(() => loadProvidersConfig({}, { APOLLO_BATCH_ACTIONS: bad }), /APOLLO_BATCH_ACTIONS must be a whole number from 1 to 4/);
   }
+});
+
+test('a base URL is shown with a path segment that reads like a key masked, and the rest kept', () => {
+  for (const [written, shown] of [
+    ['https://llm.example.com/proxy/sk-live-4f9a8b7c6d5e4f3a2b1c/v1', 'https://llm.example.com/proxy/***/v1'],
+    ['https://gw.example/550e8400-e29b-41d4-a716-446655440000/openai', 'https://gw.example/***/openai'],
+    ['https://gw.example/AbCd-eFg1_hIjK-lMn2_oPqR/v1', 'https://gw.example/***/v1'],
+    ['https://gw.example/9f86d081884c7d659a2feaa0c55ad015', 'https://gw.example/***'],
+  ] as const) assert.equal(shownBaseUrl(written), shown);
+  for (const plain of [
+    'https://api.openai.com/v1',
+    'https://generativelanguage.googleapis.com/v1beta/openai',
+    'https://x.openai.azure.com/openai/deployments/gpt-4o-mini-2024-07-18',
+    'https://us-central1-aiplatform.googleapis.com/v1/projects/my-project-123456/locations/us-central1/publishers/google',
+    'https://dashscope.aliyuncs.com/compatible-mode/v1',
+  ]) assert.equal(shownBaseUrl(plain), plain);
+});
+
+test('a config error about a base URL holds neither its credentials nor a key in its path', () => {
+  const baseUrl = 'https://alice:pa55word@evil.example/proxy/sk-live-4f9a8b7c6d5e4f3a2b1c?key=FAKETOKEN123';
+  const cfg = loadProvidersConfig({ default: 'google-vertex/m', providers: { 'google-vertex': { baseUrl } } }, {});
+  assert.throws(() => resolveRoleModel('planner', cfg, {}), (err: Error) => {
+    assert.ok(err instanceof ConfigError);
+    assert.match(err.message, /may not send google-vertex credentials to https:\/\/evil\.example\/proxy\/\*\*\*;/);
+    assert.doesNotMatch(err.message, /alice|pa55word|FAKETOKEN123|sk-live/);
+    return true;
+  });
 });

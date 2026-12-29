@@ -13,7 +13,7 @@
     "build": "tsc -p tsconfig.json",
     "postbuild": "node scripts/chmod-bin.mjs",
     "pretest": "tsc -b tsconfig.json && node scripts/chmod-bin.mjs",
-    "test": "node --test 'dist/**/*.test.js'",
+    "test": "node --test --test-timeout=300000 'dist/**/*.test.js'",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

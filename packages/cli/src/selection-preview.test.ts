@@ -342,7 +342,7 @@ test('list names only suites among the files of a shared folder', async (t) => {
   }
 });
 
-test('list checks the files below the top of a folder that flows share with suites or env files', async (t) => {
+test('list checks the flows of a folder shared with suites or env files, at the top and below', async (t) => {
   for (const paths of ['{ flows: shared, suites: shared }', '{ flows: shared, env: shared }']) {
     const w = await world(t, shared(paths, {
       '.apollo/env/dev.yaml': ENV,
@@ -352,9 +352,10 @@ test('list checks the files below the top of a folder that flows share with suit
       'shared/nightly/full.yaml': 'name: Full\ntests: [login.yaml]\n',
       'shared/ci/prod.yaml': ENV,
       'shared/auth/broken.yaml': 'steps: 7\n',
+      'shared/top.yaml': 'name: Top\nsteps: 7\n',
     }));
     const listed = await w.list(['--env', 'dev']);
-    assert.deepEqual([listed.code, listed.problems.map((p) => p.file)], [2, ['shared/auth/broken.yaml']], paths);
+    assert.deepEqual([listed.code, listed.problems.map((p) => p.file).sort()], [2, ['shared/auth/broken.yaml', 'shared/top.yaml']], paths);
   }
 });
 

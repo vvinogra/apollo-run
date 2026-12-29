@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { run, runChecked } from './process.js';
+import { rerunningSignalled, run, runChecked } from './process.js';
 
 const node = process.execPath;
 const printArgv = 'process.stdout.write(JSON.stringify(process.argv.slice(1)))';
@@ -275,4 +275,58 @@ test('a once listener also counts as the app handling the signal', posix, async 
   const r = await cleanUpOnSignal('SIGINT', false, 'once');
   assert.match(r.out, /CLEANUP 0/);
   assert.equal(r.code, 7);
+});
+
+// A command that counts its starts in a file, and ends itself by `signal` in the first `times` of them.
+const endsItself = `
+const fs = require('node:fs');
+const [starts, times, signal] = process.argv.slice(1);
+fs.appendFileSync(starts, '.');
+if (fs.readFileSync(starts).length > Number(times)) process.stdout.write('done');
+else { process.kill(process.pid, signal); setInterval(() => {}, 1000); }
+`;
+
+function selfEnding(t: TestContext, times: number, signal: NodeJS.Signals) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'apollo-rerun-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const starts = path.join(dir, 'starts');
+  return { args: ['-e', endsItself, starts, String(times), signal], starts: () => readFileSync(starts, 'utf8').length };
+}
+
+for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM'] as const) {
+  test(`a command that puts something back and is ended by ${signal} is run again`, posix, async (t) => {
+    const command = selfEnding(t, 1, signal);
+    const result = await rerunningSignalled(() => run(node, command.args));
+    assert.deepEqual([result.code, result.signal, result.stdout], [0, null, 'done']);
+    assert.equal(command.starts(), 2);
+  });
+}
+
+test('a command is run again only so often', posix, async (t) => {
+  const command = selfEnding(t, 100, 'SIGHUP');
+  const result = await rerunningSignalled(() => run(node, command.args));
+  assert.equal(result.signal, 'SIGHUP');
+  assert.equal(command.starts(), 3);
+});
+
+test('no other command is run again', posix, async (t) => {
+  const outside = selfEnding(t, 1, 'SIGHUP');
+  assert.equal((await run(node, outside.args)).signal, 'SIGHUP');
+  assert.equal(outside.starts(), 1);
+  const otherSignal = selfEnding(t, 1, 'SIGKILL');
+  assert.equal((await rerunningSignalled(() => run(node, otherSignal.args))).signal, 'SIGKILL');
+  assert.equal(otherSignal.starts(), 1);
+});
+
+test('a command that its own time limit or cancel ends is not run again', posix, async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'apollo-rerun-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hang = (name: string) => ['-e', "require('node:fs').appendFileSync(process.argv[1], '.'); setInterval(() => {}, 1000)", path.join(dir, name)];
+  const timed = await rerunningSignalled(() => run(node, hang('timed'), { timeoutMs: 2_000 }));
+  assert.deepEqual([timed.timedOut, timed.signal], [true, 'SIGTERM']);
+  const controller = new AbortController();
+  const cancelled = rerunningSignalled(() => run(node, hang('cancelled'), { signal: controller.signal }));
+  setTimeout(() => controller.abort(), 2_000);
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  for (const name of ['timed', 'cancelled']) assert.equal(readFileSync(path.join(dir, name), 'utf8'), '.', name);
 });

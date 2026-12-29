@@ -17,7 +17,7 @@ import { driverRoot } from '../core/driver-root.js';
 import {
   APOLLO_INSTRUMENTATION_CLASS, APOLLO_INSTRUMENTATION_RUNNER, AdbShellPolicy, InstallPolicy,
   EMULATOR_DELAY_PRESETS, EMULATOR_SPEED_PRESETS, androidMediaPath, assertDeepLink, assertPackageName, assertVirtualSceneImagePath,
-  isEmulatorSerial, type RunResult,
+  isEmulatorSerial, rerunningSignalled, type RunResult,
 } from '@apollo-run/security';
 import type { AppDataEntry, AppDataRead, AppPerf, BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState, RecordingStop } from '../types.js';
 import { androidAppPerf, androidListAppData, androidReadAppData } from './app-data.js';
@@ -855,7 +855,7 @@ export class AndroidDriver extends GrpcDriverBase {
       const port = this.proxyPort;
       if (port === null || !this.dropProxyCleanup) return;
       // The entry stays until the reset succeeds, so dispose retries a failed one.
-      await this.resetProxy(port);
+      await rerunningSignalled(() => this.resetProxy(port));
       this.dropProxyCleanup?.();
       this.dropProxyCleanup = null;
     }, { whileShuttingDown: true });

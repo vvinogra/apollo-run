@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { rerunningSignalled } from '@apollo-run/security';
 import type {
   DeviceInfo, DisposeOptions, Driver, DriverAction, DriverReadiness, Observation, PerformResult, PermissionState, RecordingStop, StableObservation, WaitForStableOptions,
 } from '../types.js';
@@ -242,7 +243,7 @@ export abstract class GrpcDriverBase implements Driver {
         const timeout = AbortSignal.timeout(RESET_TIMEOUT_MS);
         const signal = this.leaseSignal ? AbortSignal.any([timeout, this.leaseSignal]) : timeout;
         try {
-          await this.resetDevice([...this.launchedApps], signal);
+          await rerunningSignalled(() => this.resetDevice([...this.launchedApps], signal));
         } catch (e) {
           // Lost the lease mid-reset: stop touching the device, and do not blame it.
           if (!this.leaseSignal?.aborted) resetError = new DeviceResetError(this.device.id, (e as Error).message, { cause: e });

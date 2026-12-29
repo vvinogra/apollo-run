@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
 
 export interface RunResult {
@@ -162,8 +163,39 @@ function abortError(signal: AbortSignal): Error {
  * SIGTERM, then SIGKILL after `killGraceMs`, and the promise settles at most
  * ~`killGraceMs + 500 ms` later even if an escaped grandchild still holds
  * stdout open (its streams are destroyed).
+ *
+ * Within `rerunningSignalled`, a command that a stop signal ends is started again.
  */
 export function run(file: string, args: readonly string[], opts: RunOptions = {}): Promise<RunResult> {
+  return rerunning.getStore() ? runUntilNotSignalled(file, args, opts) : runOnce(file, args, opts);
+}
+
+/** How often a command is started while stop signals keep ending it. */
+const SIGNALLED_ATTEMPTS = 3;
+const rerunning = new AsyncLocalStorage<true>();
+
+/**
+ * Runs `work`, where a command that `run` starts and SIGHUP, SIGINT or SIGTERM ends is started
+ * again. For work that puts something back, whose commands are safe to repeat: a child leaves this
+ * process's group only as it starts, so a signal sent to the group in that moment still ends it,
+ * although the application handles that signal.
+ */
+export function rerunningSignalled<T>(work: () => T): T {
+  return rerunning.run(true, work);
+}
+
+async function runUntilNotSignalled(file: string, args: readonly string[], opts: RunOptions): Promise<RunResult> {
+  let result = await runOnce(file, args, opts);
+  for (let attempt = 1; attempt < SIGNALLED_ATTEMPTS && endedByStopSignal(result); attempt++) result = await runOnce(file, args, opts);
+  return result;
+}
+
+/** A stop signal that is not the one of its own time limit ended it (a cancel rejects instead). */
+function endedByStopSignal({ signal, timedOut }: RunResult): boolean {
+  return !timedOut && (FORWARDED_SIGNALS as readonly string[]).includes(signal ?? '');
+}
+
+function runOnce(file: string, args: readonly string[], opts: RunOptions): Promise<RunResult> {
   assertArgs(file, args);
   const max = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT;
   const grace = opts.killGraceMs ?? DEFAULT_KILL_GRACE_MS;

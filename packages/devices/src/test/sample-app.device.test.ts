@@ -436,6 +436,8 @@ appTest('sample app on Android: input_text with no field focused fails when noth
     await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
     await assert.rejects(driver.perform({ type: 'input_text', text: 'qa@example.com' }), /reached a field, and the screen did not change/);
 
+    // The keys above left touch mode: a touch brings it back, or the next screen gives a field focus by itself.
+    await tapField(driver, 'status', 'prefilled');
     await startSampleWith('prefilled', 'lose_a_key');
     const obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
     assert.ok(!byId(obs, 'email').focused, 'no field has focus before typing');

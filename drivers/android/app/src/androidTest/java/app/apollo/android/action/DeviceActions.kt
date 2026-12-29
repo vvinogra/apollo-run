@@ -24,8 +24,6 @@ import android.view.Surface
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.uiautomator.By
-import androidx.test.uiautomator.Until
 import androidx.test.uiautomator.clickNoSync
 import app.apollo.android.NAME
 import app.apollo.android.PACKAGE_NAME
@@ -622,14 +620,25 @@ object DeviceActions {
         if (!ApolloActions.pressKeyCode(KeyEvent.KEYCODE_HOME)) return false
         val launcher = uiDevice.launcherPackageName
         if (launcher == null || launcher in NOT_A_LAUNCHER) return true
-        return uiDevice.wait(Until.hasObject(By.pkg(launcher).depth(0)), HOME_TIMEOUT_MS) == true
+        return arrives(launcher, HOME_TIMEOUT_MS)
     }
 
     fun pressBackButton(): Boolean = ApolloActions.pressKeyCode(KeyEvent.KEYCODE_BACK)
 
-    fun waitForAppLaunch(targetPackage: String, timeoutMs: Long): Boolean {
-        return uiDevice.wait(Until.hasObject(By.pkg(targetPackage).depth(0)), timeoutMs)
-    }
+    fun waitForAppLaunch(targetPackage: String, timeoutMs: Long): Boolean = arrives(targetPackage, timeoutMs)
+
+    /**
+     * Whether [packageName] gets a window on screen within [timeoutMs] and still has it once the screen
+     * is quiet or [QUIET_BEFORE_ACTING_MS] have passed. Not UiDevice.wait: each of its looks first waits
+     * up to 10 s for a screen that is never idle.
+     */
+    private fun arrives(packageName: String, timeoutMs: Long): Boolean = awaitArrival(
+        timeoutMs,
+        now = SystemClock::uptimeMillis,
+        sleep = SystemClock::sleep,
+        waitForQuiet = { uiDevice.waitForIdle(it) },
+        isThere = { AccessibilityStreamer.hasWindowOf(packageName) },
+    )
 
     fun launchApp(
         packageName: String,

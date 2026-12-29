@@ -88,6 +88,13 @@ test('Android: session token interceptor, device id echoed, keyboard check sees 
   assert.doesNotMatch(actions, /if \(state == "allow"\) "grant" else "revoke", packageName, perm\)\s*\n\s*if \(out\.contains\("Exception"\) && !out\.contains\("has not requested permission"\)\) errors\.add\("\$perm: \$\{out\.trim\(\)\}"\)\s*\n\s*\}/);
 });
 
+test('Android: a key and a launch check never go through a UiAutomator call that waits 10 s for a quiet screen', () => {
+  for (const file of ['action/ApolloActions.kt', 'action/DeviceActions.kt', 'grpc/DriverServiceImpl.kt']) {
+    const code = read(android, file).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+    assert.doesNotMatch(code, /uiDevice\s*\.\s*(press(KeyCode|Back|Home|Enter|Delete)|wait\b|hasObject|currentPackageName)/i, file);
+  }
+});
+
 test('iOS: loopback only, session token interceptor, udid reported', () => {
   const server = read(ios, 'GrpcDriverServer.swift');
   assert.doesNotMatch(server, /host: "0\.0\.0\.0"/);

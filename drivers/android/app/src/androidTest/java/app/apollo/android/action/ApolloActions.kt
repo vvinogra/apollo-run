@@ -13,6 +13,7 @@ import android.os.LocaleList
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.InputDevice
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityEvent
@@ -62,11 +63,27 @@ object ApolloActions {
         return MotionEvent.obtain(downTime, now(), action, 1, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
     }
 
-    /** UiDevice.pressKeyCode, clear of the Home key's deadline (see [AppSwitchGuard]). */
+    /**
+     * Sends a key, clear of the Home key's deadline (see [AppSwitchGuard]). As UiDevice.pressKeyCode
+     * does, after a wait for a quiet screen, but one that ends after [QUIET_BEFORE_ACTING_MS]:
+     * UiDevice waits up to 10 s, on a setting for the whole process.
+     */
     fun pressKeyCode(code: Int): Boolean {
-        if (code == KeyEvent.KEYCODE_HOME) return appSwitchGuard.homeKey { DeviceCache.uiDevice.pressKeyCode(code) }
+        DeviceCache.uiDevice.waitForIdle(QUIET_BEFORE_ACTING_MS)
+        if (code == KeyEvent.KEYCODE_HOME) return appSwitchGuard.homeKey { injectKey(code) }
         appSwitchGuard.beforeInput(KEY_MS)
-        return DeviceCache.uiDevice.pressKeyCode(code)
+        return injectKey(code)
+    }
+
+    /** A key down and up, with the fields UiAutomator gives them. */
+    private fun injectKey(code: Int): Boolean {
+        val downTime = now()
+        return listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP).all { action ->
+            val event = KeyEvent(
+                downTime, now(), action, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD,
+            )
+            DeviceCache.uiAutomation.injectInputEvent(event, true)
+        }
     }
 
     private fun checkOnScreen(vararg points: Pair<Int, Int>) {
@@ -185,8 +202,8 @@ object ApolloActions {
 
     fun hideKeyboard() {
         if (!keyboardShown()) return
-        appSwitchGuard.beforeInput(KEY_MS)
-        DeviceCache.uiDevice.pressBack()
+        // Whether it closed the keyboard is checked below, so what the key press answers is not.
+        pressKeyCode(KeyEvent.KEYCODE_BACK)
         val deadline = now() + 2_000
         while (keyboardShown() && now() < deadline) SystemClock.sleep(100)
         check(!keyboardShown()) { "keyboard is still shown" }

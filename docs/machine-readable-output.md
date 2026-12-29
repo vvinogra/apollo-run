@@ -563,8 +563,8 @@ code, and are also written to stderr.
 
 `state` is `ready`, `booting`, `offline`, `shutdown`, `unauthorized`, `needs_action` or
 `unsupported`; `stateReason` says what to do when it is not `ready`. Pass a ready device's `id` to
-`apollo-run run --device`. An Android device of an adb server on another computer is `needs_action`:
-the driver's port opens over there.
+`apollo-run run --device`. A ready, booting or offline Android device of an adb server on another
+computer is `needs_action`: the driver's port opens over there.
 
 ### `doctor --json`
 

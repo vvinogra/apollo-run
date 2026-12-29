@@ -162,10 +162,10 @@ Android uses the `adb` under `ANDROID_HOME`, else under `ANDROID_SDK_ROOT`, else
 `ANDROID_ADB_SERVER_ADDRESS` or `ADB_SERVER_SOCKET` naming one) does not work yet: the ports
 `adb forward` and `adb reverse` open are on that computer, while the driver is reached and `scrcpy`
 listens on this one. `doctor`, `apollo-run devices`, `run --dry-run`, the MCP server's `list_devices`
-and the errors of a driver that does not answer and of a failed recording say so; run apollo-run on the computer the devices are on.
-Forwarding the driver's port here with `ssh -L` does not help, since apollo-run takes a port nothing
-listens on. Any way of writing this computer (`localhost`, `127.1`, `[::1]`) counts as this computer,
-and so does a socket file (`ADB_SERVER_SOCKET=localfilesystem:...`).
+and the errors of a driver that does not answer and of a failed recording say so; run apollo-run on
+the computer the devices are on. Forwarding the driver's port here with `ssh -L` does not help, since
+apollo-run takes a port nothing listens on. Any way of writing this computer (`localhost`, `127.1`,
+`[::1]`) counts as this computer, and so does a socket file (`ADB_SERVER_SOCKET=localfilesystem:...`).
 
 How a device is chosen:
 

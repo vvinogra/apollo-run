@@ -921,6 +921,7 @@ test('dry run: a device behind an adb server on another computer is not usable',
     assert.equal(exitCode, 3, state);
     assert.equal(plan.ready, false);
     assert.equal(plan.tests[0]!.device.usable, false);
+    assert.doesNotMatch(plan.tests[0]!.device.reason ?? '', /connect or boot/, state);
     assert.match(plan.tests[0]!.device.reason ?? '', /emu-1 needs action: adb's server counts as on another computer \(10\.0\.0\.2\).*name it `localhost`/, state);
     assert.deepEqual(plan.devices?.map((d) => [d.state, d.usable]), [['needs_action', false]]);
     assert.deepEqual(plan.problems.map((p) => p.code), ['no_usable_device']);

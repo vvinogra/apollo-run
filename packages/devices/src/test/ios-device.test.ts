@@ -733,6 +733,19 @@ test('what the iOS driver says about a text that did not arrive is passed on', a
   await driver.dispose();
 });
 
+test('what the iOS driver says about a key or a counted erase that nothing was seen to take is passed on', async () => {
+  const { driver, rpc } = makeDevice();
+  await driver.start();
+  const message = 'no field or keyboard is to be seen: check that the input had an effect';
+  for (const [method, action] of [['pressKey', { type: 'press_key', key: 'delete' }], ['eraseText', { type: 'erase_text', count: 2 }]] as const) {
+    rpc.on(method, () => ({ success: true, message }));
+    assert.deepEqual(await driver.perform(action), { note: message }, method);
+    rpc.on(method, () => ({ success: true }));
+    assert.equal(await driver.perform(action), undefined, method);
+  }
+  await driver.dispose();
+});
+
 test('a screen the driver read only in part is marked so', async () => {
   const { driver, rpc } = makeDevice();
   await driver.start();

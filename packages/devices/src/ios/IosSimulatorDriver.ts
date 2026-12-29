@@ -20,9 +20,9 @@ import { iosListAppData, iosReadAppData } from './app-data.js';
 import { AppDataError, DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions, type Restore } from '../core/base-driver.js';
 import { CaptureProcess, RecordingSlot, ScreenRecording } from '../core/capture.js';
-import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
+import { DEFAULT_READINESS_TIMEOUT_MS, awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
-import { attachRing, defaultSpawner, LineRing, type ChildHandle, type Spawner } from '../core/process.js';
+import { KILL_WAIT_MS, attachRing, defaultSpawner, LineRing, type ChildHandle, type Spawner } from '../core/process.js';
 import { assertAppId, assertCoordinates, assertLocale } from '../core/quote.js';
 import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
 import { GrpcDriverClient } from '../grpc/client.js';
@@ -35,6 +35,9 @@ import { launchFailure } from './launch-failure.js';
 
 export const IOS_DRIVER_RUNNER_BUNDLE_ID = 'app.apollo.iosUITests.xctrunner';
 
+/** A DriverNotReadyError's own words, to say more after. */
+const detailOf = (e: DriverNotReadyError): string => e.message.replace(/^driver not ready \([^)]*\): /, '');
+
 export interface IosDriverArtifacts {
   runnerApp: string;
   /** Pinned tree SHA-256 of the runner bundle. Default: `apollo-checksums.json` next to it, or APOLLO_IOS_RUNNER_SHA256. */
@@ -44,6 +47,11 @@ export interface IosDriverArtifacts {
 /** Share of the readiness budget the first attempt may use; the restart gets the rest. */
 // Half: a cold restart costs about as much as the first start (dex verification, first read).
 const FIRST_ATTEMPT_SHARE = 1 / 2;
+/**
+ * XCTest gives up on a runner it cannot put in the background 30 s after it began, which is about
+ * when the runner first prints: a first attempt cut sooner never hears why.
+ */
+const HEARS_XCTEST_GIVE_UP_MS = 35_000;
 /**
  * Longest wait for `simctl launch` to bring the runner up, which the readiness budget does not count.
  * A simulator that has just booted on a slow host takes long over it (9 to 230 s on shared CI Macs),
@@ -56,6 +64,8 @@ const PORT_ATTEMPTS = 3;
 const RECORDER_READY_AT_STOP_MS = 20_000;
 /** How long `simctl` has to write the video out after SIGINT: over 5 s was seen on a shared CI Mac. */
 const RECORDER_STOP_GRACE_MS = 30_000;
+/** The longest a stopRecording of this driver takes, once its start has settled: what a caller must wait. */
+export const IOS_RECORDING_STOP_MAX_MS = RECORDER_READY_AT_STOP_MS + RECORDER_STOP_GRACE_MS + KILL_WAIT_MS;
 
 export interface IosSimulatorDriverOptions extends Omit<BaseDriverOptions, 'rpc'> {
   rpc?: BaseDriverOptions['rpc'];
@@ -167,7 +177,9 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID).catch(() => undefined);
     this.spawnRunner();
     try {
-      await this.awaitReady(signal, Math.ceil(this.readinessTimeoutMs * FIRST_ATTEMPT_SHARE));
+      const share = Math.ceil(this.readinessTimeoutMs * FIRST_ATTEMPT_SHARE);
+      // A budget under the default is left in halves, so that the restart keeps its own.
+      await this.awaitReady(signal, this.readinessTimeoutMs < DEFAULT_READINESS_TIMEOUT_MS ? share : Math.max(share, HEARS_XCTEST_GIVE_UP_MS));
     } catch (e) {
       if (!(e instanceof DriverNotReadyError) || e.reason === 'aborted' || e.reason === 'identity_mismatch' || signal.aborted) throw e;
       // A launch that never finished would only be waited for all over again.
@@ -175,11 +187,18 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       if (upAt === null && e.reason !== 'process_exited') throw e;
       const remaining = this.readinessTimeoutMs - (upAt === null ? 0 : this.clock.now() - upAt);
       if (remaining <= 0) throw e;
+      // Said by this runner: the restart may be cut off before XCTest says it again.
+      const hint = this.runnerExitHint();
       await this.stopRunner();
       signal.throwIfAborted();
       attempts = 2;
       this.spawnRunner();
-      await this.awaitReady(signal, remaining);
+      try {
+        await this.awaitReady(signal, remaining);
+      } catch (again) {
+        if (!hint || !(again instanceof DriverNotReadyError) || again.reason === 'aborted' || again.message.includes(hint)) throw again;
+        throw new DriverNotReadyError(again.reason, `${detailOf(again)}${hint}`, { cause: again });
+      }
     }
     const { startedAt, upAt } = this.launch;
     this.readiness = { ms: this.clock.now() - started, attempts, ...(upAt === null ? {} : { launchMs: upAt - startedAt }) };
@@ -258,8 +277,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       // launch can be told from a hung or crashed runner.
       if (e instanceof DriverNotReadyError && (e.reason === 'grpc_unreachable' || e.reason === 'hierarchy_unavailable')
         && child && !child.hasExited()) {
-        const detail = e.message.replace(/^driver not ready \([^)]*\): /, '');
-        throw new DriverNotReadyError(e.reason, `${detail}; the XCTest runner is still running, its recent output: ${this.runnerLog.recent(5).join(' | ') || 'none'}`, { cause: e });
+        throw new DriverNotReadyError(e.reason, `${detailOf(e)}; the XCTest runner is still running, its recent output: ${this.runnerLog.recent(5).join(' | ') || 'none'}`, { cause: e });
       }
       throw e;
     }

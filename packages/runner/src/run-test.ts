@@ -204,7 +204,7 @@ import { DEFAULT_RECORDING_STOP_TIMEOUT_MS, DEFAULT_RECORDING_TIMEOUT_MS, SECRET
  * not declare `handlesVideo` (a warning too). Each recording is written under a
  * dot-name (`.video.mp4.part`) that a sink renames when it keeps the video (see video.ts); one that
  * gets no `video` event has its file deleted. Each start and stop call is bounded by
- * `recordingTimeoutMs` (default 10 s for a start, 35 s for a stop) and made on the raw driver, so a recorder never counts as a
+ * `recordingTimeoutMs` (default 10 s for a start, 55 s for a stop) and made on the raw driver, so a recorder never counts as a
  * step's driver call still running; a start also gives up when the test's signal fires (a run
  * cancel). Recording never changes the result: a device that cannot record (a real iOS device), a
  * recorder that fails or does not answer, or no `artifactsDir` is a `recording` warning event. A
@@ -649,7 +649,7 @@ export interface RunTestInput {
   recordVideo?: boolean;
   /** The attempt's artifacts dir, next to its events.jsonl (runSuite sets it); videos go there. */
   artifactsDir?: string;
-  /** How long one startRecording or stopRecording call may take. Default 10000 ms, and 35000 ms for a stop. */
+  /** How long one startRecording or stopRecording call may take. Default 10000 ms, and 55000 ms for a stop. */
   recordingTimeoutMs?: number;
   /**
    * The attempt's shared memory: empty, one per attempt. Default a new one. runSuite passes its

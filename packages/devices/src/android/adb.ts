@@ -102,9 +102,10 @@ export class Adb {
     // As adb picks its server: ADB_SERVER_SOCKET names it unless -H or -P is given, which make adb
     // pass the socket over; otherwise -H does, else ANDROID_ADB_SERVER_ADDRESS, else it is local.
     if (socket && !host && portRaw === undefined) {
-      this.remote = !/^tcp:((localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):)?\d+$/.test(socket);
-      const named = /^tcp:(?:\[([^\]]+)\]|([^:[\]]+)):\d+$/.exec(socket);
-      this.remoteHost = this.remote ? (named?.[1] ?? named?.[2]) : undefined;
+      // `tcp:port`, `tcp:host:port` or `tcp:[v6]:port`; a socket of any other shape counts as remote.
+      const tcp = /^tcp:(?:(\[[^\]]+\]|[^:[\]]+):)?\d+$/.exec(socket);
+      this.remote = !tcp || (tcp[1] !== undefined && !isLoopbackHost(tcp[1]));
+      this.remoteHost = this.remote ? tcp?.[1]?.replace(/^\[|\]$/g, '') : undefined;
     } else {
       const name = host || env['ANDROID_ADB_SERVER_ADDRESS'];
       this.remote = !!name && !isLoopbackHost(name);
@@ -496,7 +497,16 @@ export const ANDROID_KEYCODES: Record<string, string> = {
   play_pause: 'KEYCODE_MEDIA_PLAY_PAUSE', app_switch: 'KEYCODE_APP_SWITCH',
 };
 
+/** Whether `h`, a host as adb is given it, is this computer, however it is written. */
 function isLoopbackHost(h: string): boolean {
+  if (/[\s/\\?#@]/.test(h)) return false; // more than a host
+  let name: string;
+  try {
+    // The URL parser writes each address one way: 127.1 and 2130706433 as 127.0.0.1, and IPv6 short.
+    name = new URL(`http://${h.includes(':') && !h.startsWith('[') ? `[${h}]` : h}`).hostname.replace(/\.$/, '');
+  } catch {
+    return false;
+  }
   // Connecting to 0.0.0.0 reaches this computer.
-  return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '0.0.0.0';
+  return name === 'localhost' || name === '[::1]' || name === '0.0.0.0' || /^127(\.\d+){3}$/.test(name);
 }

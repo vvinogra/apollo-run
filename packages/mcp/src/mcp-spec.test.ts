@@ -613,6 +613,17 @@
 //   packages/devices/src/test/readiness.test.ts > iOS: the time simctl takes to launch the runner does not count against the readiness budget
 // Scenario: A raised readiness budget
 //   packages/mcp/src/host.test.ts > host-agent: acquire_device waits as long as a driver of the device may take to start: an iOS simulator\'s launch and a raised readiness budget are added
+// Scenario: A device another process holds
+//   packages/mcp/src/host.test.ts > host-agent: acquire_device waits as long as a driver of the device may take to start: an iOS simulator\'s launch and a raised readiness budget are added
+//   packages/mcp/src/host.test.ts > host-agent: the limit on a driver\'s start begins when the device is held, not when the wait for it began
+// Scenario: A wait before the start
+//   packages/mcp/src/host.test.ts > host-agent: the limit on a driver\'s start begins when the device is held, not when the wait for it began
+//   packages/devices/src/test/pool.test.ts > startSignal bounds the creation of the driver instead of the signal of the wait
+// Requirement: acquire_device reports progress
+// Scenario: A slow driver start
+//   packages/mcp/src/host.test.ts > host-agent: acquire_device sends progress while it waits for a device and while its driver starts
+// Scenario: No progress token
+//   packages/mcp/src/host.test.ts > host-agent: acquire_device sends no progress to a call that did not ask for it
 //
 // Requirement text with no scenario of its own: SIGHUP and SIGINT (stdio.test.ts > ${signal} shuts the
 // server down gracefully), no secret value in results (runs.test.ts > secrets: env secret values never

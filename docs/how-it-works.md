@@ -411,8 +411,9 @@ Both are recorded as the app asked. To reach a server on your computer through `
 `adb reverse` up, as you would without capture; the same goes for a name that only your computer
 resolves to loopback (a hosts-file entry). The list is read when the capture starts (for each
 test attempt of a run, and at `acquire_device`); a forward added later works too, but a forward
-removed or changed later is not noticed. With an adb server on another computer, a `localhost` port
-with no forward leads to the same port on the computer that runs apollo-run.
+removed or changed later is not noticed. With an adb server on another computer, both lead to the
+computer that runs apollo-run (a port with no forward to the same port, a forwarded one to the
+forward's port); a run and a host session with capture warn of this.
 
 Details: [packages/report-web/README.md](../packages/report-web/README.md),
 [packages/network/README.md](../packages/network/README.md),
@@ -556,7 +557,7 @@ may change without notice.
 | `APOLLO_SPEED` | `fast` or `default`, over the models config's `speed` |
 | `APOLLO_BATCH_ACTIONS` | Experimental: most actions per planner turn (1 to 4), over the models config's `batch_actions` |
 | `APOLLO_LLM_TIMEOUT_MS` | The default timeout of one model request |
-| `APOLLO_READINESS_TIMEOUT_MS` | How long the driver on the device has to get ready, in milliseconds (60000; on a real iPhone or iPad 120000). An iOS simulator's time to launch it is not counted. MCP `acquire_device` waits longer by what this adds to 60000 |
+| `APOLLO_READINESS_TIMEOUT_MS` | How long the driver on the device has to get ready, in milliseconds (60000; on a real iPhone or iPad 120000). An iOS simulator's time to launch it is not counted. MCP `acquire_device` gives a driver longer to start by what this adds to 60000 |
 | `APOLLO_TRUSTED_CREDENTIAL_ENVS` | Env var names the workspace config may name as credentials (comma-separated) |
 | `APOLLO_ANDROID_DRIVER_APK`, `APOLLO_ANDROID_TEST_APK`, `APOLLO_ANDROID_DRIVER_SHA256`, `APOLLO_ANDROID_TEST_SHA256` | Your own Android driver build and its checksums |
 | `APOLLO_IOS_RUNNER_APP`, `APOLLO_IOS_RUNNER_SHA256` | Your own iOS simulator runner build and its checksum |

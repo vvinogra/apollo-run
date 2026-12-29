@@ -51,8 +51,10 @@ export interface WorldOptions {
   userConfigInWorkspace?: boolean;
   /** Make the directory holding the workspace and the home directory one git checkout (HOME in the checkout). */
   checkout?: boolean;
-  /** Awaited by the pool's acquire before it leases (a slow device). */
-  beforeLease?: () => Promise<void>;
+  /** Awaited by the pool's acquire before it leases (a slow device, or one locked elsewhere). */
+  beforeLease?: (signal?: AbortSignal) => Promise<unknown>;
+  /** Awaited once the pool holds the device, under what bounds its driver's creation (a slow driver start). */
+  beforeStart?: (signal?: AbortSignal) => Promise<unknown>;
   /** Awaited by the pool's release before it records the release (a slow reset). */
   beforeRelease?: () => Promise<void>;
   /** The fake app each leased driver runs (default: loginApp). */
@@ -95,8 +97,8 @@ export async function world(t: { after(fn: () => Promise<void>): void }, files: 
     list: async () => devices,
     leased: () => [...leases.keys()],
     quarantinedDevices: () => w.quarantined,
-    acquire: async (filter) => {
-      await opts.beforeLease?.();
+    acquire: async (filter, signal, hooks) => {
+      await opts.beforeLease?.(signal);
       // As LocalDevicePool: a quarantined device is never leased; when it is every matching one, the acquire says so.
       const candidates = devices.filter((d) => matches(d, filter));
       if (candidates.length > 0 && candidates.every((d) => w.quarantined.has(d.id))) {
@@ -104,6 +106,9 @@ export async function world(t: { after(fn: () => Promise<void>): void }, files: 
       }
       const device = candidates.find((d) => !leases.has(d.id) && !w.quarantined.has(d.id) && (d.state ?? 'ready') === 'ready');
       if (!device) throw new Error(`no free device for ${JSON.stringify(filter)}`);
+      // As LocalDevicePool: once the device is held, startSignal bounds its driver's creation.
+      const starting = hooks?.startSignal?.(device) ?? signal;
+      await opts.beforeStart?.(starting);
       const app = new FakeApp(opts.app?.() ?? loginApp({ email: EMAIL, password: PASSWORD }));
       const setLockedPackage = (appId: string | undefined, o?: { allowedSchemes?: readonly string[] }): void => {
         w.locks.push({ appId, schemes: [...(o?.allowedSchemes ?? [])] });

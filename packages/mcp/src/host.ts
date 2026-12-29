@@ -127,21 +127,39 @@ function optInFor(intent: ActionIntent, policy: ActionPolicy, violation: string)
 
 /** A session ends after this long without an observe_device or act_on_device call (10 min). */
 export const HOST_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
-/** Longest acquire_device waits for a device and its driver to start, where hostAcquireTimeoutMs adds nothing. */
+/** Longest acquire_device waits for a device; a driver's start gets as long where hostStartTimeoutMs adds nothing. */
 export const HOST_ACQUIRE_TIMEOUT_MS = 180_000;
+/** How often acquire_device says what it is doing, for a client that asked for progress. */
+export const HOST_ACQUIRE_PROGRESS_MS = 10_000;
 /** The longest delay a timer holds; a longer one fires at once. */
 const MAX_TIMER_MS = 2_147_483_647;
 
 /**
- * Longest acquire_device waits when it may lease one of `devices`: HOST_ACQUIRE_TIMEOUT_MS, plus
- * what `APOLLO_READINESS_TIMEOUT_MS` raises the driver's readiness budget by, plus, for an iOS
+ * Longest the driver of the device acquire_device holds may take to start: HOST_ACQUIRE_TIMEOUT_MS,
+ * plus what `APOLLO_READINESS_TIMEOUT_MS` raises the driver's readiness budget by, plus, for an iOS
  * simulator, the wait for its runner to launch, which that budget does not count. One launch: a
  * restart that is as slow again does not fit.
  */
-function hostAcquireTimeoutMs(devices: readonly Pick<DeviceInfo, 'platform' | 'kind'>[], env: Env): number {
+function hostStartTimeoutMs(device: Pick<DeviceInfo, 'platform' | 'kind'>, env: Env): number {
   const readiness = readinessTimeoutFromEnv(env);
-  const launch = devices.some((d) => d.platform === 'ios' && d.kind === 'simulator') ? Math.max(IOS_LAUNCH_TIMEOUT_MS, readiness) : 0;
+  const launch = device.platform === 'ios' && device.kind === 'simulator' ? Math.max(IOS_LAUNCH_TIMEOUT_MS, readiness) : 0;
   return Math.min(MAX_TIMER_MS, HOST_ACQUIRE_TIMEOUT_MS + Math.max(0, readiness - DEFAULT_READINESS_TIMEOUT_MS) + launch);
+}
+
+/**
+ * Progress notifications for acquire_device (none when the client asked for none): one at once, one
+ * when `doing` changes what it says, and one every `everyMs` until `stop`, so a client that starts
+ * its own limit again at each one does not cancel a slow start.
+ */
+function acquireProgress(send: HostCallContext['progress'], everyMs: number): { doing(what: string): void; stop(): void } {
+  if (!send) return { doing: () => undefined, stop: () => undefined };
+  const started = Date.now();
+  let what = 'waiting for a device';
+  let sent = 0;
+  const tell = (): void => send({ progress: ++sent, message: `${what} (${Math.round((Date.now() - started) / 1000)} s)` });
+  tell();
+  const timer = setInterval(tell, everyMs);
+  return { doing: (next) => { what = next; tell(); }, stop: () => clearInterval(timer) };
 }
 /** Largest screenshot sent inline (1.5 MiB, as inspect_trace); a bigger one is taken once more at HOST_SMALLER_SCREENSHOT_QUALITY, and not sent when still bigger. */
 export const MAX_HOST_SCREENSHOT_BYTES = 1.5 * 1024 * 1024;
@@ -362,6 +380,8 @@ export type HostScreenshot = z.input<typeof HostScreenshot>;
 /** What a tool call gives the session manager. */
 export interface HostCallContext {
   signal: AbortSignal;
+  /** `ToolContext.progress`: acquire_device says what it is doing. */
+  progress?: ((update: { progress: number; message?: string }) => void) | undefined;
   /** The server's redactor (`ctx.redact`). */
   redact(text: string): string;
   addSecret(value: string): void;
@@ -390,8 +410,12 @@ export interface HostSessionsDeps {
   log(line: string): void;
   /** Default HOST_IDLE_TIMEOUT_MS. */
   idleMs?: number;
-  /** Default: what the device's driver may take (HOST_ACQUIRE_TIMEOUT_MS, more for an iOS simulator). */
+  /** How long acquire_device waits for a device. Default HOST_ACQUIRE_TIMEOUT_MS. */
   acquireTimeoutMs?: number;
+  /** How long its driver may then take to start. Default: by the device (HOST_ACQUIRE_TIMEOUT_MS, more for an iOS simulator). */
+  startTimeoutMs?: number;
+  /** How often acquire_device says what it is doing. Default HOST_ACQUIRE_PROGRESS_MS. */
+  progressMs?: number;
   /** `driver.waitForStable` settings for every observation (tests shorten them). */
   stable?: { pollMs?: number; capMs?: number };
   /** Default HOST_CALL_TIMEOUT_MS. */
@@ -575,14 +599,16 @@ export class HostSessions {
     }
     if (this.#acquiring) throw new HostRefusal('another acquire_device call is leasing a device; wait for it', 'busy');
     this.#acquiring = true;
+    const progress = acquireProgress(ctx.progress, this.#deps.progressMs ?? HOST_ACQUIRE_PROGRESS_MS);
     try {
-      return await this.#acquire(req, ctx);
+      return await this.#acquire(req, ctx, progress.doing);
     } finally {
+      progress.stop();
       this.#acquiring = false;
     }
   }
 
-  async #acquire(req: AcquireRequest, ctx: HostCallContext): Promise<HostSession> {
+  async #acquire(req: AcquireRequest, ctx: HostCallContext, doing: (what: string) => void): Promise<HostSession> {
     if (req.app !== undefined && !APP_ID.test(req.app)) throw new HostRefusal(`app "${req.app}" is not a package name or bundle id`, 'invalid');
     let workspace: Workspace | undefined;
     try {
@@ -613,17 +639,30 @@ export class HostSessions {
       appPlatforms = envAppPlatforms(env, req.platform);
     }
     const pool = this.#deps.pool();
-    const { filter, candidates } = await this.#pick(pool, req, ctx.signal, appPlatforms);
-    const limitMs = this.#deps.acquireTimeoutMs ?? hostAcquireTimeoutMs(candidates, this.#deps.env);
-    const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(limitMs)]);
+    const filter = await this.#pick(pool, req, ctx.signal, appPlatforms);
+    // The wait for a device and the start of its driver each have their own limit: a device locked
+    // by another process is not waited for as long as a slow driver may take.
+    const waitMs = this.#deps.acquireTimeoutMs ?? HOST_ACQUIRE_TIMEOUT_MS;
+    const waiting = AbortSignal.timeout(waitMs);
+    // Set once the pool holds a device.
+    let start: { id: string; limitMs: number; timeout: AbortSignal; signal: AbortSignal } | undefined;
+    const startSignal = (device: DeviceInfo): AbortSignal => {
+      doing(`starting the driver of ${device.id}`);
+      const limitMs = this.#deps.startTimeoutMs ?? hostStartTimeoutMs(device, this.#deps.env);
+      const timeout = AbortSignal.timeout(limitMs);
+      start = { id: device.id, limitMs, timeout, signal: AbortSignal.any([ctx.signal, timeout]) };
+      return start.signal;
+    };
     let driver: Driver;
     try {
-      driver = await pool.acquire(filter, signal);
+      driver = await pool.acquire(filter, AbortSignal.any([ctx.signal, waiting]), { startSignal });
     } catch (err) {
       if (ctx.signal.aborted) throw err;
-      if (signal.aborted) throw new Error(`no device was leased within ${Math.round(limitMs / 1000)} s: ${messageOf(err)}`);
+      if (start?.timeout.aborted) throw new Error(`the driver of ${start.id} did not start within ${Math.round(start.limitMs / 1000)} s: ${messageOf(err)}`);
+      if (!start && waiting.aborted) throw new Error(`no device was leased within ${Math.round(waitMs / 1000)} s: ${messageOf(err)}`);
       throw err;
     }
+    doing(`setting up the session on ${driver.device.id}`);
     // The device is leased: whatever goes wrong from here (the call was cancelled meanwhile, the
     // server is closing, a secret value cannot be added to the redactor), it is given back.
     let logs: HostLogCapture | undefined;
@@ -651,7 +690,7 @@ export class HostSessions {
       session.installable = appIds[0] !== undefined && !isSystemApp(appIds[0]) && envAppIds([env, ...envs])[device.platform].has(appIds[0]);
       session.mask = secretMask(secrets);
       // A real iPhone sees only the apps it is told about: a store or TestFlight app may be in no list it reads.
-      if (appIds.length > 0) await driver.expectApps?.(appIds, signal);
+      if (appIds.length > 0) await driver.expectApps?.(appIds, start?.signal ?? ctx.signal);
       ctx.signal.throwIfAborted();
       if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back', 'unavailable');
       // The device log, for `get_app_logs`: a driver that cannot capture it leaves a capture saying why.
@@ -673,6 +712,7 @@ export class HostSessions {
           throw new HostRefusal(`captureNetwork: ${messageOf(err).split('\n')[0]}; the device was given back (acquire without captureNetwork to go on without it)`);
         }
         session.network = network;
+        for (const note of network.routeNotes()) this.#deps.log(`host session ${id}: WARNING: ${note}`);
         // The LAN proxy's password: shown once (acquire's networkSetup), masked in every other result.
         const password = network.setup?.proxyPassword;
         if (password) session.mask = secretMask([...secrets, password]);
@@ -752,9 +792,8 @@ export class HostSessions {
    * pool quarantined after a failed reset) is leased by a run. Devices locked by another process
    * are not visible here: the acquire then waits for them, bounded by its time limit. With
    * `appPlatforms`, only devices of those platforms match (the platforms the session's app is for).
-   * `candidates` are the devices the acquire may lease.
    */
-  async #pick(pool: McpPool, req: AcquireRequest, signal: AbortSignal, appPlatforms?: readonly Platform[]): Promise<{ filter: DeviceFilter; candidates: readonly DeviceInfo[] }> {
+  async #pick(pool: McpPool, req: AcquireRequest, signal: AbortSignal, appPlatforms?: readonly Platform[]): Promise<DeviceFilter> {
     const platform = req.platform ?? (appPlatforms?.length === 1 ? appPlatforms[0] : undefined);
     const filter: DeviceFilter = { ...(platform ? { platform } : {}), ...(req.deviceId ? { id: req.deviceId } : {}) };
     const devices = await untilAborted(pool.list(signal), signal);
@@ -789,7 +828,7 @@ export class HostSessions {
     }
     const ready = free.find((d) => (d.state ?? 'ready') === 'ready');
     // None ready: the pool waits for a booting one, or says why none can be used.
-    return ready ? { filter: { ...filter, id: ready.id }, candidates: [ready] } : { filter, candidates: free };
+    return ready ? { ...filter, id: ready.id } : filter;
   }
 
   /** The session `id`, or a refusal saying it ended and why. */
@@ -1260,7 +1299,7 @@ export class HostSessions {
         capture: capture.running ? null : 'stopped: see warnings',
         requests,
         matched,
-        problems: [...capture.problems],
+        problems: [...capture.routeNotes(), ...capture.problems],
         https: [...capture.httpsNotes(scrub.text), ...capture.silentNotes()],
         cut: networkCutNotes({ left: matched - requests.length, limit: query.max, dropped }),
         faults: faultsOf(capture.faults, scrub.text),

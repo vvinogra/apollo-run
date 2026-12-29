@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { DeviceFilter, DeviceInfo, DevicePool, Driver, ReleaseOptions } from './types.js';
+import type { AcquireOptions, DeviceFilter, DeviceInfo, DevicePool, Driver, ReleaseOptions } from './types.js';
 import { DeviceResetError } from './types.js';
 import { sleep, throwIfAborted } from './core/process.js';
 
@@ -451,15 +451,15 @@ export class LocalDevicePool implements DevicePool {
    * also one from the worker that just released it, cannot take it first); devices released by
    * other processes are found by polling (`pollMs`). Waiting acquires share one discover() call.
    */
-  async acquire(filter: DeviceFilter, signal?: AbortSignal): Promise<Driver> {
-    return this.acquireExcept(filter, signal, new Set());
+  async acquire(filter: DeviceFilter, signal?: AbortSignal, opts: AcquireOptions = {}): Promise<Driver> {
+    return this.acquireExcept(filter, signal, new Set(), opts);
   }
 
   /**
    * `acquire`, ignoring the devices in `exclude` (those an `acquireMany` already leased), so the
    * not-ready timeout sees only devices that could still become available to this acquire.
    */
-  private async acquireExcept(filter: DeviceFilter, signal: AbortSignal | undefined, exclude: ReadonlySet<string>): Promise<Driver> {
+  private async acquireExcept(filter: DeviceFilter, signal: AbortSignal | undefined, exclude: ReadonlySet<string>, opts: AcquireOptions = {}): Promise<Driver> {
     let notReadySince: number | null = null;
     const notReadyTimeoutMs = this.opts.notReadyTimeoutMs ?? 120_000;
     let waiter: Waiter | undefined;
@@ -510,7 +510,7 @@ export class LocalDevicePool implements DevicePool {
             if (handed !== undefined && handed !== device.id && !this.leases.has(handed)) this.handOff(handed);
             waiter = undefined;
           }
-          const creation = this.createLeased(device, lease, signal);
+          const creation = this.createLeased(device, lease, signal, opts.startSignal);
           this.creating.add(creation);
           try {
             return await creation;
@@ -542,13 +542,15 @@ export class LocalDevicePool implements DevicePool {
 
   /**
    * Create the driver for a device this acquire just leased. Creation is cancelled when the
-   * caller's signal or the pool's shutdown aborts; on failure or shutdown the device and its lock
-   * are freed before this rejects (with `PoolClosedError` if the pool shut down meanwhile).
+   * caller's signal (with `startSignal`, what it returns instead) or the pool's shutdown aborts;
+   * on failure or shutdown the device and its lock are freed before this rejects (with
+   * `PoolClosedError` if the pool shut down meanwhile).
    */
-  private async createLeased(device: DeviceInfo, lease: { lock: DeviceLock; driver?: Driver }, signal?: AbortSignal): Promise<Driver> {
-    const createSignal = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal;
+  private async createLeased(device: DeviceInfo, lease: { lock: DeviceLock; driver?: Driver }, signal?: AbortSignal, startSignal?: AcquireOptions['startSignal']): Promise<Driver> {
     let driver: Driver;
     try {
+      const bound = startSignal ? startSignal(device) : signal;
+      const createSignal = bound ? AbortSignal.any([bound, this.shutdown.signal]) : this.shutdown.signal;
       driver = await this.opts.createDriver(device, createSignal, { deviceId: device.id, signal: lease.lock.lost });
     } catch (e) {
       this.free(device.id);

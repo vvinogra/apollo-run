@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defaultSpawner } from '@apollo-run/devices';
 import { MitmdumpUnavailableError } from './capture.js';
-import { NETWORK_HAR_FILE, RunNetworkCapture, type CaptureDriver, type RunNetworkCaptureOptions } from './run-capture.js';
+import { NETWORK_HAR_FILE, REMOTE_ADB_CAPTURE_WARNING, RunNetworkCapture, type CaptureDriver, type RunNetworkCaptureOptions } from './run-capture.js';
 
 const FAKE = fileURLToPath(new URL('./test-support/fake-mitmdump.js', import.meta.url));
 const SECRET = 'sk-live-0123456789';
@@ -91,6 +91,18 @@ test('a device\'s reversed ports and forwarder reach its mitmdump, also after a 
   args.length = 0;
   await (await run.hook(path.join(root, 'b')).start(device('android'), signal())).finish(scrub);
   assert.ok(!args.flat().some((x) => x.startsWith('apollo_reverse_ports=') || x.startsWith('apollo_forwards=')), 'none, no option');
+});
+
+test('a capture of a device whose adb server is on another computer warns once; a local one does not', async (t) => {
+  const root = await tmp(t);
+  const warnings: string[] = [];
+  const run = await RunNetworkCapture.open(options(root, '', { warn: (m) => warnings.push(m) }));
+  t.after(() => run.dispose());
+  await (await run.hook(path.join(root, 'a')).start(device('android'), signal())).finish(scrub);
+  assert.deepEqual(warnings, []);
+  const remote = (): FakeDevice => Object.assign(device('android'), { remoteAdbServer: true });
+  for (const dir of ['b', 'c']) await (await run.hook(path.join(root, dir)).start(remote(), signal())).finish(scrub);
+  assert.deepEqual(warnings, [REMOTE_ADB_CAPTURE_WARNING]);
 });
 
 test('a session writes a redacted network.har (0600) and returns its summary; nothing is left behind', async (t) => {

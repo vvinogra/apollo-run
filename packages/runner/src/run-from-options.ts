@@ -915,6 +915,7 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
             env: deps.networkCapture?.env ?? env,
             signalCleanup: null,
             ...(deps.signal ? { signal: deps.signal } : {}),
+            warn: (message) => stderr.write(`warning: --capture-network: ${message}\n`),
           });
           stderr.write('warning: --capture-network does not record HTTPS on Android: apps do not trust the capture\'s certificate, so HTTPS passes through undecrypted and only plain HTTP is in network.har\n');
         }

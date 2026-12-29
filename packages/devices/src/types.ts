@@ -298,6 +298,11 @@ export interface Driver {
    */
   reversedPorts?(signal?: AbortSignal): Promise<ReadonlyMap<number, number>>;
   /**
+   * Android: adb's server runs on another computer, where `adb reverse` and `adb forward` open. A
+   * capture through it cannot reach the device's own loopback, and warns. Absent otherwise.
+   */
+  readonly remoteAdbServer?: boolean;
+  /**
    * A new port of this computer that leads to the device's `devicePort` (Android `adb forward`), so
    * that network capture reaches a server on the device. Only while a proxy is attached;
    * `detachProxy` and dispose remove it. Absent where this computer could not reach such a port.
@@ -383,13 +388,22 @@ export interface DeviceFilter {
 }
 
 /** Hands out drivers; one lease per device at a time. */
+export interface AcquireOptions {
+  /**
+   * Called once the pool holds a device for this acquire, before it creates the driver (which can
+   * take minutes). What it returns bounds that creation instead of the acquire's `signal`, which
+   * then bounds only the wait for a device.
+   */
+  startSignal?(device: DeviceInfo): AbortSignal;
+}
+
 export interface DevicePool {
   /**
    * The devices discovery finds, in every state (only `leasable` ones can be leased or waited
    * for). `signal` cancels the listing: an abort rejects instead of waiting out the tools' timeouts.
    */
   list(signal?: AbortSignal): Promise<DeviceInfo[]>;
-  acquire(filter: DeviceFilter, signal?: AbortSignal): Promise<Driver>;
+  acquire(filter: DeviceFilter, signal?: AbortSignal, opts?: AcquireOptions): Promise<Driver>;
   /** Lease one device per filter, all or none, in filter order (multi-device tests). */
   acquireMany?(filters: readonly DeviceFilter[], signal?: AbortSignal): Promise<Driver[]>;
   release(driver: Driver, opts?: ReleaseOptions): Promise<void>;

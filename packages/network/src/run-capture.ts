@@ -22,7 +22,13 @@ export interface CaptureDriver {
   detachProxy?(): Promise<void>;
   reversedPorts?(signal?: AbortSignal): Promise<ReadonlyMap<number, number>>;
   forwardToDevice?(devicePort: number): Promise<number>;
+  /** adb's server is on another computer (`Driver.remoteAdbServer`). */
+  readonly remoteAdbServer?: boolean;
 }
+
+/** What a capture through an adb server on another computer says: the device's own loopback is out of its reach. */
+export const REMOTE_ADB_CAPTURE_WARNING =
+  'adb\'s server is on another computer: during network capture the app\'s requests to its own localhost, the ports adb reverse forwards included, go to the computer running apollo-run, where another server may answer';
 
 /** What a finished capture reports (the runner's `NetworkSummary`, structurally). */
 export interface CaptureSummary {
@@ -66,6 +72,8 @@ export interface RunNetworkCaptureOptions extends MitmdumpCommand {
   tmpRoot?: string;
   /** Cancels the preflight and the warm-up. */
   signal?: AbortSignal;
+  /** Told once, when a capture first routes a device with `remoteAdbServer` (REMOTE_ADB_CAPTURE_WARNING). */
+  warn?(message: string): void;
   /**
    * Async cleanup on SIGINT/SIGTERM (default: the process-wide one, which exits the process
    * afterwards; null to opt out, for a caller that cancels gracefully and disposes the capture
@@ -111,6 +119,7 @@ const firstLine = (err: unknown): string => messageOf(err).split('\n')[0]!;
  */
 export class RunNetworkCapture {
   private disposed = false;
+  private warnedRemoteAdb = false;
   /** Every mitmdump of the run not yet disposed: `dispose` and the exit hook kill them. */
   private readonly live = new Set<NetworkCapture>();
   private readonly onExit = (): void => this.disposeSync();
@@ -192,6 +201,12 @@ export class RunNetworkCapture {
     return capture;
   }
 
+  private warnRemoteAdb(): void {
+    if (this.warnedRemoteAdb) return;
+    this.warnedRemoteAdb = true;
+    this.opts.warn?.(REMOTE_ADB_CAPTURE_WARNING);
+  }
+
   private async release(capture: NetworkCapture): Promise<void> {
     try {
       await capture.dispose();
@@ -224,7 +239,7 @@ export class RunNetworkCapture {
     return {
       start: async (driver, signal, devices) => {
         if (this.disposed) throw new Error('network capture is closed');
-        return startSession((d, reversed, forward) => this.newCapture(d, reversed, forward), (c) => this.release(c), devices?.length ? devices : [{ driver }], dir, this.caCertPath, signal, opts);
+        return startSession((d, reversed, forward) => this.newCapture(d, reversed, forward), (c) => this.release(c), devices?.length ? devices : [{ driver }], dir, this.caCertPath, signal, () => this.warnRemoteAdb(), opts);
       },
     };
   }
@@ -362,6 +377,7 @@ async function startSession(
   dir: string,
   caCertPath: string,
   signal: AbortSignal,
+  warnRemoteAdb: () => void,
   route: { routing?: 'device-proxy' | 'external'; port?: number } = {},
 ): Promise<CaptureSession> {
   const external = route.routing === 'external';
@@ -409,6 +425,7 @@ async function startSession(
     if (signal.aborted) throw err;
     throw new Error(firstLine(err), { cause: err });
   }
+  if (!external && taps.some((t) => t.driver.remoteAdbServer)) warnRemoteAdb();
   let finished = false;
   let aborted = false;
   return {

@@ -530,7 +530,7 @@ export class AndroidDriver extends GrpcDriverBase {
         return true;
       case 'set_location':
         assertCoordinates(action.lat, action.lon);
-        await this.restoreAtDispose('mock location', () => this.readMockLocation(signal), signal);
+        await this.restoreAtDispose('mock location', () => this.readMockLocation(signal), signal, true);
         await this.assertMockLocationAllowed(signal);
         this.locationMocked = true;
         this.restoresNeedDriver = true; // it is the driver that takes the mock provider away

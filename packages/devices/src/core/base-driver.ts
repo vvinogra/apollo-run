@@ -94,6 +94,12 @@ export abstract class GrpcDriverBase implements Driver {
   private inNewLanguage: Set<string> | undefined;
   /** Set once a restore was registered that the on-device driver has to make (reviveForRestores). */
   protected restoresNeedDriver = false;
+  /** The cleanup entries of those restores, in the order registered. */
+  private readonly driverRestores: string[] = [];
+  /** The run of them that release makes ahead of the rest (restoreThroughDriver). */
+  private restoringThroughDriver: Promise<Error[]> | undefined;
+  /** A driver could not be replaced during release: no restore tries again. */
+  private notReplaceable = false;
   /** Set by an adapter whose apps launched in a changed language only the on-device driver can stop. */
   protected driverStopsApps = false;
   /** Set once dispose began: a driver started from here on serves the restores only. */
@@ -183,13 +189,17 @@ export abstract class GrpcDriverBase implements Driver {
 
   async dispose(opts: DisposeOptions = {}): Promise<void> {
     this.releasing = true;
-    if (!this.disposed && this.restoresWaitForDriver()) await this.reviveForRestores();
+    const restored: Error[] = [];
+    if (!this.disposed && this.restoresWaitForDriver()) {
+      await this.reviveForRestores();
+      restored.push(...await this.restoreThroughDriver());
+    }
     if (this.disposed) {
       if (opts.reset) throw new DeviceResetError(this.device.id, 'the driver was already disposed without a reset');
       return;
     }
     this.disposed = true;
-    const errors = await this.cleanup.runAll();
+    const errors = [...restored, ...await this.cleanup.runAll()];
     // A restart that was in flight stops at its next lifetime check; anything
     // it registered before that is cleaned up here.
     await this.mending;
@@ -231,10 +241,10 @@ export abstract class GrpcDriverBase implements Driver {
    * A value that cannot be read does not stop the change; dispose then reports it as left changed.
    * Nothing is restored after a lost lease, as the device belongs to someone else.
    */
-  protected restoreAtDispose(what: string, read: () => Promise<Restore>, signal?: AbortSignal): Promise<void> {
+  protected restoreAtDispose(what: string, read: () => Promise<Restore>, signal?: AbortSignal, throughDriver = false): Promise<void> {
     let registered = this.restores.get(what);
     if (!registered) {
-      registered = this.registerRestore(what, read, signal);
+      registered = this.registerRestore(what, read, signal, throughDriver);
       this.restores.set(what, registered);
       // Only a cancelled read rejects: the next change reads again.
       registered.catch(() => this.restores.delete(what));
@@ -242,7 +252,7 @@ export abstract class GrpcDriverBase implements Driver {
     return registered;
   }
 
-  private async registerRestore(what: string, read: () => Promise<Restore>, signal: AbortSignal | undefined): Promise<void> {
+  private async registerRestore(what: string, read: () => Promise<Restore>, signal: AbortSignal | undefined, throughDriver: boolean): Promise<void> {
     let restore: Restore;
     try {
       restore = await read();
@@ -251,10 +261,36 @@ export abstract class GrpcDriverBase implements Driver {
       const why = e instanceof Error ? e.message : String(e);
       restore = () => Promise.reject(new Error(`left changed: the value from before could not be read (${why})`));
     }
+    if (throughDriver) this.driverRestores.push(`restore ${what}`);
     this.cleanup.add(`restore ${what}`, async () => {
       if (this.leaseSignal?.aborted) return;
-      await restore(AbortSignal.timeout(RESTORE_TIMEOUT_MS));
+      const generation = this.generation;
+      try {
+        await restore(AbortSignal.timeout(RESTORE_TIMEOUT_MS));
+      } catch (e) {
+        if (!throughDriver || this.isShutDown()) throw e;
+        // The driver can die or hang under a restore: it is replaced, and the restore made again.
+        await this.restarting?.catch(() => undefined); // one the failed call began
+        if (generation === this.generation) await this.reviveForRestores();
+        if (generation === this.generation) throw e;
+        await restore(AbortSignal.timeout(RESTORE_TIMEOUT_MS));
+      }
     });
+  }
+
+  /**
+   * The restores that go through the on-device driver, run ahead of the rest of the cleanup and
+   * before the driver counts as disposed: one that dies under them can still be replaced. Every
+   * caller of a release waits for the one run, so none stops the driver under it.
+   */
+  private restoreThroughDriver(): Promise<Error[]> {
+    return (this.restoringThroughDriver ??= (async () => {
+      const errors: Error[] = [];
+      for (const name of [...this.driverRestores].reverse()) {
+        await this.cleanup.runOne(name).catch((e: unknown) => errors.push(new Error(`cleanup ${name}: ${e instanceof Error ? e.message : String(e)}`, { cause: e })));
+      }
+      return errors;
+    })());
   }
 
   /** True when the on-device driver reports the capability. */
@@ -271,7 +307,7 @@ export abstract class GrpcDriverBase implements Driver {
         for (const app of apps) await stop(app, signal).catch((e: unknown) => failed.push(`${app}: ${e instanceof Error ? e.message : String(e)}`));
         if (failed.length) throw new Error(failed.join('; '));
       };
-    });
+    }, undefined, this.driverStopsApps);
   }
 
   /**
@@ -522,15 +558,26 @@ export abstract class GrpcDriverBase implements Driver {
 
   private async cleanUpForSignal(): Promise<void> {
     this.releasing = true;
+    const restored: Error[] = [];
     if (this.restoresWaitForDriver()) {
       const revived = this.reviveForRestores();
       const limit = this.signals.exitAfterMs;
-      // Where the signal ends the process, half of the time is left for the cleanup itself.
-      let timer: NodeJS.Timeout | undefined;
-      await (limit === undefined ? revived : Promise.race([revived, new Promise((r) => { timer = setTimeout(r, limit / 2); })]));
-      clearTimeout(timer);
+      if (limit === undefined) {
+        await revived;
+        restored.push(...await this.restoreThroughDriver());
+      } else {
+        // The signal ends the process, too soon to replace a driver that dies from here on: half
+        // of the time is left for the cleanup itself. Restores a release already has under way are
+        // waited for within the first half, as runAll would stop the driver under them.
+        let timer: NodeJS.Timeout | undefined;
+        await Promise.race([
+          revived.then(async () => { restored.push(...await this.restoringThroughDriver ?? []); }),
+          new Promise((r) => { timer = setTimeout(r, limit / 2); }),
+        ]);
+        clearTimeout(timer);
+      }
     }
-    const errors = await this.cleanup.runAll();
+    const errors = [...restored, ...await this.cleanup.runAll()];
     if (errors.length > 0) throw new Error(errors.map((e) => e.message).join('; '));
   }
 
@@ -557,7 +604,7 @@ export abstract class GrpcDriverBase implements Driver {
   /** A setting the on-device driver puts back, from what it kept: release needs a living driver for it. */
   protected restoreByDriver(what: string, restore: Restore): Promise<void> {
     this.restoresNeedDriver = true;
-    return this.restoreAtDispose(what, async () => restore);
+    return this.restoreAtDispose(what, async () => restore, undefined, true);
   }
 
   /** True once dispose (or a fatal setup failure) started; nothing may be (re)started after that. */
@@ -581,8 +628,12 @@ export abstract class GrpcDriverBase implements Driver {
   protected async restartOnce(signal?: AbortSignal, seenGeneration?: number): Promise<void> {
     this.assertAlive();
     if (seenGeneration !== undefined && seenGeneration !== this.generation && !this.restarting) return;
+    if (this.notReplaceable) throw new DriverNotReadyError('aborted', `driver for ${this.device.id} could not be replaced during release`);
     this.restarting ??= this.restartDriver(this.lifetime.signal)
-      .then(() => { this.generation++; })
+      .then(() => { this.generation++; }, (e: unknown) => {
+        if (this.releasing) this.notReplaceable = true;
+        throw e;
+      })
       .finally(() => { this.restarting = null; });
     await unlessAborted(this.restarting, signal);
   }

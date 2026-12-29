@@ -52,6 +52,10 @@ const FIRST_ATTEMPT_SHARE = 1 / 2;
 export const IOS_LAUNCH_TIMEOUT_MS = 300_000;
 /** Ports tried when the one we picked turns out to serve another session's runner. */
 const PORT_ATTEMPTS = 3;
+/** How long a stop waits, past the start's own wait, for `simctl` to say it records. */
+const RECORDER_READY_AT_STOP_MS = 20_000;
+/** How long `simctl` has to write the video out after SIGINT: over 5 s was seen on a shared CI Mac. */
+const RECORDER_STOP_GRACE_MS = 30_000;
 
 export interface IosSimulatorDriverOptions extends Omit<BaseDriverOptions, 'rpc'> {
   rpc?: BaseDriverOptions['rpc'];
@@ -573,8 +577,8 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     await this.recording.start(() => {
       this.assertAlive(); // never launch a recorder once dispose or a signal's cleanup began
       // It records only once it says so; signalled before that, it dies without writing its file,
-      // and on a loaded machine that takes seconds.
-      return new ScreenRecording({ spawn: this.spawn, label: 'simctl recordVideo', cleanup: this.cleanup, file: 'xcrun', args: ['simctl', 'io', this.udid, 'recordVideo', '--codec=h264', '--force', path], readyText: 'Recording started' });
+      // and on a loaded machine that takes seconds, as writing it out after SIGINT does.
+      return new ScreenRecording({ spawn: this.spawn, label: 'simctl recordVideo', cleanup: this.cleanup, file: 'xcrun', args: ['simctl', 'io', this.udid, 'recordVideo', '--codec=h264', '--force', path], readyText: 'Recording started', readyAtStopMs: RECORDER_READY_AT_STOP_MS, stopGraceMs: RECORDER_STOP_GRACE_MS });
     });
   }
 

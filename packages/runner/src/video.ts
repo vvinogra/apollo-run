@@ -28,8 +28,10 @@ import type { Clock } from './budget.js';
 
 /** The video of a one-device test, next to its events.jsonl. */
 export const VIDEO_FILE = 'video.mp4';
-/** How long one startRecording or stopRecording call may take before runTest stops waiting for it. */
+/** How long one startRecording call may take before runTest stops waiting for it. */
 export const DEFAULT_RECORDING_TIMEOUT_MS = 10_000;
+/** The same for stopRecording: over the 30 s a driver gives a recorder to write its video. */
+export const DEFAULT_RECORDING_STOP_TIMEOUT_MS = 35_000;
 /** The `recording` warning of a test that is not recorded because it uses secrets. */
 export const SECRET_TEST_NOT_RECORDED = 'not recorded: the test uses secrets';
 /** The `recording` warning of a test that is not recorded because its sink does not keep videos (`ArtifactSink.handlesVideo`). */
@@ -104,6 +106,8 @@ export interface RecordingOptions {
   dir: string | undefined;
   clock: Clock;
   timeoutMs: number;
+  /** The limit of a stop; `timeoutMs` without it. */
+  stopTimeoutMs?: number;
   /** The test's signal: once it fires, a start still pending is given up (and stopped later, like one that timed out). */
   signal?: AbortSignal;
   /** Stops the test's timeout clock while recordings start or stop; returns the resume (TestBudget.pauseTimeout). */
@@ -114,7 +118,7 @@ export interface RecordingOptions {
 }
 
 export interface Recordings {
-  /** Stop every recording that was started (or whose start did not answer in time), each bounded by `timeoutMs`. Never rejects. */
+  /** Stop every recording that was started (or whose start did not answer in time), each bounded by `stopTimeoutMs`. Never rejects. */
   stop(): Promise<void>;
 }
 
@@ -220,7 +224,7 @@ export async function startRecordings(opts: RecordingOptions): Promise<Recording
     stop: () => paused(async () => {
       await Promise.all(started.filter((s) => s.stop).map(async (s) => {
         const calledAt = clock.now();
-        const out = await bounded(() => s.target.driver.stopRecording(), clock, timeoutMs);
+        const out = await bounded(() => s.target.driver.stopRecording(), clock, opts.stopTimeoutMs ?? timeoutMs);
         if (s.startedAt === undefined || !out.ok) {
           if (s.startedAt !== undefined && !out.ok) {
             warn('stop', `screen recording did not stop cleanly on ${describe(s.target)}: ${out.why}; its video is left out`, s.target.role);

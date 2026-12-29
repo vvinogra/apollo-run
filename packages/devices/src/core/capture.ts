@@ -22,6 +22,12 @@ export class CaptureProcess {
   readonly diagnostics = new LineRing(20);
   /** Why the last stop was not clean, for the error message. */
   ending = '';
+  /** The `readyText` of this run and the promise of it being printed; none without one. */
+  private awaited: { text: string; printed: Promise<void>; seen: boolean } | null = null;
+  /** The process of a stop in progress. */
+  private leaving: ChildHandle | null = null;
+  /** `killAfter` had to end the process. */
+  private cut = false;
 
   constructor(private readonly spawn: Spawner, readonly label: string) {}
 
@@ -35,6 +41,8 @@ export class CaptureProcess {
     if (this.child) throw new Error(`${this.label} already running`);
     this.outError = null;
     this.stopping = null;
+    this.awaited = null;
+    this.cut = false;
     // Open the output before spawning: an unwritable path fails start and
     // never leaves a child running (or crashes the process with an
     // unhandled stream 'error').
@@ -69,6 +77,12 @@ export class CaptureProcess {
     } else {
       attachRing(child, this.diagnostics);
     }
+    if (opts.readyText !== undefined) {
+      let printed!: () => void;
+      const awaited = { text: opts.readyText, printed: new Promise<void>((r) => { printed = r; }), seen: false };
+      whenPrinted(child, opts.readyText, () => { awaited.seen = true; printed(); });
+      this.awaited = awaited;
+    }
     // A recorder that dies immediately (missing tool, bad device) must fail start, not stop.
     const settle = opts.readyText === undefined ? opts.settleMs ?? 300 : opts.readyTimeoutMs ?? READY_TIMEOUT_MS;
     let timer: NodeJS.Timeout | undefined;
@@ -76,7 +90,7 @@ export class CaptureProcess {
       child.exited.then(() => true),
       new Promise<boolean>((r) => {
         timer = setTimeout(() => r(false), settle);
-        if (opts.readyText !== undefined) whenPrinted(child, opts.readyText, () => r(false));
+        void this.awaited?.printed.then(() => r(false));
       }),
     ]);
     clearTimeout(timer);
@@ -97,18 +111,27 @@ export class CaptureProcess {
    * (SIGKILL), would not die, or had already ended on its own with an error or a signal. Throws if
    * writing the output file failed, so a broken log or recording is reported instead of looking
    * complete.
+   *
+   * A process that has not printed its `readyText` yet is not signalled before it does, or ends, or
+   * `readyWaitMs` pass: SIGINT would reach it before it handles it.
    */
-  stop(graceMs = 5_000): Promise<boolean> {
+  stop(graceMs = 5_000, readyWaitMs = 0): Promise<boolean> {
     if (this.stopping) return this.stopping;
     const child = this.child;
     if (!child) return Promise.resolve(true);
     this.child = null;
+    this.leaving = child;
     this.stopping = (async () => {
+      const awaited = this.awaited;
+      if (awaited && !awaited.seen && !child.hasExited() && readyWaitMs > 0) await within(Promise.race([awaited.printed, child.exited]), readyWaitMs);
       const end = await endChild(child, { signal: 'SIGINT', graceMs });
       const code = child.exitCode();
-      this.ending = end === 'killed' || end === 'stuck' ? `it had to be killed ${graceMs} ms after SIGINT`
-        : code === null || code === undefined ? 'the stop signal ended it before it could finish'
-          : `it ${end === 'already-exited' ? 'had already ended' : 'ended'} with code ${code}`;
+      this.ending = this.cut ? 'it was killed, as cleanup could not wait longer'
+        : end === 'killed' || end === 'stuck' ? `it had to be killed ${graceMs} ms after SIGINT`
+          : code === null || code === undefined ? 'the stop signal ended it before it could finish'
+            : `it ${end === 'already-exited' ? 'had already ended' : 'ended'} with code ${code}`;
+      // Ended by the signal before saying so: that is why it wrote nothing.
+      if (awaited && !awaited.seen && (code === null || code === undefined)) this.ending += `, and it never said "${awaited.text}"`;
       const said = this.diagnostics.recent(3).join(' | ');
       if (said) this.ending += `; it said: ${said}`;
       await this.finishOutput();
@@ -118,6 +141,17 @@ export class CaptureProcess {
       return (end === 'exited' || end === 'already-exited') && child.exitCode() === 0;
     })();
     return this.stopping;
+  }
+
+  /** SIGKILL the process if it is still there `ms` from now: for a cleanup that has only so long. */
+  killAfter(ms: number): void {
+    const child = this.child ?? this.leaving;
+    if (!child || child.hasExited()) return;
+    const timer = setTimeout(() => {
+      this.cut = true;
+      child.kill('SIGKILL');
+    }, ms);
+    void child.exited.then(() => clearTimeout(timer));
   }
 
   private async finishOutput(): Promise<void> {
@@ -131,6 +165,19 @@ export class CaptureProcess {
 
 /** How long a recorder with a `readyText` is waited for; under the runner's limit for a start. */
 const READY_TIMEOUT_MS = 8_000;
+
+/**
+ * How long a recording's cleanup lets its recorder be: half of the time a signal leaves before the
+ * process ends, so that the rest of the cleanup still runs and no recorder is left running.
+ */
+const CLEANUP_LIMIT_MS = 5_000;
+
+/** Wait for `p`, at most `ms`. */
+async function within(p: Promise<unknown>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([p, new Promise((r) => { timer = setTimeout(r, ms); })]);
+  clearTimeout(timer);
+}
 
 /** Call `ready` once the process has printed `text`, on either stream. */
 function whenPrinted(child: ChildHandle, text: string, ready: () => void): void {
@@ -160,17 +207,23 @@ export class ScreenRecording {
   private readonly rec: CaptureProcess;
   private readonly unregister: () => void;
   private readonly stopGraceMs: number | undefined;
+  private readonly readyAtStopMs: number | undefined;
   private pending = true;
   /** When the recorder was first told to stop (stop, dispose or a signal's cleanup), epoch ms. */
   private stopSentAt: number | undefined;
   /** Settles as the start does: rejects with its error. */
   readonly started: Promise<void>;
 
-  constructor(opts: { spawn: Spawner; label: string; cleanup: CleanupStack; file: string; args: readonly string[]; stopGraceMs?: number; readyText?: string }) {
+  constructor(opts: { spawn: Spawner; label: string; cleanup: CleanupStack; file: string; args: readonly string[]; stopGraceMs?: number; readyText?: string; readyTimeoutMs?: number; readyAtStopMs?: number }) {
     this.rec = new CaptureProcess(opts.spawn, opts.label);
     this.stopGraceMs = opts.stopGraceMs;
-    this.unregister = opts.cleanup.add('recording', () => this.stopRecorder().then(() => undefined));
-    this.started = this.rec.start(opts.file, opts.args, { readyText: opts.readyText });
+    this.readyAtStopMs = opts.readyAtStopMs;
+    this.unregister = opts.cleanup.add('recording', () => {
+      const stopped = this.stopRecorder();
+      this.rec.killAfter(CLEANUP_LIMIT_MS);
+      return stopped.then(() => undefined);
+    });
+    this.started = this.rec.start(opts.file, opts.args, { readyText: opts.readyText, readyTimeoutMs: opts.readyTimeoutMs });
     this.started.then(
       () => { this.pending = false; },
       () => {
@@ -199,9 +252,13 @@ export class ScreenRecording {
     } catch {
       return {};
     }
-    this.unregister();
-    if (!(await this.stopRecorder())) {
-      throw new DriverActionError('stopRecording', `${this.rec.label} did not stop cleanly (${this.rec.ending}): the video may be cut short or unplayable`);
+    // Registered until it has stopped: a dispose or a signal meanwhile waits for it, or ends it.
+    try {
+      if (!(await this.stopRecorder())) {
+        throw new DriverActionError('stopRecording', `${this.rec.label} did not stop cleanly (${this.rec.ending}): the video may be cut short or unplayable`);
+      }
+    } finally {
+      this.unregister();
     }
     return this.stopSentAt === undefined ? {} : { stopSentAt: this.stopSentAt };
   }
@@ -209,7 +266,7 @@ export class ScreenRecording {
   /** Send SIGINT (once; a later call shares that stop) and remember when it was first sent. */
   private stopRecorder(): Promise<boolean> {
     this.stopSentAt ??= Date.now();
-    return this.rec.stop(this.stopGraceMs);
+    return this.rec.stop(this.stopGraceMs, this.readyAtStopMs);
   }
 }
 

@@ -455,3 +455,121 @@ test('ios simulator: where Ctrl-C ends the process, a slow restart of the runner
   assert.match(said.join('\n'), /restore orientation/);
   await driver.dispose().catch(() => undefined);
 });
+
+test('ios simulator: Ctrl-C while a release is restoring waits for that restore before it stops the runner', async (t) => {
+  t.mock.method(process, 'exit', (() => {}) as never);
+  const signals = new SignalCleanup(new EventEmitter() as unknown as NodeJS.Process, undefined, 2_000, () => {});
+  const { driver, rpc, host } = makeIos({ signals });
+  await driver.start();
+  await driver.perform({ type: 'rotate', orientation: 'landscape' });
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  let asked!: () => void;
+  const restoring = new Promise<void>((r) => { asked = r; });
+  const terminated: boolean[] = [];
+  const from = host.simctlCommands().length;
+  rpc.on('setOrientation', async () => {
+    asked();
+    await held;
+    terminated.push(host.simctlCommands().slice(from).some((c) => c.startsWith(`simctl terminate ${UDID}`)));
+    return { success: true, orientation: 'Portrait' };
+  });
+  const disposing = driver.dispose();
+  await restoring;
+  const handled = signals.handle('SIGINT');
+  await new Promise((r) => setTimeout(r, 50));
+  release();
+  await handled;
+  await disposing;
+  assert.deepEqual(terminated, [false]);
+});
+
+// ---- A driver that dies or hangs while release is restoring ----
+
+const runners = (host: FakeHost): number => host.spawned.filter((c) => c.args.includes('--console')).length;
+
+/** Answers until `broke` is called, then throws `fault` until a new driver is connected. */
+function breaking(rpc: FakeRpc, fault: () => Error, deviceId: string, capabilities: string[] = []) {
+  const connects = rpc.connects;
+  let broken = false;
+  const check = (): void => { if (broken && rpc.connects === connects) throw fault(); };
+  rpc.on('getDriverInfo', () => { check(); return { success: true, protocolVersion: 'apollo.driver/1', platform: '', osVersion: '', hierarchyReady: true, capabilities, deviceId }; });
+  return (): void => { broken = true; check(); };
+}
+
+const gone = (): Error => Object.assign(new Error('14 UNAVAILABLE: Connection dropped'), { code: 14 });
+const stuck = (): Error => Object.assign(new Error('4 DEADLINE_EXCEEDED'), { code: 4 });
+
+test('ios simulator: a runner that dies or hangs while release is restoring is replaced, and the restore is made', async () => {
+  for (const [name, fault] of [['dies', gone], ['hangs', stuck]] as const) {
+    const { driver, rpc, host } = makeIos();
+    await driver.start();
+    await driver.perform({ type: 'rotate', orientation: 'landscape' });
+    const broke = breaking(rpc, fault, UDID);
+    const restored: string[] = [];
+    rpc.on('setOrientation', (req) => {
+      broke();
+      restored.push((req as { orientation: string }).orientation);
+      return { success: true, orientation: 'Portrait' };
+    });
+    await driver.dispose();
+    assert.deepEqual(restored, ['ORIENTATION_UNSPECIFIED'], name);
+    assert.equal(runners(host), 2, name);
+  }
+});
+
+test('ios simulator: a restore that a living runner refuses is reported, and no second runner is started', async () => {
+  const { driver, rpc, host } = makeIos();
+  await driver.start();
+  await driver.perform({ type: 'rotate', orientation: 'landscape' });
+  const before = rpc.calls.length;
+  rpc.on('setOrientation', () => ({ success: false, message: 'not supported', orientation: '' }));
+  await assert.rejects(driver.dispose(), /restore orientation: .*not supported/);
+  assert.equal(rpc.calls.slice(before).filter((c) => c.method === 'setOrientation').length, 1);
+  assert.equal(runners(host), 1);
+});
+
+test('a second dispose leaves the runner up until the first has restored', async () => {
+  const { driver, rpc, host } = makeIos();
+  await driver.start();
+  await driver.perform({ type: 'rotate', orientation: 'landscape' });
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  const terminated: boolean[] = [];
+  const from = host.simctlCommands().length;
+  rpc.on('setOrientation', async () => {
+    await held;
+    terminated.push(host.simctlCommands().slice(from).some((c) => c.startsWith(`simctl terminate ${UDID}`)));
+    return { success: true, orientation: 'Portrait' };
+  });
+  const both = Promise.all([driver.dispose(), driver.dispose()]);
+  await new Promise((r) => setTimeout(r, 20));
+  release();
+  await both;
+  assert.deepEqual(terminated, [false]);
+});
+
+test('Ctrl-C in a host that goes on replaces a runner that dies while restoring', async () => {
+  const { driver, rpc, host, sig } = makeIos();
+  await driver.start();
+  await driver.perform({ type: 'rotate', orientation: 'landscape' });
+  const broke = breaking(rpc, gone, UDID);
+  let restored = 0;
+  rpc.on('setOrientation', () => { broke(); restored++; return { success: true, orientation: 'Portrait' }; });
+  await sig.signals.handle('SIGINT');
+  assert.equal(restored, 1);
+  assert.equal(runners(host), 2);
+  await driver.dispose();
+});
+
+test('android: a driver that dies while release is removing the mocked location is replaced, and it is removed', async () => {
+  const { driver, rpc, mode } = mockLocationDevice('deny');
+  await driver.start();
+  await driver.perform({ type: 'set_location', lat: 50.45, lon: 30.52 });
+  const broke = breaking(rpc, gone, androidDevice.id, ['reset_location']);
+  const resets: string[] = [];
+  rpc.on('setLocation', () => { broke(); resets.push(mode()); return { success: true }; });
+  await driver.dispose();
+  assert.deepEqual(resets, ['allow']);
+  assert.equal(mode(), 'deny');
+});

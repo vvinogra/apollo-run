@@ -105,7 +105,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     if (opts.device.kind === 'physical') throw new TypeError('real iOS devices are not supported yet (simulator only)');
     super({ ...opts, rpc: opts.rpc ?? new GrpcDriverClient() });
     this.simctl = opts.simctl ?? new Simctl();
-    this.spawn = opts.spawn ?? defaultSpawner;
+    this.spawn = this.ownSpawner(opts.spawn ?? defaultSpawner);
     this.ports = opts.ports ?? sharedPortAllocator();
     this.artifacts = opts.artifacts ?? resolveIosArtifacts();
     this.readinessTimeoutMs = opts.readinessTimeoutMs ?? readinessTimeoutFromEnv();
@@ -279,9 +279,9 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     this.runnerLog = new LineRing(20);
     // SIMCTL_CHILD_* reaches the runner without the prefix. The token is in the
     // environment, not the command line, so other users cannot read it from ps.
-    const child = this.ownProcess(this.spawn('xcrun', ['simctl', 'launch', '--console', '--terminate-running-process', this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID], {
+    const child = this.spawn('xcrun', ['simctl', 'launch', '--console', '--terminate-running-process', this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID], {
       env: { ...process.env, SIMCTL_CHILD_port: String(this.port), SIMCTL_CHILD_apolloToken: this.sessionToken },
-    }));
+    });
     // `simctl launch --console` prints nothing of its own until the runner exits, so the runner's
     // first output is the sign that it is running.
     const launch: { startedAt: number; upAt: number | null } = { startedAt: this.clock.now(), upAt: null };

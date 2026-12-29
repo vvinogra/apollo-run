@@ -864,6 +864,15 @@ test('a second Ctrl-C kills a runner that ignores SIGTERM before the process exi
   await driver.dispose().catch(() => undefined);
 });
 
+test('the log stream of a phone is killed before a second signal ends the process', async () => {
+  const { driver, host, sig, tempRoot } = makeDevice();
+  await driver.start();
+  await driver.startLogCapture(join(tempRoot, 'device.log'));
+  sig.signals.killNow();
+  assert.deepEqual(host.spawned.filter((child) => !child.hasExited()).map((child) => child.file), []);
+  await driver.dispose().catch(() => undefined);
+});
+
 test('an install after a launch the caller gave up on waits for the new runner', async () => {
   const { driver, rpc, host } = makeDevice();
   await driver.start();

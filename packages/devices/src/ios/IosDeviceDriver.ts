@@ -194,7 +194,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
     assertUdid(opts.device.id);
     super({ ...opts, rpc: opts.rpc ?? new GrpcDriverClient() });
     this.devicectl = opts.devicectl ?? new Devicectl();
-    this.spawn = opts.spawn ?? defaultSpawner;
+    this.spawn = this.ownSpawner(opts.spawn ?? defaultSpawner);
     this.ports = opts.ports ?? sharedPortAllocator();
     this.artifacts = opts.artifacts ?? resolveIosDeviceArtifacts();
     const ownId = this.artifacts.runnerBundleId;
@@ -307,14 +307,14 @@ export class IosDeviceDriver extends GrpcDriverBase {
       throw e;
     }
     this.xcodebuildLog = new LineRing(40);
-    const xb = this.ownProcess(this.spawn(this.tools.xcodebuild, [
+    const xb = this.spawn(this.tools.xcodebuild, [
       'test-without-building', '-xctestrun', session, '-destination', `id=${this.udid}`,
       '-resultBundlePath', join(dir, `result-${n}.xcresult`),
-    ], { env: process.env }));
+    ], { env: process.env });
     attachRing(xb, this.xcodebuildLog);
     this.xcodebuild = xb;
     this.iproxyLog = new LineRing(10);
-    const ip = this.ownProcess(this.spawn(this.tools.iproxy, ['-u', this.udid, '-s', '127.0.0.1', `${this.hostPort}:${this.devicePort}`], { env: process.env }));
+    const ip = this.spawn(this.tools.iproxy, ['-u', this.udid, '-s', '127.0.0.1', `${this.hostPort}:${this.devicePort}`], { env: process.env });
     attachRing(ip, this.iproxyLog);
     this.iproxy = ip;
     this.rpc.connect('127.0.0.1', this.hostPort, { token: this.sessionToken });

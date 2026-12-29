@@ -3,9 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { SignalCleanup } from '../core/cleanup.js';
 import { FakeHost, type FakeRpc, type RunCall, testPorts } from '../testing/fakes.js';
-import { androidDevice, iosDevice, makeAndroid, makeIos } from './helpers.js';
+import { androidDevice, iosDevice, makeAndroid, makeIos, testTempDir } from './helpers.js';
 
 const UDID = iosDevice.id;
 const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
@@ -651,4 +652,17 @@ test('ios: a runner the cleanup has not reached yet is killed before a second si
   release();
   await handled;
   await driver.dispose();
+});
+
+test('a recorder and a log stream are killed before a second signal ends the process', async () => {
+  for (const make of [() => makeAndroid(), () => makeIos()]) {
+    const { driver, host, sig } = make();
+    const dir = testTempDir('apollo-captured-');
+    await driver.start();
+    await driver.startRecording(join(dir, 'screen.mp4'));
+    await driver.startLogCapture(join(dir, 'device.log'));
+    sig.signals.killNow();
+    assert.deepEqual(host.spawned.filter((child) => !child.hasExited()).map((child) => child.args.join(' ')), [], driver.device.platform);
+    await driver.dispose().catch(() => undefined);
+  }
 });

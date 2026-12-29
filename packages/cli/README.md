@@ -218,8 +218,8 @@ Ctrl-C (or SIGTERM):
   is released.
 - A second one exits 130 without waiting for the run, once the device pool has released its
   devices (at most 2 s), no driver is replaced any more, and one that hangs is waited for at most
-  1 s. A runner process still running then is killed before the exit (SIGKILL). So does one that
-  comes while the devices are released at the end of the run.
+  1 s. A runner, screen recorder or log stream still running then is killed before the exit
+  (SIGKILL). So does one that comes while the devices are released at the end of the run.
 
 Models config (one source, never merged; see SECURITY.md, "LLM credentials"):
 

@@ -26,6 +26,11 @@ name: release
 # `build` have no secrets and no OIDC token: they build the drivers, test and
 # pack, and on a manual run (workflow_dispatch) `build` stops there with
 # `npm publish --dry-run`.
+# No job here restores the Actions cache: every workflow of the repository shares
+# it, also the jobs that run third-party code, so what a release restored from it
+# could be theirs. That is why `setup-gradle` has `cache-disabled` and every
+# `setup-node` has `package-manager-cache: false`, which keeps its automatic cache
+# off even if package.json comes to name a package manager.
 # `publish` runs in the `npm` environment (allow `main` in its deployment
 # rules) with `id-token: write` and only uploads the tarball `build` made;
 # `github-release` then tags the commit and creates the GitHub release, and
@@ -109,6 +114,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+          package-manager-cache: false
       - name: Select Xcode 16
         run: |
           sudo xcode-select -s "$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
@@ -181,6 +187,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+          package-manager-cache: false
       - run: npm ci
       # The Chromium of the Playwright version in package-lock.json, and ffmpeg with libx264 for the
       # recording the tests play.
@@ -212,6 +219,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+          package-manager-cache: false
       - run: npm ci
       # mitmproxy, pinned as in ci.yml.
       - name: Install mitmproxy
@@ -244,9 +252,12 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-disabled: true
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+          package-manager-cache: false
       - run: npm ci
       # The full suite runs on a clean checkout, as in CI, before any driver is built or unpacked
       # into the tree.
@@ -325,6 +336,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          package-manager-cache: false
           registry-url: https://registry.npmjs.org
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

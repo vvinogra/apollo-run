@@ -221,7 +221,8 @@ jobs:
     if: needs.version.outputs.release == 'true'
     # Named, not `-latest`, as in ci.yml: it fixes the ffmpeg release the video test records with.
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # The job takes about 2 minutes. The rest is room for a slow Ubuntu mirror (the ffmpeg install).
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -234,10 +235,10 @@ jobs:
           package-manager-cache: false
       - run: npm ci
       # The Chromium of the Playwright version in package-lock.json, and ffmpeg with libx264 for the
-      # recording the tests play.
+      # recording the tests play. No `--with-deps`, as in ci.yml.
       - name: Install Chromium and ffmpeg for the report viewer tests
         run: |
-          npx playwright install --with-deps --only-shell chromium
+          npx playwright install --only-shell chromium
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends 'ffmpeg=7:6.1.*'
       - run: npm run build

@@ -54,6 +54,8 @@ class TypedTextTest {
         val behind: Boolean = false,
         /** What the app makes of a second typing a moment after it showed. */
         val afterwards: ((String) -> String)? = null,
+        /** What a second typing shows once the app is idle, where that is more than it showed at once. */
+        val onceIdle: String? = null,
     ) : TypedField {
         private var changedSince = false
         private var pending: String? = null
@@ -76,7 +78,7 @@ class TypedTextTest {
         override fun read(expected: String): String? {
             // As on a device, a wait ends at once when the field already reads what is expected.
             if (behind && typed > 1 && !reads(expected)) arriveAll()
-            if (afterwards != null && !changedSince && typed > 1 && now() != expected) {
+            if (afterwards != null && !changedSince && typed > 1 && !reads(expected)) {
                 changedSince = true
                 text = afterwards.invoke(text)
                 from = text.length
@@ -161,6 +163,11 @@ class TypedTextTest {
         }
 
         override fun settle() {
+            if (typed > 1) onceIdle?.let {
+                text = it
+                from = text.length
+                to = from
+            }
             coming?.let { text = it }
             coming = null
             if (slow > 0 && queued.isNotEmpty()) {
@@ -614,44 +621,48 @@ class TypedTextTest {
         assertEquals("s3cretpw", field.text)
     }
 
+    private fun typedTwice(shown: Int, typed: Int) = "$shown characters arrived for the $typed typed: " +
+        "they were typed twice, so look at the screen before emptying the field and typing again"
+
     @Test
-    fun aPasswordThatArrivedTwiceIsSetToTheText() {
-        // The first try arrives after all, whole or in part, ahead of the second or behind it: only the
-        // number of the characters tells.
-        for (field in listOf(
-            FakeField(masked = true, stuck = 8),
-            FakeField(masked = true, stuck = 3),
-            FakeField(masked = true, behind = true),
-        )) {
-            field.typeIn("s3cretpw")
-            assertEquals("s3cretpw", field.text)
-            assertEquals(listOf("type s3cretpw", "type s3cretpw", "set s3cretpw"), field.done)
+    fun aPasswordThatArrivedTwiceFailsAndIsNotWrittenTo() {
+        // The first try arrives after all, ahead of the second or behind it: only the number of the
+        // characters tells. Not set: a field that sends itself may have sent, and would again.
+        for (field in listOf(FakeField(masked = true, stuck = 8), FakeField(masked = true, behind = true))) {
+            assertEquals(typedTwice(16, 8), failure { field.typeIn("s3cretpw") })
+            assertEquals(listOf("type s3cretpw", "type s3cretpw"), field.done)
         }
     }
 
     @Test
-    fun aPasswordThatArrivedTwiceAfterALostKeyIsSetToTheText() {
-        val field = FakeField("s3cretw", "s3cretws3cretpw", masked = true)
-        field.typeIn("s3cretpw")
-        assertEquals("s3cretpw", field.text)
-        assertEquals(listOf("type s3cretpw", "set ", "type s3cretpw", "set s3cretpw"), field.done)
+    fun aPasswordThatArrivesTwiceOnlyAfterAWaitFails() {
+        // The second try shows in part, and the rest of both once the field is waited for.
+        val slow = FakeField("", "s3cr", masked = true, onceIdle = "s3cretpws3cretpw")
+        assertEquals(typedTwice(16, 8), failure { slow.typeIn("s3cretpw") })
+        // The same when the text is typed again after a lost key.
+        val again = FakeField("s3cretw", "s3cretpw", masked = true, afterwards = { it + it })
+        assertEquals(typedTwice(16, 8), failure { again.typeIn("s3cretpw") })
+        assertEquals(listOf("type s3cretpw", "set ", "type s3cretpw"), again.done)
     }
 
     @Test
-    fun aPasswordThatArrivedOnceAtTheSecondTryIsLeftAlone() {
-        val field = FakeField("", "s3cretpw", masked = true)
-        field.typeIn("s3cretpw")
-        assertEquals(listOf("type s3cretpw", "type s3cretpw"), field.done)
+    fun aPasswordThatArrivedTwiceBesideWhatTheFieldHeldFails() {
+        val field = FakeField(text = "ab", masked = true, stuck = 4)
+        assertEquals(typedTwice(8, 4), failure { field.typeIn("cdef") })
     }
 
     @Test
-    fun aPasswordTypedTwiceBesideWhatTheFieldHeldFails() {
-        val field = FakeField(text = "ab", masked = true, stuck = 2)
-        assertEquals(
-            "6 characters arrived for the 4 typed in a password field that already held text: empty it and type again",
-            failure { field.typeIn("cdef") },
-        )
-        assertEquals(listOf("type cdef", "type cdef"), field.done)
+    fun aPasswordThatShowsLessThanTwiceTheTextIsLeftAlone() {
+        // Once at the second try; formatted as a number is, which may also send itself; and a start of the
+        // first try with all of the second, which looks the same as that.
+        for ((field, value) in listOf(
+            FakeField("", "s3cretpw", masked = true) to "s3cretpw",
+            FakeField("", "123-45-6789", masked = true) to "123456789",
+            FakeField(masked = true, stuck = 3) to "s3cretpw",
+        )) {
+            field.typeIn(value)
+            assertEquals(listOf("type $value", "type $value"), field.done)
+        }
     }
 
     @Test
@@ -1107,34 +1118,14 @@ class TypedTextTest {
     }
 
     @Test
-    fun blindKeysLostBeforeApi26FailWhereAFieldReadsOnlyTheText() {
-        // A hint reads like a value there, and may end as the text does.
-        for (hint in listOf("Email", "you@host.com")) {
-            val screen = FakeScreen(listOf(field("qa@exampe.com")), tellsHint = false)
-            assertEquals(
-                "13 of the 14 characters $lostOnTheWay",
-                failure { blindly(screen, before = listOf(field(hint, focused = false))) },
-            )
-        }
-        // Half of the text or less may be the field's own, and so may what stands beside what it held.
-        blindly(FakeScreen(listOf(field("qa@")), tellsHint = false), before = listOf(field("Email", focused = false)))
-        blindly(
-            FakeScreen(listOf(field("me: qa@exampe.com")), tellsHint = false),
-            before = listOf(field("me: ", focused = false)),
-        )
-        // Nothing but a hint that stayed.
-        blindly(FakeScreen(listOf(field("qa@example")), changes = true, tellsHint = false), before = listOf(field("qa@example")))
-    }
-
-    @Test
     fun blindTypingThatNoFieldWasSeenToHoldSaysSo() {
         // A game or a terminal, a field that made something else of the text, one that was not there before
-        // and holds little of it, and, before API 26, keys that may be lost beside what the field held.
+        // and holds little of it, and, before API 26, keys that may be lost.
         for (note in listOf(
             blindly(FakeScreen(emptyList(), changes = true), before = emptyList()),
             blindly(FakeScreen(listOf(field("QA@EXAMPLE.COM")))),
             blindly(FakeScreen(listOf(field("qa@", id = 7)), changes = true)),
-            blindly(FakeScreen(listOf(field("me: qa@exampe.com")), tellsHint = false), before = listOf(field("me: "))),
+            blindly(FakeScreen(listOf(field("qa@exampe.com")), tellsHint = false), before = listOf(field("Email"))),
         )) {
             assertEquals(TEXT_NOT_SEEN, note)
         }

@@ -163,7 +163,7 @@ fun typeIntoClearedField(field: TypedField, value: String, log: (String) -> Unit
  * Nothing is judged while the field still changes, so keys that are late are not typed again. A field
  * that holds keys of the text before or after the whole text got them twice, and is set to the text; so is, after a second typing, one that
  * holds a start of the text and then all of it but one or two keys. A password, which shows only a
- * length, is set where after a second typing it shows more than was to be there.
+ * length, fails where after a second typing it shows the text's length twice over.
  *
  * A text with a line break is never typed again, as the break may have sent what came before it. It goes
  * in in one go (pasted or set), so no key is lost, and what the field made of it is left so. A field that
@@ -280,11 +280,9 @@ const val TEXT_NOT_SEEN = "no field was seen to hold the text as typed: check th
  * filled one, if focused, is judged by all of them, where they are more than half of the text. A field that takes digits at
  * its end and formats them ("0.00" reads "5.00") holds a number when its digits do.
  *
- * Keys out of order in one field are set right. Lost ones fail; before API 26, where a hint reads like
- * a value and what is new against it means little, only where a field's whole reading is the text with
- * characters missing, more than half of it. When no field took anything and the screen looks as it did,
- * the text went nowhere and that fails too; a screen that changed is a game's or a terminal's, and is not
- * checked.
+ * Keys out of order in one field are set right. Lost ones fail, but not before API 26, where a hint
+ * reads like a value. When no field took anything and the screen looks as it did, the text went nowhere
+ * and that fails too; a screen that changed is a game's or a terminal's, and is not checked.
  *
  * Returns null when the text was seen to arrive, and [TEXT_NOT_SEEN] when it passes without that.
  */
@@ -307,21 +305,7 @@ fun checkBlindTyping(screen: BlindScreen, before: List<FieldText>, value: String
     }
     if (whole(fields)) return null
 
-    // Text with a line break goes in in one go, and a field may drop what formats a number: not lost keys.
     fun formatted(text: String) = unformatted(text) == unformatted(value)
-    fun arrived(count: Int) = "$count of the ${value.length} characters arrived"
-    val tookFocus = "in a field that took focus while they were typed"
-    // Before API 26 a hint passes for text that was there, so what is new against it means little.
-    if (!screen.tellsHint && !value.hasLineBreak) {
-        for (field in fields) {
-            val text = field.text
-            if (field.masked || text == was[field.id]?.text.orEmpty() || text.length * 2 <= value.length) continue
-            val verdict = judgePart(false, text, value, field.maxLength)
-            val missing = verdict == TypedText.CUT_OFF || verdict == TypedText.GAPPED
-            check(!missing || formatted(text)) { "${arrived(text.length)} $tookFocus" }
-        }
-    }
-
     var news = fields.map { newText(was[it.id], it) }.filter { it.text.isNotEmpty() }
     // A password the keys replaced may show no more dots than before, so nothing in it is new: the only
     // filled one, if focused, is then judged by all it shows, where that is more than half of the text and
@@ -345,7 +329,7 @@ fun checkBlindTyping(screen: BlindScreen, before: List<FieldText>, value: String
     val appeared = news.all { it.field.id !in was }
     val typed = news.joinToString("") { it.text }
     val part = if (masked) value.take(typed.length) else typed
-    val count = arrived(part.length)
+    val count = "${part.length} of the ${value.length} characters arrived"
     val limit = one?.field?.maxLength ?: -1
     val room = if (one == null || limit < 0) -1 else maxOf(0, limit - (one.field.text.length - one.text.length))
     when (judgePart(masked, part, value, room)) {
@@ -364,9 +348,11 @@ fun checkBlindTyping(screen: BlindScreen, before: List<FieldText>, value: String
             check(shown()) { failed }
         }
         TypedText.CUT_OFF, TypedText.GAPPED -> {
+            // A text with a line break is pasted in one go, and a field may drop what formats a number:
+            // neither is keys lost.
             if (!masked && formatted(part)) return null
             if (value.hasLineBreak || (appeared && part.length * 2 <= value.length)) return TEXT_NOT_SEEN
-            check(!screen.tellsHint) { "$count $tookFocus" }
+            check(!screen.tellsHint) { "$count in a field that took focus while they were typed" }
             return TEXT_NOT_SEEN
         }
     }
@@ -456,12 +442,12 @@ private class Typing(
                 }
                 if (same(full, whole)) full = lookForBoth() ?: return
             }
-            if (passwordTwice(full)) return setPassword(full)
+            checkNotTypedTwice(full)
             part = part(full) ?: return
         }
         if (!same(full, whole)) {
             full = atRest(full) ?: return
-            if (passwordTwice(full)) return setPassword(full)
+            checkNotTypedTwice(full)
             part = part(full) ?: return
         }
         if (swallowedByPrefix(part, full)) typeAfterPrefix() else putRight(part, full)
@@ -494,19 +480,17 @@ private class Typing(
     }
 
     /**
-     * A password shows only a length: more of it than was to be there, after a second typing, is the
-     * first one having arrived after all.
+     * A password shows only a length. After a second typing, the text's length twice over is the first
+     * try having arrived after all; less than that may be what a field that formats its value shows, and
+     * is left alone. The password is not set right: the app may have acted on what arrived, and would
+     * again.
      */
-    private fun passwordTwice(full: String) = field.masked && typedAgain && full.length > whole.length
-
-    /** Sets the password that was typed twice, once it has stopped growing from [seen]. */
-    private fun setPassword(seen: String) {
-        val full = atRest(seen) ?: return
-        val arrived = "${full.length - head.length - tail.length} characters arrived for the ${value.length} typed"
-        // Beside other characters it cannot be set: the field shows dots for them.
-        check(replacesAll) { "$arrived in a password field that already held text: empty it and type again" }
-        log("typed text: $arrived; setting the text")
-        setWhole(full, arrived, "refused to have the text set")
+    private fun checkNotTypedTwice(full: String) {
+        val shown = full.length - head.length - tail.length
+        check(!field.masked || !typedAgain || shown != 2 * value.length) {
+            "$shown characters arrived for the ${value.length} typed: they were typed twice, so look at the " +
+                "screen before emptying the field and typing again"
+        }
     }
 
     /**
@@ -681,7 +665,7 @@ private class Typing(
         var again = look(field.read(whole)) ?: return
         if (same(again, whole)) again = lookForBoth() ?: return
         if (!same(again, whole)) again = atRest(again) ?: return
-        if (passwordTwice(again)) return setPassword(again)
+        checkNotTypedTwice(again)
         val second = part(again) ?: return
         if (arrivedTwice(second)) return setOnce(second, again)
         // The same again: the field's own rule.

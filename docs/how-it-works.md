@@ -329,6 +329,9 @@ looked at, below):
   not on the screen yet is looked for again for about 2.5 s.
 - When a target is gone or renamed, that step runs live from the current screen. If it passes, only
   that step's entry is rewritten. This is the self-heal.
+- On iOS, typing or a key that nothing on the screen is seen to take is sent, and the step then runs
+  live too, so that a model judges the screen. An input the app hides looks like this, so such a step
+  calls the model on every run.
 - A step that also asks to check something (`Verify ...`, `Tap Next and check ...`) is looked at
   again after its replayed actions, with one model call that may only look. When part of the check
   could only be seen between two of its actions, the step is not cached and runs live every time.

@@ -126,7 +126,8 @@ import { DEFAULT_RECORDING_STOP_TIMEOUT_MS, DEFAULT_RECORDING_TIMEOUT_MS, SECRET
  * left) stops the replay and the step runs live from the current screen with what is left of its
  * action cap; its result holds the replayed actions, then the live ones. Caveat: after a partial
  * replay the planner starts from a screen part-way through the step (it sees the step's goal and
- * that screen, not the replayed actions). A driver failure during replay marks the step detoured.
+ * that screen, not the replayed actions). A driver failure during replay marks the step detoured,
+ * and so do keys that nothing was seen to take (a miss too: the planner is also told that).
  * Replayed actions count toward the step's and the test's action budgets and cost nothing; the
  * signal is checked before each action. Each looked-up step gets one `replay` result event (`hit`
  * or `miss`) and `StepRecord.replay`, preceded, when an entry was found, by a `replay` `attempt`
@@ -1093,7 +1094,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     stepSignal: AbortSignal,
     maxActions: number,
     record: StepRecord,
-    live: (maxActions: number, check?: string, performed?: readonly ResolvedAction[]) => Promise<StepResult>,
+    live: (maxActions: number, check?: string, performed?: readonly ResolvedAction[], performedNote?: string) => Promise<StepResult>,
     text: string,
   ): Promise<StepResult> => {
     const note = (status: 'hit' | 'miss', actions: number, reason?: string): void => {
@@ -1189,7 +1190,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       };
     }
     // Told what the replay did, the planner does not do it again (a second tap can dismiss a permission dialog).
-    const rest = await live(maxActions - used, undefined, outcome.actions);
+    const rest = await live(maxActions - used, undefined, outcome.actions, outcome.note);
     return { ...rest, actions: [...outcome.actions, ...rest.actions], actionsUsed: used + (rest.actionsUsed ?? rest.actions.length) };
   };
 
@@ -1325,7 +1326,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       const replayed = (): EarlierSteps['steps'][number] => (
         { number: index + 1, ...(record.device ? { device: record.device } : {}), text: step.kind === 'action' ? memory.fill(step.text) : goal });
       /** The step's own turn or, with `check`, the goal of a look at the screen after its replayed actions. */
-      const live = (maxActions: number, check?: string, performed?: readonly ResolvedAction[]): Promise<StepResult> => {
+      const live = (maxActions: number, check?: string, performed?: readonly ResolvedAction[], performedNote?: string): Promise<StepResult> => {
         // Only the expected state is judged with the step among the earlier ones: a check of the step's
         // own text would read as a new step to carry out again.
         const behind = check !== undefined && filled.expected !== undefined ? [...earlier.steps, replayed()] : [...earlier.steps];
@@ -1346,6 +1347,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         // An observe-only step takes no action, so a test with none left still has its check.
         maxActions: Math.max(1, maxActions),
         ...(performed?.length ? { performed } : {}),
+        ...(performedNote !== undefined ? { performedNote } : {}),
         ...(planned.unattended && check === undefined ? { needsApp: (obs) => planned.unattended!.some((s) => !holdsOn(s, obs, dev.platform)) } : {}),
         testId: ctx.testId,
         step: String(index),

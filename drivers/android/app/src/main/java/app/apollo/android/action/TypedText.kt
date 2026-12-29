@@ -160,6 +160,9 @@ fun typeIntoClearedField(field: TypedField, value: String, log: (String) -> Unit
  * characters again, and its result is kept; a keyboard that lost a key does not, and whatever is still
  * missing is then set.
  *
+ * Nothing is judged while the field still changes, so keys that are late are not typed again. A field
+ * that holds keys of the text before or after the whole text got them twice, and is set to the text.
+ *
  * A text with a line break is never typed again, as the break may have sent what came before it. It goes
  * in in one go (pasted or set), so no key is lost, and what the field made of it is left so. A field that
  * holds only what followed a line break, a space or a comma is left alone, and one that may have made a
@@ -200,6 +203,9 @@ fun checkBlindTyping(field: TypedField, value: String, log: (String) -> Unit) {
         }
     }
 }
+
+/** How often a field that still changes is waited for before it is judged as it is; kept well within the host's deadline. */
+private const val REST_ROUNDS = 3
 
 /** One typing into a field: what it held, which part of that the text replaces, and what became of it. */
 private class Typing(
@@ -272,10 +278,64 @@ private class Typing(
                 changed = field.type(value, replacesAll)
                 full = look(field.read(whole)) ?: return
                 check(changed || !nothingNew(full)) { "none of the ${value.length} characters typed reached the field" }
+                if (!field.masked && same(full, whole)) full = lookForBoth() ?: return
             }
             part = part(full) ?: return
         }
+        if (!same(full, whole)) {
+            full = atRest(full) ?: return
+            part = part(full) ?: return
+        }
         if (swallowedByPrefix(part, full)) typeAfterPrefix() else putRight(part, full)
+    }
+
+    /**
+     * What the field reads once it stops changing, from [seen]. On a busy device keys are still on their
+     * way when the wait for the whole text runs out: judged then, they would be typed a second time.
+     * Each round waits for the whole text once more, which ends early only when that is there.
+     */
+    private fun atRest(seen: String): String? {
+        var last = seen
+        repeat(REST_ROUNDS) {
+            field.settle()
+            val now = look(field.read(whole)) ?: return null
+            if (same(now, last)) return now
+            last = now
+        }
+        return last
+    }
+
+    /**
+     * What the field reads after a wait for the text to show twice. The field can read whole once the
+     * first try arrives after all, with the second one still on its way.
+     */
+    private fun lookForBoth(): String? {
+        val later = look(field.read(head + value + value + tail)) ?: return null
+        // Only more text says the first try came in after all: a field that took the text may cut or empty it.
+        return if (later.length > whole.length) later else whole
+    }
+
+    /**
+     * Whether [part] is the text with keys of its own before or after it, cut at the field's length limit
+     * if it has one: they arrived twice, as when a try that was taken for lost arrives after all. Not asked of a
+     * password, which shows only a length, nor of a text with a line break, which is never typed again.
+     */
+    private fun arrivedTwice(part: String): Boolean {
+        if (field.masked || value.hasLineBreak || value.startsWith(part)) return false
+        val limit = if (field.maxLength < 0) -1 else field.maxLength - head.length - tail.length
+        return (1..part.length).any { at ->
+            val rest = part.substring(at)
+            // Cut at the limit, at least as much of the text follows as stands before it: less could be anything.
+            val there = rest == value || (part.length == limit && rest.length >= at && value.startsWith(rest))
+            there && isSubsequence(part.take(at), value)
+        } || (part.startsWith(value) && isSubsequence(part.substring(value.length), value))
+    }
+
+    /** Sets the text over one that has keys of it twice; the field reads [full] by now. */
+    private fun setOnce(part: String, full: String) {
+        val arrived = "${part.length} characters arrived for the ${value.length} typed"
+        log("typed text: $arrived; setting the text")
+        setWhole(full, arrived, "refused to have the text set")
     }
 
     /**
@@ -316,6 +376,7 @@ private class Typing(
 
     /** Puts right what [first], the typed part of [full], got wrong. */
     private fun putRight(first: String, full: String) {
+        if (arrivedTwice(first)) return setOnce(first, full)
         when (judge(first)) {
             TypedText.WHOLE, TypedText.CHANGED -> return
             TypedText.TOO_LONG -> throw cutByLimit(first, value, field.maxLength)
@@ -402,8 +463,11 @@ private class Typing(
             check(field.select(start, end)) { "$arrived, and the text to type over could not be selected" }
         }
         val changed = field.type(value, replacesAll)
-        val again = look(field.read(whole)) ?: return
+        var again = look(field.read(whole)) ?: return
+        if (!field.masked && same(again, whole)) again = lookForBoth() ?: return
+        if (!same(again, whole)) again = atRest(again) ?: return
         val second = part(again) ?: return
+        if (arrivedTwice(second)) return setOnce(second, again)
         // The same again: the field's own rule.
         if (second == first) return
         when (judge(second)) {

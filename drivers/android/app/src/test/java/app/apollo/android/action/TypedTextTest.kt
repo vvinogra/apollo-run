@@ -44,7 +44,19 @@ class TypedTextTest {
         val late: Boolean = false,
         /** Whether a password field still shows its last character before anything is typed. */
         val showsLast: Boolean = false,
+        /** The first typing shows only this many characters at once; the rest once the app is idle. */
+        val slow: Int = 0,
+        /** The first typing shows nothing; this many of its characters arrive ahead of the next typing's. */
+        val stuck: Int = 0,
+        /** A typing shows only as the next one is typed; the last one during a later wait for another text. */
+        val behind: Boolean = false,
+        /** What the app makes of a second typing a moment after it showed. */
+        val afterwards: ((String) -> String)? = null,
     ) : TypedField {
+        private var changedSince = false
+        private var pending: String? = null
+        private var queued = ""
+        private var typed = 0
         private val left = ArrayDeque(typings.toList())
         private var coming: String? = null
         private var focused = true
@@ -59,7 +71,27 @@ class TypedTextTest {
             else -> text
         }
 
-        override fun read(expected: String): String? = now()
+        override fun read(expected: String): String? {
+            // As on a device, a wait ends at once when the field already reads what is expected.
+            if (behind && typed > 1 && now() != expected) arriveAll()
+            if (afterwards != null && !changedSince && typed > 1 && now() != expected) {
+                changedSince = true
+                text = afterwards.invoke(text)
+                from = text.length
+                to = from
+            }
+            return now()
+        }
+
+        /** Puts what is still on its way into the field. */
+        fun arriveAll() {
+            pending?.let {
+                text += it
+                from = text.length
+                to = from
+            }
+            pending = null
+        }
 
         override fun selection() = from to to
 
@@ -92,6 +124,24 @@ class TypedTextTest {
                 else -> left.removeFirst()
             }
             if (maxLength >= 0) arrived = arrived.take(maxOf(0, maxLength - (this.text.length - (to - from))))
+            if (++typed == 1 && slow > 0) {
+                queued = arrived.drop(slow)
+                arrived = arrived.take(slow)
+            }
+            if (stuck > 0) {
+                if (typed == 1) {
+                    queued = arrived.take(stuck)
+                    return false
+                }
+                arrived = queued + arrived
+                queued = ""
+            }
+            if (behind) {
+                val shown = pending != null
+                arriveAll()
+                pending = arrived
+                return shown
+            }
             if (arrived.isEmpty() && from == to) return false
             val typed = onTyped(this.text.substring(0, from) + arrived + this.text.substring(to))
             if (late) {
@@ -108,6 +158,12 @@ class TypedTextTest {
         override fun settle() {
             coming?.let { text = it }
             coming = null
+            if (slow > 0 && queued.isNotEmpty()) {
+                text += queued
+                queued = ""
+                from = text.length
+                to = from
+            }
         }
 
         fun typeIn(value: String) = typeIntoField(this, value) { logged.add(it) }
@@ -391,6 +447,96 @@ class TypedTextTest {
         field.typeIn(email)
         assertEquals(listOf("type $email"), field.done)
         assertEquals(email, field.text)
+    }
+
+    @Test
+    fun keysOnlyPartlyArrivedAreWaitedForNotTypedAgain() {
+        val field = FakeField(slow = 3)
+        field.typeIn(email)
+        assertEquals(email, field.text)
+        assertEquals(listOf("type $email"), field.done)
+    }
+
+    @Test
+    fun theStartThatCameAheadOfASecondTryIsNotLeftInTheField() {
+        val field = FakeField(stuck = 3)
+        field.typeIn(email)
+        assertEquals(email, field.text)
+        assertEquals(listOf("type $email", "type $email", "set $email"), field.done)
+    }
+
+    @Test
+    fun aSecondTryThatFollowsTheFirstOneInIsNotLeftToArriveLater() {
+        val field = FakeField(behind = true)
+        field.typeIn(email)
+        field.arriveAll()
+        assertEquals(email, field.text)
+        assertEquals(listOf("type $email", "type $email", "set $email"), field.done)
+    }
+
+    @Test
+    fun aTextTheAppCutsAfterItShowedWholeIsNotTypedAThirdTime() {
+        for (first in listOf("", "q@example.com")) {
+            val field = FakeField(first, email, afterwards = { it.dropLast(4) })
+            field.typeIn(email)
+            assertEquals(email.dropLast(4), field.text)
+            assertEquals(2, field.done.count { it.startsWith("type") })
+            assertFalse(field.done.contains("set $email"))
+        }
+    }
+
+    @Test
+    fun keysThatArrivedAgainAfterTheTextAreSetRight() {
+        val field = FakeField(onTyped = { "${it}qa@" })
+        field.typeIn(email)
+        assertEquals(email, field.text)
+        assertEquals(listOf("type $email", "set $email"), field.done)
+    }
+
+    @Test
+    fun aStartThatArrivedTwiceIsSetRight() {
+        val field = FakeField(onTyped = { "qa@$it" })
+        field.typeIn(email)
+        assertEquals(email, field.text)
+        assertEquals(listOf("type $email", "set $email"), field.done)
+    }
+
+    @Test
+    fun aStartThatArrivedTwiceAfterTypingAgainIsSetRight() {
+        val field = FakeField("q@example.com", "qa@$email")
+        field.typeIn(email)
+        assertEquals(email, field.text)
+        assertEquals("set $email", field.done.last())
+    }
+
+    @Test
+    fun aStartThatArrivedTwiceUpToTheFieldsLimitIsSetRight() {
+        val field = FakeField(maxLength = 16, onTyped = { "qa@$it".take(16) })
+        field.typeIn(email)
+        assertEquals(email, field.text)
+    }
+
+    @Test
+    fun aStartThatArrivedTwiceFailsWhenItCannotBeSetRight() {
+        val field = FakeField(onTyped = { "qa@$it" }, refuses = { true })
+        assertEquals(
+            "17 characters arrived for the 14 typed, and the field refused to have the text set",
+            failure { field.typeIn(email) },
+        )
+    }
+
+    @Test
+    fun whatAFieldMakesOfATextWithALineBreakIsNotSetAgain() {
+        val field = FakeField(onTyped = { "h$it" })
+        field.typeIn("hi\n")
+        assertEquals(listOf("type hi\n"), field.done)
+    }
+
+    @Test
+    fun anAppThatAddsACharacterOfTheTextIsNotFailed() {
+        val field = FakeField(onTyped = { "1$it" }, onSet = { if (it.isEmpty()) it else "1$it" })
+        field.typeIn("5551234567")
+        assertEquals("15551234567", field.text)
     }
 
     @Test

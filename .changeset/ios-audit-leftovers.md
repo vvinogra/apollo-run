@@ -11,5 +11,5 @@ iOS fixes:
 - On a real iPhone, a system app that hangs as it starts is now stopped, where devicectl lists it.
 - The simulator runner has a bundle id of its own, so one installed for a real-device build without a launch screen is not reused.
 - The advice when a simulator's runner will not start now tries a restart before erasing it, and the refusal to clear an unread field says what else to do.
-- Home now returns once the app has left, so the next step is not judged against it.
+- Home now waits for the app to leave, so the next step is less often judged against it.
 - `release_device` and `record_screen` stop now send progress while they wait.

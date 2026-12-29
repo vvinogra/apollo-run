@@ -656,12 +656,12 @@ The iOS driver SHALL read a view tree that XCTest cannot take in one snapshot in
 - **WHEN** a deep screen needs more than 200 further reads
 - **THEN** the observation holds what was read and says it is only part of the screen
 
-### Requirement: iOS Home returns once the app has left
-A Home press SHALL return only once the app that was in front is no longer in front, or after 5 seconds, so that the next observation and the next keys are not judged against it.
+### Requirement: iOS Home waits for the app to leave
+A Home press SHALL wait, up to 5 seconds, until XCTest no longer says that the app that was in front is in front, so that the next observation and the next keys are less often judged against it.
 
-#### Scenario: A slow machine
-- **WHEN** the agent presses Home and iOS takes more than a second to leave the app
-- **THEN** the press returns once the app has left, and the next keys are judged against the home screen
+#### Scenario: A slow transition
+- **WHEN** the agent presses Home and XCTest still says the app is in front
+- **THEN** the press returns once it no longer says so, or after 5 seconds
 
 ### Requirement: The iOS runner starts on an iPad simulator
 The iOS simulator runner SHALL be built with a launch screen, without which XCTest cannot put it in the background on an iPad, and under a bundle id of its own, so that what an iPad simulator remembers of a runner built without one does not reach it. A runner an older version left running under the earlier id SHALL be stopped at the start. A real device's runner SHALL keep the id it is signed under.

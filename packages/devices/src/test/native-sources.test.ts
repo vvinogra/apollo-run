@@ -314,18 +314,18 @@ test('iOS: keys are refused only where there is a field to tap, and nothing is s
   assert.match(server, /taker == \.unseen && result\.0 && result\.1\.isEmpty \? \(true, nothingSeenToTakeKeys\) : result/);
   const rule = /func keyTaker\(\) -> KeyTaker \{([\s\S]*?)\n\}/.exec(server)?.[1] ?? '';
   // On a screen read in pieces nothing is certain, and asking XCTest costs seconds a query.
-  assert.match(rule, /^\s*(?:\/\/[^\n]*\n\s*)*if XCViewHierarchyManager\.readInPieces \{ return \.possible \}/);
-  assert.match(rule, /guard let front = XCViewHierarchyManager\.foreground\(XCViewHierarchyManager\.availableAppIds\) else \{ return \.possible \}/);
+  assert.match(rule, /func say\([\s\S]*?\n {4}\}\s*(?:\/\/[^\n]*\n\s*)*if XCViewHierarchyManager\.readInPieces \{ return say\(\.possible,/);
+  assert.match(rule, /guard let front = XCViewHierarchyManager\.foreground\(XCViewHierarchyManager\.availableAppIds\) else \{ return say\(\.possible,/);
   // SpringBoard in front: nothing is refused there, and keys nothing is seen to take say so, but not on
   // the home screen's search, an app of its own with the keyboard.
-  assert.match(rule, /waitForExistence[\s\S]*if springboard \{ return homeSearchHasKeyboard\(\) \? \.possible : \.unseen \}[\s\S]*app\.textFields/);
+  assert.match(rule, /waitForExistence[\s\S]*if springboard \{ return homeSearchHasKeyboard\(\) \? say\(\.possible, [^)]*\) : say\(\.unseen, [^)]*\) \}[\s\S]*app\.textFields/);
   assert.match(server, /XCUIApplication\(bundleIdentifier: "com\.apple\.Spotlight"\)/);
   assert.match(rule, /hasKeyboardFocus == true/);
-  assert.match(rule, /guard \(try\? app\.snapshot\(\)\) != nil else \{ return \.possible \}/);
-  assert.match(rule, /field\.waitForExistence\(timeout: 2\) \|\| keyboard\.exists\s*\|\| XCViewHierarchyManager\.springboardApplication\.keyboards/);
+  assert.match(rule, /guard \(try\? app\.snapshot\(\)\) != nil else \{ return say\(\.possible,/);
+  assert.match(rule, /field\.waitForExistence\(timeout: 2\) \|\| keyboard\.exists \{ return say\(\.possible,[\s\S]*?springboardApplication\.keyboards\.firstMatch\.exists \{ return say\(\.possible,/);
   // A hidden input is not in the tree: without a field to tap, nothing is certain.
   assert.match(rule, /\[app\.textFields, app\.secureTextFields, app\.searchFields\]/);
-  assert.match(rule, /return toTap \? \.untapped : \.unseen/);
+  assert.match(rule, /return say\(toTap \? \.untapped : \.unseen,/);
 });
 
 test('iOS: Home returns once the app that was in front has left', () => {

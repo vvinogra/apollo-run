@@ -399,7 +399,6 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             // apollo-run: with nothing to take them these keys go nowhere, and XCTest still calls them typed.
             let taker: KeyTaker = ["enter", "return", "delete", "backspace"].contains(key) ? keyTaker() : .possible
             if taker == .untapped { return (false, noFieldHasTheKeyboard) }
-            logRpc("pressKey", params: "\(key), taker=\(taker)")
 
             switch key {
             case "home":
@@ -1459,10 +1458,12 @@ private func pressHome() -> String? {
     let front = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds)
     if let why = ApolloActions.failure(of: { XCUIDevice.shared.press(.home) }) { return why }
     guard let front, front.id != XCViewHierarchyManager.springboardBundleId else { return nil }
-    let deadline = Date().addingTimeInterval(5)
+    let pressed = Date()
+    let deadline = pressed.addingTimeInterval(5)
     while front.app.state == .runningForeground && Date() < deadline {
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
     }
+    os_log("keys: Home waited %{public}.1f s for %{public}@", log: serverLogger, type: .error, Date().timeIntervalSince(pressed), front.id)
     return nil
 }
 
@@ -1479,9 +1480,15 @@ private func homeSearchHasKeyboard() -> Bool {
 /// So typing is refused only where there is a field to tap instead.
 @MainActor
 private func keyTaker() -> KeyTaker {
+    // Which check answered goes to the system log: what XCTest says of an app that is coming or going
+    // is not always so, and the answer alone does not tell.
+    func say(_ taker: KeyTaker, _ why: String) -> KeyTaker {
+        os_log("keys: %{public}@, %{public}@", log: serverLogger, type: .error, "\(taker)", why)
+        return taker
+    }
     // Not on a screen last read in pieces: each query there takes seconds to fail.
-    if XCViewHierarchyManager.readInPieces { return .possible }
-    guard let front = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds) else { return .possible }
+    if XCViewHierarchyManager.readInPieces { return say(.possible, "screen read in pieces") }
+    guard let front = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds) else { return say(.possible, "no app in front") }
     // SpringBoard can say it is in front while an app the runner does not know is open: not certain,
     // so nothing is refused there, and keys nothing is seen to take are only said to be.
     let springboard = front.id == XCViewHierarchyManager.springboardBundleId
@@ -1489,18 +1496,18 @@ private func keyTaker() -> KeyTaker {
     let field = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
     let keyboard = app.keyboards.firstMatch
     // The ordinary case, answered at once: a wait takes a second before it first looks.
-    if field.exists || keyboard.exists { return .possible }
+    if field.exists || keyboard.exists { return say(.possible, "\(front.id) has a focused field or a keyboard") }
     // On a screen too deep for XCTest a query finds nothing that is there.
-    guard (try? app.snapshot()) != nil else { return .possible }
+    guard (try? app.snapshot()) != nil else { return say(.possible, "\(front.id) cannot be read") }
     // Right after a tap the focus may still be on its way.
-    if field.waitForExistence(timeout: 2) || keyboard.exists
-        || XCViewHierarchyManager.springboardApplication.keyboards.firstMatch.exists { return .possible }
-    if springboard { return homeSearchHasKeyboard() ? .possible : .unseen }
+    if field.waitForExistence(timeout: 2) || keyboard.exists { return say(.possible, "\(front.id) had one late") }
+    if XCViewHierarchyManager.springboardApplication.keyboards.firstMatch.exists { return say(.possible, "SpringBoard has a keyboard") }
+    if springboard { return homeSearchHasKeyboard() ? say(.possible, "home search has a keyboard") : say(.unseen, "home screen") }
     // Not a text view, which may be one that is only read, such as terms with links in them.
     let enabled = NSPredicate(format: "enabled == true")
     let toTap = [app.textFields, app.secureTextFields, app.searchFields]
         .contains { (fields: XCUIElementQuery) -> Bool in fields.matching(enabled).firstMatch.exists }
-    return toTap ? .untapped : .unseen
+    return say(toTap ? .untapped : .unseen, "\(front.id) has neither")
 }
 
 /// Empty the field that has the keyboard, and check that it is empty.

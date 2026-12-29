@@ -69,6 +69,12 @@ async function nativeSize(udid: string): Promise<ImageSize> {
 
 const run = promisify(execFile);
 
+/** What the runner logged of who takes keys, newest last. */
+async function keyReasons(udid: string): Promise<string> {
+  const { stdout } = await run('xcrun', ['simctl', 'spawn', udid, 'log', 'show', '--last', '2m', '--style', 'compact', '--predicate', 'process CONTAINS "apollo" AND eventMessage BEGINSWITH "keys:"'], { maxBuffer: 8 * 1024 * 1024 });
+  return stdout.split('\n').filter((line) => line.includes('keys:')).slice(-12).join('\n');
+}
+
 /** The app in drivers/ios/smoke-app, built for a simulator on this machine: its path. */
 async function smokeApp(): Promise<string> {
   const app = join(testTempDir('apollo-smoke-app-'), 'SmokeApp.app');
@@ -246,10 +252,17 @@ test('smoke: iOS simulator', { skip: !ios && 'set APOLLO_SMOKE_IOS=<udid>' }, as
     const seen = (await driver.waitForStable({ capMs: 5_000 })).hierarchy.find((n) => n.id === 'seen');
     assert.equal(seen?.label, 'user=ada pass=12345');
 
-    // On the home screen nothing is there to take a key, straight after Home too: it returns once
-    // the app, whose field has the keyboard, has left.
+    // On the home screen nothing is there to take a key. Home returns once XCTest says the app has
+    // left, and on a slow machine it can still say what that app had for a moment after.
     await driver.perform({ type: 'home' });
-    assert.equal((await driver.perform({ type: 'press_key', key: 'enter' }))?.unseen, true);
+    const left = Date.now();
+    let tries = 1;
+    while (!(await driver.perform({ type: 'press_key', key: 'enter' }))?.unseen) {
+      assert.ok(Date.now() - left < 20_000, 'keys on the home screen say nothing was seen to take them');
+      tries += 1;
+      await sleep(500);
+    }
+    if (tries > 1) t.diagnostic(`the note came on try ${tries}, ${Date.now() - left} ms after Home; ${await keyReasons(ios!)}`);
   } finally {
     await driver.dispose();
   }

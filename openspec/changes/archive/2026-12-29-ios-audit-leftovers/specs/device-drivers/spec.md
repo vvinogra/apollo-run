@@ -76,12 +76,12 @@ To deal with a launch of one of Apple's apps on a real iPhone, the driver SHALL 
 - **WHEN** the launch of one of Apple's apps that no list names takes the driver with it
 - **THEN** the error says it may not be installed
 
-### Requirement: iOS Home returns once the app has left
-A Home press SHALL return only once the app that was in front is no longer in front, or after 5 seconds, so that the next observation and the next keys are not judged against it.
+### Requirement: iOS Home waits for the app to leave
+A Home press SHALL wait, up to 5 seconds, until XCTest no longer says that the app that was in front is in front, so that the next observation and the next keys are less often judged against it.
 
-#### Scenario: A slow machine
-- **WHEN** the agent presses Home and iOS takes more than a second to leave the app
-- **THEN** the press returns once the app has left, and the next keys are judged against the home screen
+#### Scenario: A slow transition
+- **WHEN** the agent presses Home and XCTest still says the app is in front
+- **THEN** the press returns once it no longer says so, or after 5 seconds
 
 ### Requirement: iOS toolbar buttons are listed
 An element of no size inside a toolbar SHALL NOT take what it holds out of the iOS element tree.

@@ -258,6 +258,8 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
   const exitOnce = (): void => {
     if (exited) return;
     exited = true;
+    // What a release above did not get to put back or stop stays that way: say what.
+    for (const line of driverSignals.whatIsLeft()) stderr.write(`warning: ${line}\n`);
     // What the drivers run and the release above did not get to end.
     driverSignals.killNow();
     deps.exit(EXIT_INTERRUPTED);

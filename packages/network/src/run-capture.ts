@@ -347,7 +347,7 @@ async function stopTap(tap: Tap, external: boolean, signal: AbortSignal): Promis
     problems.push(`stopping mitmdump failed: ${firstLine(err)}`);
   }
   const crash = tap.capture.crash;
-  // A cancelled run: Ctrl-C in a terminal sends SIGINT to mitmdump too; its clean shutdown is not a crash.
+  // A cancelled run: where a terminal's Ctrl-C reaches mitmdump too (Windows), its clean shutdown is not a crash.
   if (crash && !(signal.aborted && (crash.signal === 'SIGINT' || crash.exitCode === 0))) {
     // Not its stderr: a traceback can print a request with its URL, unmasked.
     const how = crash.signal ? `signal ${crash.signal}` : `code ${String(crash.exitCode)}`;

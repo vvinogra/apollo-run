@@ -131,6 +131,22 @@ test('iOS: an install after a launch the caller gave up on waits for the new run
   await driver.dispose();
 });
 
+test('iOS: a release while an install waits for a mend leaves nothing installed', async () => {
+  const { driver, rpc, host } = makeIos();
+  await driver.start();
+  const app = join(testTempDir('apollo-simapp-'), 'Example.app');
+  mkdirSync(app);
+  writeFileSync(join(app, 'Info.plist'), makeXmlPlist({ CFBundleIdentifier: 'com.example.app', CFBundleSupportedPlatforms: ['iPhoneSimulator'], DTPlatformName: 'iphonesimulator', MinimumOSVersion: '17.0', CFBundleShortVersionString: '1.0' }));
+  const abort = new AbortController();
+  rpc.on('launchApp', cancelledLaunch(abort));
+  rpc.on('getDriverInfo', () => { throw late(); });
+  await assert.rejects(driver.perform(launch('com.example.app'), abort.signal));
+  const installing = assert.rejects(driver.installApp(app), /disposed/);
+  await driver.dispose();
+  await installing;
+  assert.deepEqual(host.calls.filter((c) => c.args.includes('install') && c.args.includes(app)), []);
+});
+
 test('iOS: a cancelled launch that the runner came out of restarts nothing', async () => {
   const { driver, rpc, host } = makeIos();
   await driver.start();

@@ -213,6 +213,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     }
     // A mend still ending an app or replacing the runner would hold up what follows.
     await this.mended(signal);
+    this.assertAlive(); // released while waiting: nothing is installed then
     try {
       await this.simctl.install(this.udid, path, signal);
     } catch (e) {

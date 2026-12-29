@@ -325,7 +325,8 @@ that chains the step texts with the test, platform, screen size and the sha256 o
 looked at, below):
 
 - Every cached target must be found again on the live screen (visible, with the same ids, text,
-  label and hint), and every action must pass the same action policy as a live one.
+  label and hint), and every action must pass the same action policy as a live one. A target that is
+  not on the screen yet is looked for again for about 2.5 s.
 - When a target is gone or renamed, that step runs live from the current screen. If it passes, only
   that step's entry is rewritten. This is the self-heal.
 - A step that also asks to check something (`Verify ...`, `Tap Next and check ...`) is looked at

@@ -183,3 +183,14 @@ The look SHALL be shown the screens around the last replayed action other than a
 #### Scenario: The look writes a value down
 - **WHEN** the look at a replayed step answers with something to keep
 - **THEN** the later steps still replay
+
+### Requirement: An absent replay target is looked for again
+When no element of the screen matches a cached action's selector, replay SHALL observe again for about 2.5 s before it misses. It SHALL go on only when a later screen passes the same checks and the selector is re-found on it.
+
+#### Scenario: A dialog that draws late
+- **WHEN** the button of a permission dialog draws after the screen was judged settled
+- **THEN** the replay taps it once it is there
+
+#### Scenario: Gone for good
+- **WHEN** the target does not come back
+- **THEN** nothing is tapped and the step runs live

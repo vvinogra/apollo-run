@@ -1104,8 +1104,10 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       return {};
     } catch (err) {
       if (err instanceof DeviceResetError) {
-        // What cleanup could not do comes as the cause: the reset's reason does not say it.
-        if (err.cause instanceof AggregateError) warn(`releasing device ${who} after test ${testId}: ${err.cause.errors.map(messageOf).join('; ')}`);
+        // What cleanup could not do comes as the cause. The reset's reason says one of them, a driver
+        // that did not stop, and that one is not said twice.
+        const rest = err.cause instanceof AggregateError ? err.cause.errors.map(messageOf).filter((m) => !err.message.includes(m)) : [];
+        if (rest.length > 0) warn(`releasing device ${who} after test ${testId}: ${rest.join('; ')}`);
         quarantined.set(driver.device.id, err.message);
         const message = `device ${who} is quarantined after test ${testId}, later tests do not use it: ${err.message}`;
         warn(message);

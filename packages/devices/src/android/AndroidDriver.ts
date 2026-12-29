@@ -550,7 +550,7 @@ export class AndroidDriver extends GrpcDriverBase {
         return false; // the driver mocks the GPS provider
       case 'set_locale':
         assertLocale(action.locale);
-        await this.restoreAtDispose('system locales', () => this.readLocales(signal), signal);
+        await this.restoreAtDispose('system locales', () => this.readLocales(signal), signal, true);
         return false; // the driver changes the configuration through UiAutomation's shell identity
       case 'rotate':
         await this.restoreAtDispose('rotation', () => this.readRotation(signal), signal);
@@ -1041,6 +1041,7 @@ export class AndroidDriver extends GrpcDriverBase {
       || await this.adb.getprop(this.serial, 'persist.sys.locale', { signal })
       || await this.adb.getprop(this.serial, 'ro.product.locale', { signal });
     if (!locales) throw new Error('the device reports no locale');
+    this.restoresNeedDriver = true; // it is the driver that sets the locale
     return async (s) => {
       // The change may have failed, or set what was there already: then nothing is written.
       if (await stored(this.baseAdb, s) === before) return;
@@ -1052,7 +1053,7 @@ export class AndroidDriver extends GrpcDriverBase {
   private async keepPermissions(appId: string, permissions: string[], signal?: AbortSignal): Promise<void> {
     const fresh = permissions.filter((p) => !this.keptPermissions.has(`${appId} ${p}`));
     if (fresh.length === 0) return;
-    await this.restoreAtDispose(`permissions of ${appId} (${fresh.join(', ')})`, () => this.readPermissions(appId, fresh, signal), signal);
+    await this.restoreAtDispose(`permissions of ${appId} (${fresh.join(', ')})`, () => this.readPermissions(appId, fresh, signal), signal, true);
     for (const p of fresh) this.keptPermissions.add(`${appId} ${p}`);
   }
 
@@ -1073,6 +1074,7 @@ export class AndroidDriver extends GrpcDriverBase {
         before[permission] = sdk >= 30 ? 'unset' : 'deny';
       }
     }
+    if (Object.keys(before).length > 0) this.restoresNeedDriver = true; // it is the driver that sets them
     return async (s) => {
       if (Object.keys(before).length === 0) return;
       await this.write('setPermissions', { packageName: appId, permissions: toProtoPermissions(before) }, s);

@@ -666,3 +666,97 @@ test('a recorder and a log stream are killed before a second signal ends the pro
     await driver.dispose().catch(() => undefined);
   }
 });
+
+// ---- The locale and permissions are changed by the driver, so their restores need it ----
+
+/**
+ * An Android session that rotated and changed the locale or the camera permission, and with `mocked`
+ * a location too, under a registry like the run's: a signal does not end the process.
+ */
+async function changedSession(change: 'locale' | 'permission', mocked: boolean) {
+  const said: string[] = [];
+  const signals = new SignalCleanup(new EventEmitter() as unknown as NodeJS.Process, () => {}, 20_000, (m) => said.push(m));
+  let value = change === 'locale' ? 'en-US' : 'allow';
+  const host = androidHost({
+    'dumpsys package com.example.app': DUMP,
+    'settings get system user_rotation': '0\n',
+    'settings get system accelerometer_rotation': '1\n',
+  });
+  host.hooks.push((c) => (c.args.join(' ').endsWith('shell settings get system system_locales') ? ok(`${change === 'locale' ? value : 'en-US'}\n`) : undefined));
+  const { driver, rpc } = makeAndroid({ host, signals });
+  /** Set by a test: what every driver call below does before it answers. */
+  const before: { call?: (method: string) => Promise<void> } = {};
+  for (const method of ['getDriverInfo', 'setLocale', 'setPermissions', 'setLocation'] as const) {
+    rpc.on(method, async (req) => {
+      await before.call?.(method);
+      if (method === 'getDriverInfo') return { success: true, capabilities: ['reset_location'], deviceId: androidDevice.id };
+      if (method === 'setLocale') value = (req as { locale: string }).locale;
+      if (method === 'setPermissions') value = (req as { permissions: Record<string, string> }).permissions['android.permission.CAMERA']!;
+      return { success: true };
+    });
+  }
+  await driver.start();
+  await driver.perform({ type: 'rotate', orientation: 'landscape' });
+  await driver.perform(change === 'locale'
+    ? { type: 'set_locale', locale: 'de-DE' }
+    : { type: 'set_permissions', appId: 'com.example.app', permissions: { camera: 'deny' } });
+  if (mocked) await driver.perform({ type: 'set_location', lat: 1, lon: 2 });
+  const stops = (): number => host.adbCommands().filter((c) => c.includes('force-stop app.apollo.android')).length;
+  const atStart = stops();
+  return {
+    driver, rpc, host, signals, said, before,
+    method: change === 'locale' ? 'setLocale' : 'setPermissions',
+    value: () => value,
+    stopped: () => stops() > atStart,
+  };
+}
+
+for (const change of ['locale', 'permission'] as const) {
+  for (const mocked of [false, true]) {
+    const beside = `${mocked ? 'with' : 'without'} a mocked location`;
+
+    test(`android: Ctrl-C with a dead driver still puts the ${change} back, ${beside}`, async () => {
+      const s = await changedSession(change, mocked);
+      // Dead until the host has connected to another driver.
+      const next = s.rpc.connects + 1;
+      s.before.call = async () => { if (s.rpc.connects < next) throw Object.assign(new Error('gone'), { code: 14 }); };
+      await s.signals.handle('SIGINT');
+      await s.driver.dispose();
+      assert.equal(s.value(), change === 'locale' ? 'en-US' : 'allow');
+      assert.deepEqual(s.said, []);
+    });
+
+    test(`android: a second Ctrl-C ends the wait for a ${change} a hung driver does not put back, ${beside}`, async () => {
+      const s = await changedSession(change, mocked);
+      let answer = (): void => {};
+      const held = new Promise<void>((resolve) => { answer = resolve; });
+      s.before.call = async (method) => { if (method === s.method) await held; };
+      const handled = s.signals.handle('SIGINT');
+      await new Promise((r) => setTimeout(r, 100));
+      s.signals.hurry();
+      const second = Date.now();
+      await handled;
+      assert.ok(Date.now() - second < 2_500, 'the hung driver is not waited for');
+      assert.ok(s.stopped(), 'the driver is stopped');
+      assert.equal(s.host.forwards.size, 0);
+      assert.ok(s.host.adbCommands().includes('shell settings put system accelerometer_rotation 1'), 'the rotation is put back');
+      assert.match(s.said.join('\n'), change === 'locale' ? /restore system locales/ : /restore permissions of com\.example\.app/);
+      answer();
+      await s.driver.dispose().catch(() => undefined);
+    });
+  }
+
+  test(`android: one Ctrl-C with a mocked location puts the ${change} back before the driver is stopped`, async () => {
+    const s = await changedSession(change, true);
+    let stoppedUnderIt: boolean | undefined;
+    s.before.call = async (method) => {
+      if (method !== s.method) return;
+      await new Promise((r) => setTimeout(r, 100));
+      stoppedUnderIt = s.stopped();
+    };
+    const handled = s.signals.handle('SIGINT');
+    await s.driver.dispose();
+    await handled;
+    assert.equal(stoppedUnderIt, false);
+  });
+}

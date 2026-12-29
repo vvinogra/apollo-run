@@ -526,6 +526,29 @@ test('releaseAll shuts the pool: waiting and new acquires fail and freed devices
   assert.deepEqual(pool.leased(), []);
 });
 
+test('releaseAll waits for a release already under way', async () => {
+  let finish = (): void => {};
+  const held = new Promise<void>((resolve) => { finish = resolve; });
+  const pool = new LocalDevicePool({
+    lockDir: testTempDir('apollo-locks-'), pollMs: 10,
+    discover: async () => devices,
+    createDriver: async (d) => {
+      const driver = fakeDriver(d, []);
+      const dispose = driver.dispose.bind(driver);
+      driver.dispose = async (opts) => { await held; await dispose(opts); };
+      return driver;
+    },
+  });
+  const releasing = pool.release(await pool.acquire({ platform: 'android' }));
+  let shut = false;
+  const closing = pool.releaseAll().then(() => { shut = true; });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(shut, false, 'the release is not done');
+  finish();
+  await Promise.all([releasing, closing]);
+  assert.deepEqual(pool.leased(), []);
+});
+
 test('releaseAll aborts a driver being created and waits for it to give the device back', async () => {
   const lockDir = testTempDir('apollo-locks-');
   const log: string[] = [];

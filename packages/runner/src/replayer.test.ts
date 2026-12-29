@@ -1525,7 +1525,7 @@ test('pro: the look at a replayed step gets its action\'s message and one that a
   assert.equal(second.res.status, 'passed', second.res.message);
   assert.equal(second.res.cache!.hits, 1);
   const judged = userText(second.requests.at(-1));
-  assert.match(judged, /Screen when the agent finished:\n[\s\S]*"Saved"[\s\S]*Screen seen while waiting[\s\S]*"Synced"[\s\S]*Screen now:/);
+  assert.match(judged, /Screen when the agent finished \(seen 2nd\):\n[\s\S]*"Saved"[\s\S]*Screen seen while waiting[\s\S]*"Synced"[\s\S]*Screen now:/);
   assert.doesNotMatch(judged.split('Screen now:')[1]!, /"(Saved|Synced)"/);
 });
 

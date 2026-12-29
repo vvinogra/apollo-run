@@ -97,8 +97,8 @@ export interface VerifyInput {
   first?: Observation;
   /** With `first`: how many of `waits`, the newest ones, were seen after it (ActionScreens.sinceFirst). */
   sinceFirst?: number;
-  /** Screens above that the app came back to after ones listed below them (ActionScreens.again). */
-  again?: readonly Observation[];
+  /** The screens above in the order they were on (ActionScreens.order). */
+  order?: readonly string[];
   /** Whether `first` is shown with its screenshot (default true). */
   firstScreenshot?: boolean;
   /** What was done in this step, oldest first. Structured: never planner-written text. */
@@ -160,7 +160,7 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
     limits: { ...input.limits, maxEditableChars: input.limits?.maxEditableChars ?? DEFAULT_PLANNER_EDITABLE_CHARS },
     ...(input.platform ? { platform: input.platform } : {}),
   });
-  const noted = screenNotes(input.again ?? []);
+  const noted = screenNotes(input.order);
   const now = format(input.observation);
   const before = input.before ? format(input.before) : undefined;
   const drawn = input.drawn ?? [];

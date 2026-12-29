@@ -640,33 +640,22 @@ export function screensAfter(
   if (!last) return undefined;
   let waits = last.waits ?? [];
   let drawn = last.drawn ?? [];
-  let again = last.again ?? [];
   // A first wait that stands for an action is walked from its start; an action's screens end on `after`.
-  let latest = previous ? previous.latest ?? previous.after : before;
+  const order = [...(last.order ?? [elementFingerprint(last.before)])];
+  const shown = (print: string): void => { if (order.at(-1) !== print) order.push(print); };
+  if (previous && !last.order) shown(elementFingerprint(last.after));
   let added = 0;
   for (const seen of [before, after]) {
     // By the elements alone: on an opaque screen the fingerprint holds the pixels too.
     const print = elementFingerprint(seen);
-    // In the order they are listed.
+    shown(print);
     const listed = [last.before, last.after, ...waits];
-    const known = listed.find((o) => elementFingerprint(o) === print);
-    if (!known) {
+    if (!listed.some((o) => elementFingerprint(o) === print)) {
       waits = [...waits, seen].slice(-MAX_WAIT_SCREENS);
       added++;
-      latest = seen;
-      continue;
-    }
-    if (elementFingerprint(latest) !== print && listed.indexOf(latest) > listed.indexOf(known)) {
-      // The check's own first wait may list the screen again at a later place: that listing is marked too.
-      const own = last.first && elementFingerprint(last.first) === print ? [last.first] : [];
-      for (const listing of [known, ...own]) if (!again.includes(listing)) again = [...again, listing];
-    }
-    latest = known;
-    if ([...listed, ...drawn].every((o) => !samePixels(o, seen))) drawn = [...drawn, seen].slice(-MAX_DRAWN_SCREENS);
+    } else if ([...listed, ...drawn].every((o) => !samePixels(o, seen))) drawn = [...drawn, seen].slice(-MAX_DRAWN_SCREENS);
   }
-  // Not of a screen no longer listed, which `waits` let go of.
-  again = again.filter((o) => o === last.before || o === last.after || o === last.first || waits.includes(o));
-  return { ...last, waits, drawn, latest, ...(again.length ? { again } : {}), ...(last.first ? { sinceFirst: (last.sinceFirst ?? 0) + added } : {}) };
+  return { ...last, waits, drawn, order, ...(last.first ? { sinceFirst: (last.sinceFirst ?? 0) + added } : {}) };
 }
 
 /** Usage a model error reports for calls that were charged before it failed. */
@@ -1046,6 +1035,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   let lastAct: ActionScreens | undefined = input.observeOnly ? input.ended : input.acted;
   /** A check after a step that only waited has no device action before it either: its first wait is still to come. */
   let ownWait = input.observeOnly === true && input.ended?.waited === true;
+  /** With observeOnly: the screen after this check's own first wait. */
+  let firstWaited: Observation | undefined;
   // An earlier look's own first wait is not this one's: `ended` may carry it.
   if (lastAct?.first) {
     const { first: _earlier, sinceFirst: _since, ...screens } = lastAct;
@@ -1076,9 +1067,9 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       if (kept && !drawn.includes(kept) && elementFingerprint(before) === elementFingerprint(kept) && !samePixels(before, kept) && !samePixels(kept, now)) drawn.unshift(kept);
     }
     if (input.observeOnly && !first && !waits.length && !drawn.length && !(changed && differs(after, now))) return undefined;
-    // The current screen is given last, so it says itself that the app came back to it.
-    const again = (lastAct.again ?? []).filter((seen) => elementFingerprint(seen) !== elementFingerprint(now));
-    return { before, after, changed, waits, drawn, ...(again.length ? { again } : {}), ...(first ? { first, sinceFirst } : {}), ...(waited ? { waited } : {}) };
+    // The current screen is given last, so it says itself when it was on.
+    const order = lastAct.order?.at(-1) === elementFingerprint(now) ? lastAct.order.slice(0, -1) : lastAct.order;
+    return { before, after, changed, waits, drawn, ...(order ? { order } : {}), ...(first ? { first, sinceFirst } : {}), ...(waited ? { waited } : {}) };
   };
   try {
     signal.throwIfAborted();
@@ -1136,6 +1127,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
           goal, observation: current, policy, scrub,
           ...(input.observeOnly ? { observeOnly: true } : {}),
           ...(input.observeOnly && lookBack(current) ? { ended: lookBack(current)! } : {}),
+          // That screen may be dropped from `ended` as the one now, whose list holds the interactive elements only.
+          ...(firstWaited && elementFingerprint(firstWaited) === elementFingerprint(current) ? { stayed: true } : {}),
           ...unsupported,
           ...(previous ? { previousObservation: previous } : {}),
           ...(lastPlan ? { lastPlan } : {}),
@@ -1204,7 +1197,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
             ...(act ? { before: act.before } : {}),
             ...(act?.changed && differs(act.after, final) ? { finished: act.after } : {}),
             ...(act?.waits?.length ? { waits: act.waits } : {}),
-            ...(act?.again ? { again: act.again } : {}),
+            ...(act?.order ? { order: act.order } : {}),
             ...(act?.drawn?.length ? { drawn: act.drawn } : {}),
             ...(act?.drawn?.includes(act.after) ? { drawnEnd: act.after } : {}),
             ...(act?.first ? { first: act.first, sinceFirst: act.sinceFirst ?? 0 } : {}),
@@ -1402,6 +1395,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       // A check's first wait stands for an action when none came before it, changed or not.
       const wait = attempted.every((a) => a.action.type === 'wait');
       lastAct = screensAfter(lastAct, { wait, before: actOn, after: current, changed }, input.observeOnly || changed);
+      if (input.observeOnly && wait) firstWaited ??= current;
       if (ownWait && wait && lastAct) {
         ownWait = false;
         if (differs(actOn, current)) lastAct = { ...lastAct, first: current };

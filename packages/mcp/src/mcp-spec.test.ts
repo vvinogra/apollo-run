@@ -651,6 +651,11 @@
 // Requirement: A gone wait takes two readings
 // Scenario: A list caught while it reloads
 //   packages/mcp/src/host-wait.test.ts > wait_for_condition gone: one reading without the element is not enough (a list caught while it reloads)
+// Requirement: Giving a device back and stopping a recording report progress
+// Scenario: A release that starts a driver again
+//   packages/mcp/src/host-recording.test.ts > record_screen stop and release_device send progress while a slow recorder or driver is given time
+// Scenario: A recorder that does not stop
+//   packages/mcp/src/host-recording.test.ts > record_screen stop and release_device send progress while a slow recorder or driver is given time
 //
 // Requirement text with no scenario of its own: SIGHUP and SIGINT (stdio.test.ts > ${signal} shuts the
 // server down gracefully), no secret value in results (runs.test.ts > secrets: env secret values never

@@ -29,7 +29,8 @@ import kotlin.math.roundToInt
  *
  * The settled frame itself is returned as the screenshot. The hierarchy is read between the two
  * matching frames, so both show the same screen. Each read of the hierarchy waits for a quiet screen
- * first, for at most as long as the cap leaves (and never past UiAutomator's own 10 s).
+ * first, for at most as long as the cap leaves (and never past UiAutomator's own 10 s); the last
+ * read of a screen that did not settle does not wait once the cap is used up.
  */
 object StableObserver {
     const val DEFAULT_POLL_MS = 100L
@@ -37,7 +38,6 @@ object StableObserver {
     const val THUMB_LONG_EDGE = 160
     const val CELL_THRESHOLD = 24
     private const val QUIET_CHECK_MS = 10L
-    private const val QUIET_ANSWER_MS = 100L
 
     class Result(
         val screenshot: String,
@@ -109,10 +109,11 @@ object StableObserver {
          * UiAutomation keeps the time of the last event but shows it only through waitForIdle, which
          * returns at once when the last event is at least the idle time ago. Asking for
          * [QUIET_CHECK_MS] more than has passed since [since] is met only if nothing came since. When
-         * something did, the call can sleep far past its timeout ([answerWithin]): it is not waited for.
+         * something did, the call can sleep far past its timeout ([answerWithin]): it is given up at
+         * the limit, so the wait does not run past its cap.
          */
-        override fun quietSince(since: Long) =
-            answerWithin(QUIET_ANSWER_MS) { waitForIdle(now() - since + QUIET_CHECK_MS, QUIET_CHECK_MS) }
+        override fun quietSince(since: Long, limitMs: Long) =
+            answerWithin(limitMs) { waitForIdle(now() - since + QUIET_CHECK_MS, QUIET_CHECK_MS) }
 
         override fun capture(): Frame? = DeviceActions.takeScreenshotWithRetry()?.let { Frame(it, thumbnail(it)) }
         override fun same(a: Frame, b: Frame) = StableObserver.same(a.thumb, b.thumb)

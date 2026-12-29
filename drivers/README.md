@@ -154,11 +154,14 @@ Android:
   right holds the number when its separator and digits do.
 - `ObserveWhenStable` settles the screen on the device (`StableObserver.kt`, `SettledRead.kt`)
   and ends at its cap. `UiAutomation.waitForIdle` sleeps past its timeout when asked whether
-  it has been quiet for a long time, so that question is given up after 100 ms.
+  it has been quiet since a moment ago and was not, so that question is given up after 100 ms.
+  The first matching pair that events spoil is asked about for longer, with what the cap leaves
+  beyond a second: a screen drawn late is often drawn during that sleep.
 - A read of the elements (`GetHierarchy`, `GetScreenshotAndHierarchy`, each read in a settle
   wait) waits for a quiet screen for its own limit and then lists the window roots itself:
   `UiDevice.getWindowRoots` waits up to 10 s first, on a setting for the whole process. A plain
-  read gives the wait 2 s; a settle wait gives what its cap leaves, at least 500 ms.
+  read gives the wait 2 s; a settle wait gives what its cap leaves, at least 500 ms between two
+  frames, and nothing to the last read of a screen that did not settle.
 - Toasts are not listed as elements, and the driver does not listen for them: Android
   sends the toast event even for a toast it then fails to draw, with no bounds and no word of
   when it goes.

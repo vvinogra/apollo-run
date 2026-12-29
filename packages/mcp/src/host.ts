@@ -837,7 +837,8 @@ export class HostSessions {
     const busy = choice.filter((d) => leased.has(d.id));
     const free = choice.filter((d) => !leased.has(d.id));
     if (free.length === 0 && busy.length > 0) {
-      const every = busy.length === matching.length ? 'every matching device' : 'every usable matching device';
+      const away = [...usable].some((d) => !choice.includes(d)) ? ' not behind a remote adb server' : '';
+      const every = busy.length === matching.length ? 'every matching device' : `every usable matching device${away}`;
       const which = busy.length === 1 ? `device ${busy[0]!.id} is` : `${every} (${busy.map((d) => d.id).join(', ')}) is`;
       throw new HostRefusal(`${which} in use by a run of this server; wait for the run to end (get_run) or stop it (stop_run), then acquire again`, 'busy');
     }

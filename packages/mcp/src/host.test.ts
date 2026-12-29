@@ -2060,6 +2060,17 @@ test('host-agent: a remote server\'s device is no free one while a run uses a ne
   await call(w, 'get_run', { runId: run.runId, waitS: 10 });
 });
 
+test('host-agent: the busy refusal does not call a remote server\'s free device busy', async (t) => {
+  const near = (id: string): DeviceInfo => ({ id, platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' });
+  const files = { '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n', '.apollo/tests/b.yaml': 'name: B\nsteps:\n  - Tap Next\n' };
+  const w = await world(t, files, { devices: [REMOTE, near('emulator-5556'), near('emulator-5558')], scripts: { a: ['hang'], b: ['hang'] } });
+  const { out: run } = await call<{ runId: string }>(w, 'run_tests', { tests: ['a.yaml', 'b.yaml'], shards: 2 });
+  await until('the run to lease both nearer devices', () => w.drivers.length === 2);
+  await refused(w, 'acquire_device', { app: SHOP_APP }, /^busy: every usable matching device not behind a remote adb server \(emulator-5556, emulator-5558\) is in use/);
+  await call(w, 'stop_run', { runId: run.runId });
+  await call(w, 'get_run', { runId: run.runId, waitS: 10 });
+});
+
 test('host-agent: a run is refused when only a remote server\'s device is left beside the held one, as it would wait for that one', async (t) => {
   const sim: DeviceInfo = { id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' };
   const files = { '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n', '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n' };

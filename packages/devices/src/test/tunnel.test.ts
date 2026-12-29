@@ -131,6 +131,25 @@ test('a check removes what a killed process left, and no other forward', async (
   assert.deepEqual(fake.forwards, others);
 });
 
+test('a check removes its own process\'s forward that was made too late, not one still under way', async () => {
+  const late: Forward = { serial: 'emulator-5554', local: 'tcp:40004', remote: `localabstract:apollo-probe-${process.pid}-0a1b2c3d` };
+  const fake = fakeAdb({ local: true, forwards: [late] });
+  let release = (): void => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  // The first check stays under way while the second one runs, and finds its forward still there.
+  const first = forwardsElsewhere(fake.adb(), 'emulator-5554', { isListening: async () => (await held, true) });
+  try {
+    while (fake.forwards.length < 2) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(await forwardsElsewhere(fake.adb(), 'emulator-5554'), false);
+    assert.equal(fake.forwards.length, 1, 'the late one is gone, the one under way is not');
+    assert.notEqual(fake.forwards[0]!.local, late.local);
+  } finally {
+    release(); // else a failure here leaves the first check, and the test file, waiting
+  }
+  assert.equal(await first, false);
+  assert.deepEqual(fake.forwards, []);
+});
+
 test('the tunnel check runs only when asked, on a ready device of a server that counts as local', async () => {
   const unasked = fakeAdb();
   await discoverAndroid(unasked.adb());

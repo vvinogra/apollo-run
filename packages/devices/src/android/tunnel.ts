@@ -8,6 +8,9 @@ const CHECK_TIMEOUT_MS = 3_000;
 /** The device side of a check's forward: a socket nothing listens on, named after the process that made it. */
 const PROBE = /^localabstract:apollo-probe-(\d+)-[0-9a-f]+$/;
 
+/** The device sides of this process's checks that are still under way. */
+const running = new Set<string>();
+
 /**
  * Whether an adb server that counts as local opens its forwards somewhere else, as one reached
  * through a tunnel does. A throwaway forward on `serial` (`tcp:0`, to a socket name of its own)
@@ -26,25 +29,32 @@ export async function forwardsElsewhere(
   const name = `localabstract:apollo-probe-${process.pid}-${randomBytes(4).toString('hex')}` as const;
   let port: number | undefined;
   let refused = false;
+  running.add(name);
   try {
-    port = await adb.forwardAnyPort(serial, name, timeoutMs);
-    refused = !(await isListening(port));
-  } catch {
-    // Not forwarded, or not known to be: nothing is proved.
+    try {
+      port = await adb.forwardAnyPort(serial, name, timeoutMs);
+      refused = !(await isListening(port));
+    } catch {
+      // Not forwarded, or not known to be: nothing is proved.
+    }
+    const held = await adb.listForwards(undefined, AbortSignal.timeout(timeoutMs)).catch(() => []);
+    const elsewhere = refused && held.some((f) => f.local === `tcp:${port}` && f.remote === name);
+    // Without its port (adb did not print it in time, yet may have made the forward), it is found by name.
+    const left = held.filter((f) => f.remote === name || isLeftBehind(f.remote)).map((f) => ({ serial: f.serial, port: Number(f.local.slice('tcp:'.length)) }));
+    if (port !== undefined && !left.some((f) => f.port === port)) left.push({ serial, port });
+    for (const f of left) await adb.removeForward(f.serial, f.port, timeoutMs).catch(() => undefined);
+    return elsewhere;
+  } finally {
+    running.delete(name);
   }
-  const held = await adb.listForwards(undefined, AbortSignal.timeout(timeoutMs)).catch(() => []);
-  const elsewhere = refused && held.some((f) => f.local === `tcp:${port}` && f.remote === name);
-  // Without its port (adb did not print it in time, yet may have made the forward), it is found by name.
-  const left = held.filter((f) => f.remote === name || isLeftBehind(f.remote)).map((f) => ({ serial: f.serial, port: Number(f.local.slice('tcp:'.length)) }));
-  if (port !== undefined && !left.some((f) => f.port === port)) left.push({ serial, port });
-  for (const f of left) await adb.removeForward(f.serial, f.port).catch(() => undefined);
-  return elsewhere;
 }
 
-/** A check's forward whose process is gone. */
+/** A forward no check will remove any more: its process is gone, or it is this one's and that check is over. */
 function isLeftBehind(remote: string): boolean {
   const pid = Number(PROBE.exec(remote)?.[1]);
   if (!pid) return false;
+  // adb may make a forward after the wait for it is over, so it was in no list then.
+  if (pid === process.pid) return !running.has(remote);
   try {
     process.kill(pid, 0);
     return false;

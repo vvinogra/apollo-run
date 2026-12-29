@@ -601,7 +601,7 @@ When a tool leaves part of its result out, the result SHALL say how to get it. T
 - **THEN** warnings says how many are not listed and names tests, tags and platform
 
 ### Requirement: Truthful tool annotations
-Every tool's hints SHALL match what it does in its widest use. `readOnlyHint` SHALL be true only when a call changes nothing on a device, in the workspace or on this machine, the session's own bookkeeping aside; `destructiveHint` when it may replace or remove something it does not put back; `openWorldHint` when it calls a model provider or makes the app under test run. `idempotentHint` SHALL be false for a read-only tool whose repeated call reads a different window.
+Every tool's hints SHALL match what it does in its widest use. `readOnlyHint` SHALL be true only when a call changes nothing on a device, in the workspace or on this machine, its bookkeeping and an adb probe forward it removes aside; `destructiveHint` when it may replace or remove something it does not put back; `openWorldHint` when it calls a model provider or makes the app under test run. `idempotentHint` SHALL be false for a read-only tool whose repeated call reads a different window.
 
 #### Scenario: Requests listed again and again
 - **WHEN** the agent calls get_network_requests several times in a captured session

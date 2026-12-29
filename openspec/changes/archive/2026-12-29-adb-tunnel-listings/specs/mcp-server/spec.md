@@ -57,3 +57,26 @@
 #### Scenario: A nearer device used by a run
 - **WHEN** a run holds the only local device and a remote server has a free one
 - **THEN** `acquire_device` is refused, saying a run uses the device
+
+### Requirement: Truthful tool annotations
+Every tool's hints SHALL match what it does in its widest use. `readOnlyHint` SHALL be true only when a call changes nothing on a device, in the workspace or on this machine, its bookkeeping and an adb probe forward it removes aside; `destructiveHint` when it may replace or remove something it does not put back; `openWorldHint` when it calls a model provider or makes the app under test run. `idempotentHint` SHALL be false for a read-only tool whose repeated call reads a different window.
+
+#### Scenario: Requests listed again and again
+- **WHEN** the agent calls get_network_requests several times in a captured session
+- **THEN** mitmdump is not restarted and the device proxy is not set again, and get_network_requests is annotated read-only
+
+#### Scenario: Acquire a device
+- **WHEN** a host lists the tools
+- **THEN** acquire_device is annotated destructive: it clears the Android log buffer and, with captureNetwork, replaces the device's HTTP proxy
+
+#### Scenario: Install and launch
+- **WHEN** a host lists the tools
+- **THEN** install_app is annotated destructive and open-world, as act_on_device is: it replaces the installed build and launches the app, which may reach the network
+
+#### Scenario: Fault rules
+- **WHEN** a host lists the tools
+- **THEN** set_network_faults is annotated destructive: a call replaces the active rules, and the rules make requests of every app on the device fail
+
+#### Scenario: Reads that move a mark
+- **WHEN** a host lists the tools
+- **THEN** get_app_logs and get_network_requests (`last_read`), observe_device (`changes`) and wait_for_condition are annotated read-only and not idempotent

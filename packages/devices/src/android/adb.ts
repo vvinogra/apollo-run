@@ -288,8 +288,8 @@ export class Adb {
   }
 
   /** Remove one forward. Missing forwards are fine; other failures are reported. */
-  async removeForward(serial: string, localPort: number): Promise<void> {
-    const r = await this.run(serial, ['forward', '--remove', `tcp:${localPort}`], { timeoutMs: 15_000 });
+  async removeForward(serial: string, localPort: number, timeoutMs = 15_000): Promise<void> {
+    const r = await this.run(serial, ['forward', '--remove', `tcp:${localPort}`], { timeoutMs });
     if (r.code !== 0 && !/not found|no devices|offline/i.test(r.stderr + r.stdout)) {
       throw new Error(`adb forward --remove tcp:${localPort} failed: ${r.stderr.trim()}`);
     }

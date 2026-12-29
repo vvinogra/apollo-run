@@ -112,7 +112,8 @@ export async function world(t: { after(fn: () => Promise<void>): void }, files: 
       if (!device) throw new Error(`no free device for ${JSON.stringify(filter)}`);
       // As LocalDevicePool: once the device is held, startSignal bounds its driver's creation.
       const starting = hooks?.startSignal?.(device) ?? signal;
-      await opts.beforeStart?.(starting);
+      // No await between the choice and leases.set unless a test asks: two acquires at once never take one device.
+      if (opts.beforeStart) await opts.beforeStart(starting);
       const app = new FakeApp(opts.app?.() ?? loginApp({ email: EMAIL, password: PASSWORD }));
       const setLockedPackage = (appId: string | undefined, o?: { allowedSchemes?: readonly string[] }): void => {
         w.locks.push({ appId, schemes: [...(o?.allowedSchemes ?? [])] });

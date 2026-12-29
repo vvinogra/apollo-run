@@ -25,7 +25,7 @@ export const ANDROID_HELPER_PACKAGES: readonly string[] = [ANDROID_DRIVER_PACKAG
 export interface AdbOptions {
   /** Path to adb. Default: $ANDROID_HOME/platform-tools/adb, else `adb` on PATH. */
   adbPath?: string;
-  /** adb server host (`-H`). Default: $ADB_SERVER_HOST; unset: adb's own choice (local, or $ANDROID_ADB_SERVER_ADDRESS). */
+  /** adb server host (`-H`). Default: $ADB_SERVER_HOST; unset: adb's own choice (see the constructor). */
   serverHost?: string;
   /** adb server port (`-P`). Default: $ANDROID_ADB_SERVER_PORT, unset = 5037. */
   serverPort?: number;

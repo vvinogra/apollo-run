@@ -9,6 +9,9 @@ plugins {
     id("com.google.protobuf")
 }
 
+val protocVersion = "3.25.1"
+val grpcPluginVersion = "1.62.2"
+
 android {
     namespace = "app.apollo.android"
     compileSdk = 36
@@ -76,11 +79,11 @@ android {
 
 protobuf {
     protoc {
-        artifact = "com.google.protobuf:protoc:3.25.1"
+        artifact = "com.google.protobuf:protoc:$protocVersion"
     }
     plugins {
         create("grpc") {
-            artifact = "io.grpc:protoc-gen-grpc-java:1.62.2"
+            artifact = "io.grpc:protoc-gen-grpc-java:$grpcPluginVersion"
         }
     }
     generateProtoTasks {
@@ -97,6 +100,27 @@ protobuf {
             }
         }
     }
+}
+
+// Gradle checks every download against ../gradle/verification-metadata.xml. protoc, its gRPC plugin
+// and aapt2 are a different file on each host, and a build fetches only its own. This task fetches
+// all of them, so that a regenerated list passes on every host (drivers/README.md).
+val hostTools = configurations.detachedConfiguration(
+    *(
+        listOf("linux-x86_64", "linux-aarch_64", "osx-x86_64", "osx-aarch_64", "windows-x86_64").flatMap {
+            listOf(
+                "com.google.protobuf:protoc:$protocVersion:$it@exe",
+                "io.grpc:protoc-gen-grpc-java:$grpcPluginVersion:$it@exe",
+            )
+        } +
+            // aapt2 goes with the Android plugin in ../build.gradle.kts.
+            listOf("linux", "osx", "windows").map { "com.android.tools.build:aapt2:8.1.4-10154469:$it@jar" }
+        ).map { dependencies.create(it) }.toTypedArray()
+)
+
+tasks.register("fetchHostTools") {
+    val tools: FileCollection = hostTools
+    doLast { tools.files }
 }
 
 android.sourceSets {

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { FINGER_HOLD_MS, fingerprintEnrolled, isWirelessAdbSerial } from '../android/AndroidDriver.js';
 import { FakeClock, FakeHost } from '../testing/fakes.js';
 import { DriverActionError, DriverNotReadyError } from '../types.js';
-import { androidDevice, makeAndroid, makeIos } from './helpers.js';
+import { androidDevice, makeAndroid, makeIos, testTempDir } from './helpers.js';
 
 const ENROLLED = 'Fingerprint Manager state:\n{"service":"Fingerprint Manager","prints":[{"id":0,"count":1,"accept":3,"reject":0,"acceptCrypto":0,"rejectCrypto":0,"lockout":0,"permanentLockout":0}]}';
 const EMPTY = '{"service":"Fingerprint Manager","prints":[{"id":0,"count":0,"accept":0,"reject":0}]}';
@@ -700,6 +700,24 @@ test('android capture proxy: no forwards to the device with an adb server on ano
   assert.equal(named.driver.forwardToDevice, undefined, 'a forward would open on the other computer');
   assert.equal(named.driver.remoteAdbServer, true);
   assert.equal(makeAndroid({ host: new FakeHost() }).driver.remoteAdbServer, undefined);
+});
+
+test('android recording: scrcpy gets the adb server that -H and -P give adb, through variables adb reads', async () => {
+  const scrcpyEnv = async (env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv | undefined> => {
+    const host = new FakeHost();
+    const { driver } = makeAndroid({ host, adb: new Adb({ adbPath: 'adb', run: host.run, env }) });
+    await driver.startRecording(join(testTempDir('apollo-rec-'), 'v.mp4'));
+    await driver.stopRecording();
+    await driver.dispose();
+    return host.spawned.find((c) => c.file === 'scrcpy')!.env;
+  };
+  const socket = { ADB_SERVER_SOCKET: 'tcp:10.0.0.9:5037', PATH: '/bin' };
+  // scrcpy runs adb without flags: the socket adb passes over for -P must not reach it.
+  assert.deepEqual(await scrcpyEnv({ ...socket, ANDROID_ADB_SERVER_PORT: '5038' }), { PATH: '/bin', ANDROID_ADB_SERVER_PORT: '5038' });
+  // ADB_SERVER_HOST is apollo-run's variable, so scrcpy's adb is told in its own.
+  assert.deepEqual(await scrcpyEnv({ ...socket, ADB_SERVER_HOST: '10.0.0.2' }), { PATH: '/bin', ADB_SERVER_HOST: '10.0.0.2', ANDROID_ADB_SERVER_ADDRESS: '10.0.0.2' });
+  // Neither -H nor -P: the inherited environment says the same to both.
+  assert.equal(await scrcpyEnv(socket), undefined);
 });
 
 test('android capture proxy: dispose resets it; detaching while offline keeps the device unproxied when it comes back', async () => {

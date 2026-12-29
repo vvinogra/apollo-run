@@ -82,7 +82,8 @@ verifier judges them together with the last step when that is a plain-language o
 look-only step. From the waits, screens whose elements differ are kept, and of those that differ only
 in pixels (a toast drawn outside the element tree) the two newest, sent as screenshots with the one
 from before the action. The screen the action ended on is sent the same way when only its pixels
-differ. The prompt budget drops those screenshots before anything else.
+differ. The prompt budget drops those compared screenshots before anything else; the screen the action
+ended on and the newest one seen while waiting keep theirs for longer.
 The `assert:` entries are checked deterministically after that.
 
 References: `${variables.x}` and `${params.x}` are filled in when the file loads. `${secrets.x}` is

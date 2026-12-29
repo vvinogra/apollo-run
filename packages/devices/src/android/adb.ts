@@ -9,6 +9,7 @@
 //
 // Licensed under the Apache License, Version 2.0.
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
+import { hostname, networkInterfaces } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { AdbShellPolicy, androidMediaPath, assertPackageName, emuConsoleArgs, type RunOptions, type RunResult } from '@apollo-run/security';
 import { defaultRunner, type Runner } from '../core/process.js';
@@ -108,11 +109,11 @@ export class Adb {
       // any other shape (`vsock:`) counts as remote.
       const tcp = /^tcp:(?:(\[[^\]]+\]|[^:[\]]+):)?\d+$/.exec(socket);
       const unix = /^(localfilesystem|local|localabstract|localreserved):./.test(socket);
-      this.remote = !unix && (!tcp || (tcp[1] !== undefined && !isLoopbackHost(tcp[1])));
+      this.remote = !unix && (!tcp || (tcp[1] !== undefined && !isThisComputer(tcp[1])));
       this.remoteHost = this.remote ? (tcp?.[1]?.replace(/^\[|\]$/g, '') ?? socket) : undefined;
     } else {
       const name = host || env['ANDROID_ADB_SERVER_ADDRESS'];
-      this.remote = !!name && !isLoopbackHost(name);
+      this.remote = !!name && !isThisComputer(name);
       this.remoteHost = this.remote ? name : undefined;
     }
   }
@@ -506,16 +507,35 @@ export const ANDROID_KEYCODES: Record<string, string> = {
   play_pause: 'KEYCODE_MEDIA_PLAY_PAUSE', app_switch: 'KEYCODE_APP_SWITCH',
 };
 
-/** Whether `h`, a host as adb is given it, is this computer, however it is written. */
-function isLoopbackHost(h: string): boolean {
-  if (/[\s/\\?#@]/.test(h)) return false; // more than a host
-  let name: string;
+/**
+ * Whether `h`, a host as adb is given it, is this computer: loopback however it is written, this
+ * computer's host name or one of its addresses. Only the exact host name, since a name made from it
+ * can be another computer's (in WSL, `<name>.local` is Windows); a name is not looked up.
+ */
+function isThisComputer(h: string): boolean {
+  const name = canonicalHost(h);
+  if (name === undefined) return false;
+  // Connecting to 0.0.0.0 reaches this computer.
+  if (name === 'localhost' || name === '[::1]' || name === '0.0.0.0' || /^127(\.\d+){3}$/.test(name)) return true;
+  return ownHosts().some((own) => canonicalHost(own) === name);
+}
+
+/** `h` written one way; undefined when it is no host, or more than one. */
+function canonicalHost(h: string): string | undefined {
+  if (/[\s/\\?#@]/.test(h)) return undefined;
   try {
     // The URL parser writes each address one way: 127.1 and 2130706433 as 127.0.0.1, and IPv6 short.
-    name = new URL(`http://${h.includes(':') && !h.startsWith('[') ? `[${h}]` : h}`).hostname.replace(/\.$/, '');
+    return new URL(`http://${h.includes(':') && !h.startsWith('[') ? `[${h}]` : h}`).hostname.replace(/\.$/, '');
   } catch {
-    return false;
+    return undefined;
   }
-  // Connecting to 0.0.0.0 reaches this computer.
-  return name === 'localhost' || name === '[::1]' || name === '0.0.0.0' || /^127(\.\d+){3}$/.test(name);
+}
+
+/** This computer's host name and addresses; none where the system does not tell them. */
+function ownHosts(): string[] {
+  try {
+    return [hostname(), ...Object.values(networkInterfaces()).flatMap((list) => list ?? []).map((a) => a.address)];
+  } catch {
+    return [];
+  }
 }

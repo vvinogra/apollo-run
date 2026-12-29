@@ -489,7 +489,7 @@ test('android camera: the emulator virtual scene shows the image; physical devic
     await phone.driver.dispose();
   }
   const remoteHost = new FakeHost();
-  const remote = makeAndroid({ host: remoteHost, adb: new Adb({ adbPath: 'adb', run: remoteHost.run, env: { ADB_SERVER_HOST: '10.0.0.2' } }) });
+  const remote = makeAndroid({ host: remoteHost, adb: new Adb({ adbPath: 'adb', run: remoteHost.run, env: { ADB_SERVER_HOST: '192.0.2.2' } }) });
   await remote.driver.start();
   try {
     await assert.rejects(remote.driver.perform({ type: 'inject_image', path: img.png, to: 'camera' }), /needs a local adb server/);
@@ -693,10 +693,10 @@ test('android capture proxy: forwards to the device are made while it is attache
 
 test('android capture proxy: no forwards to the device with an adb server on another host', () => {
   const host = new FakeHost();
-  const { driver } = makeAndroid({ host, adb: new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_HOST: '10.0.0.2' } }) });
+  const { driver } = makeAndroid({ host, adb: new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_HOST: '192.0.2.2' } }) });
   assert.equal(driver.forwardToDevice, undefined);
   assert.equal(driver.remoteAdbServer, true, 'so a capture can say the device\'s own localhost is out of reach');
-  const named = makeAndroid({ host, adb: new Adb({ adbPath: 'adb', run: host.run, env: { ANDROID_ADB_SERVER_ADDRESS: '10.0.0.2' } }) });
+  const named = makeAndroid({ host, adb: new Adb({ adbPath: 'adb', run: host.run, env: { ANDROID_ADB_SERVER_ADDRESS: '192.0.2.2' } }) });
   assert.equal(named.driver.forwardToDevice, undefined, 'a forward would open on the other computer');
   assert.equal(named.driver.remoteAdbServer, true);
   assert.equal(makeAndroid({ host: new FakeHost() }).driver.remoteAdbServer, undefined);
@@ -717,7 +717,7 @@ test('android recording: scrcpy gets the adb server that -H and -P give adb, thr
   // scrcpy runs adb without flags: the socket adb passes over for -P must not reach it.
   assert.deepEqual(await scrcpyEnv({ ...socket, ANDROID_ADB_SERVER_PORT: '5038' }), { PATH: '/bin', ANDROID_ADB_SERVER_PORT: '5038', ADB: 'adb' });
   // ADB_SERVER_HOST is apollo-run's variable, so scrcpy's adb is told in its own.
-  assert.deepEqual(await scrcpyEnv({ ...socket, ADB_SERVER_HOST: '10.0.0.2' }), { PATH: '/bin', ADB_SERVER_HOST: '10.0.0.2', ANDROID_ADB_SERVER_ADDRESS: '10.0.0.2', ADB: 'adb' });
+  assert.deepEqual(await scrcpyEnv({ ...socket, ADB_SERVER_HOST: '192.0.2.2' }), { PATH: '/bin', ADB_SERVER_HOST: '192.0.2.2', ANDROID_ADB_SERVER_ADDRESS: '192.0.2.2', ADB: 'adb' });
   // Neither -H nor -P: the environment says the same to both, socket and all.
   assert.deepEqual(await scrcpyEnv(socket), { ...socket, ADB: 'adb' });
 });

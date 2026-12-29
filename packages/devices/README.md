@@ -52,8 +52,9 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
   `ANDROID_ADB_SERVER_PORT`, and `-s <serial>` is always passed. `adb` itself also reads
   `ADB_SERVER_SOCKET` (only when given no `-H` or `-P`) and `ANDROID_ADB_SERVER_ADDRESS`; a server
   that they or `-H` name on another computer is treated as remote (no host paths for it, no
-  forwards for network capture); any way of writing this computer counts as this one, and so does a
-  Unix socket (`ADB_SERVER_SOCKET=localfilesystem:...`). Discovery names such a server's computer on
+  forwards for network capture); any way of writing this computer counts as this one, and so do its host
+  name, its addresses and a Unix socket (`ADB_SERVER_SOCKET=localfilesystem:...`). The pool leases a
+  remote server's device only when no other matching one can be leased. Discovery names such a server's computer on
   each device (`remoteAdbHost`), and `shownDevice` is how a listing tells of one. `scrcpy` is told
   what `-H` and `-P` say through `adb`'s own variables, so a recording asks the same server. The
   driver's port is reached on `127.0.0.1` and `scrcpy` gets no `--tunnel-host`, so neither works

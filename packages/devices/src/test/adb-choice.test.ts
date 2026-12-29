@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { hostname, networkInterfaces } from 'node:os';
 import { createServer, type AddressInfo } from 'node:net';
 import { delimiter, join, relative } from 'node:path';
 import { Adb, resolveAdbPath } from '../android/adb.js';
@@ -60,7 +61,7 @@ test('a program that runs adb itself is told the adb apollo-run runs', () => {
 
 test('every adb command gets the environment the server was judged by', async () => {
   const host = new FakeHost();
-  const env = { ANDROID_ADB_SERVER_ADDRESS: '10.0.0.2' };
+  const env = { ANDROID_ADB_SERVER_ADDRESS: '192.0.2.2' };
   await new Adb({ adbPath: 'adb', run: host.run, env }).forceStop('R58M', 'com.example.app');
   assert.equal(host.calls[0]!.opts?.env, env);
 });
@@ -69,7 +70,7 @@ test('the other computer adb\'s server is on is named where adb goes by it', () 
   const host = new FakeHost();
   const where = (env: NodeJS.ProcessEnv): string | undefined => new Adb({ adbPath: 'adb', run: host.run, env }).remoteHost;
   assert.equal(where({}), undefined);
-  assert.equal(where({ ADB_SERVER_HOST: '10.0.0.2' }), '10.0.0.2');
+  assert.equal(where({ ADB_SERVER_HOST: '192.0.2.2' }), '192.0.2.2');
   assert.equal(where({ ADB_SERVER_HOST: '127.0.0.1' }), undefined);
   assert.equal(where({ ANDROID_ADB_SERVER_ADDRESS: 'build.example' }), 'build.example');
   assert.equal(where({ ADB_SERVER_SOCKET: 'tcp:build.example:5037' }), 'build.example');
@@ -93,11 +94,11 @@ test('android: a driver that does not answer behind a server on another computer
     await driver.dispose();
     return { message: error.message, reached };
   };
-  const remote = await failing({ ADB_SERVER_HOST: '10.0.0.2' });
+  const remote = await failing({ ADB_SERVER_HOST: '192.0.2.2' });
   // Not refused up front, and not reached over the network: a tunnel or a name can make 127.0.0.1 right.
   assert.equal(remote.reached, '127.0.0.1');
   assert.match(remote.message, /ECONNREFUSED/);
-  assert.match(remote.message, /adb's server counts as on another computer \(10\.0\.0\.2\).*`adb forward` opened the driver's port \(\d+\) there.*127\.0\.0\.1/);
+  assert.match(remote.message, /adb's server counts as on another computer \(192\.0\.2\.2\).*`adb forward` opened the driver's port \(\d+\) there.*127\.0\.0\.1/);
   assert.doesNotMatch((await failing({})).message, /another computer/);
 });
 
@@ -142,7 +143,7 @@ async function scrcpy(env: NodeJS.ProcessEnv): Promise<{ args: readonly string[]
 }
 
 test('android recording: scrcpy runs the adb apollo-run runs, and is asked for no tunnel elsewhere', async () => {
-  for (const env of [{ PATH: '/bin' }, { ADB_SERVER_HOST: '10.0.0.2' }, { ADB_SERVER_SOCKET: 'tcp:10.0.0.9:5037' }]) {
+  for (const env of [{ PATH: '/bin' }, { ADB_SERVER_HOST: '192.0.2.2' }, { ADB_SERVER_SOCKET: 'tcp:10.0.0.9:5037' }]) {
     const started = await scrcpy(env);
     assert.equal(started.env?.['ADB'], '/sdk/adb');
     assert.deepEqual(started.args.filter((a) => a.startsWith('--tunnel')), []);
@@ -173,8 +174,8 @@ async function failure(env: NodeJS.ProcessEnv, ends: 'not installed' | 'at once'
 }
 
 test('android recording: a failure behind a server on another computer says why no video can come back', async () => {
-  const remote = { ADB_SERVER_HOST: '10.0.0.2' };
-  const why = /adb's server counts as on another computer \(10\.0\.0\.2\).*Run apollo-run on that computer/;
+  const remote = { ADB_SERVER_HOST: '192.0.2.2' };
+  const why = /adb's server counts as on another computer \(192\.0\.2\.2\).*Run apollo-run on that computer/;
   const atOnce = await failure(remote, 'at once');
   assert.match(atOnce!, /exited during startup.*Server connection failed/);
   assert.match(atOnce!, why);
@@ -196,7 +197,7 @@ test('android recording: a failure behind a server on another computer says why 
 });
 
 const HERE = ['localhost', 'LOCALHOST', 'localhost.', '127.0.0.1', '127.1', '127.0.0.2', '127.255.255.254', '2130706433', '0x7f.0.0.1', '::1', '[::1]', '0:0:0:0:0:0:0:1', '0.0.0.0'];
-const ELSEWHERE = ['10.0.0.2', 'build.example', 'localhost.example.com', '127.example.com', '127.0.0.1.nip.io', '128.0.0.1', '10.127.0.1', '::2', 'fd00::2', '[fd00::2]', 'localhost:5037', '127.0.0.1/x', 'x@127.0.0.1', 'localhost#x'];
+const ELSEWHERE = ['192.0.2.2', 'build.example', 'localhost.example.com', '127.example.com', '127.0.0.1.nip.io', '128.0.0.1', '10.127.0.1', '::2', 'fd00::2', '[fd00::2]', 'localhost:5037', '127.0.0.1/x', 'x@127.0.0.1', 'localhost#x'];
 
 /** `name` as a socket names it: an IPv6 address in brackets. */
 const socketFor = (name: string): string => `tcp:${name.includes(':') && !name.startsWith('[') ? `[${name}]` : name}:5037`;
@@ -242,8 +243,8 @@ test('a server on a socket file is on this computer', () => {
 test('android: devices of a server on another computer say which computer', async () => {
   const host = new FakeHost();
   host.hooks.push((c) => (c.args.includes('devices') ? { code: 0, stdout: 'List of devices attached\nemulator-5554\tdevice\nR58M\tunauthorized\n', stderr: '' } : undefined));
-  const far = await discoverAndroid(adbFor(host, { ANDROID_ADB_SERVER_ADDRESS: '10.0.0.2' }));
-  assert.deepEqual(far.map((d) => d.remoteAdbHost), ['10.0.0.2', '10.0.0.2']);
+  const far = await discoverAndroid(adbFor(host, { ANDROID_ADB_SERVER_ADDRESS: '192.0.2.2' }));
+  assert.deepEqual(far.map((d) => d.remoteAdbHost), ['192.0.2.2', '192.0.2.2']);
   for (const env of [{}, { ADB_SERVER_SOCKET: 'localfilesystem:/tmp/adb.sock' }]) {
     assert.ok((await discoverAndroid(adbFor(host, env))).every((d) => !('remoteAdbHost' in d)), JSON.stringify(env));
   }
@@ -288,4 +289,21 @@ test('the port allocator sees what listens on this computer', async () => {
   assert.equal(await ports.isListening(port), true);
   await new Promise((resolve) => server.close(resolve));
   assert.equal(await ports.isListening(port), false);
+});
+
+test('this computer\'s own host name and addresses count as this computer', () => {
+  const host = new FakeHost();
+  const make = (env: NodeJS.ProcessEnv): Adb => new Adb({ adbPath: 'adb', run: host.run, env });
+  // A link-local address cannot be connected to without its zone.
+  const own = Object.values(networkInterfaces()).flatMap((list) => list ?? []).map((a) => a.address).filter((a) => !a.startsWith('fe80'));
+  for (const name of [hostname(), hostname().toUpperCase(), `${hostname()}.`, ...own]) {
+    for (const env of [{ ADB_SERVER_HOST: name }, { ANDROID_ADB_SERVER_ADDRESS: name }, { ADB_SERVER_SOCKET: socketFor(name) }]) {
+      assert.equal(make(env).remoteServer, false, JSON.stringify(env));
+      assert.equal(make(env).remoteHost, undefined, JSON.stringify(env));
+    }
+  }
+  // Another computer stays one, also under a name made from ours: WSL reaches Windows as <name>.local.
+  const short = hostname().replace(/\.local\.?$/, '');
+  const near = [`x${hostname()}`, `${hostname()}.example.com`, ...(short === hostname() ? [`${hostname()}.local`] : [])];
+  for (const name of near) assert.equal(make({ ADB_SERVER_HOST: name }).remoteServer, true, name);
 });

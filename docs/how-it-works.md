@@ -165,7 +165,9 @@ listens on this one. `doctor`, `apollo-run devices`, `run --dry-run`, the MCP se
 and the errors of a driver that does not answer and of a failed recording say so; run apollo-run on
 the computer the devices are on. Forwarding the driver's port here with `ssh -L` does not help, since
 apollo-run takes a port nothing listens on. Any way of writing this computer (`localhost`, `127.1`,
-`[::1]`) counts as this computer, and so does a socket file (`ADB_SERVER_SOCKET=localfilesystem:...`).
+`[::1]`), one of its addresses and its host name exactly as `hostname` prints it count as this
+computer, and so does a socket file (`ADB_SERVER_SOCKET=localfilesystem:...`). A test that runs on
+either platform takes a device of a remote server only when there is no other it could lease.
 
 So a server reached through a tunnel (`ssh -L` of its port or socket) counts as this computer and
 does not work either. It shows when a driver does not answer: the server lists the forward, yet

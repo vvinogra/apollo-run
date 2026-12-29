@@ -47,7 +47,9 @@ import app.apollo.android.VERSION
 
 object DeviceActions {
     /** How long Home waits for the launcher to come to the front. */
-    private const val HOME_TIMEOUT_MS = 3_000L
+    // UiDevice.wait, given 3 s, allowed as much as this while the screen was not idle: its first look
+    // waited up to 10 s for that. A look no longer waits, so the whole of it is named here.
+    private const val HOME_TIMEOUT_MS = 10_000L
     /** apollo-run: longer text is set or pasted in one go instead of typed key by key with `input text`. */
     const val INPUT_TEXT_MAX_CHARS = 40
 

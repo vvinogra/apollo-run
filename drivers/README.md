@@ -169,7 +169,7 @@ Android:
   `SimpleDateFormat`, so the driver runs on its minSdk 23.
 - `Home` and `Back` send the key with `pressKeyCode` and succeed when it is
   delivered (`UiDevice.pressHome`/`pressBack` returned false when no window event
-  followed, e.g. Home on the home screen); Home then waits up to 3 s for the
+  followed, e.g. Home on the home screen); Home then waits up to 10 s for the
   launcher to be in front when the launcher is known.
 - Before a key (`Back`, `Home`, the Back that hides the keyboard) and after the launcher or a
   launched app shows, the driver waits for a quiet screen for 5 s at most, the cap of a settle

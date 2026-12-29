@@ -837,6 +837,8 @@ test('a second Ctrl-C ends the wait for a runner that hangs, releases the rest a
     clearTimeout(timer);
     assert.equal(ended, 'ended', c.name);
     for (const expected of c.said) assert.match(said.join('\n'), expected, c.name);
+    // One signal can be what hurries a cleanup (the MCP server after stdin closed): none is counted.
+    assert.doesNotMatch(said.join('\n'), /second signal/, c.name);
     // Nothing more is tried on a driver that was given up.
     const tried = rpc.calls.slice(before).filter((call) => call.method === 'setAppearance').length;
     assert.equal(tried, c.said.some((e) => e.source.includes('appearance: left changed')) ? 0 : 1, c.name);

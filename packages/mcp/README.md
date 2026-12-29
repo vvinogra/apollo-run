@@ -41,7 +41,8 @@ It serves the 2025 protocol (`initialize`) and 2026-07-28 from the same tools. I
 host goes away: stdin closes or fails, stdout breaks (`EPIPE`), or the connection closes itself (a
 line over the 10 MiB limit). It exits 129 on SIGHUP (the terminal or session went away), 130 on
 SIGINT and 143 on SIGTERM. Shutdown aborts every running tool's signal, then waits up to 5 s for
-those calls to finish their cleanup before it exits; calls that arrive meanwhile are refused. A
+those calls to finish their cleanup before it exits; calls that arrive meanwhile are refused.
+SIGINT and SIGTERM also stop the drivers' processes at once; that alone never ends the server. A
 signal during the shutdown (SIGTERM after stdin closed, or after SIGINT) hurries it: the devices are
 released at once, and the server exits within 2 s; the signal after that exits at once. A repeated
 SIGHUP, as a closing terminal sends, counts as neither. However the server exits, a runner, port forward, screen recorder or
@@ -189,7 +190,7 @@ The order is the one `tools/list` uses: the two always-on tools, then the `tests
 | `acquire_device` | device | Host-agent mode: lease a device for `observe_device` / `act_on_device` (from the runs' pool); returns a session id | destructive (the device log buffer, the device proxy), closed-world |
 | `observe_device` | device | The session's screen: the agent's compact element list, and the screenshot as an image when asked for or when it tells more than the list (with its pixel size and the scale to screen units); `changes: true` returns only the elements added, re-indexed (`moved`, with their new index) and removed since the previous observation (the whole list on a new screen) | read-only, closed-world |
 | `act_on_device` | device | One action of the planner's schema (`action`), or up to 10 run in order (`actions`), each one flat object (`type` and its fields; an element by `[index]` or a point), under the planner's policy; returns a fresh observation | destructive, open-world |
-| `wait_for_condition` | device | Wait (up to 60 s) for one condition: a log line of the app, a captured request, an element that appears or is gone (a screen read only in part does not show it is gone); returns whether it matched, what matched (masked), the time it took and a fresh observation | read-only, closed-world |
+| `wait_for_condition` | device | Wait (up to 60 s) for one condition: a log line of the app, a captured request, an element that appears or is gone (a screen read only in part, or with no element, does not show it is gone); returns whether it matched, what matched (masked), the time it took and a fresh observation | read-only, closed-world |
 | `get_ui_tree` | device | The whole view hierarchy of the session's screen as an indented tree (ids, roles, texts, bounds, flags, window package), masked, no screenshot | read-only, idempotent, closed-world |
 | `install_app` | device | Install a build of the session's app (a workspace file or the env's `app_file`), checked to be that app, then launch it; optional `symbols` for crash symbolication | destructive, open-world |
 | `save_as_test` | device | The host session's performed actions as a YAML test (natural-language steps, `device:` steps, `assert:` checks), compiled, written only inside the tests directory | destructive (overwrite), closed-world |

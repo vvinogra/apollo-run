@@ -68,12 +68,13 @@ export class SignalCleanup {
   private handling: Promise<void> | null = null;
   private readonly listener = (signal: NodeJS.Signals): void => { void this.handle(signal); };
 
-  private readonly onSignal: (signal: NodeJS.Signals) => void;
+  private onSignal: (signal: NodeJS.Signals) => void;
+  private deadline: number | undefined;
   private readonly again = new AbortController();
   /** Aborted by `hurry`: no driver is replaced, and one that hangs is soon given up. */
   readonly hurried: AbortSignal = this.again.signal;
   /** How long a cleanup has before a signal ends the process; undefined where the signal ends nothing. */
-  readonly exitAfterMs: number | undefined;
+  get exitAfterMs(): number | undefined { return this.deadline; }
 
   constructor(
     private readonly target: SignalTarget = process,
@@ -83,12 +84,21 @@ export class SignalCleanup {
     private readonly report: (message: string) => void = (message) => { process.stderr.write(`apollo-run: ${message}\n`); },
   ) {
     this.onSignal = onSignal ?? ((s) => process.exit(s === 'SIGINT' ? 130 : 143));
-    this.exitAfterMs = onSignal ? undefined : timeoutMs;
+    this.deadline = onSignal ? undefined : timeoutMs;
+  }
+
+  /**
+   * For a process that ends itself once it has wound down, as the MCP server does: a signal still
+   * runs the cleanups, and the exit is the owner's.
+   */
+  leaveExitToOwner(): void {
+    this.onSignal = () => {};
+    this.deadline = undefined;
   }
 
   /** For a second signal: the process is about to end, so a cleanup stops waiting for a driver. */
   hurry(): void {
-    this.again.abort(new Error('a second signal asked to stop now'));
+    this.again.abort(new Error('a signal asked to stop now'));
   }
 
   /**
@@ -155,7 +165,7 @@ export function sharedSignalCleanup(): SignalCleanup {
   if (!shared) {
     const cleanup = new SignalCleanup();
     // However the process comes to exit (a cleanup out of time, or an owner with its own exit, as
-    // the MCP server on a second signal), what its drivers still run must not outlive it.
+    // the MCP server), what its drivers still run must not outlive it.
     process.on('exit', () => cleanup.killNow());
     shared = cleanup;
   }

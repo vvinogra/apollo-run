@@ -285,7 +285,7 @@ export class AndroidDriver extends GrpcDriverBase {
         await this.startAndAwaitReady(signal);
         return;
       } catch (e) {
-        if (!(e instanceof DevicePortTakenError) || attempt + 1 >= DEVICE_PORT_ATTEMPTS || signal.aborted) throw await this.whereThePortIs(e);
+        if (!(e instanceof DevicePortTakenError) || attempt + 1 >= DEVICE_PORT_ATTEMPTS || signal.aborted) throw await this.whereThePortIs(e, signal);
         // A live old host would race the next start for UiAutomation.
         if (!(await this.stopInstrumentation(5_000, signal))) throw e;
         const port = this.forwardedPort;
@@ -323,7 +323,7 @@ export class AndroidDriver extends GrpcDriverBase {
         lastError = e;
         continue;
       }
-      const forwards = await this.adb.listForwards(this.serial);
+      const forwards = await this.adb.listForwards(this.serial, signal);
       if (!forwards.some((f) => f.local === `tcp:${port}` && f.remote === `tcp:${port}`)) {
         throw new DriverNotReadyError('grpc_unreachable', `adb forward tcp:${port} -> tcp:${port} is not in 'adb forward --list'`);
       }
@@ -338,12 +338,12 @@ export class AndroidDriver extends GrpcDriverBase {
   }
 
   /** A driver nothing answers for, with its forwarded port on another computer: say so. */
-  private async whereThePortIs(e: unknown): Promise<unknown> {
+  private async whereThePortIs(e: unknown, signal?: AbortSignal): Promise<unknown> {
     if (!(e instanceof DriverNotReadyError) || e.reason !== 'grpc_unreachable') return e;
     let why: string;
     if (this.adb.remoteServer) {
       why = `${this.elsewhere}: if it is one, \`adb forward\` opened the driver's port (${this.port}) there, and apollo-run connects to 127.0.0.1. Run apollo-run on that computer.`;
-    } else if (await this.forwardOpenedElsewhere()) {
+    } else if (await this.forwardOpenedElsewhere(signal)) {
       why = `adb's server lists the forward of port ${this.port}, but nothing listens on it on this computer: the server seems to be reached through a tunnel or a forwarded port, from another computer, a container or a VM, and \`adb forward\` opens the driver's port over there. Run apollo-run where the adb server runs.`;
     } else {
       return e;
@@ -355,9 +355,9 @@ export class AndroidDriver extends GrpcDriverBase {
    * Whether a server that counts as local holds this driver's forward elsewhere: it lists the
    * forward, which makes a server on this computer listen here, yet nothing does.
    */
-  private async forwardOpenedElsewhere(): Promise<boolean> {
+  private async forwardOpenedElsewhere(signal?: AbortSignal): Promise<boolean> {
     if (await this.ports.isListening(this.port)) return false;
-    const held = await this.adb.listForwards(this.serial).catch(() => []);
+    const held = await this.adb.listForwards(this.serial, signal).catch(() => []);
     return held.some((f) => f.local === `tcp:${this.port}`);
   }
 
@@ -673,7 +673,7 @@ export class AndroidDriver extends GrpcDriverBase {
       // Registered before the push, so a push that fails half way is cleaned up too.
       await this.restoreAtDispose(`gallery image ${image.name}`, async () => (sig) => this.removeFromGallery(image.name, sig));
       const dest = await this.adb.pushMedia(s, image.path, image.name, signal);
-      const sdk = Number.parseInt(await this.adb.getprop(s, 'ro.build.version.sdk'), 10);
+      const sdk = Number.parseInt(await this.adb.getprop(s, 'ro.build.version.sdk', { signal }), 10);
       if (Number.isFinite(sdk) && sdk < 29) {
         await this.adb.shellChecked(s, ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', `file://${dest}`, '-p', 'com.android.providers.media'], { signal });
       } else {
@@ -1171,7 +1171,7 @@ export class AndroidDriver extends GrpcDriverBase {
     if (this.logs?.running) throw new DriverActionError('startLogCapture', 'log capture already running');
     const cap = new CaptureProcess(this.spawn, 'logcat');
     this.cleanup.add('logcat', () => cap.stop().then(() => undefined));
-    await this.adb.run(this.serial, ['logcat', '-c']);
+    await this.adb.run(this.serial, ['logcat', '-c'], { timeoutMs: 15_000 });
     await cap.start(this.adb.path, [...this.adb.prefix(this.serial), 'logcat', '-v', 'threadtime'], { pipeStdoutTo: path, env: this.adb.env });
     this.logs = cap;
   }

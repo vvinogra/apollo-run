@@ -221,6 +221,10 @@ Ctrl-C (or SIGTERM):
   1 s. A runner, screen recorder or log stream still running then is killed before the exit
   (SIGKILL). So does one that comes while the devices are released at the end of the run.
 
+A reader of stdout or stderr that leaves without a signal (`apollo-run run | head -1`) cancels the
+run the same way: the devices are released, the reports written, exit 4. A signal that comes after
+it still counts as the first.
+
 Models config (one source, never merged; see SECURITY.md, "LLM credentials"):
 
 1. `--models <file>`: trusted, unless the file (its path or its realpath) is inside the workspace.

@@ -107,6 +107,7 @@ const REMEMBER_REASONS: readonly (readonly [RegExp, (m: RegExpExecArray) => stri
 /** The reader's words right after the quoted selector. */
 const AFTER_SELECTOR: readonly (readonly [string, string])[] = [
   [' is not visible', 'no element matched'],
+  [' was not found in the part of the screen that was read', 'no element matched in the part of the screen that was read'],
   [' has no text', 'the element has no text'],
 ];
 const AMBIGUOUS = ': ambiguous selector (';

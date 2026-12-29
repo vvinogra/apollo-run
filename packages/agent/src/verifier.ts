@@ -7,7 +7,7 @@ import type { MessagePart, Usage } from '@apollo-run/providers';
 import type { Observation, Platform } from '@apollo-run/devices';
 import type { ActionIntentType } from './intents.js';
 import { DEFAULT_PLANNER_EDITABLE_CHARS, formatObservation, shortRole, type ObservationLimits, type Scrub } from './observation.js';
-import { earlierSections, type EarlierSteps, type StructuredLlm } from './planner.js';
+import { earlierSections, type EarlierSteps, type StructuredLlm, screenNotes } from './planner.js';
 import { renderPrompt } from './prompts.js';
 
 const nonEmpty = z.string().refine((v) => v.trim().length > 0, 'must not be empty');
@@ -97,6 +97,8 @@ export interface VerifyInput {
   first?: Observation;
   /** With `first`: how many of `waits`, the newest ones, were seen after it (ActionScreens.sinceFirst). */
   sinceFirst?: number;
+  /** Screens above that the app came back to after ones listed below them (ActionScreens.again). */
+  again?: readonly Observation[];
   /** Whether `first` is shown with its screenshot (default true). */
   firstScreenshot?: boolean;
   /** What was done in this step, oldest first. Structured: never planner-written text. */
@@ -158,6 +160,7 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
     limits: { ...input.limits, maxEditableChars: input.limits?.maxEditableChars ?? DEFAULT_PLANNER_EDITABLE_CHARS },
     ...(input.platform ? { platform: input.platform } : {}),
   });
+  const noted = screenNotes(input.again ?? []);
   const now = format(input.observation);
   const before = input.before ? format(input.before) : undefined;
   const drawn = input.drawn ?? [];
@@ -169,7 +172,7 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
   const paragraph = (p: string): void => { text = text ? `${text}\n\n${p}` : p; };
   const picture = (image: MessagePart): void => { parts.push({ type: 'text', text }, image); text = ''; };
   if (before) {
-    paragraph(`Screen before the last action (element list only${compare ? '' : ', no screenshot'}):\n${before.text}`);
+    paragraph(`Screen before the last action${noted(input.before!, `element list only${compare ? '' : ', no screenshot'}`)}:\n${before.text}`);
     if (compare) {
       paragraph('Screenshot before the last action:');
       picture(before.image);
@@ -179,8 +182,8 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
     const shown = format(obs);
     // As in the planner's message: a list that is the one from before is not said again.
     const list = shown.text === before?.text ? '(the same element list as the screen before the last action)' : shown.text;
-    if (!shot) return paragraph(`Screen ${when} (element list only, no screenshot):\n${list}`);
-    paragraph(`Screen ${when}:\n${list}\n\nScreenshot ${when}:`);
+    if (!shot) return paragraph(`Screen ${when}${noted(obs, 'element list only, no screenshot')}:\n${list}`);
+    paragraph(`Screen ${when}${noted(obs)}:\n${list}\n\nScreenshot ${when}:`);
     picture(shown.image);
   };
   if (input.finished) earlierScreen(input.finished, 'when the agent finished', input.finishedScreenshot !== false);

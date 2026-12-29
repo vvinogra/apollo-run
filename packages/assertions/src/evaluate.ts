@@ -125,6 +125,11 @@ export function foregroundAppId(want: string | { android?: string; ios?: string 
   return id.trim();
 }
 
+/** Nothing matched. A screen read only in part cannot say the element is not there. */
+function missing(selector: string, obs: Observation): { passed: false; reason: string } {
+  return { passed: false, reason: `${q(selector)} ${obs.hierarchyTruncated ? 'was not found in the part of the screen that was read' : 'is not visible'}` };
+}
+
 /** Throws `SelectorSyntaxError` for a malformed selector; that is an authoring error, not a failed assertion. */
 export function evaluateAssertion(assertion: Assertion, obs: Observation, opts: EvaluateOptions = {}): AssertionResult {
   const show = (v: string | undefined): string | undefined => shownText(v, opts.scrub);
@@ -144,16 +149,11 @@ export function evaluateAssertion(assertion: Assertion, obs: Observation, opts: 
   }
   // An empty hierarchy is no reading (screen not rendered yet, driver hiccup), not an empty screen.
   if (!obs.hierarchy.length) return { passed: false, reason: 'hierarchy empty' };
-  /** Nothing matched. A screen read only in part cannot say the element is not there. */
-  const missing = (sel: string): AssertionResult => ({
-    passed: false,
-    reason: `${q(sel)} ${obs.hierarchyTruncated ? 'was not found in the part of the screen that was read' : 'is not visible'}`,
-  });
   if ('visible' in assertion) {
     const hits = find(assertion.visible);
     return hits.length
       ? { passed: true, reason: `${q(assertion.visible)} is visible (${plural(hits.length, 'match')})` }
-      : missing(assertion.visible);
+      : missing(assertion.visible, obs);
   }
   if ('not_visible' in assertion) {
     const hits = find(assertion.not_visible);
@@ -165,7 +165,7 @@ export function evaluateAssertion(assertion: Assertion, obs: Observation, opts: 
   if ('text_equals' in assertion) {
     const { target, value } = assertion.text_equals;
     const hits = find(target);
-    if (!hits.length) return missing(target);
+    if (!hits.length) return missing(target, obs);
     if (hits.length > 1) return ambiguous(target, hits);
     const n = hits[0]!;
     const want = norm(value)!;
@@ -177,7 +177,7 @@ export function evaluateAssertion(assertion: Assertion, obs: Observation, opts: 
   /** A check of the one matched node's own state. */
   const state = (sel: string, judge: (n: UiNode) => AssertionResult): AssertionResult => {
     const hits = find(sel);
-    if (!hits.length) return missing(sel);
+    if (!hits.length) return missing(sel, obs);
     if (hits.length > 1) return ambiguous(sel, hits);
     return judge(hits[0]!);
   };
@@ -320,7 +320,7 @@ export interface TextResult extends WaitResult {
 export function readText(selector: string, obs: Observation, opts: EvaluateOptions = {}): AssertionResult & { value?: string } {
   if (!obs.hierarchy.length) return { passed: false, reason: 'hierarchy empty' };
   const hits = findNodes(obs.hierarchy, selector, obs.screen);
-  if (!hits.length) return { passed: false, reason: `${q(selector)} is not visible` };
+  if (!hits.length) return missing(selector, obs);
   if (hits.length > 1) {
     const list = hits.slice(0, 3).map((n) => `${n.role}${n.id ? `#${opts.scrub ? opts.scrub(n.id) : n.id}` : ''}`).join(', ');
     return { passed: false, reason: `${q(selector)}: ambiguous selector (${hits.length} matches): ${list}${hits.length > 3 ? ', ...' : ''}` };

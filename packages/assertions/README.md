@@ -91,8 +91,8 @@ is known to have, and about a role one of the test's platforms does not have
 `ambiguous selector (N matches)` and lists up to three; narrow it with `id:` or `role:`. Every
 assertion except `app_in_foreground` fails with `hierarchy empty` on an observation whose
 hierarchy is empty: that is no reading, not an empty screen. On a screen read only in part
-(`hierarchyTruncated`), a missing element is reported as not found in the part that was read, and
-`not_visible` gives no verdict.
+(`hierarchyTruncated`), a missing element, `remember`'s too, is reported as not found in the part that
+was read, and `not_visible` gives no verdict.
 
 `evaluateAssertion(assertion, observation)` checks one observation.
 `waitForAssertion(driver, assertion, { timeoutMs = 5000, pollMs = 300, finalReadingMs = 1000, signal })`

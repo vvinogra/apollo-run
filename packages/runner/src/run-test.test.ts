@@ -1225,8 +1225,9 @@ test('a check is shown the screenshot of the newest screen seen while it waits',
   const s = setup([tap(), done(), wait(), wait(), wait(), done()], { test: t });
   const res = await runTest({ test: t, driver: new ToastDriver({ 4: 'Loading' }), llm: s.factory, budget: s.budget, sink: s.sink, assertions: async () => ({ passed: true, message: 'ok' }) });
   assert.equal(res.status, 'passed', res.message);
-  assert.match(userText(s.calls.at(-1)!), /Screenshot seen while waiting since:/);
-  assert.ok(shotsOf(s.calls.at(-1)!).includes(101), `${shotsOf(s.calls.at(-1)!)}`);
+  // The last wait drew nothing new, so this image is the previous screenshot too: sent once, and said so.
+  assert.match(userText(s.calls.at(-1)!), /Screenshot seen while waiting since \(your previous screenshot, /);
+  assert.equal(shotsOf(s.calls.at(-1)!).filter((n) => n === 101).length, 1, `${shotsOf(s.calls.at(-1)!)}`);
 });
 
 /** A toast on some looks, and a canvas over the screen as Flutter or a game draws one: the elements say nothing. */
@@ -1294,6 +1295,23 @@ test('the screen after a check\'s own first wait is listed when it was seen, aft
     assert.match(text, /after (this check's first wait|the first wait of this check)/);
     assert.deepEqual(listed, [...listed].sort((a, b) => a - b));
     assert.match(text, /after (this check's first wait|the first wait of this check)[\s\S]*?"Screen 7"[\s\S]*Screen seen while waiting[\s\S]*"Screen 8"/);
+  }
+});
+
+test('a check and the verifier are told the app came back to a screen listed before others', async () => {
+  const t = compiled(['Tap Next'], { expected_state: [action('A "Saved" toast')] });
+  // Looks after the tap: Alpha twice, Beta, Alpha again, then where the app ends up.
+  for (const [last, marked] of [['Gamma@104', 1], ['Alpha@101', 0]] as const) {
+    const looks = Object.fromEntries(['Alpha@101', 'Alpha@101', 'Beta@103', 'Alpha@101', ...Array.from({ length: 10 }, () => last)].map((screen, i) => [i + 1, screen]));
+    const s = setup([tap(), done(), wait(), wait(), wait(), done(), verdictPass()], { test: t });
+    const res = await runTest({ test: t, driver: new ToastDriver(looks), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected: true });
+    assert.equal(res.status, 'passed', res.message);
+    // The check's last planner turn and the verifier. The current screen is given last: it needs no mark.
+    for (const call of s.calls.slice(-2)) {
+      const text = userText(call);
+      assert.equal(text.match(/the app came back to it later/g)?.length ?? 0, marked, text);
+      if (marked) assert.match(text, /\(the app came back to it later\):\n(?:[^\n]*\n){4}[^\n]*"Alpha"/, text);
+    }
   }
 });
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseHierarchy, type Driver, type Observation, type UiNode } from '@apollo-run/devices';
 import type { Assertion } from '@apollo-run/spec';
-import { evaluateAssertion, waitForAssertion, type Observer } from './evaluate.js';
+import { evaluateAssertion, waitForAssertion, type Observer, readText } from './evaluate.js';
 import { SelectorSyntaxError } from './selector.js';
 import { node } from './test-helpers.js';
 
@@ -294,6 +294,9 @@ test('a screen read only in part is not said to lack an element', () => {
     const r = evaluateAssertion(assertion, part);
     assert.deepEqual([r.passed, r.noReading, r.reason], [false, undefined, '"Home" was not found in the part of the screen that was read'], JSON.stringify(assertion));
   }
+  // `remember` reads the same screen.
+  assert.equal(readText('Home', part).reason, '"Home" was not found in the part of the screen that was read');
+  assert.equal(readText('Home', obs([node({ text: 'Loading' })])).reason, '"Home" is not visible');
   // What was read and matches is judged as on any screen.
   assert.equal(evaluateAssertion({ visible: 'Loading' }, part).passed, true);
 });

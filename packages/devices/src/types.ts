@@ -76,6 +76,8 @@ export interface Observation {
   hierarchy: UiNode[];
   foregroundApp: string;
   takenAt: number;
+  /** The hierarchy holds only part of the screen: an element not in it may still be on it. */
+  hierarchyTruncated?: boolean;
   /** Logical screen size in the same coordinate space as `UiNode.bounds` and taps. */
   screen?: { width: number; height: number };
 }

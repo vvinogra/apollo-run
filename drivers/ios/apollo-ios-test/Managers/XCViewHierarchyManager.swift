@@ -302,10 +302,12 @@ class XCViewHierarchyManager {
     static func getFlattenedHierarchy(app: XCUIApplication, screenSize: CGSize) -> [XCViewHierarchy] {
         var flattenedHierarchy = [XCViewHierarchy]()
         let screenDimensions = (width: Int(screenSize.width), height: Int(screenSize.height))
+        partialRead = false
         
         do {
-            let xcViewElement = try self.getHierarchy(app)
-            flattenedHierarchy = self.dfs(xcViewElement: xcViewElement, screenDimensions: screenDimensions)
+            for root in try self.getHierarchy(app) {
+                flattenedHierarchy += self.dfs(xcViewElement: root, screenDimensions: screenDimensions)
+            }
             // apollo-run: before the SpringBoard overlays, which are drawn over the keyboard.
             markCoveredByKeyboard(&flattenedHierarchy, screenSize: screenSize)
             
@@ -381,7 +383,7 @@ class XCViewHierarchyManager {
     }
 
     /// apollo-run: whether SpringBoard shows an alert, a sheet or a popover, in one query.
-    static private func springboardHasOverlay() -> Bool {
+    static func springboardHasOverlay() -> Bool {
         let types = [XCUIElement.ElementType.alert, .sheet, .popover].map { NSNumber(value: $0.rawValue) }
         return springboardApplication.descendants(matching: .any)
             .matching(NSPredicate(format: "elementType IN %@", types))
@@ -416,21 +418,50 @@ class XCViewHierarchyManager {
 //        ].compactMap { $0 })
 //    }
     
+    /// apollo-run: set by the last read when not all of the screen is in it.
+    static private(set) var partialRead = false
+    
     /// apollo-run: the app's view tree. XCTest cannot read one more than about 60 views deep in one
-    /// piece (kAXErrorIllegalArgument); such a tree is read in pieces (DeepSnapshot.swift).
-    static private func getHierarchy(_ app: XCUIApplication) throws -> XCViewElement {
-        if readInPieces, let hierarchy = DeepSnapshot.read(app) {
-            readInPieces = hierarchy.depth() > DeepSnapshot.levels
-            return hierarchy
+    /// piece (kAXErrorIllegalArgument); such a tree is read in pieces (DeepSnapshot.swift). The one
+    /// root, but for a screen that can only be read in parts (reachableParts).
+    static private func getHierarchy(_ app: XCUIApplication) throws -> [XCViewElement] {
+        if readInPieces, let reading = DeepSnapshot.read(app) {
+            readInPieces = reading.tree.depth() > DeepSnapshot.levels
+            partialRead = !reading.complete
+            return [reading.tree]
         }
         do {
             readInPieces = false
-            return try elementHierarchy(xcuiElement: app)
+            return [try elementHierarchy(xcuiElement: app)]
         } catch let error {
-            guard let hierarchy = DeepSnapshot.read(app) else { throw error }
-            readInPieces = true
-            return hierarchy
+            if let reading = DeepSnapshot.read(app) {
+                readInPieces = true
+                partialRead = !reading.complete
+                return [reading.tree]
+            }
+            let parts = reachableParts(app)
+            guard !parts.isEmpty else { throw error }
+            partialRead = true
+            return parts
         }
+    }
+    
+    /// apollo-run: what queries still reach on a deep screen that cannot be read in pieces (the
+    /// private request is gone): the windows that one read holds, the keyboard and an alert.
+    static private func reachableParts(_ app: XCUIApplication) -> [XCViewElement] {
+        var parts: [XCViewElement] = app.windows.allElementsBoundByIndex.compactMap { try? elementHierarchy(xcuiElement: $0) }
+        func holds(_ tree: XCViewElement, _ type: Int) -> Bool {
+            if tree.root[XCUIElement.AttributeName(rawValue: "elementType")] as? Int == type { return true }
+            return (tree.xcChildren ?? []).contains { holds($0, type) }
+        }
+        let others: [(XCUIElementQuery, XCUIElement.ElementType)] = [(app.keyboards, .keyboard), (app.alerts, .alert)]
+        for (query, type) in others {
+            let element = query.firstMatch
+            // One that a window just read holds is not listed twice.
+            if parts.contains(where: { holds($0, Int(type.rawValue)) }) || !element.exists { continue }
+            if let part = try? elementHierarchy(xcuiElement: element) { parts.append(part) }
+        }
+        return parts
     }
     
     /// apollo-run: set by a read that needed pieces. XCTest takes about 2 s to fail on such a screen,

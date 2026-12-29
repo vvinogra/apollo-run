@@ -311,6 +311,9 @@ message ScreenshotResponse {
   optional string timezone = 8;
   // Bundle id / package of the app in the foreground, when the driver knows it.
   optional string foreground_app = 9;
+  // The hierarchy holds only part of the screen: an element that is not in it
+  // may still be on the screen.
+  optional bool hierarchy_truncated = 10;
 }
 
 message ScreenDimensionResponse {

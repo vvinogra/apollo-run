@@ -14,15 +14,16 @@ const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const rule = join(root, 'drivers/ios/apollo-ios-test/DeepTree.swift');
 const front = join(root, 'drivers/ios/unit-tests/deep-tree/main.swift');
 
-/** [what, levels a read returns, reads allowed, chain length, fork depth, "<nodes> <depth> <reads>"] */
+/** [what, levels a read returns (negative: further reads fail), reads allowed, chain length, fork depth, leaves, "<nodes> <depth> <reads> <complete>"] */
 const CASES: readonly (readonly [string, number, number, number, number, number, string])[] = [
-  ['a shallow tree is read once', 50, 200, 49, 0, 0, '49 49 0'],
-  ['a view at the last level may be a leaf: one more read finds out', 50, 200, 50, 0, 0, '50 50 1'],
-  ['however many views end at the last level, their branch is read once', 50, 200, 50, 0, 300, '350 50 1'],
-  ['what was under the last level is put there', 50, 200, 70, 0, 0, '70 70 1'],
-  ['and what was under that, as far down as it goes', 50, 200, 157, 0, 0, '157 157 5'],
-  ['every branch that reaches the last level is read', 50, 200, 70, 20, 0, '121 70 2'],
-  ['only so many pieces are read', 50, 2, 200, 0, 0, '100 100 2'],
+  ['a shallow tree is read once', 50, 200, 49, 0, 0, '49 49 0 true'],
+  ['a view at the last level may be a leaf: one more read finds out', 50, 200, 50, 0, 0, '50 50 1 true'],
+  ['however many views end at the last level, their branch is read once', 50, 200, 50, 0, 300, '350 50 1 true'],
+  ['what was under the last level is put there', 50, 200, 70, 0, 0, '70 70 1 true'],
+  ['and what was under that, as far down as it goes', 50, 200, 157, 0, 0, '157 157 5 true'],
+  ['every branch that reaches the last level is read', 50, 200, 70, 20, 0, '121 70 2 true'],
+  ['only so many pieces are read, and the tree says it is not all', 50, 2, 200, 0, 0, '100 100 2 false'],
+  ['a piece that cannot be read ends its branch, and the tree says so', -50, 200, 70, 0, 0, '50 50 1 false'],
 ];
 
 /** The built front end, or why it cannot be built on this machine. */

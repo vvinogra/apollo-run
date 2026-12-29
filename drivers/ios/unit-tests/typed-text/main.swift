@@ -3,8 +3,8 @@
 //
 // Arguments come in groups of three: the field before typing, the typed text, the field after
 // (for `--secure`, three lengths). Each group prints "<outcome> <arrived> <cutOff> <rest>"; the
-// outcome ends in "+taken" when the field may have taken the start (startTaken), and in "+breaks"
-// when only line breaks did not arrive.
+// outcome ends in "+taken" when the field may have taken the start (startTaken), in "+breaks" when
+// only line breaks did not arrive, and in "+same" when a changed field reads as it did before.
 // packages/devices/src/test/ios-typed-text.test.ts builds it with the host's swiftc. By hand:
 //
 //   swiftc drivers/ios/apollo-ios-test/TypedText.swift drivers/ios/unit-tests/typed-text/main.swift -o /tmp/typed-text
@@ -25,6 +25,11 @@ for at in stride(from: 0, to: arguments.count, by: 3) {
     if !secure, result.outcome == .missing || result.outcome == .reordered, group[1].contains(where: \.isNewline),
        TypedText.allButLineBreaksArrived(before: group[0], typed: group[1], after: group[2]) {
         outcome += "+breaks"
+    }
+    if result.outcome == .changed, TypedText.readsAsBefore(
+        before: secure ? String(repeating: "*", count: Int(group[0])!) : group[0],
+        after: secure ? String(repeating: "*", count: Int(group[2])!) : group[2], secure: secure) {
+        outcome += "+same"
     }
     print("\(outcome) \(result.arrived) \(result.cutOff) \(result.rest)")
 }

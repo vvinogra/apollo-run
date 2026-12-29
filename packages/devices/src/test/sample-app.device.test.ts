@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import { adbShellArgs } from '@apollo-run/security';
 import { AndroidDriver } from '../android/AndroidDriver.js';
 import type { Driver, Observation, UiNode } from '../types.js';
-import { rerunAfterSystemRelaunch } from './relaunch.js';
+import { deviceAdb, rerunAfterSystemRelaunch } from '../testing/relaunch.js';
 
 /**
  * On-device tests against the sample app (drivers/android/sample). Skipped unless both are set:
@@ -22,8 +22,7 @@ const run = promisify(execFile);
 
 /** `body`, run once more when the system relaunched the sample app under it (see relaunch.ts). */
 function unrelaunched(t: TestContext, body: () => Promise<void>): Promise<void> {
-  const adb = async (...args: string[]): Promise<string> => (await run('adb', ['-s', serial!, ...args], { maxBuffer: 32 * 1024 * 1024, timeout: 30_000 })).stdout;
-  return rerunAfterSystemRelaunch(t, adb, SAMPLE, body);
+  return rerunAfterSystemRelaunch(t, deviceAdb(serial!), SAMPLE, body);
 }
 
 /** A test of what the sample app shows after something is done to it. */

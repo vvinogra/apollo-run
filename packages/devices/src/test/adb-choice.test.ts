@@ -68,10 +68,10 @@ test('android: a driver that does not answer behind a server on another computer
   const failing = async (env: NodeJS.ProcessEnv): Promise<{ message: string; reached: string | undefined }> => {
     const host = new FakeHost();
     const { driver, rpc } = makeAndroid({ host, adb: adbFor(host, env), readinessTimeoutMs: 100 });
-    rpc.on('getHierarchy', () => { throw Object.assign(new Error('connect ECONNREFUSED'), { code: 14 }); });
+    let reached: string | undefined;
+    rpc.on('getHierarchy', () => { reached = rpc.connected?.host; throw Object.assign(new Error('connect ECONNREFUSED'), { code: 14 }); });
     const error = await driver.start().then(() => assert.fail('it started'), (e: Error & { reason?: string }) => e);
     assert.equal(error.reason, 'grpc_unreachable');
-    const reached = rpc.connected?.host;
     await driver.dispose();
     return { message: error.message, reached };
   };
@@ -79,7 +79,7 @@ test('android: a driver that does not answer behind a server on another computer
   // Not refused up front, and not reached over the network: a tunnel or a name can make 127.0.0.1 right.
   assert.equal(remote.reached, '127.0.0.1');
   assert.match(remote.message, /ECONNREFUSED/);
-  assert.match(remote.message, /adb's server is on another computer \(10\.0\.0\.2\).*`adb forward` opened the driver's port \(\d+\) there.*127\.0\.0\.1/);
+  assert.match(remote.message, /adb's server counts as on another computer \(10\.0\.0\.2\).*`adb forward` opened the driver's port \(\d+\) there.*127\.0\.0\.1/);
   assert.doesNotMatch((await failing({})).message, /another computer/);
 });
 

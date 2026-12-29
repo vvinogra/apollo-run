@@ -156,6 +156,14 @@ small gRPC server that runs on the device and speaks `proto/apollo/driver.proto`
 | iOS simulator | Swift XCUITest runner (`drivers/ios`) | `simctl launch` | Video with `simctl io recordVideo`. |
 | iPhone or iPad on USB, iOS 18+ | the same XCUITest runner, signed with your Apple team | `xcodebuild`, `iproxy`, `devicectl` | No video, permissions, biometrics, network, push or image steps. Setup: [ios-real-devices.md](ios-real-devices.md). |
 
+Android uses the `adb` under `ANDROID_HOME`, else under `ANDROID_SDK_ROOT`, else the one on
+`PATH`, and `scrcpy` runs that same one. An adb server on another computer (`ADB_SERVER_HOST`,
+`ANDROID_ADB_SERVER_ADDRESS` or `ADB_SERVER_SOCKET` naming one) does not work yet: the ports
+`adb forward` and `adb reverse` open are on that computer, while the driver is reached and `scrcpy`
+listens on this one. The errors of a driver that does not answer and of a failed recording say so;
+run apollo-run on the computer the devices are on. Forwarding the driver's port here with `ssh -L`
+does not help, since apollo-run takes a port nothing listens on.
+
 How a device is chosen:
 
 - `--platform android|ios` uses only devices of that platform. Tests for the other platform are

@@ -39,6 +39,8 @@ object ApolloActions {
     private const val FRAME_MS = 16L
     /** At most this long from injecting a key press until Android has handled it. */
     private const val KEY_MS = 150L
+    /** The default cap of a settle wait: what Home and hiding the keyboard wait at most for a quiet screen. */
+    private const val QUIET_BEFORE_KEY_MS = 5_000L
 
     private fun now() = SystemClock.uptimeMillis()
 
@@ -64,18 +66,20 @@ object ApolloActions {
     }
 
     /**
-     * Sends a key, clear of the Home key's deadline (see [AppSwitchGuard]). As UiDevice.pressKeyCode
-     * does, after a wait for a quiet screen, but one that ends after [QUIET_BEFORE_ACTING_MS]:
-     * UiDevice waits up to 10 s, on a setting for the whole process.
+     * UiDevice.pressKeyCode, clear of the Home key's deadline (see [AppSwitchGuard]). It waits up to
+     * 10 s for a quiet screen first, which lets an app that ignores a key while it loads finish. No app
+     * sees Home, which the system takes itself, so that key waits less.
      */
     fun pressKeyCode(code: Int): Boolean {
-        DeviceCache.uiDevice.waitForIdle(QUIET_BEFORE_ACTING_MS)
-        if (code == KeyEvent.KEYCODE_HOME) return appSwitchGuard.homeKey { injectKey(code) }
+        if (code == KeyEvent.KEYCODE_HOME) {
+            DeviceCache.uiDevice.waitForIdle(QUIET_BEFORE_KEY_MS)
+            return appSwitchGuard.homeKey { injectKey(code) }
+        }
         appSwitchGuard.beforeInput(KEY_MS)
-        return injectKey(code)
+        return DeviceCache.uiDevice.pressKeyCode(code)
     }
 
-    /** A key down and up, with the fields UiAutomator gives them. */
+    /** A key down and up as UiDevice.pressKeyCode sends them, without its wait. */
     private fun injectKey(code: Int): Boolean {
         val downTime = now()
         return listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP).all { action ->
@@ -202,9 +206,14 @@ object ApolloActions {
 
     fun hideKeyboard() {
         if (!keyboardShown()) return
-        // Whether it closed the keyboard is checked below, so what the key press answers is not.
-        pressKeyCode(KeyEvent.KEYCODE_BACK)
-        val deadline = now() + 2_000
+        // Not UiDevice.pressBack and its 10 s: the keyboard takes this key, and whether it closed is
+        // checked below. It may close by itself during the wait; Back would then leave the screen.
+        DeviceCache.uiDevice.waitForIdle(QUIET_BEFORE_KEY_MS)
+        if (!keyboardShown()) return
+        appSwitchGuard.beforeInput(KEY_MS)
+        injectKey(KeyEvent.KEYCODE_BACK)
+        // pressBack also waited up to 1 s for the screen to change, so as long as before in all.
+        val deadline = now() + 3_000
         while (keyboardShown() && now() < deadline) SystemClock.sleep(100)
         check(!keyboardShown()) { "keyboard is still shown" }
         // The keyboard's window goes before the app has laid itself out again; without this the

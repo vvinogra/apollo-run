@@ -377,8 +377,7 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
                 sendSuccessResponse(responseObserver, "App launched successfully")
             } else {
                 // apollo-run: say what is in front instead, so a failed launch can be diagnosed.
-                // Not UiDevice.currentPackageName: it waits for a quiet screen, and the host's deadline is running.
-                val front = try { DeviceCache.uiAutomation.rootInActiveWindow?.packageName } catch (_: Exception) { null }
+                val front = try { DeviceCache.uiDevice.currentPackageName } catch (_: Exception) { null }
                 sendErrorResponse(responseObserver, "Failed to launch app: ${request.packageName} not in front after ${request.timeoutSeconds}s; in front: ${front ?: "unknown"}")
             }
         } catch (e: Exception) {

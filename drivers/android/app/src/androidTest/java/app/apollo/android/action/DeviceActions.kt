@@ -24,6 +24,8 @@ import android.view.Surface
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Until
 import androidx.test.uiautomator.clickNoSync
 import app.apollo.android.NAME
 import app.apollo.android.PACKAGE_NAME
@@ -47,9 +49,7 @@ import app.apollo.android.VERSION
 
 object DeviceActions {
     /** How long Home waits for the launcher to come to the front. */
-    // UiDevice.wait, given 3 s, allowed as much as this while the screen was not idle: its first look
-    // waited up to 10 s for that. A look no longer waits, so the whole of it is named here.
-    private const val HOME_TIMEOUT_MS = 10_000L
+    private const val HOME_TIMEOUT_MS = 3_000L
     /** apollo-run: longer text is set or pasted in one go instead of typed key by key with `input text`. */
     const val INPUT_TEXT_MAX_CHARS = 40
 
@@ -622,25 +622,14 @@ object DeviceActions {
         if (!ApolloActions.pressKeyCode(KeyEvent.KEYCODE_HOME)) return false
         val launcher = uiDevice.launcherPackageName
         if (launcher == null || launcher in NOT_A_LAUNCHER) return true
-        return arrives(launcher, HOME_TIMEOUT_MS)
+        return uiDevice.wait(Until.hasObject(By.pkg(launcher).depth(0)), HOME_TIMEOUT_MS) == true
     }
 
     fun pressBackButton(): Boolean = ApolloActions.pressKeyCode(KeyEvent.KEYCODE_BACK)
 
-    fun waitForAppLaunch(targetPackage: String, timeoutMs: Long): Boolean = arrives(targetPackage, timeoutMs)
-
-    /**
-     * Whether [packageName] gets a window on screen within [timeoutMs] and still has it once the screen
-     * is quiet or [QUIET_BEFORE_ACTING_MS] have passed. Not UiDevice.wait: each of its looks first waits
-     * up to 10 s for a screen that is never idle.
-     */
-    private fun arrives(packageName: String, timeoutMs: Long): Boolean = awaitArrival(
-        timeoutMs,
-        now = SystemClock::uptimeMillis,
-        sleep = SystemClock::sleep,
-        waitForQuiet = { uiDevice.waitForIdle(it) },
-        isThere = { AccessibilityStreamer.hasWindowOf(packageName) },
-    )
+    fun waitForAppLaunch(targetPackage: String, timeoutMs: Long): Boolean {
+        return uiDevice.wait(Until.hasObject(By.pkg(targetPackage).depth(0)), timeoutMs)
+    }
 
     fun launchApp(
         packageName: String,

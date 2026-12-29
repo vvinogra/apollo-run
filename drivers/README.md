@@ -172,14 +172,14 @@ Android:
   `SimpleDateFormat`, so the driver runs on its minSdk 23.
 - `Home` and `Back` send the key with `pressKeyCode` and succeed when it is
   delivered (`UiDevice.pressHome`/`pressBack` returned false when no window event
-  followed, e.g. Home on the home screen); Home then waits up to 10 s for the
+  followed, e.g. Home on the home screen); Home then waits up to 3 s for the
   launcher to be in front when the launcher is known.
-- Before a key (`Back`, `Home`, the Back that hides the keyboard) and after the launcher or a
-  launched app shows, the driver waits for a quiet screen for 5 s at most, the cap of a settle
-  wait; `UiDevice` waits up to 10 s. `UiDevice.pressKeyCode` and `UiDevice.wait` set no limit of
-  their own, so the driver injects the key and reads the window roots itself (`Arrival.kt`).
-  An app is reported only while it has a window on screen. `press_key` does not come here: the
-  host sends it with `adb shell input keyevent`.
+- On a screen that is never idle `Back` and `launch_app` take 10 s or more, in `UiDevice`'s wait
+  for a quiet screen. It stays: with a wait of 5 s, an app that ignores Back while it loads lost
+  the key and the driver reported success, and an app that crashed 7 s after its first window
+  passed `launch_app`. `Home`, which no app sees, and the Back that hides the keyboard, whose
+  effect the driver checks, wait 5 s at most. `press_key` does not come here: the host sends it
+  with `adb shell input keyevent`.
 - Hierarchy nodes carry `is_checked` only when the node is checkable (the original
   sent `false` on every node), plus `is_checkable`, `is_editable` and
   `hint_text` (API 26+); an empty field that shows its hint reports no text.

@@ -410,10 +410,6 @@ object AccessibilityStreamer {
         }
     }
 
-    /** apollo-run: whether a window of [packageName] is on screen, matched as By.pkg(..).depth(0) matches it. */
-    fun hasWindowOf(packageName: String): Boolean =
-        readWindowRoots().any { it?.isVisibleToUser == true && it.packageName?.toString() == packageName }
-
     /**
      * apollo-run: the roots UiDevice.getWindowRoots lists, without the wait for a quiet screen it
      * makes first. That wait lasts up to 10 s, and only a setting for the whole process shortens it.

@@ -1104,6 +1104,8 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       return {};
     } catch (err) {
       if (err instanceof DeviceResetError) {
+        // What cleanup could not do comes as the cause: the reset's reason does not say it.
+        if (err.cause instanceof AggregateError) warn(`releasing device ${who} after test ${testId}: ${err.cause.errors.map(messageOf).join('; ')}`);
         quarantined.set(driver.device.id, err.message);
         const message = `device ${who} is quarantined after test ${testId}, later tests do not use it: ${err.message}`;
         warn(message);
@@ -1294,7 +1296,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
         kind: 'spec', code: 'load_warning', testId: t.id, warning: true,
         message: `${workspace ? toPosix(path.relative(workspace.root, source.file)) : source.file}: ${source.line === undefined ? '' : `line ${source.line}: `}${message}`,
       }))),
-      ...planWarnings.map((w): RunProblem => ({ kind: 'spec', code: 'load_warning', warning: true, ...w })),
+      ...planWarnings.map((w): RunProblem => ({ kind: 'spec', code: 'load_warning', warning: true, testId: w.testId, message: scrub(w.message) })),
     ],
     ...(workspace ? { filePathPrefix: toPosix(path.relative(workspace.root, workspace.testsDir)) } : {}),
     testOptions: {

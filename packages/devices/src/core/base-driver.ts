@@ -573,7 +573,10 @@ export abstract class GrpcDriverBase implements Driver {
     this.releasing = true;
     const errors: Error[] = [];
     const limit = this.signals.exitAfterMs;
-    if (this.restoresWaitForDriver()) {
+    // A driver still starting has no release to come: `start` only attaches it to its own failure.
+    const started = this.driverEntries.size > 0;
+    // Once a release runs the cleanup (`disposed`), this shares that run instead of going beside it.
+    if (!this.disposed && this.restoresWaitForDriver()) {
       // Replacing a dead driver takes long, and a second signal ends the process: what needs no
       // driver is released meanwhile.
       const others = (this.releasingWithoutDriver ??= this.runEntries(
@@ -597,7 +600,7 @@ export abstract class GrpcDriverBase implements Driver {
     }
     errors.push(...await this.cleanup.runAll());
     // Where the process goes on, a release follows and reports these: once is enough.
-    if (limit === undefined && !this.signals.hurried.aborted) this.signalErrors.push(...errors);
+    if (limit === undefined && started && !this.signals.hurried.aborted) this.signalErrors.push(...errors);
     else if (errors.length > 0) throw new Error(errors.map((e) => e.message).join('; '));
   }
 

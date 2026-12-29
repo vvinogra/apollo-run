@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readdirSync } from 'node:fs';
 import { SignalCleanup } from '../core/cleanup.js';
-import { FakeHost, type FakeRpc, type RunCall } from '../testing/fakes.js';
+import { FakeHost, type FakeRpc, type RunCall, testPorts } from '../testing/fakes.js';
 import { androidDevice, iosDevice, makeAndroid, makeIos } from './helpers.js';
 
 const UDID = iosDevice.id;
@@ -522,6 +522,20 @@ test('ios simulator: a restore that fails on Ctrl-C is reported once, by the rel
     await handled;
     assert.deepEqual(said, [], `together: ${together}`);
   }
+});
+
+test('ios simulator: what Ctrl-C cannot clean up of a driver still starting is printed', async () => {
+  const said: string[] = [];
+  const signals = new SignalCleanup(new EventEmitter() as unknown as NodeJS.Process, () => {}, 10_000, (m) => said.push(m));
+  const made = testPorts();
+  const ports = { allocate: made.allocate.bind(made), release: async () => { throw new Error('the port stays taken'); } } as unknown as typeof made;
+  const { driver, rpc } = makeIos({ signals, ports, readinessTimeoutMs: 6_000 });
+  rpc.on('getHierarchy', () => { throw Object.assign(new Error('not yet'), { code: 14 }); });
+  const started = assert.rejects(driver.start(), /cancelled|aborted/);
+  await new Promise((r) => setTimeout(r, 200));
+  await signals.handle('SIGINT');
+  await started;
+  assert.match(said.join('\n'), /cleanup port: the port stays taken/);
 });
 
 // ---- A driver that dies or hangs while release is restoring ----

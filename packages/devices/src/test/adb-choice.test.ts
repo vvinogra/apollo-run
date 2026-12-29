@@ -191,3 +191,34 @@ test('android recording: a failure behind a server on another computer says why 
   assert.doesNotMatch((await failure({}, 'later'))!, /another computer/);
   assert.equal(await failure({}, 'nothing written'), undefined);
 });
+
+const HERE = ['localhost', 'LOCALHOST', 'localhost.', '127.0.0.1', '127.1', '127.0.0.2', '127.255.255.254', '2130706433', '0x7f.0.0.1', '::1', '[::1]', '0:0:0:0:0:0:0:1', '0.0.0.0'];
+const ELSEWHERE = ['10.0.0.2', 'build.example', 'localhost.example.com', '127.example.com', '127.0.0.1.nip.io', '128.0.0.1', '10.127.0.1', '::2', 'fd00::2', '[fd00::2]', 'localhost:5037', '127.0.0.1/x', 'x@127.0.0.1', 'localhost#x'];
+
+/** `name` as a socket names it: an IPv6 address in brackets. */
+const socketFor = (name: string): string => `tcp:${name.includes(':') && !name.startsWith('[') ? `[${name}]` : name}:5037`;
+
+test('every way of writing this computer counts as this computer, however adb is told it', () => {
+  const host = new FakeHost();
+  const make = (env: NodeJS.ProcessEnv, serverHost?: string): Adb => new Adb({ adbPath: 'adb', run: host.run, env, ...(serverHost ? { serverHost } : {}) });
+  for (const name of HERE) {
+    const told = [make({ ANDROID_ADB_SERVER_ADDRESS: name }), make({ ADB_SERVER_HOST: name }), make({}, name), make({ ADB_SERVER_SOCKET: socketFor(name) })];
+    assert.deepEqual(told.map((a) => a.remoteServer), [false, false, false, false], name);
+    assert.deepEqual(told.map((a) => a.remoteHost), [undefined, undefined, undefined, undefined], name);
+  }
+  for (const name of ELSEWHERE) {
+    assert.equal(make({ ANDROID_ADB_SERVER_ADDRESS: name }).remoteServer, true, name);
+    assert.equal(make({}, name).remoteServer, true, name);
+  }
+  assert.equal(make({ ADB_SERVER_SOCKET: 'tcp:build.example:5037' }).remoteServer, true);
+  assert.equal(make({ ADB_SERVER_SOCKET: 'tcp:[fd00::2]:5037' }).remoteServer, true);
+  // Empty brackets name no computer.
+  assert.equal(make({ ADB_SERVER_SOCKET: 'tcp:[]:5037' }).remoteHost, undefined);
+});
+
+test('android: a server named 127.1 is used as a local one', () => {
+  const host = new FakeHost();
+  const { driver } = makeAndroid({ host, adb: adbFor(host, { ANDROID_ADB_SERVER_ADDRESS: '127.1' }) });
+  assert.notEqual(driver.remoteAdbServer, true);
+  assert.equal(typeof driver.forwardToDevice, 'function');
+});

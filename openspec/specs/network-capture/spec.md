@@ -239,3 +239,14 @@ A server SHALL count as on another computer when what `adb` goes by is not this 
 #### Scenario: A socket on 0.0.0.0
 - **WHEN** `ADB_SERVER_SOCKET` is `tcp:0.0.0.0:5037` and neither `-H` nor `-P` is given
 - **THEN** apollo-run treats the server as on this computer
+
+### Requirement: This computer however its address is written
+A host SHALL count as this computer when it is `localhost` in any case, with or without a final dot, or any way of writing an address in `127.0.0.0/8`, `::1` or `0.0.0.0`, whether `-H`, `ADB_SERVER_HOST`, `ANDROID_ADB_SERVER_ADDRESS` or a `tcp:` socket names it.
+
+#### Scenario: A short loopback address
+- **WHEN** `ANDROID_ADB_SERVER_ADDRESS` is `127.1`
+- **THEN** apollo-run treats the server as on this computer
+
+#### Scenario: A name that only starts like loopback
+- **WHEN** the host is `127.example.com` or `localhost.example.com`
+- **THEN** apollo-run treats the server as on another computer

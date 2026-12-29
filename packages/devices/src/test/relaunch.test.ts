@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rerunAfterSystemRelaunch, systemRelaunch } from '../testing/relaunch.js';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { deviceAdb, rerunAfterSystemRelaunch, systemRelaunch } from '../testing/relaunch.js';
 
 const APP = 'app.apollo.sample';
 /** Lines of an API 34 emulator's event log, `-v epoch`: a font scale change with the app in front. */
@@ -76,4 +79,19 @@ test('rerunAfterSystemRelaunch: other failures stand', async () => {
   };
   await assert.rejects(rerunAfterSystemRelaunch(t, unreadable, APP, noLog.body), /run 1 failed/);
   assert.equal(noLog.runs(), 1);
+});
+
+test('deviceAdb runs the SDK adb, also with none on PATH', { skip: process.platform === 'win32' && 'the fake adb is a shell script' }, async (t) => {
+  const sdk = await mkdtemp(path.join(tmpdir(), 'apollo-sdk-'));
+  const names = ['ANDROID_HOME', 'PATH'] as const;
+  const saved = names.map((name) => process.env[name]);
+  t.after(async () => {
+    names.forEach((name, i) => (saved[i] === undefined ? delete process.env[name] : (process.env[name] = saved[i])));
+    await rm(sdk, { recursive: true, force: true });
+  });
+  await mkdir(path.join(sdk, 'platform-tools'));
+  await writeFile(path.join(sdk, 'platform-tools', 'adb'), '#!/bin/sh\necho "$@"\n', { mode: 0o755 });
+  process.env['ANDROID_HOME'] = sdk;
+  process.env['PATH'] = path.join(sdk, 'nothing');
+  assert.equal(await deviceAdb('emulator-5554')('shell', 'date'), '-s emulator-5554 shell date\n');
 });

@@ -28,9 +28,8 @@ import kotlin.math.roundToInt
  * a caret and waited out its whole cap.
  *
  * The settled frame itself is returned as the screenshot. The hierarchy is read between the two
- * matching frames, so both show the same screen, and without the 500 ms idle wait the plain
- * observation does (the wait here already covered it). The wait for a quiet screen that UiAutomator
- * makes of its own before every read lasts at most as long as the cap leaves.
+ * matching frames, so both show the same screen. Each read of the hierarchy waits for a quiet screen
+ * first, for at most as long as the cap leaves (and never past UiAutomator's own 10 s).
  */
 object StableObserver {
     const val DEFAULT_POLL_MS = 100L
@@ -39,9 +38,6 @@ object StableObserver {
     const val CELL_THRESHOLD = 24
     private const val QUIET_CHECK_MS = 10L
     private const val QUIET_ANSWER_MS = 100L
-
-    /** UiAutomator's own limit on its wait for a quiet screen (10 s), read before it is first changed. */
-    private val idleTimeoutMs by lazy { Configurator.getInstance().waitForIdleTimeout }
 
     class Result(
         val screenshot: String,
@@ -122,16 +118,8 @@ object StableObserver {
         override fun same(a: Frame, b: Frame) = StableObserver.same(a.thumb, b.thumb)
         override fun release(frame: Frame) = frame.bitmap.recycle()
 
-        /** UiDevice.getWindowRoots, which the read uses, waits for a quiet screen whoever calls it. */
-        override fun readTree(maxWaitMs: Long): JSONArray {
-            val configurator = Configurator.getInstance()
-            configurator.setWaitForIdleTimeout(min(maxWaitMs, idleTimeoutMs))
-            try {
-                return AccessibilityStreamer.getHierarchyForStreamingRefreshed(width, height, waitForIdle = false)
-            } finally {
-                configurator.setWaitForIdleTimeout(idleTimeoutMs)
-            }
-        }
+        override fun readTree(maxWaitMs: Long): JSONArray = AccessibilityStreamer.getHierarchyForStreamingRefreshed(
+            width, height, maxQuietWaitMs = min(maxWaitMs, Configurator.getInstance().waitForIdleTimeout))
 
         override fun encode(frame: Frame) = DeviceActions.encodeScreenshot(frame.bitmap, quality)
     }

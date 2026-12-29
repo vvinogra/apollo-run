@@ -52,8 +52,8 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
   `ANDROID_ADB_SERVER_PORT`, and `-s <serial>` is always passed. `adb` itself also reads
   `ADB_SERVER_SOCKET` (only when given no `-H` or `-P`) and `ANDROID_ADB_SERVER_ADDRESS`; a server
   that they or `-H` name on another computer is treated as remote (no host paths for it, no
-  forwards for network capture). `scrcpy` is told what `-H` and `-P` say through `adb`'s own
-  variables, so a recording asks the same server. The driver's port is reached on `127.0.0.1`
+  forwards for network capture); any way of writing this computer counts as this one. `scrcpy` is
+  told what `-H` and `-P` say through `adb`'s own variables, so a recording asks the same server. The driver's port is reached on `127.0.0.1`
   and `scrcpy` gets no `--tunnel-host`, so neither works through a server on another computer, and
   their errors say so: connecting straight there would send the session token, typed text and the
   screen unencrypted.
@@ -93,7 +93,9 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
 - **Signals**: drivers register their cleanup with a `SignalCleanup`
   (`createDevicePool({ signals })`; default `sharedSignalCleanup()`, which exits
   the process after cleanup). The CLI passes one that never exits, so its own
-  cancel finishes each test's artifacts before the process ends.
+  cancel finishes each test's artifacts before the process ends. When a process
+  using the shared one exits, however it comes to, what its drivers still run is
+  killed first; with a registry of your own, call its `killNow` before you exit.
 - **Recovery**: if the driver dies, read-only calls (observe, screenshots) are
   retried once after a restart; state-changing actions are never replayed: they
   fail with "not replayed" after the restart. Restarts are

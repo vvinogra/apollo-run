@@ -346,6 +346,20 @@ test('android: a mocked location is reset on release, then the mock location app
   }
 });
 
+test('android: a driver that died before release is replaced, so the mocked location is still removed', async () => {
+  const { driver, rpc, resets, mode } = mockLocationDevice('deny');
+  await driver.start();
+  await driver.perform({ type: 'set_location', lat: 50.45, lon: 30.52 });
+  // Dead until a new one is connected.
+  const connects = rpc.connects;
+  const gone = (): void => { if (rpc.connects === connects) throw Object.assign(new Error('gone'), { code: 14 }); };
+  rpc.on('getDriverInfo', () => { gone(); return { success: true, protocolVersion: 'apollo.driver/1', platform: '', osVersion: '', hierarchyReady: true, capabilities: ['reset_location'], deviceId: androidDevice.id }; });
+  rpc.on('setLocation', (req) => { gone(); if ((req as { reset?: boolean }).reset) resets.push(mode()); return { success: true }; });
+  await driver.dispose();
+  assert.deepEqual(resets, ['allow']);
+  assert.equal(mode(), 'deny');
+});
+
 test('android: a uid-wide app-op mode that overrides the package\'s allow fails set_location', async () => {
   // A stored `default` overrides too: the emulator then ignores the mock without an error.
   for (const uid of ['ignore', 'default', 'foreground']) {

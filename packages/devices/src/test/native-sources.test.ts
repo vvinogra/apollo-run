@@ -54,7 +54,7 @@ test('Android: long text goes in whole, and a cut-off text is put right or repor
   assert.match(impl, /val field = ApolloActions\.focusedField\(\)/);
   assert.match(impl, /ApolloActions\.typeChecked\(field, value, cleared\) \{ text, replacesAll ->\s*if \(replacesAll && text\.length > DeviceActions\.INPUT_TEXT_MAX_CHARS\)/);
   // With no field focused the keys are typed, then what took focus is checked.
-  assert.match(impl, /DeviceActions\.enterText\(value, false, 0\)\s*ApolloActions\.checkWhatTookFocus\(value\)/);
+  assert.match(impl, /ApolloActions\.typeBlind\(value\) \{ DeviceActions\.enterText\(value, false, 0\) \}/);
   assert.doesNotMatch(impl, /debugLog\([^)]*request\.value\}/, 'the typed text is not logged');
   const actions = read(android, 'action/ApolloActions.kt');
   assert.match(actions, /focusedTextField\(\)\?\.takeIf \{ it == field \} \?: return null/, 'focus moved: not checked');

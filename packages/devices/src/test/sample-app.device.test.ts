@@ -427,6 +427,26 @@ appTest('sample app on Android: input_text with no field focused is checked in t
   }
 });
 
+// Nothing on the screen can take the keys, and the field's own text is not what was typed.
+appTest('sample app on Android: input_text with no field focused fails when nothing takes it, or a field with text loses a key', async () => {
+  const driver = await sampleDriver();
+  try {
+    await tapField(driver, 'status', 'no_focus');
+    await startSampleWith('no_focus');
+    await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
+    await assert.rejects(driver.perform({ type: 'input_text', text: 'qa@example.com' }), /reached a field, and the screen did not change/);
+
+    // The keys above left touch mode: a touch brings it back, or the next screen gives a field focus by itself.
+    await tapField(driver, 'status', 'prefilled');
+    await startSampleWith('prefilled', 'lose_a_key');
+    const obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
+    assert.ok(!byId(obs, 'email').focused, 'no field has focus before typing');
+    await assert.rejects(driver.perform({ type: 'input_text', text: 'qa@example.com' }), /13 of the 14 characters arrived in a field that took focus/);
+  } finally {
+    await driver.dispose();
+  }
+});
+
 test('sample app on Android: input_text judges line breaks, separators and filtered characters', { skip }, async (t) => {
   const driver = await sampleDriver();
   try {

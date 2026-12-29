@@ -1037,11 +1037,14 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
     const shown = [before, after, now, ...(first ? [first] : [])];
     const waits: Observation[] = [];
     for (const seen of lastAct.waits ?? []) if ([...shown, ...waits].every((o) => differs(seen, o))) waits.push(seen);
-    const drawn = (lastAct.drawn ?? []).filter((seen) => [...shown, ...waits].every((o) => !samePixels(seen, o)));
+    // `first` stays among the drawn ones, so the screen from before is still sent to compare it with.
+    const drawn = (lastAct.drawn ?? [])
+      .map((seen) => (first && samePixels(seen, first) ? first : seen))
+      .filter((seen) => [before, after, now, ...waits].every((o) => !samePixels(seen, o)));
     // With no element changed, a toast outside the list may be on this screen and no other, and only the
     // screen from before tells whether it is new. By the elements alone, as a canvas changes every time.
     for (const kept of [first, after]) {
-      if (kept && elementFingerprint(before) === elementFingerprint(kept) && !samePixels(before, kept) && !samePixels(kept, now)) drawn.unshift(kept);
+      if (kept && !drawn.includes(kept) && elementFingerprint(before) === elementFingerprint(kept) && !samePixels(before, kept) && !samePixels(kept, now)) drawn.unshift(kept);
     }
     if (input.observeOnly && !first && !waits.length && !drawn.length && !(changed && differs(after, now))) return undefined;
     return { before, after, changed, waits, drawn, ...(first ? { first } : {}), ...(waited ? { waited } : {}) };

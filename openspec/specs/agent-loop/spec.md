@@ -261,3 +261,10 @@ When the screen an action or a first wait ended on is drawn exactly as the curre
 #### Scenario: Nothing was drawn since
 - **WHEN** the screen the last action ended on is still the one on the device
 - **THEN** the planner is sent its screenshot once, as the current screenshot
+
+### Requirement: Waited screens are given in the order seen
+A check's planner and the verifier SHALL be given the screen after a check's own first wait after the listed screens seen before it and ahead of those seen since. A screen seen again keeps the place where it was first listed.
+
+#### Scenario: An error the app got past
+- **WHEN** the step before a check saw an error while waiting and the check's own first wait then sees the success
+- **THEN** both prompts give the error before the success

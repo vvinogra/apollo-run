@@ -16,7 +16,9 @@ const hints = { readOnlyHint: true, destructiveHint: false, idempotentHint: true
  * Waits for its signal, then takes `cleanupMs` to clean up (as stopping a device session would) and,
  * when given a `marker` path, writes `cleaned up` there: the evidence when stderr is gone. When given
  * an `abortMarker` path, its abort listener writes `aborted` there at once, synchronously: the
- * evidence that the listener ran when the process exits without waiting (a crash).
+ * evidence that the listener ran when the process exits without waiting (a crash). With `driver`
+ * it also holds what a session holds on a device: a cleanup the drivers' shared registry runs on a
+ * signal, done long before the call is.
  */
 const slow = defineTool({
   name: 'slow',
@@ -26,10 +28,16 @@ const slow = defineTool({
     cleanupMs: z.number().int().min(0).max(10_000),
     marker: z.string().optional(),
     abortMarker: z.string().optional(),
+    driver: z.boolean().optional(),
   }),
   output: z.object({}),
   hints,
-  async run({ cleanupMs, marker, abortMarker }, ctx) {
+  async run({ cleanupMs, marker, abortMarker, driver }, ctx) {
+    if (driver === true) {
+      const stack = new CleanupStack();
+      stack.add('driver', () => { process.stderr.write('fixture: driver released\n'); });
+      sharedSignalCleanup().register(stack);
+    }
     process.stderr.write('fixture: slow started\n');
     await new Promise<void>((resolve) =>
       ctx.signal.addEventListener(

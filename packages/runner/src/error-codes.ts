@@ -243,7 +243,7 @@ export const ERROR_CODES = {
 
   // A stopped run.
   cancelled_by_signal: {
-    meaning: 'The run was cancelled (Ctrl-C, SIGTERM or SIGHUP) before it finished.',
+    meaning: 'The run was cancelled (Ctrl-C, SIGTERM, SIGHUP, or the reader of its output left) before it finished.',
     exitCode: 4,
     retryable: true,
     hint: 'Run the command again; with --last-failed it runs only what did not pass or did not finish.',

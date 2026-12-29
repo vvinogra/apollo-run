@@ -1019,6 +1019,13 @@ On Android, when `input_text` started with no field focused and passes without a
 - **WHEN** a field that took focus holds the whole text
 - **THEN** the action has no note
 
+### Requirement: A cancel ends the command an operation waits on
+A driver operation SHALL end the `adb` or `simctl` command it waits on when the operation is cancelled. Cleanups, restores and a command whose output alone names what it created SHALL run to their end, within their time limits. Clearing the log before a capture, which cannot be cancelled, SHALL give up after 15 seconds.
+
+#### Scenario: A cancelled start
+- **WHEN** a run is cancelled while a driver start waits on a command
+- **THEN** the command ends at once
+
 ### Requirement: iOS toolbar buttons are listed
 An element of no size inside a toolbar SHALL NOT take what it holds out of the iOS element tree.
 

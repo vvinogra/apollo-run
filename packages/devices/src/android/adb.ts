@@ -307,8 +307,8 @@ export class Adb {
     return (await this.reverses(serial, signal)).some((r) => r.device === port && r.host === port);
   }
 
-  async listForwards(serial?: string): Promise<{ serial: string; local: string; remote: string }[]> {
-    const out = await this.checked(serial, ['forward', '--list'], { timeoutMs: 15_000 });
+  async listForwards(serial?: string, signal?: AbortSignal): Promise<{ serial: string; local: string; remote: string }[]> {
+    const out = await this.checked(serial, ['forward', '--list'], { signal, timeoutMs: 15_000 });
     return out.split('\n').map((l) => l.trim().split(/\s+/)).filter((p) => p.length === 3)
       .map(([s, local, remote]) => ({ serial: s!, local: local!, remote: remote! }))
       .filter((f) => !serial || f.serial === serial);

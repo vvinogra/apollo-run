@@ -162,7 +162,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     this.cleanup.add('runner', () => this.stopRunner({ strict: true }));
     this.cleanup.add('rpc', () => this.rpc.close());
     // A runner an older version left running is under the older id, which no launch here replaces.
-    if (this.runnerId !== IOS_DRIVER_RUNNER_BUNDLE_ID) await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID).catch(() => undefined);
+    if (this.runnerId !== IOS_DRIVER_RUNNER_BUNDLE_ID) await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID, signal).catch(() => undefined);
     // Simulators share the host's loopback, so another runner process may have
     // probed the same free port at the same moment. Its runner then answers on
     // that port and rejects our token: move to the next port.
@@ -195,7 +195,8 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   private async startAndAwaitReady(signal: AbortSignal): Promise<void> {
     const started = this.clock.now();
     let attempts = 1;
-    await this.simctl.terminate(this.udid, this.runnerId).catch(() => undefined);
+    await this.simctl.terminate(this.udid, this.runnerId, signal).catch(() => undefined);
+    signal.throwIfAborted();
     this.spawnRunner();
     try {
       const share = Math.ceil(this.readinessTimeoutMs * FIRST_ATTEMPT_SHARE);
@@ -231,7 +232,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   private async syncAppIds(signal?: AbortSignal): Promise<void> {
     let ids: string[];
     try {
-      ids = await this.simctl.listAppIds(this.udid);
+      ids = await this.simctl.listAppIds(this.udid, signal);
     } catch (e) {
       throw new DriverActionError('updateAppIds', `listing installed apps failed: ${(e as Error).message}`, { cause: e });
     }
@@ -268,7 +269,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   protected override launchError(e: unknown, appId: string, signal: AbortSignal | undefined): Promise<unknown> {
     return launchFailure(e, appId, {
       said: () => (this.openFailure?.appId === appId ? this.openFailure.said : undefined),
-      installedApps: () => this.simctl.listAppIds(this.udid),
+      installedApps: () => this.simctl.listAppIds(this.udid, signal),
       endApp: () => this.simctl.terminate(this.udid, appId),
       restartRunner: () => this.restartOnce(signal),
       abandoned: () => this.mendAfterAbandonedLaunch(() => this.simctl.terminate(this.udid, appId)),
@@ -394,7 +395,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
         return true;
       case 'kill_app':
         assertAppId(action.appId);
-        try { await this.simctl.terminate(u, action.appId); } catch (e) { throw new DriverActionError('kill_app', (e as Error).message, { cause: e }); }
+        try { await this.simctl.terminate(u, action.appId, signal); } catch (e) { throw new DriverActionError('kill_app', (e as Error).message, { cause: e }); }
         return true;
       case 'biometric':
         await this.biometric(action.result, signal);
@@ -425,7 +426,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       }
       case 'launch_app':
         assertAppId(action.appId);
-        if (action.clearState) await this.clearAppData(action.appId);
+        if (action.clearState) await this.clearAppData(action.appId, signal);
         if (action.permissions) await this.applyPermissions(action.appId, action.permissions, signal);
         return false; // the driver launches through XCUIApplication and verifies it reached the foreground
       default:
@@ -525,8 +526,9 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     assertAppId(bundleId);
     signal?.throwIfAborted();
     try {
-      return await this.simctl.appDataContainer(this.udid, bundleId);
+      return await this.simctl.appDataContainer(this.udid, bundleId, signal);
     } catch (e) {
+      signal?.throwIfAborted();
       throw new AppDataError('not_found', `${bundleId} has no data container on ${this.udid} (is it installed?)`, { cause: e });
     }
   }
@@ -564,11 +566,12 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   }
 
   /** Empty the app's data container (Documents, Library, tmp) without reinstalling it. */
-  private async clearAppData(bundleId: string): Promise<void> {
-    await this.simctl.terminate(this.udid, bundleId).catch(() => undefined);
+  private async clearAppData(bundleId: string, signal?: AbortSignal): Promise<void> {
+    await this.simctl.terminate(this.udid, bundleId, signal).catch(() => undefined);
+    signal?.throwIfAborted();
     let container: string;
     try {
-      container = await this.simctl.appDataContainer(this.udid, bundleId);
+      container = await this.simctl.appDataContainer(this.udid, bundleId, signal);
     } catch (e) {
       throw new DriverActionError('launch_app', `clear state: ${(e as Error).message}`, { cause: e });
     }
@@ -612,7 +615,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     for (const app of apps) {
       signal.throwIfAborted();
       assertAppId(app);
-      await this.simctl.terminate(this.udid, app);
+      await this.simctl.terminate(this.udid, app, signal);
     }
   }
 

@@ -124,6 +124,26 @@ test('wait_for_condition gone: an element absent from a screen read only in part
   await call(w, 'release_device', { session });
 });
 
+test('wait_for_condition gone: a screen with no element is no reading of it', async (t) => {
+  let empty = false;
+  const w = await world(t, {}, {
+    driver: (app) => {
+      const observe = app.observe.bind(app);
+      return Object.assign(app, { observe: async (signal?: AbortSignal) => ({ ...(await observe(signal)), ...(empty ? { hierarchy: [] } : {}) }) });
+    },
+  });
+  const session = await acquire(w);
+  empty = true;
+  const { out } = await call<Waited>(w, 'wait_for_condition', { session, gone: 'Log in', timeoutS: 1 });
+  assert.equal(out.matched, false);
+  assert.equal(out.detail, 'cannot tell whether it is gone: no element was read from the screen');
+  later(500, () => (empty = false));
+  const { out: read } = await call<Waited>(w, 'wait_for_condition', { session, gone: 'Never shown', timeoutS: 10 });
+  assert.equal(read.matched, true);
+  assert.ok(read.elapsedMs >= 400, `elapsed ${read.elapsedMs}`);
+  await call(w, 'release_device', { session });
+});
+
 test('wait_for_condition log: a line of the app written after the wait began, masked; earlier and other apps\' lines do not count', async (t) => {
   const logs = fakeLogs(logLine(APP_PID, 'I', 'Shop', 'checkout done before'));
   const w = await world(t, { '.apollo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, driver: logs.decorate });

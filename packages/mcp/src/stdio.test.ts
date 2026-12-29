@@ -253,6 +253,23 @@ for (const second of ['SIGTERM', 'SIGHUP'] as const) {
   });
 }
 
+// The drivers' shared cleanup would end the process once its own work is done: here the server
+// ends itself, after the calls it has under way.
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  test(`a first ${signal} lets a call finish although its driver is released sooner`, POSIX_SIGNALS, async (t) => {
+    const dir = workspace(t);
+    const marker = path.join(dir, 'report');
+    const child = start(t, dir, FIXTURE_BIN);
+    await initialize(child);
+    child.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'slow', arguments: { cleanupMs: 700, marker, driver: true } } });
+    await child.waitForStderr(/fixture: slow started/);
+    child.proc.kill(signal);
+    assert.deepEqual(await child.exited, { code: SIGNAL_EXIT[signal], signal: null });
+    assert.match(child.stderr(), /fixture: driver released/);
+    assert.equal(readFileSync(marker, 'utf8'), 'cleaned up', 'the call finished before the process exited');
+  });
+}
+
 // A host that closes stdin and then signals, or sends SIGINT and then SIGTERM, must not cut off
 // the releases under way.
 for (const first of ['SIGINT', 'stdin closed'] as const) {

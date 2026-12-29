@@ -536,7 +536,7 @@ test('a second signal releases the device pool at once, without waiting for the 
   assert.equal(w.poolReleased, false, 'the run is given time to end');
   hurry.abort();
   await until('the pool to be released', () => w.poolReleased);
-  assert.match(w.stderr.join(''), /1 run\(s\) still ending at a second signal; releasing the device pool now/);
+  assert.match(w.stderr.join(''), /1 run\(s\) still ending at a signal during the shutdown; releasing the device pool now/);
   open();
   await w.inflight.settled();
 });

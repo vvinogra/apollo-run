@@ -256,7 +256,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
   }
   const smallest = keeps[keeps.length - 1]!;
   /** `notes`: the most characters of the notes shown, 0 when they are left out. */
-  type Candidate = { keep: number; limits: ObservationLimits | undefined; previous: boolean; cut?: boolean; plan: boolean; notes: number; earlierSteps?: number; earlierKept?: number; endedShot?: boolean; ended?: boolean; waits?: number };
+  type Candidate = { keep: number; limits: ObservationLimits | undefined; previous: boolean; cut?: boolean; plan: boolean; notes: number; earlierSteps?: number; earlierKept?: number; endedShot?: boolean; ended?: boolean; waits?: number; drawn?: boolean };
   const scrub = input.scrub ?? ((t: string) => t);
   const lastPlan = input.lastPlan ? cutText(scrub(input.lastPlan), PLAN_MAX_CHARS) : undefined;
   const notes = input.notes ? scrub(input.notes) : undefined;
@@ -302,6 +302,8 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
   // without them does.
   if (waits) candidates.push({ ...candidates[candidates.length - 1]!, waits: 0 });
   if (input.ended) candidates.push({ ...candidates[candidates.length - 1]!, ended: false });
+  // Screenshots that may only show an animation (see ActionScreens.drawn) go before anything else does.
+  if (input.ended?.drawn?.length) candidates.splice(1, candidates.length, ...candidates.map((c) => ({ ...c, drawn: false })));
   let tokens = 0;
   for (const [i, c] of candidates.entries()) {
     const h = compactHistory(c.cut ? shortTurns : turns, c.keep);
@@ -315,7 +317,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
       ...(c.limits ? { limits: c.limits } : {}),
       ...(c.previous && input.previousObservation ? { previousObservation: input.previousObservation } : {}),
       ...(input.ended && c.ended !== false ? {
-        ended: c.waits === undefined ? input.ended : { ...input.ended, waits: newest(input.ended.waits, c.waits) },
+        ended: { ...input.ended, ...(c.waits === undefined ? {} : { waits: newest(input.ended.waits, c.waits) }), ...(c.drawn === false ? { drawn: [] } : {}) },
         ...(c.endedShot === false ? { endedScreenshot: false } : {}),
       } : {}),
       ...(c.plan && lastPlan ? { lastPlan } : {}),
@@ -337,7 +339,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
         summarised: turns.length - h.recent.length,
         kept: h.recent.length,
         ...(c.limits !== input.limits && c.limits?.maxElements !== undefined ? { maxElements: c.limits.maxElements } : {}),
-        ...((input.previousObservation && !c.previous) || (input.ended && c.endedShot === false) ? { droppedScreenshot: true } : {}),
+        ...((input.previousObservation && !c.previous) || (input.ended && ((c.endedShot === false && (!input.ended.waited || input.ended.waits?.length)) || c.drawn === false)) ? { droppedScreenshot: true } : {}),
         ...(c.cut && shortened ? { shortened } : {}),
         ...(lastPlan && !c.plan ? { droppedPlan: true } : {}),
         ...(notes && !c.notes ? { droppedNotes: true } : notes && c.notes < whole && notes.length > c.notes ? { notesCutTo: c.notes } : {}),
@@ -393,7 +395,7 @@ export function fitGrounderPrompt(input: GrounderPromptInput, ctx?: ContextOptio
 const newest = (screens: readonly Observation[] | undefined, max: number): Observation[] => (max ? (screens ?? []).slice(-max) : []);
 
 export type VerifierPromptInput = Omit<VerifyInput, 'llm' | 'signal' | 'finishedScreenshot' | 'waitScreenshot'>;
-export type VerifierFitted = Pick<VerifyInput, 'limits' | 'finishedScreenshot' | 'earlier' | 'waits' | 'waitScreenshot'>;
+export type VerifierFitted = Pick<VerifyInput, 'limits' | 'finishedScreenshot' | 'earlier' | 'waits' | 'waitScreenshot' | 'drawn'>;
 
 /**
  * Fit a verifier prompt to the budget. Its history is already capped (VERIFIER_HISTORY_LINES), so
@@ -406,7 +408,7 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
   const budget = budgetOf(ctx);
   const system = verifierSystemPrompt(input.platform);
   const trims = trimmedLimits(input.limits, VERIFIER_ELEMENTS);
-  type Candidate = { limits: ObservationLimits | undefined; shot: boolean; earlierSteps?: number; earlierKept?: number; waits?: number; waitShot?: boolean };
+  type Candidate = { limits: ObservationLimits | undefined; shot: boolean; earlierSteps?: number; earlierKept?: number; waits?: number; waitShot?: boolean; drawn?: boolean };
   const candidates: Candidate[] = [{ limits: input.limits, shot: true }, ...trims.map((limits) => ({ limits, shot: true }))];
   // A screen seen while waiting loses its screenshot before `finished` does.
   const waits = input.waits?.length ?? 0;
@@ -431,6 +433,8 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
   }
   // Last of all the newest of them goes, rather than the check ending as an error.
   if (waits) candidates.push({ ...candidates[candidates.length - 1]!, waits: 0 });
+  // Screenshots that may only show an animation (see VerifyInput.drawn) go before anything else does.
+  if (input.drawn?.length) candidates.splice(1, candidates.length, ...candidates.map((c) => ({ ...c, drawn: false })));
   let tokens = 0;
   for (const [i, c] of candidates.entries()) {
     const value: VerifierFitted = {
@@ -438,6 +442,7 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
       ...(c.limits ? { limits: c.limits } : {}),
       ...(c.shot ? {} : { finishedScreenshot: false }),
       ...(c.waitShot === false ? { waitScreenshot: false } : {}),
+      ...(c.drawn === false ? { drawn: [] } : {}),
       ...(input.earlier ? { earlier: trimEarlier(input.earlier, scrub, c.earlierSteps ?? EARLIER_STEPS_MAX_CHARS, c.earlierKept ?? EARLIER_KEPT_MAX_CHARS) } : {}),
     };
     tokens = estimatePrompt(system, verifierMessage({ ...input, ...value }), VerifierVerdict, ctx?.imageTokens);
@@ -451,7 +456,7 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
           tokens,
           budget,
           ...(c.limits?.maxElements !== undefined && c.limits !== input.limits ? { maxElements: c.limits.maxElements } : {}),
-          ...(c.shot && c.waitShot !== false ? {} : { droppedScreenshot: true }),
+          ...(c.shot && c.waitShot !== false && c.drawn !== false ? {} : { droppedScreenshot: true }),
           ...(c.waits !== undefined ? { droppedWaitScreens: waits - c.waits } : {}),
           ...(c.earlierSteps === 0 ? { droppedEarlierSteps: true } : {}),
           ...(c.earlierKept === 0 ? { droppedEarlierKept: true } : c.earlierKept !== undefined ? { earlierKeptCutTo: c.earlierKept } : {}),

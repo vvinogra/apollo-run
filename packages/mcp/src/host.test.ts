@@ -1965,3 +1965,19 @@ test('host-agent: acquire_device sends no progress to a call that did not ask fo
   await w.client.callTool({ name: 'acquire_device', arguments: { app: SHOP_APP } }, { onprogress: () => undefined });
   assert.ok(notified.includes('notifications/progress'));
 });
+
+test('host-agent: a driver that takes 230 s to start is leased on an iOS simulator, and refused on a device with no runner launch', async (t) => {
+  const devices: DeviceInfo[] = [
+    { id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' },
+    { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' },
+  ];
+  const files = { '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n' };
+  // A thousand times faster: the acquire's own limit and the start both count in milliseconds.
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => timeout(ms >= 180_000 ? ms / 1000 : ms));
+  const start = (signal?: AbortSignal): Promise<void> => delay(230, undefined, { signal });
+  const w = await world(t, files, { devices, env: { PATH: process.env.PATH ?? '' }, beforeStart: start });
+  const session = await acquire(w, { app: SHOP_APP, device: 'sim-1' });
+  await call(w, 'release_device', { session });
+  await refused(w, 'acquire_device', { app: SHOP_APP, device: 'emulator-5554' }, /the driver of emulator-5554 did not start within 180 s/);
+});

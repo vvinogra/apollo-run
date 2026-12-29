@@ -594,6 +594,10 @@ In a folder that holds more than one kind of file, `apollo-run list` SHALL name 
 - **WHEN** `paths.flows` is also `paths.suites` or `paths.env` and a file with a `steps:` key at its top does not load as a flow
 - **THEN** `apollo-run list` without a selection reports it and exits 2
 
+#### Scenario: A broken flow that only its text tells apart
+- **WHEN** a flow in a shared folder does not parse, and starts with a byte order mark or writes its key as `"steps":`
+- **THEN** `apollo-run list` reports it
+
 ### Requirement: A dry run that is not ready says so
 A dry run whose problems keep the run from starting SHALL NOT say its tests would run: a list of them is headed by the number selected. When the only error is the one `--fail-on-no-device` adds, the run does start, and the text SHALL say what would run and the exit code it would end with.
 

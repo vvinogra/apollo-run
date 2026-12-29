@@ -62,7 +62,9 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
 - **Cleanup**: every resource (temp dir, port, forward, driver process, rpc
   channel, recording, log capture) is registered before it is created. Ctrl-C,
   an aborted `AbortSignal`, a setup failure and `dispose()` run the same stack. On Ctrl-C a driver
-  that died is first replaced where a restore needs it, and what failed is printed.
+  that died is replaced where a restore needs it, while what needs no driver is released; a second
+  signal (`SignalCleanup.hurry`) ends that wait. What failed is printed, or, where the process goes
+  on, reported by the `dispose()` that follows.
 - **Screen recording** (`ScreenRecording` in `core/capture.ts`): the recorder
   is known as soon as its start is asked for, so `stopRecording` while the start
   is still settling waits for it, then stops it (never a no-op that leaves it

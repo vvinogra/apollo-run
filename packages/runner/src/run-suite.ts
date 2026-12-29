@@ -198,6 +198,8 @@ export interface DriverLease {
    */
   release(options: { reset: boolean }): void | ReleaseOutcome | Promise<void | ReleaseOutcome>;
   platform?: Platform;
+  /** What the leased devices will refuse of the test's steps: each a `load_warning` of the test, in the reports. */
+  stepWarnings?: readonly string[];
   /** The app ids of the leased device's platform (none: an empty list), instead of `testOptions.appIds`. */
   appIds?: readonly string[];
   /** A multi-device test's devices, one per role (`RunTestInput.devices`); a role's `appIds` override `testOptions.appIds`. */
@@ -833,6 +835,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         return { kind: 'not-run', problem: 'no-device', message: `not run: no device: ${messageOf(acquired.error)}` };
       }
       const { lease } = acquired;
+      for (const w of lease.stepWarnings ?? []) slots[i]!.problems.push({ kind: 'spec', code: 'load_warning', testId: test.id, message: scrub(w), warning: true });
       // What runs on the devices this attempt got: the budget, the sink and runTest see only that.
       const planned = testForPlatforms(test, (role) => {
         const device = role === undefined ? lease : lease.devices?.[role];

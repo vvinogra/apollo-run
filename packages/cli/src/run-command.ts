@@ -235,6 +235,10 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
       .catch(() => {});
     return releasing;
   };
+  // The pool's drivers stop their recorders, port forwards and driver processes on the first signal
+  // too, but never exit the process (the default SignalCleanup does, before any sink finished):
+  // the run's own cancel drives the stop, and a second signal still exits at once.
+  const driverSignals = new SignalCleanup(deps.signals, () => {}, undefined, (message) => stderr.write(`warning: ${message}\n`));
   let interrupts = 0;
   let exited = false;
   const exitOnce = (): void => {
@@ -253,6 +257,8 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
       controller.abort(new Error('cancelled by signal'));
     } else if (interrupts === 2) {
       stderr.write('\napollo-run: exiting now\n');
+      // No driver is replaced any more, so that the release below has time for the rest.
+      driverSignals.hurry();
       // Best effort: give the pool up to RELEASE_ON_EXIT_MS to free its devices, then exit.
       // A further signal exits at once; exitOnce keeps deps.exit to a single call.
       // releaseOnce runs releaseAll on a later tick, so a synchronous throw becomes a rejection.
@@ -268,10 +274,6 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
   };
   deps.signals.on('SIGINT', onSignal);
   deps.signals.on('SIGTERM', onSignal);
-  // The pool's drivers stop their recorders, port forwards and driver processes on the first signal
-  // too, but never exit the process (the default SignalCleanup does, before any sink finished):
-  // the cancel above drives the stop, and a second signal still exits at once.
-  const driverSignals = new SignalCleanup(deps.signals, () => {}, undefined, (message) => stderr.write(`warning: ${message}\n`));
   // Ref'd on purpose: the run's own timers may be unref'd, and the process must not exit mid-run.
   const keepAlive = setInterval(() => {}, 60_000);
 

@@ -354,6 +354,10 @@ A driver SHALL restore, when it is released, the appearance, language, rotation 
 - **THEN** a new runner puts it back, and a restore that fails is printed
 - **AND** where the signal ends the process, waiting for that runner leaves time to clean up the rest
 
+#### Scenario: A restore that fails on Ctrl-C
+- **WHEN** a setting cannot be put back as `apollo-run run` is cancelled with Ctrl-C
+- **THEN** it is reported once, by the release of the device
+
 ### Requirement: A hung iOS runner is replaced at release
 On iOS, a runner that no longer answers at release SHALL be replaced when restores need it, and a changed language with no app launched in it SHALL start none.
 
@@ -714,7 +718,7 @@ When the caller gives up on a launch and the runner does not answer, the iOS dri
 - **THEN** the app is ended and the runner replaced, and the next call is served
 
 ### Requirement: A driver lost while restoring is replaced
-A driver that dies or stops answering while release restores settings through it SHALL be replaced and the restore made again. Ctrl-C during a release SHALL wait for the restore under way. Once a replacement fails during release, no other SHALL be tried. After Ctrl-C this applies where the process goes on: a process the signal ends has no time to start a driver.
+A driver that dies or stops answering while release restores settings through it SHALL be replaced and the restore made again. Ctrl-C during a release SHALL wait for the restore under way. Once a replacement fails during release, no other SHALL be tried. After Ctrl-C this applies where the process goes on, and what needs no driver SHALL NOT wait for it; a second Ctrl-C ends the wait. A process the signal ends has no time to start a driver.
 
 #### Scenario: A driver dies during a restore
 - **WHEN** the driver dies as release puts the orientation back
@@ -723,3 +727,7 @@ A driver that dies or stops answering while release restores settings through it
 #### Scenario: No replacement starts
 - **WHEN** two settings need the driver and no new one can start
 - **THEN** one replacement is tried, and release reports what stayed changed
+
+#### Scenario: A second Ctrl-C while a driver is replaced
+- **WHEN** the driver that must put a setting back has died, and the user presses Ctrl-C twice during `apollo-run run`
+- **THEN** the settings that need no driver were put back at the first, and the second ends the wait for the driver and releases the rest

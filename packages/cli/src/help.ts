@@ -89,7 +89,7 @@ export const ERROR_CODES_HELP: readonly (readonly [code: string, exitCode: numbe
   ['network_capture_incomplete', 3, true, 'A test\'s network capture is incomplete or missing; the test\'s own result stands.'],
   ['retry_incomplete', 3, true, 'A retry of a failed test ended in an error, not a verdict, so the failed result stands. Exit 4 when the retry was stopped with the run.'],
   ['push_not_delivered', null, false, 'A warning: a push step without android_action passed on Android, but only the shell posted a notification; the app never received the push.'],
-  ['load_warning', null, false, 'A warning: a test file loaded, but a step of it does less than it reads like, such as a flow call that checks nothing on a platform.'],
+  ['load_warning', null, false, 'A warning: a test file loaded, but a step of it does less than it reads like, such as a flow call that checks nothing on a platform, or the run\'s platform refuses it.'],
   ['teardown_failed', null, false, 'A warning: a test\'s teardown did not pass; the test\'s own result stands.'],
   ['cancelled_by_signal', 4, true, 'The run was cancelled (Ctrl-C or SIGTERM) before it finished.'],
   ['cost_limit_reached', 4, false, 'The run reached its cost limit before it finished.'],
@@ -272,10 +272,12 @@ written as a dot-file and renamed to video.mp4 only once kept.
     text: `Ctrl-C and SIGTERM (apollo-run run)
 
 The first one cancels the run. The devices stop at once (their drivers and recorders), so the step
-in progress is cut short; the reports are still written and the run exits 4.
+in progress is cut short; the reports are still written and the run exits 4. A driver that died is
+replaced where a setting it changed needs it, while the rest is released.
 
 A second one, or one while the devices are released at the end of the run, exits 130 without
-waiting for the run, once the device pool has released its devices (at most 2 seconds).
+waiting for the run, once the device pool has released its devices (at most 2 seconds). No driver
+is replaced then.
 `,
   },
   'exit-codes': {

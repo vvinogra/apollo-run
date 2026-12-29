@@ -865,3 +865,10 @@ A settle wait on an Android driver with `observe_when_stable` SHALL end at its c
 #### Scenario: Events during a long poll
 - **WHEN** events arrive between two frames taken long apart
 - **THEN** the driver learns within a fraction of a second that the screen was not quiet
+
+### Requirement: A second Ctrl-C waits for a release under way
+A second Ctrl-C during `apollo-run run` SHALL wait for a device release already under way as for one it starts itself, at most 2 s in all, before the run exits.
+
+#### Scenario: A release is under way
+- **WHEN** a device is being released and the user presses Ctrl-C a second time
+- **THEN** the run exits once that release has ended, or after 2 s

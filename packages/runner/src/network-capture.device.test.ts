@@ -58,6 +58,8 @@ test('network capture on an emulator: the app\'s requests to 10.0.2.2, to revers
   t.after(() => adb.run(serial, ['shell', `pkill -f 'nc -s 127.0.0.1 -p ${OWN_PORT}'`]).catch(() => undefined));
   const run = await RunNetworkCapture.open({ signalCleanup: null });
   t.after(() => run.dispose());
+  const removeLate = (): Promise<unknown> => adb.removeReverse(serial!, LATE_PORT, undefined, port).catch(() => undefined);
+  t.after(removeLate);
 
   // A capture of its own each time, so that one the system relaunched the app under can run once more
   // (packages/devices/src/testing/relaunch.ts): a relaunched app asks again, and the HAR then has both.
@@ -65,8 +67,7 @@ test('network capture on an emulator: the app\'s requests to 10.0.2.2, to revers
     const dir = await mkdtemp(path.join(tmpdir(), 'apollo-capture-device-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
     const session = await run.hook(dir).start(driver!, t.signal);
-    let summary: Awaited<ReturnType<typeof session.finish>>;
-    try {
+    const requests = async (): Promise<void> => {
       await adb.checked(serial!, ['reverse', `tcp:${LATE_PORT}`, `tcp:${port}`]);
       for (const url of urls) {
         await driver!.perform({ type: 'kill_app', appId: SAMPLE });
@@ -78,11 +79,16 @@ test('network capture on an emulator: the app\'s requests to 10.0.2.2, to revers
           await new Promise((r) => setTimeout(r, 1_000));
         }
       }
-    } finally {
-      summary = await session.finish((s) => s);
+    };
+    // A failed request is what the test reports, whatever finishing the capture then says.
+    await requests().catch(async (error: unknown) => {
+      await session.finish((s) => s).catch(() => undefined);
       // So that the next capture sees this one added again.
-      await adb.removeReverse(serial!, LATE_PORT, undefined, port).catch(() => undefined);
-    }
+      await removeLate();
+      throw error;
+    });
+    const summary = await session.finish((s) => s);
+    await removeLate();
 
     assert.equal(summary.problem, undefined);
     assert.notEqual(summary.proxyReset, false);

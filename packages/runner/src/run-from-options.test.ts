@@ -270,6 +270,18 @@ test('a run that passes writes its reports', async (t) => {
   assert.doesNotMatch(w.stdout.text, /reports: none/);
 });
 
+test('--capture-network warns when adb\'s server is on another computer: the device\'s own localhost is out of reach', async (t) => {
+  const w = await world(t);
+  const app = Object.assign(new FakeApp(counterApp()), { attachProxy: async () => {}, detachProxy: async () => {}, remoteAdbServer: true });
+  const extra: Partial<RunFromOptionsDeps> = {
+    networkCapture: { ...w.deps.networkCapture, command: process.execPath, commandArgs: [FAKE_MITMDUMP], env: process.env },
+    pool: () => ({ list: async () => [], acquire: async () => app, release: async () => {} }),
+  };
+  const result = await w.run({ captureNetwork: true }, extra);
+  assert.equal(result.exitCode, 0, w.stderr.text);
+  assert.equal(w.stderr.text.match(/^warning: --capture-network: adb's server is on another computer, .*localhost/gm)?.length, 1, w.stderr.text);
+});
+
 test('--capture-network warns once, at the start of the run, that HTTPS is not recorded on Android', async (t) => {
   const w = await world(t);
   const app = Object.assign(new FakeApp(counterApp()), { attachProxy: async () => {}, detachProxy: async () => {} });

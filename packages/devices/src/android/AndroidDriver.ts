@@ -134,6 +134,8 @@ export class AndroidDriver extends GrpcDriverBase {
   private dropProxyCleanup: (() => void) | null = null;
   /** Ports of this computer forwarded to the device for the capture proxy (`forwardToDevice`). */
   private readonly captureForwards = new Set<number>();
+  /** `Driver.remoteAdbServer`. */
+  readonly remoteAdbServer?: boolean;
   /** `Driver.forwardToDevice`; absent with an adb server on another host, where the forward would open. */
   readonly forwardToDevice?: (devicePort: number) => Promise<number>;
 
@@ -146,7 +148,8 @@ export class AndroidDriver extends GrpcDriverBase {
     ];
     this.baseAdb = opts.adb ?? new Adb();
     this.adb = this.baseAdb;
-    if (!this.baseAdb.remoteServer) this.forwardToDevice = (devicePort) => this.forwardForProxy(devicePort);
+    if (this.baseAdb.remoteServer) this.remoteAdbServer = true;
+    else this.forwardToDevice = (devicePort) => this.forwardForProxy(devicePort);
     this.spawn = opts.spawn ?? defaultSpawner;
     this.ports = opts.ports ?? sharedPortAllocator();
     this.artifacts = opts.artifacts ?? resolveAndroidArtifacts();

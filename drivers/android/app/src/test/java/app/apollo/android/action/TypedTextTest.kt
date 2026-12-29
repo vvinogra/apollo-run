@@ -1174,6 +1174,38 @@ class TypedTextTest {
         assertEquals("5 of the 6 characters $lostOnTheWay", failure { replace(5, 5) })
         // All of it: over a longer password, over one as long, and after a shorter one.
         for ((had, shows) in listOf(8 to 6, 6 to 6, 2 to 8)) replace(had, shows)
+        // Half of the text or less may be what the password field had all along.
+        for ((had, shows) in listOf(8 to 3, 3 to 3)) replace(had, shows)
+    }
+
+    @Test
+    fun anotherPasswordFieldWithFewerDotsSaysNothingOfTheText() {
+        val name = field("", focused = false)
+        val saved = field(dots(8), id = 1, focused = false, masked = true)
+        val cut = saved.copy(text = dots(3))
+        // The app changed it as the name was typed: what the name holds is judged by itself.
+        assertEquals(
+            "7 of the 8 characters $lostOnTheWay",
+            failure { blindly(FakeScreen(listOf(field("ohn_doe"), cut), changes = true), "john_doe", listOf(name, saved)) },
+        )
+        val swapped = FakeScreen(listOf(field("ojhn_doe"), cut), changes = true)
+        blindly(swapped, "john_doe", listOf(name, saved))
+        assertEquals(listOf("john_doe"), swapped.set)
+        blindly(FakeScreen(listOf(field("+15551234567"), cut), changes = true), "+1 555 123 4567", listOf(name, saved))
+    }
+
+    @Test
+    fun passwordFieldsThatAlreadyHeldWhatWasTypedAreNotFailed() {
+        // PIN boxes still filled from the entry before.
+        for (limit in listOf(-1, 1)) {
+            val boxes = (0..3).map { FieldText(it, dots(1), masked = true, maxLength = limit, focused = it == 3) }
+            blindly(FakeScreen(boxes, changes = true), "1234", boxes.map { it.copy(focused = false) })
+        }
+        // A remembered login typed again, with a tab from the name to the password.
+        for (value in listOf("bob\tpass", "a\tpassword")) {
+            val login = listOf(field(value.substringBefore('\t'), focused = false), field(dots(value.substringAfter('\t').length), id = 1, masked = true))
+            blindly(FakeScreen(login, changes = true), value, login.map { it.copy(focused = false) })
+        }
     }
 
     @Test
@@ -1199,6 +1231,10 @@ class TypedTextTest {
             Triple("0.00", "0500", "5.00"),
             Triple("0.10", "10", "10.10"),
             Triple("0.00", "5,00", "5.00"),
+            Triple("0.00", "100000", "1,000.00"),
+            // The keys replaced what the field held.
+            Triple("12.00", "500", "5.00"),
+            Triple("09:30", "1230", "12:30"),
         )) {
             val screen = FakeScreen(listOf(field(shows)), changes = true)
             blindly(screen, value, listOf(field(had, focused = false)))
@@ -1220,6 +1256,23 @@ class TypedTextTest {
             val screen = FakeScreen(listOf(field(shows)), changes = true)
             val error = failure { blindly(screen, value, listOf(field(had, focused = false))) }!!
             assertTrue(error, error.endsWith(lostOnTheWay))
+        }
+    }
+
+    @Test
+    fun aSeparatorThatMovedIsNotTakenForAFieldThatFillsFromTheRight() {
+        for ((had, value, shows) in listOf(
+            Triple("0", "1.25", ".125"),
+            Triple("0.00", "1.25", "125."),
+            Triple("0.00", "12.5", "1.25"),
+        )) {
+            val screen = FakeScreen(listOf(field(shows)), changes = true)
+            blindly(screen, value, listOf(field(had, focused = false)))
+            assertEquals(shows, listOf(value), screen.set)
+        }
+        for ((had, value, shows) in listOf(Triple("$0.00", "12.50", "$1250"), Triple("0 kg", "007", "07 kg"))) {
+            val screen = FakeScreen(listOf(field(shows)), changes = true)
+            assertTrue(shows, failure { blindly(screen, value, listOf(field(had, focused = false))) }!!.endsWith(lostOnTheWay))
         }
     }
 

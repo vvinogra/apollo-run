@@ -724,28 +724,39 @@ A driver that dies or stops answering while release restores settings through it
 - **WHEN** two settings need the driver and no new one can start
 - **THEN** one replacement is tried, and release reports what stayed changed
 
-### Requirement: Password dots and filled digits are not mistaken after blind typing
-On Android, when `input_text` started with no field focused, a password field SHALL count as holding the text only when its dots can be new: one showing as many as before only when it has the focus, one showing fewer as new ones only. A field that showed digits before and formats them SHALL hold a typed number when its digits are the old ones followed by the number, leading zeros aside.
+### Requirement: Saved password dots are not taken for typed text
+On Android, when `input_text` started with no field focused, a password field that shows as many dots as before SHALL count as typed into only when it has the focus. When no field holds anything new, the focused password field SHALL be judged by all its dots where they are more than half of the text, from API 26, for a text without a tab or line break.
 
 #### Scenario: A saved password beside the field typed into
 - **WHEN** a field took only part of the text and an untouched password field without focus shows as many dots as the text has characters
 - **THEN** the password is not taken for the text
 
 #### Scenario: The keys replace a saved password
-- **WHEN** a password field that showed 8 dots shows 5 after `abcdef` was typed
+- **WHEN** the focused password field showed 8 dots and shows 5 after `abcdef` was typed, with nothing new anywhere else
 - **THEN** from API 26 the action fails with counts only
 
 #### Scenario: As many dots as before
-- **WHEN** the focused password field shows as many dots as before, fewer than the text has characters, and no other field holds anything new
-- **THEN** from API 26 the action fails with counts only, unless the text is blank or has a line break
+- **WHEN** the focused password field shows 5 dots, as before, after `abcdef` was typed, with nothing new anywhere else
+- **THEN** from API 26 the action fails with counts only
+
+### Requirement: A number filled from the right is not failed
+On Android, when `input_text` started with no field focused, a field that showed a number with a separator SHALL hold a typed number when it shows the same separator with as many digits after it, and its digits are the typed ones, alone or after the old ones, leading zeros aside.
 
 #### Scenario: A field that fills from the right
 - **WHEN** a field reading `0.00` reads `5.00` after `500` was typed
 - **THEN** the action succeeds
 
+#### Scenario: The keys replace what such a field held
+- **WHEN** a field reading `12.00` reads `5.00` after `500` was typed
+- **THEN** the action succeeds
+
 #### Scenario: A key is lost in such a field
 - **WHEN** a field reading `0.00` reads `0.50` after `500` was typed
 - **THEN** from API 26 the action fails with counts only
+
+#### Scenario: A separator moves
+- **WHEN** a field reading `0` reads `.125` after `1.25` was typed
+- **THEN** it is not taken for filled from the right, and the driver sets the text
 
 ### Requirement: A second typing short of a key is set right
 On Android, after `input_text` typed a text a second time, a field that holds a start of the text followed by all of it but one key SHALL be set to the text, or the action SHALL fail with counts only. This is not asked of a password field nor of a text with a line break.

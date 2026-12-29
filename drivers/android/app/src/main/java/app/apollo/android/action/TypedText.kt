@@ -213,9 +213,9 @@ private class New(val field: FieldText, val text: String, val at: Int)
 
 private fun newText(before: FieldText?, now: FieldText): New {
     val old = before?.text.orEmpty()
-    // Dots tell only how many characters there are. Fewer than before: what it held was replaced.
+    // Dots tell only how many characters there are.
     if (now.masked) {
-        val count = if (now.text.length < old.length) now.text.length else now.text.length - old.length
+        val count = maxOf(0, now.text.length - old.length)
         return New(now, now.text.takeLast(count), now.text.length - count)
     }
     if (old == now.text) return New(now, "", 0)
@@ -224,18 +224,27 @@ private fun newText(before: FieldText?, now: FieldText): New {
     return New(now, now.text.substring(start, now.text.length - end), start)
 }
 
-/** A number with at most one separator, as an amount or a time is typed. */
-private val NUMBER = Regex("""\d+([.,:]\d+)?""")
+/** A number with at most one separator, as an amount or a time is typed; the group is what follows it. */
+private val NUMBER = Regex("""\d+(?:[.,:](\d+))?""")
+
+/** A separator after a digit, and the digits that follow it. */
+private val FRACTION = Regex("""(?<=\d)([.,:])(\d+)""")
+
+/** The last separator in [text] and how many digits follow it, as "." and 2 for "$1,000.00". */
+private fun fraction(text: String) =
+    FRACTION.findAll(text).lastOrNull()?.let { it.groupValues[1] to it.groupValues[2].length }
 
 /**
  * Whether [now] reads as a field that takes digits at its end and formats them does once all of [value]
- * is in, as "0.00" reads "5.00" after "500". Such a field shows digits before anything is typed, and
- * drops leading zeros.
+ * is in, as "0.00" reads "5.00" after "500", whether what it held stays before them or is replaced. Such
+ * a field keeps its separator and the number of digits after it, and drops leading zeros.
  */
 private fun filledAtEnd(old: String, now: String, value: String): Boolean {
-    if (!NUMBER.matches(value) || old.none(Char::isDigit) || now.all(Char::isDigit)) return false
+    val decimals = NUMBER.matchEntire(value)?.groupValues?.get(1)?.length ?: return false
+    val shape = fraction(old) ?: return false
+    if (fraction(now) != shape || (decimals != 0 && decimals != shape.second)) return false
     fun amount(text: String) = text.filter(Char::isDigit).trimStart('0')
-    return amount(now) == amount(old + value)
+    return amount(now) == amount(value) || amount(now) == amount(old + value)
 }
 
 /** Whether [now] is what [before] read with [value] typed into it: at the cursor, or over a selection. */
@@ -260,9 +269,9 @@ private fun holdsWhole(before: FieldText?, now: FieldText, value: String): Boole
  * from field to field (a code split over boxes). So what is new in each text field since [before] is
  * judged, all of it together; a field that appeared since is read only when it has the focus, and what it
  * holds is taken for part of the text only where it is more than half of it. A password shows only dots:
- * with fewer than before it holds only new ones, and with as many it counts as typed into only with focus.
- * A field that takes digits at its end and formats them ("0.00" reads "5.00") holds a number when its
- * digits do.
+ * with as many as before it counts as typed into only with focus, and when nothing else is new the focused
+ * one is judged by all of them, where they are more than half of the text. A field that takes digits at
+ * its end and formats them ("0.00" reads "5.00") holds a number when its digits do.
  *
  * Keys out of order in one field are set right. Lost ones fail, but not before API 26, where a hint
  * reads like a value. When no field took anything and the screen looks as it did, the text went nowhere
@@ -288,10 +297,11 @@ fun checkBlindTyping(screen: BlindScreen, before: List<FieldText>, value: String
     if (whole(fields)) return
 
     var news = fields.map { newText(was[it.id], it) }.filter { it.text.isNotEmpty() }
-    // The focused field may be a password the keys replaced with as many dots as it showed. Not asked
-    // before API 26, where those may be its hint, nor of a text whose line break may have submitted it.
-    if (news.isEmpty() && screen.tellsHint && value.isNotBlank() && !value.hasLineBreak) {
-        fields.firstOrNull { it.masked && it.focused && it.text.length in 1 until value.length }
+    // A password the keys replaced may show no more dots than before, so nothing in it is new: the focused
+    // one is then judged by all it shows, where that is more than half of the text. Not before API 26,
+    // where the dots may be its hint, nor of a text that submits or moves on to another field.
+    if (news.isEmpty() && screen.tellsHint && value.isNotBlank() && value.none { it == '\t' || isLineBreak(it) }) {
+        fields.firstOrNull { it.masked && it.focused && it.text.length in value.length / 2 + 1 until value.length }
             ?.let { news = listOf(New(it, it.text, 0)) }
     }
     if (news.isEmpty()) {

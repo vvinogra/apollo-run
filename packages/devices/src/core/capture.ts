@@ -167,10 +167,10 @@ export class CaptureProcess {
 const READY_TIMEOUT_MS = 8_000;
 
 /**
- * How long a recording's cleanup lets its recorder be: under the time a signal leaves before the
- * process ends, so that no recorder is left running.
+ * How long a recording's cleanup lets its recorder be: half of the time a signal leaves before the
+ * process ends, so that the rest of the cleanup still runs and no recorder is left running.
  */
-const CLEANUP_LIMIT_MS = 8_000;
+const CLEANUP_LIMIT_MS = 5_000;
 
 /** Wait for `p`, at most `ms`. */
 async function within(p: Promise<unknown>, ms: number): Promise<void> {

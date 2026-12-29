@@ -456,6 +456,34 @@ test('ios simulator: where Ctrl-C ends the process, a slow restart of the runner
   await driver.dispose().catch(() => undefined);
 });
 
+test('ios simulator: Ctrl-C while a release is restoring waits for that restore before it stops the runner', async (t) => {
+  t.mock.method(process, 'exit', (() => {}) as never);
+  const signals = new SignalCleanup(new EventEmitter() as unknown as NodeJS.Process, undefined, 2_000, () => {});
+  const { driver, rpc, host } = makeIos({ signals });
+  await driver.start();
+  await driver.perform({ type: 'rotate', orientation: 'landscape' });
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  let asked!: () => void;
+  const restoring = new Promise<void>((r) => { asked = r; });
+  const terminated: boolean[] = [];
+  const from = host.simctlCommands().length;
+  rpc.on('setOrientation', async () => {
+    asked();
+    await held;
+    terminated.push(host.simctlCommands().slice(from).some((c) => c.startsWith(`simctl terminate ${UDID}`)));
+    return { success: true, orientation: 'Portrait' };
+  });
+  const disposing = driver.dispose();
+  await restoring;
+  const handled = signals.handle('SIGINT');
+  await new Promise((r) => setTimeout(r, 50));
+  release();
+  await handled;
+  await disposing;
+  assert.deepEqual(terminated, [false]);
+});
+
 // ---- A driver that dies or hangs while release is restoring ----
 
 const runners = (host: FakeHost): number => host.spawned.filter((c) => c.args.includes('--console')).length;

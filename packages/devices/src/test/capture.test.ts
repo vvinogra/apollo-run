@@ -419,7 +419,7 @@ test('iOS: dispose ends a recorder that does not stop, within the time a signal 
   await settle();
   const disposing = driver.dispose();
   await settle();
-  t.mock.timers.tick(7_000);
+  t.mock.timers.tick(4_000);
   await settle();
   assert.deepEqual(rec.signals, ['SIGINT'], 'not yet');
   t.mock.timers.tick(1_000);

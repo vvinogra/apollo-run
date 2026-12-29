@@ -567,9 +567,13 @@ export abstract class GrpcDriverBase implements Driver {
         restored.push(...await this.restoreThroughDriver());
       } else {
         // The signal ends the process, too soon to replace a driver that dies from here on: half
-        // of the time is left for the cleanup itself.
+        // of the time is left for the cleanup itself. Restores a release already has under way are
+        // waited for within the first half, as runAll would stop the driver under them.
         let timer: NodeJS.Timeout | undefined;
-        await Promise.race([revived, new Promise((r) => { timer = setTimeout(r, limit / 2); })]);
+        await Promise.race([
+          revived.then(async () => { restored.push(...await this.restoringThroughDriver ?? []); }),
+          new Promise((r) => { timer = setTimeout(r, limit / 2); }),
+        ]);
         clearTimeout(timer);
       }
     }

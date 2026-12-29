@@ -624,3 +624,14 @@ test('apollo-run help json lists every code of the catalogue with its exit code 
   assert.match(page, /"error": \{ "code": "usage_error", "message": "\.\.\.", "hint": "\.\.\.", "retryable": false \}/);
   assert.ok(page.split('\n').every((l) => l.length <= 100), 'no line is wider than 100 columns');
 });
+
+test('devices: one behind an adb server on another computer is not called ready', async (t) => {
+  const w = await world(t, THREE);
+  w.listed = [{ ...EMU, remoteAdbHost: '10.0.0.2' }];
+  assert.equal(await w.cli('devices', '--json'), 0);
+  const [d] = w.json<{ devices: { state: string; stateReason: string | null }[] }>().devices;
+  assert.equal(d!.state, 'needs_action');
+  assert.match(d!.stateReason ?? '', /another computer \(10\.0\.0\.2\).*localhost/s);
+  assert.equal(await w.cli('devices'), 0);
+  assert.match(w.stdout.text, /needs_action: adb's server counts as on another computer \(10\.0\.0\.2\)/);
+});

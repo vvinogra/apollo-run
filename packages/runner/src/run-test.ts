@@ -1157,6 +1157,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       ...(input.stable ? { stable: input.stable } : {}),
       onEvent: input.vault ? scrubEvents(onEvent, scrub)! : onEvent,
       onActionScreens,
+      clock: budget.clock,
     });
     const used = outcome.used;
     if (outcome.kind === 'aborted') {

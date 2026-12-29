@@ -90,7 +90,9 @@ is known to have, and about a role one of the test's platforms does not have
 `text_equals` and the state checks read one node, so a selector matching several fails with
 `ambiguous selector (N matches)` and lists up to three; narrow it with `id:` or `role:`. Every
 assertion except `app_in_foreground` fails with `hierarchy empty` on an observation whose
-hierarchy is empty: that is no reading, not an empty screen.
+hierarchy is empty: that is no reading, not an empty screen. On a screen read only in part
+(`hierarchyTruncated`), a missing element is reported as not found in the part that was read, and
+`not_visible` gives no verdict.
 
 `evaluateAssertion(assertion, observation)` checks one observation.
 `waitForAssertion(driver, assertion, { timeoutMs = 5000, pollMs = 300, finalReadingMs = 1000, signal })`
@@ -100,8 +102,9 @@ lands on the deadline. The per-platform form of `app_in_foreground` needs
 the deadline (a second `budgetMs` argument) but gets a signal that aborts only after
 `max(time left, finalReadingMs)`: the poll on the deadline has about 0 ms left, and a real capture
 needs time, so that last observe may end up to `finalReadingMs` past the timeout and a failing
-assertion still ends on a reading. An observe that has not returned by then fails the wait with
-`observe timed out`. (Starting the last poll `finalReadingMs` early instead would miss a screen
+assertion still ends on a reading. On a screen that reads slowly this floor rises to 1.5 times the
+slowest earlier reading of the same wait, up to 15 s. An observe that has not returned by then fails
+the wait with `observe timed out`. (Starting the last poll `finalReadingMs` early instead would miss a screen
 that settles just before the deadline.) A failing observe is
 retried until the deadline (its error becomes the reason). `not_visible` passes only after two
 consecutive non-empty readings at least `pollMs` apart both lack the element, so a screen that has

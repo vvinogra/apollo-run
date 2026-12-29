@@ -885,9 +885,10 @@ test('the warnings about steps a platform refuses are in the reports, from --pla
     const w = await world(t, files);
     const result = await w.run({ paths: ['one.yaml', 'two.yaml'], ...(platform ? { platform } : {}) }, { pool: iosPool().pool });
     const warnings = result.problems.filter((p) => p.warning);
-    assert.deepEqual(warnings.map((p) => [p.code, p.testId]), [['load_warning', 'one']], `--platform ${platform}`);
+    // Both tests share the flow: each has the warning, once.
+    assert.deepEqual(warnings.map((p) => [p.code, p.testId]).sort(), [['load_warning', 'one'], ['load_warning', 'two']], `--platform ${platform}`);
     assert.match(warnings[0]!.message, /^\.apollo\/flows\/offline\.yaml: line 2: this step fails on iOS /);
-    assert.match(await readFile(path.join(w.root, 'artifacts', 'summary.md'), 'utf8'), /### Warnings\n\n- one: .*this step fails on iOS/);
+    assert.match(await readFile(path.join(w.root, 'artifacts', 'summary.md'), 'utf8'), /### Warnings\n\n- (one|two): .*this step fails on iOS.*\n- (one|two): .*this step fails on iOS/);
     assert.match(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8'), /this step fails on iOS/);
   }
 });
@@ -911,4 +912,24 @@ test('a driver that did not stop is warned about once, by the failed reset', asy
   };
   await w.run({ paths: ['a.yaml'] }, { pool: () => ({ ...pool(), release }) });
   assert.equal(w.stderr.text.split('the XCTest runner did not stop').length - 1, 1, w.stderr.text);
+});
+
+test('dry run: a device behind an adb server on another computer is not usable', async (t) => {
+  const emu: DeviceInfo = { id: 'emu-1', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' };
+  for (const state of ['ready', 'booting', 'offline'] as const) {
+    const w = await world(t, {}, [{ ...emu, state, remoteAdbHost: '10.0.0.2' }]);
+    const { plan, exitCode } = await w.dry({ platform: 'android' });
+    assert.equal(exitCode, 3, state);
+    assert.equal(plan.ready, false);
+    assert.equal(plan.tests[0]!.device.usable, false);
+    assert.doesNotMatch(plan.tests[0]!.device.reason ?? '', /connect or boot/, state);
+    assert.match(plan.tests[0]!.device.reason ?? '', /emu-1 needs action: adb's server counts as on another computer \(10\.0\.0\.2\).*name it `localhost`/, state);
+    assert.deepEqual(plan.devices?.map((d) => [d.state, d.usable]), [['needs_action', false]]);
+    assert.deepEqual(plan.problems.map((p) => p.code), ['no_usable_device']);
+    assert.equal(w.acquired(), 0);
+  }
+  // The run itself still leases it: the name may reach this computer.
+  const w = await world(t, {}, [{ ...emu, remoteAdbHost: 'my-mac.local' }]);
+  assert.equal((await w.run({ platform: 'android' })).exitCode, 0);
+  assert.equal(w.acquired(), 1);
 });

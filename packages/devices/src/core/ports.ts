@@ -21,11 +21,14 @@ export class PortAllocator {
   private readonly used = new Set<number>();
   private lock: Promise<void> = Promise.resolve();
   private readonly isBindable: (port: number) => Promise<boolean>;
+  /** Whether something on this computer accepts a connection to `port` on 127.0.0.1; true in doubt. */
+  readonly isListening: (port: number) => Promise<boolean>;
 
-  constructor(params: { start?: number; end?: number; isBindable?: (port: number) => Promise<boolean> } = {}) {
+  constructor(params: { start?: number; end?: number; isBindable?: (port: number) => Promise<boolean>; isListening?: (port: number) => Promise<boolean> } = {}) {
     this.start = params.start ?? DEFAULT_PORT_START;
     this.end = params.end ?? this.start + 100;
     this.isBindable = params.isBindable ?? defaultIsBindable;
+    this.isListening = params.isListening ?? defaultIsListening;
   }
 
   /**
@@ -78,6 +81,20 @@ function defaultIsBindable(port: number): Promise<boolean> {
     const server = net.createServer();
     server.once('error', () => resolve(false));
     server.listen(port, '127.0.0.1', () => server.close(() => resolve(true)));
+  });
+}
+
+function defaultIsListening(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: '127.0.0.1', port });
+    const answer = (listening: boolean): void => {
+      socket.destroy();
+      resolve(listening);
+    };
+    socket.once('connect', () => answer(true));
+    // Only a refused connection says nothing listens; any other failure proves nothing.
+    socket.once('error', (e: NodeJS.ErrnoException) => answer(e.code !== 'ECONNREFUSED'));
+    socket.setTimeout(2_000, () => answer(true));
   });
 }
 

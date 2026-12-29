@@ -109,6 +109,10 @@
 //   runner/src/replayer.test.ts > a wait made live after a replay took over keeps the replayed tap's message
 // Scenario: The look writes a value down
 //   runner/src/replayer.test.ts > what the look at a replayed step writes down does not stop later steps replaying
+// Scenario: A dialog that draws late
+//   runner/src/replayer.test.ts > a target that draws after the screen was judged settled is looked for again
+// Scenario: Gone for good
+//   runner/src/replayer.test.ts > a target that draws after the screen was judged settled is looked for again
 //
 // Requirement text with no scenario of its own: `--cache off` and `--cache update`
 // (recorder.test.ts > without cache (--cache off) nothing is written; update mode (--cache update)

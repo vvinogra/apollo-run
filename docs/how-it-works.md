@@ -161,11 +161,15 @@ Android uses the `adb` under `ANDROID_HOME`, else under `ANDROID_SDK_ROOT`, else
 `PATH`, and `scrcpy` runs that same one. An adb server on another computer (`ADB_SERVER_HOST`,
 `ANDROID_ADB_SERVER_ADDRESS` or `ADB_SERVER_SOCKET` naming one) does not work yet: the ports
 `adb forward` and `adb reverse` open are on that computer, while the driver is reached and `scrcpy`
-listens on this one. `doctor`, the MCP server's `list_devices` and the errors of a driver that does
-not answer and of a failed recording say so; run apollo-run on the computer the devices are on.
-Forwarding the driver's port here with `ssh -L` does not help, since apollo-run takes a port nothing
-listens on. Any way of writing this computer (`localhost`, `127.1`, `[::1]`) counts as this computer,
-and so does a socket file (`ADB_SERVER_SOCKET=localfilesystem:...`).
+listens on this one. `doctor`, `apollo-run devices`, `run --dry-run`, the MCP server's `list_devices`
+and the errors of a driver that does not answer and of a failed recording say so; run apollo-run on
+the computer the devices are on. Forwarding the driver's port here with `ssh -L` does not help, since
+apollo-run takes a port nothing listens on. Any way of writing this computer (`localhost`, `127.1`,
+`[::1]`) counts as this computer, and so does a socket file (`ADB_SERVER_SOCKET=localfilesystem:...`).
+
+So a server reached through a tunnel (`ssh -L` of its port or socket) counts as this computer and
+does not work either. It shows when a driver does not answer: the server lists the forward, yet
+nothing listens on that port here, and the error says to run apollo-run where the server runs.
 
 How a device is chosen:
 
@@ -325,7 +329,8 @@ that chains the step texts with the test, platform, screen size and the sha256 o
 looked at, below):
 
 - Every cached target must be found again on the live screen (visible, with the same ids, text,
-  label and hint), and every action must pass the same action policy as a live one.
+  label and hint), and every action must pass the same action policy as a live one. A target that is
+  not on the screen yet is looked for again for about 2.5 s.
 - When a target is gone or renamed, that step runs live from the current screen. If it passes, only
   that step's entry is rewritten. This is the self-heal.
 - On iOS, typing or a key that nothing on the screen is seen to take is sent, and the step then runs

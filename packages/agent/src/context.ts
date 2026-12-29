@@ -273,11 +273,6 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
   if (shortened) candidates.push({ keep: smallest, limits: leanest, previous: false, cut: true, plan: false, notes: whole });
   /** The leanest prompt so far, which the candidates below narrow further. */
   const lean: Candidate = { keep: smallest, limits: leanest, previous: false, cut: true, plan: false, notes: whole };
-  // Screenshots that only may show something (see ActionScreens.drawn) go first.
-  if (input.ended?.drawn?.length) {
-    lean.drawn = false;
-    candidates.push({ ...lean });
-  }
   if (input.ended) {
     lean.endedShot = false;
     candidates.push({ ...lean });
@@ -307,6 +302,8 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
   // without them does.
   if (waits) candidates.push({ ...candidates[candidates.length - 1]!, waits: 0 });
   if (input.ended) candidates.push({ ...candidates[candidates.length - 1]!, ended: false });
+  // Screenshots that may only show an animation (see ActionScreens.drawn) go before anything else does.
+  if (input.ended?.drawn?.length) candidates.splice(1, candidates.length, ...candidates.map((c) => ({ ...c, drawn: false })));
   let tokens = 0;
   for (const [i, c] of candidates.entries()) {
     const h = compactHistory(c.cut ? shortTurns : turns, c.keep);
@@ -342,7 +339,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
         summarised: turns.length - h.recent.length,
         kept: h.recent.length,
         ...(c.limits !== input.limits && c.limits?.maxElements !== undefined ? { maxElements: c.limits.maxElements } : {}),
-        ...((input.previousObservation && !c.previous) || (input.ended && (c.endedShot === false || c.drawn === false)) ? { droppedScreenshot: true } : {}),
+        ...((input.previousObservation && !c.previous) || (input.ended && ((c.endedShot === false && (!input.ended.waited || input.ended.waits?.length)) || c.drawn === false)) ? { droppedScreenshot: true } : {}),
         ...(c.cut && shortened ? { shortened } : {}),
         ...(lastPlan && !c.plan ? { droppedPlan: true } : {}),
         ...(notes && !c.notes ? { droppedNotes: true } : notes && c.notes < whole && notes.length > c.notes ? { notesCutTo: c.notes } : {}),
@@ -413,16 +410,10 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
   const trims = trimmedLimits(input.limits, VERIFIER_ELEMENTS);
   type Candidate = { limits: ObservationLimits | undefined; shot: boolean; earlierSteps?: number; earlierKept?: number; waits?: number; waitShot?: boolean; drawn?: boolean };
   const candidates: Candidate[] = [{ limits: input.limits, shot: true }, ...trims.map((limits) => ({ limits, shot: true }))];
-  // Screenshots that only may show something (see VerifyInput.drawn) go first; then a screen seen
-  // while waiting loses its screenshot before `finished` does.
+  // A screen seen while waiting loses its screenshot before `finished` does.
   const waits = input.waits?.length ?? 0;
-  const drawn = input.drawn?.length ? { drawn: false } : {};
-  const tight: Candidate = { limits: trims[trims.length - 1] ?? input.limits, shot: true, ...drawn };
-  if (input.drawn?.length) candidates.push({ ...tight });
-  if (waits) {
-    tight.waitShot = false;
-    candidates.push({ ...tight });
-  }
+  const tight: Candidate = { limits: trims[trims.length - 1] ?? input.limits, shot: true, ...(waits ? { waitShot: false } : {}) };
+  if (waits) candidates.push({ ...tight });
   if (input.finished) candidates.push({ ...tight, shot: false });
   const scrub = input.scrub ?? ((t: string) => t);
   const lean: Candidate = { ...candidates[candidates.length - 1]! };
@@ -442,6 +433,8 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
   }
   // Last of all the newest of them goes, rather than the check ending as an error.
   if (waits) candidates.push({ ...candidates[candidates.length - 1]!, waits: 0 });
+  // Screenshots that may only show an animation (see VerifyInput.drawn) go before anything else does.
+  if (input.drawn?.length) candidates.splice(1, candidates.length, ...candidates.map((c) => ({ ...c, drawn: false })));
   let tokens = 0;
   for (const [i, c] of candidates.entries()) {
     const value: VerifierFitted = {

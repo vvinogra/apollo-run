@@ -1214,3 +1214,13 @@ test('a toast drawn only in pixels, seen during a wait, reaches the check', asyn
     }
   }
 });
+
+test('a check is shown the screenshot of the newest screen seen while it waits', async () => {
+  // A toast outside the element tree can arrive with a change the list does show.
+  const t = compiled([], { steps: [action('Tap Next'), { kind: 'assert', assert: { visible: 'Next' }, source }], expected_state: [action('A "Saved" toast')] });
+  const s = setup([tap(), done(), wait(), wait(), done()], { test: t });
+  const res = await runTest({ test: t, driver: new ToastDriver({ 3: 'Loading' }), llm: s.factory, budget: s.budget, sink: s.sink, assertions: async () => ({ passed: true, message: 'ok' }) });
+  assert.equal(res.status, 'passed', res.message);
+  assert.match(userText(s.calls.at(-1)!), /Screenshot seen while waiting since:/);
+  assert.ok(shotsOf(s.calls.at(-1)!).includes(101), `${shotsOf(s.calls.at(-1)!)}`);
+});

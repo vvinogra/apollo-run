@@ -485,8 +485,13 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
       if (input.endedScreenshot === false) parts.push({ type: 'text', text });
       else parts.push({ type: 'text', text: `${text}\n\nScreenshot that action ended on:` }, after.image);
     }
-    const waits = (input.ended.waits ?? []).map((w) => `Screen seen while waiting since (element list only):\n${listed(w).text}`);
-    if (waits.length) parts.push({ type: 'text', text: waits.join('\n\n') });
+    const waits = input.ended.waits ?? [];
+    for (const [i, obs] of waits.entries()) {
+      const seen = listed(obs);
+      // As the verifier: the newest keeps its screenshot, for what is drawn but in no element list.
+      if (input.endedScreenshot === false || i < waits.length - 1) parts.push({ type: 'text', text: `Screen seen while waiting since (element list only):\n${seen.text}` });
+      else parts.push({ type: 'text', text: `Screen seen while waiting since:\n${seen.text}\n\nScreenshot seen while waiting since:` }, seen.image);
+    }
     if (drawn.length) {
       parts.push({ type: 'text', text: `${DRAWN_RULE}\n\nScreenshot ${was}:` }, before.image);
       for (const seen of drawn) parts.push({ type: 'text', text: 'Screenshot seen while waiting since:' }, listed(seen).image);
@@ -516,7 +521,7 @@ function describePolicy(p: ActionPolicy, unsupported: readonly string[] = [], pl
     can('biometric') ? `biometric: ${yn(p.allowBiometrics)}` : undefined,
     // An Android driver refuses the network switch only for a device reached over the network, where
     // switching it off by hand would cut the connection just the same.
-    platform === 'android' && !can('set_network') ? 'network: this device is reached over the network, so it must stay online. Do not take it offline in the Settings app or quick settings either (airplane mode, Wi-Fi off): that cuts the connection to the device. When the Goal needs it offline, answer failed and say this device cannot go offline' : undefined,
+    platform === 'android' && !can('set_network') ? 'network: this device is reached over the network, so the device\'s own network must stay on. Do not turn it off in the Settings app or quick settings either (airplane mode, Wi-Fi off): that cuts the connection to the device. When the Goal needs the device itself offline, answer failed and say this device cannot go offline' : undefined,
     p.allowedActions ? `only these actions: ${p.allowedActions.filter(can).join(', ')}` : undefined,
   ].filter(Boolean).map((l) => `* ${l}`).join('\n');
 }

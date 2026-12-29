@@ -772,3 +772,14 @@ On Android, after `input_text` typed a text a second time, a field that holds a 
 #### Scenario: The first try arrives ahead of a second one that lost a key
 - **WHEN** the field reads `qa@q@example.com` after `qa@example.com` was typed twice
 - **THEN** the driver sets the text, and the field holds `qa@example.com`
+
+### Requirement: An Android recording asks the same adb server
+apollo-run SHALL start `scrcpy` so that its `adb` asks the server apollo-run's own commands ask. When apollo-run passes `-H` or `-P`, `scrcpy` SHALL get the same in `ANDROID_ADB_SERVER_ADDRESS` and `ANDROID_ADB_SERVER_PORT`, without `ADB_SERVER_SOCKET`.
+
+#### Scenario: A port beside a socket
+- **WHEN** a recording starts with `ADB_SERVER_SOCKET` naming one server and `ANDROID_ADB_SERVER_PORT` set
+- **THEN** `scrcpy` gets the port and no `ADB_SERVER_SOCKET`
+
+#### Scenario: A host named by ADB_SERVER_HOST
+- **WHEN** a recording starts with `ADB_SERVER_HOST` set
+- **THEN** `scrcpy` gets that host in `ANDROID_ADB_SERVER_ADDRESS`

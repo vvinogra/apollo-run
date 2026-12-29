@@ -25,7 +25,7 @@ export const ANDROID_HELPER_PACKAGES: readonly string[] = [ANDROID_DRIVER_PACKAG
 export interface AdbOptions {
   /** Path to adb. Default: $ANDROID_HOME/platform-tools/adb, else `adb` on PATH. */
   adbPath?: string;
-  /** adb server host (`-H`). Default: $ADB_SERVER_HOST; unset: adb's own choice (local, or $ANDROID_ADB_SERVER_ADDRESS). */
+  /** adb server host (`-H`). Default: $ADB_SERVER_HOST; unset: adb's own choice (see the constructor). */
   serverHost?: string;
   /** adb server port (`-P`). Default: $ANDROID_ADB_SERVER_PORT, unset = 5037. */
   serverPort?: number;
@@ -58,6 +58,8 @@ export class Adb {
   readonly policy: AdbShellPolicy;
   private readonly serverArgs: string[];
   private readonly runFn: Runner;
+  /** `childEnv()`. */
+  private readonly serverEnv: NodeJS.ProcessEnv | undefined;
 
   constructor(private readonly opts: AdbOptions = {}) {
     this.policy = opts.policy ?? new AdbShellPolicy({ helperPackages: ANDROID_HELPER_PACKAGES });
@@ -70,13 +72,21 @@ export class Adb {
       throw new TypeError(`invalid adb server port: ${String(portRaw)}`);
     }
     this.serverArgs = [...(host ? ['-H', host] : []), ...(portRaw !== undefined ? ['-P', String(portRaw)] : [])];
+    if (this.serverArgs.length > 0) {
+      // -H and -P said with adb's own variables, without the socket they make adb pass over.
+      const child: NodeJS.ProcessEnv = { ...env, ...(host ? { ANDROID_ADB_SERVER_ADDRESS: host } : {}), ...(portRaw !== undefined ? { ANDROID_ADB_SERVER_PORT: String(portRaw) } : {}) };
+      delete child['ADB_SERVER_SOCKET'];
+      this.serverEnv = child;
+    }
     const socket = env['ADB_SERVER_SOCKET'];
-    // As adb picks its server: without -H it reads ANDROID_ADB_SERVER_ADDRESS, unless
-    // ADB_SERVER_SOCKET is set and there is no -P (which makes adb pass the socket over).
-    const address = !host && (!socket || portRaw !== undefined) ? env['ANDROID_ADB_SERVER_ADDRESS'] : undefined;
-    const elsewhere = (name: string | undefined): boolean => name !== undefined && name !== '' && !isLoopbackHost(name);
-    this.remote = elsewhere(host) || elsewhere(address)
-      || (socket !== undefined && socket !== '' && !/^tcp:((localhost|127\.0\.0\.1|\[::1\]):)?\d+$/.test(socket));
+    // As adb picks its server: ADB_SERVER_SOCKET names it unless -H or -P is given, which make adb
+    // pass the socket over; otherwise -H does, else ANDROID_ADB_SERVER_ADDRESS, else it is local.
+    if (socket && !host && portRaw === undefined) {
+      this.remote = !/^tcp:((localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):)?\d+$/.test(socket);
+    } else {
+      const name = host || env['ANDROID_ADB_SERVER_ADDRESS'];
+      this.remote = !!name && !isLoopbackHost(name);
+    }
   }
 
   private readonly remote: boolean;
@@ -84,6 +94,14 @@ export class Adb {
   /** The same adb (path, server, runner) with another shell policy, e.g. one locked to the app under test. */
   withPolicy(policy: AdbShellPolicy): Adb {
     return new Adb({ ...this.opts, policy });
+  }
+
+  /**
+   * The environment for a program that runs adb itself (scrcpy), so that its adb asks the same
+   * server; undefined when the inherited environment already does (no `-H` or `-P`).
+   */
+  childEnv(): NodeJS.ProcessEnv | undefined {
+    return this.serverEnv;
   }
 
   /** Arguments that prefix every command: server and, when given, the serial. */
@@ -132,7 +150,7 @@ export class Adb {
   /**
    * True when commands go to an adb server on another host (a non-loopback `-H` or
    * `ANDROID_ADB_SERVER_ADDRESS`, or an inherited `ADB_SERVER_SOCKET` that is not a loopback `tcp:`
-   * address): host paths are not the server's.
+   * address, each where adb goes by it): host paths are not the server's.
    */
   get remoteServer(): boolean {
     return this.remote;

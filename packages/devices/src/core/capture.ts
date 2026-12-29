@@ -214,7 +214,7 @@ export class ScreenRecording {
   /** Settles as the start does: rejects with its error. */
   readonly started: Promise<void>;
 
-  constructor(opts: { spawn: Spawner; label: string; cleanup: CleanupStack; file: string; args: readonly string[]; stopGraceMs?: number; readyText?: string; readyTimeoutMs?: number; readyAtStopMs?: number }) {
+  constructor(opts: { spawn: Spawner; label: string; cleanup: CleanupStack; file: string; args: readonly string[]; env?: NodeJS.ProcessEnv | undefined; stopGraceMs?: number; readyText?: string; readyTimeoutMs?: number; readyAtStopMs?: number }) {
     this.rec = new CaptureProcess(opts.spawn, opts.label);
     this.stopGraceMs = opts.stopGraceMs;
     this.readyAtStopMs = opts.readyAtStopMs;
@@ -223,7 +223,7 @@ export class ScreenRecording {
       this.rec.killAfter(CLEANUP_LIMIT_MS);
       return stopped.then(() => undefined);
     });
-    this.started = this.rec.start(opts.file, opts.args, { readyText: opts.readyText, readyTimeoutMs: opts.readyTimeoutMs });
+    this.started = this.rec.start(opts.file, opts.args, { env: opts.env, readyText: opts.readyText, readyTimeoutMs: opts.readyTimeoutMs });
     this.started.then(
       () => { this.pending = false; },
       () => {

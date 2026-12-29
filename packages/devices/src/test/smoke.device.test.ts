@@ -133,6 +133,8 @@ test('smoke: Android emulator', { skip: !android && 'set APOLLO_SMOKE_ANDROID=<s
       busy.diagnostic(`observe ${observed.ms} ms, getHierarchy ${tree.ms} ms`);
       assert.ok(dragging, 'the drag ended, and the screen may have gone idle, before both reads did');
       assert.ok(tree.result.success, tree.result.message);
+      // A read of a busy screen waits its whole 2 s: a faster one means the drag moved nothing.
+      assert.ok(Math.min(observed.ms, tree.ms) >= 1_500, `the screen was idle: read in ${observed.ms} ms and ${tree.ms} ms`);
       // Each read waits 2 s for an idle screen and then reads it. It once waited 10 s.
       assert.ok(observed.ms <= 8_000, `the observation took ${observed.ms} ms`);
       assert.ok(tree.ms <= 8_000, `the elements took ${tree.ms} ms`);

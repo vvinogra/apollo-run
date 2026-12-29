@@ -171,9 +171,10 @@ test('Android: ObserveWhenStable settles on the device with a tolerant frame com
 
 test("Android: no source sets UiAutomator's idle timeout, one for the whole process", () => {
   // Two settle waits at once each set it around their own reads, and could get each other's limit.
-  const sources = readdirSync(android, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.kt'));
-  assert.ok(sources.includes(join('action', 'StableObserver.kt')), 'found the driver sources');
-  assert.deepEqual(sources.filter((f) => /setWaitForIdleTimeout|waitForIdleTimeout\s*=[^=]/.test(read(android, f))), []);
+  const src = join(root, 'drivers/android/app/src');
+  const sources = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.kt'));
+  assert.ok(sources.some((f) => f.endsWith('StableObserver.kt')), 'found the driver sources');
+  assert.deepEqual(sources.filter((f) => /setWaitForIdleTimeout|waitForIdleTimeout\s*=[^=]/.test(read(src, f))), []);
 });
 
 test('iOS: ObserveWhenStable settles on the device (tolerant thumbnails) and is advertised; overlays probed in one query', () => {

@@ -257,7 +257,7 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
       controller.abort(new Error('cancelled by signal'));
     } else if (interrupts === 2) {
       stderr.write('\napollo-run: exiting now\n');
-      // No driver is replaced any more, so that the release below has time for the rest.
+      // The drivers stop waiting for their on-device driver, so that the rest is released in time.
       driverSignals.hurry();
       // Best effort: give the pool up to RELEASE_ON_EXIT_MS to free its devices, then exit.
       // A further signal exits at once; exitOnce keeps deps.exit to a single call.

@@ -69,7 +69,7 @@ export class SignalCleanup {
 
   private readonly onSignal: (signal: NodeJS.Signals) => void;
   private readonly again = new AbortController();
-  /** Aborted by `hurry`: what a cleanup still waits for before it can release is given up. */
+  /** Aborted by `hurry`: no driver is replaced, and one that hangs is soon given up. */
   readonly hurried: AbortSignal = this.again.signal;
   /** How long a cleanup has before a signal ends the process; undefined where the signal ends nothing. */
   readonly exitAfterMs: number | undefined;
@@ -85,7 +85,7 @@ export class SignalCleanup {
     this.exitAfterMs = onSignal ? undefined : timeoutMs;
   }
 
-  /** For a second signal: the process is about to end, so no driver is replaced any more. */
+  /** For a second signal: the process is about to end, so a cleanup stops waiting for a driver. */
   hurry(): void {
     this.again.abort(new Error('a second signal asked to stop now'));
   }

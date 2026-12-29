@@ -48,6 +48,8 @@ const IOS_LOCALE_NOTE = 'the new language applies to apps launched from now on: 
 const RESET_TIMEOUT_MS = 30_000;
 /** How long putting one changed setting back may take. */
 const RESTORE_TIMEOUT_MS = 20_000;
+/** How long a second signal still waits for what a cleanup has under way: half of what `apollo-run run` gives before it exits. */
+const HURRIED_WAIT_MS = 1_000;
 /** How long one screenshot-and-hierarchy read may take. */
 const OBSERVE_TIMEOUT_MS = 60_000;
 /** Driver capability: ObserveWhenStable (settle and observe in one call). */
@@ -106,6 +108,11 @@ export abstract class GrpcDriverBase implements Driver {
   private releasingWithoutDriver: Promise<Error[]> | undefined;
   /** What a signal's cleanup could not do where the process goes on: the release reports it. */
   private readonly signalErrors: Error[] = [];
+  /** What the entries run by name could not do so far, and those still running: a wait given up says both. */
+  private readonly entryErrors: Error[] = [];
+  private readonly runningEntries = new Set<string>();
+  /** A second signal ended the wait for the driver: no restore is tried through it any more. */
+  private driverGivenUp = false;
   /** Set by an adapter whose apps launched in a changed language only the on-device driver can stop. */
   protected driverStopsApps = false;
   /** Set once dispose began: a driver started from here on serves the restores only. */
@@ -274,6 +281,7 @@ export abstract class GrpcDriverBase implements Driver {
     if (throughDriver) this.driverRestores.push(`restore ${what}`);
     this.cleanup.add(`restore ${what}`, async () => {
       if (this.leaseSignal?.aborted) return;
+      if (throughDriver && this.driverGivenUp) throw new Error('left changed: a second signal asked to stop before the driver put it back');
       const generation = this.generation;
       try {
         await restore(AbortSignal.timeout(RESTORE_TIMEOUT_MS));
@@ -301,9 +309,39 @@ export abstract class GrpcDriverBase implements Driver {
   private async runEntries(names: readonly string[]): Promise<Error[]> {
     const errors: Error[] = [];
     for (const name of [...names].reverse()) {
-      await this.cleanup.runOne(name).catch((e: unknown) => errors.push(new Error(`cleanup ${name}: ${e instanceof Error ? e.message : String(e)}`, { cause: e })));
+      this.runningEntries.add(name);
+      await this.cleanup.runOne(name).catch((e: unknown) => {
+        const error = new Error(`cleanup ${name}: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+        errors.push(error);
+        this.entryErrors.push(error);
+      });
+      this.runningEntries.delete(name);
     }
     return errors;
+  }
+
+  /** Waits for `work`, but no longer than `HURRIED_WAIT_MS` past a second signal. False: it was given up. */
+  private async doneInTime(work: Promise<unknown>): Promise<boolean> {
+    const { hurried } = this.signals;
+    let timer: NodeJS.Timeout | undefined;
+    let start = (): void => {};
+    const late = new Promise<boolean>((resolve) => { start = () => { timer = setTimeout(resolve, HURRIED_WAIT_MS, false); }; });
+    if (hurried.aborted) start();
+    else hurried.addEventListener('abort', start, { once: true });
+    try {
+      return await Promise.race([work.then(() => true), late]);
+    } finally {
+      clearTimeout(timer);
+      hurried.removeEventListener('abort', start);
+    }
+  }
+
+  /** What a wait given up leaves: what failed, what did not finish, and the restores not tried. */
+  private async giveUpOnDriver(): Promise<Error[]> {
+    this.driverGivenUp = true;
+    const unfinished = [...this.runningEntries].map((name) => new Error(`cleanup ${name}: not finished: a second signal asked to stop`));
+    // Taken from the stack now, so that nothing else runs one and keeps what it says.
+    return [...this.entryErrors, ...unfinished, ...await this.runEntries(this.driverRestores)];
   }
 
   /** True when the on-device driver reports the capability. */
@@ -586,22 +624,25 @@ export abstract class GrpcDriverBase implements Driver {
       // on, so only the restores a release already has under way are waited for: runAll would stop
       // the driver under them.
       const restored = this.reviveForRestores().then(async () => {
+        if (this.driverGivenUp) return;
         errors.push(...await (limit === undefined ? this.restoreThroughDriver() : this.restoringThroughDriver) ?? []);
       });
       if (limit === undefined) {
-        await restored;
+        // A second signal ends this wait too, for a driver that hangs: the rest must still be released.
+        if (await this.doneInTime(Promise.all([restored, others]))) errors.push(...await others);
+        else errors.push(...await this.giveUpOnDriver());
       } else {
         // Half of the time is left for the cleanup itself.
         let timer: NodeJS.Timeout | undefined;
         await Promise.race([restored, new Promise((r) => { timer = setTimeout(r, limit / 2); })]);
         clearTimeout(timer);
+        errors.push(...await others);
       }
-      errors.push(...await others);
     }
     errors.push(...await this.cleanup.runAll());
     // Where the process goes on, a release follows and reports these: once is enough.
     if (limit === undefined && started && !this.signals.hurried.aborted) this.signalErrors.push(...errors);
-    else if (errors.length > 0) throw new Error(errors.map((e) => e.message).join('; '));
+    else if (errors.length > 0) throw new Error([...new Set(errors)].map((e) => e.message).join('; '));
   }
 
   /** Whether a restore that release makes goes through the on-device driver, which must then be alive. */

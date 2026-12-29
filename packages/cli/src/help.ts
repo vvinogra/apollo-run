@@ -277,7 +277,7 @@ replaced where a setting it changed needs it, while the rest is released.
 
 A second one, or one while the devices are released at the end of the run, exits 130 without
 waiting for the run, once the device pool has released its devices (at most 2 seconds). No driver
-is replaced then.
+is replaced then, and one that hangs is waited for at most 1 second.
 `,
   },
   'exit-codes': {

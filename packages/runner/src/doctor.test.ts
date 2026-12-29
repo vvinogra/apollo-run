@@ -421,7 +421,7 @@ test('doctor: devices of an adb server on another computer are not called ready,
     const { report, byId } = await doctor(t, adb(devices), { env: { ANDROID_ADB_SERVER_ADDRESS: '10.0.0.2' } });
     const c = byId['android-devices']!;
     assert.equal(c.status, 'fail');
-    assert.match(c.summary, /adb's server counts as on another computer \(10\.0\.0\.2\).*cannot drive.*`adb forward`/);
+    assert.match(c.summary, /adb's server counts as on another computer \(10\.0\.0\.2\).*cannot drive or record (its 1 device|devices there).*`adb forward`/);
     assert.doesNotMatch(c.summary, /ready/);
     if ('emulator-5554' in devices) assert.match(c.summary, /emulator-5554/);
     assert.match(c.fix ?? '', /Run apollo-run on that computer.*name it `localhost`/);

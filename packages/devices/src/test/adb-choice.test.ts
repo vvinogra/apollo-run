@@ -212,6 +212,8 @@ test('every way of writing this computer counts as this computer, however adb is
   }
   assert.equal(make({ ADB_SERVER_SOCKET: 'tcp:build.example:5037' }).remoteServer, true);
   assert.equal(make({ ADB_SERVER_SOCKET: 'tcp:[fd00::2]:5037' }).remoteServer, true);
+  // Empty brackets name no computer.
+  assert.equal(make({ ADB_SERVER_SOCKET: 'tcp:[]:5037' }).remoteHost, undefined);
 });
 
 test('android: a server named 127.1 is used as a local one', () => {

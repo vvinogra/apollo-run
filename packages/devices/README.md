@@ -52,8 +52,8 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
   `ANDROID_ADB_SERVER_PORT`, and `-s <serial>` is always passed. `adb` itself also reads
   `ADB_SERVER_SOCKET` (only when given no `-H` or `-P`) and `ANDROID_ADB_SERVER_ADDRESS`; a server
   that they or `-H` name on another computer is treated as remote (no host paths for it, no
-  forwards for network capture); any way of writing this computer counts as this one. `scrcpy` is told what `-H` and `-P` say through `adb`'s own
-  variables, so a recording asks the same server. The driver's port is reached on `127.0.0.1`
+  forwards for network capture); any way of writing this computer counts as this one. `scrcpy` is
+  told what `-H` and `-P` say through `adb`'s own variables, so a recording asks the same server. The driver's port is reached on `127.0.0.1`
   and `scrcpy` gets no `--tunnel-host`, so neither works through a server on another computer, and
   their errors say so: connecting straight there would send the session token, typed text and the
   screen unencrypted.

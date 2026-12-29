@@ -103,7 +103,7 @@ export class Adb {
     // pass the socket over; otherwise -H does, else ANDROID_ADB_SERVER_ADDRESS, else it is local.
     if (socket && !host && portRaw === undefined) {
       // `tcp:port`, `tcp:host:port` or `tcp:[v6]:port`; a socket of any other shape counts as remote.
-      const tcp = /^tcp:(?:(\[[^\]]*\]|[^:[\]]+):)?\d+$/.exec(socket);
+      const tcp = /^tcp:(?:(\[[^\]]+\]|[^:[\]]+):)?\d+$/.exec(socket);
       this.remote = !tcp || (tcp[1] !== undefined && !isLoopbackHost(tcp[1]));
       this.remoteHost = this.remote ? tcp?.[1]?.replace(/^\[|\]$/g, '') : undefined;
     } else {

@@ -528,7 +528,7 @@ class Doctor {
       return this.blocker({
         ...base,
         status: this.severity('android'),
-        summary: `adb's server counts as on another computer (${adb.remoteHost}): if it is one, Android tests cannot drive ${listed} or record them, since \`adb forward\` opens the driver's port there`,
+        summary: `adb's server counts as on another computer (${adb.remoteHost}): if it is one, Android tests cannot drive or record ${listed}, since \`adb forward\` opens the driver's port there`,
         fix: 'Run apollo-run on that computer. If the server is on this one, name it `localhost`; to use devices here, unset ADB_SERVER_HOST, ANDROID_ADB_SERVER_ADDRESS and ADB_SERVER_SOCKET.',
       });
     }

@@ -443,5 +443,6 @@ export const ANDROID_KEYCODES: Record<string, string> = {
 };
 
 function isLoopbackHost(h: string): boolean {
-  return h === 'localhost' || h === '127.0.0.1' || h === '::1';
+  // Connecting to 0.0.0.0 reaches this computer.
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '0.0.0.0';
 }

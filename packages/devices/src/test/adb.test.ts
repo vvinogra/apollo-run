@@ -166,6 +166,7 @@ test('media push and reverse forwards use fixed argument shapes', async () => {
   assert.equal(elsewhere(address), true);
   assert.equal(elsewhere({ ANDROID_ADB_SERVER_ADDRESS: '127.0.0.1' }), false);
   assert.equal(elsewhere({ ANDROID_ADB_SERVER_ADDRESS: 'localhost' }), false);
+  assert.equal(elsewhere({ ANDROID_ADB_SERVER_ADDRESS: '0.0.0.0' }), false, 'what a server listening on every interface is told reaches this computer');
   assert.equal(elsewhere({ ...address, ANDROID_ADB_SERVER_PORT: '5038' }), true);
   assert.equal(elsewhere({ ...address, ADB_SERVER_SOCKET: 'tcp:localhost:5037' }), false);
   assert.equal(elsewhere({ ...address, ADB_SERVER_SOCKET: 'tcp:localhost:5037', ANDROID_ADB_SERVER_PORT: '5038' }), true);

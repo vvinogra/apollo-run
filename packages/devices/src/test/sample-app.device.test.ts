@@ -356,10 +356,7 @@ test('sample app on Android: a lost key is put right in a field that holds text,
     });
     await appSubtest(t, 'a password field whose first try arrives with the second', async () => {
       await tapField(driver, 'email', 'password', 'late_first_try');
-      await driver.perform({ type: 'input_text', text: 's3cretpw' });
-      const obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'sign_in'));
-      await driver.perform({ type: 'tap', target: centre(byId(obs, 'sign_in')) });
-      await assertText(driver, 'status', 'Welcome, s3cretpw');
+      await assert.rejects(driver.perform({ type: 'input_text', text: 's3cretpw' }), /16 characters arrived for the 8 typed: they were typed twice/);
     });
   } finally {
     await driver.dispose();

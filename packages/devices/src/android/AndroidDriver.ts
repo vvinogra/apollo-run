@@ -1094,7 +1094,7 @@ export class AndroidDriver extends GrpcDriverBase {
   async startRecording(path: string): Promise<void> {
     await this.recording.start(() => {
       this.assertAlive(); // never launch a recorder once dispose or a signal's cleanup began
-      return new ScreenRecording({ spawn: this.spawn, label: 'scrcpy recording', cleanup: this.cleanup, file: 'scrcpy', args: ['--serial', this.serial, '--no-window', '--no-playback', '--no-control', '--no-audio', '--record', path, '--record-format', 'mp4'] });
+      return new ScreenRecording({ spawn: this.spawn, label: 'scrcpy recording', cleanup: this.cleanup, file: 'scrcpy', args: ['--serial', this.serial, '--no-window', '--no-playback', '--no-control', '--no-audio', '--record', path, '--record-format', 'mp4'], env: this.adb.childEnv() });
     });
   }
 

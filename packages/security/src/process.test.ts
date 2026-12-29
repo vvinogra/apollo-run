@@ -212,9 +212,60 @@ for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
   });
 }
 
-test('an app that handles SIGINT itself keeps control of exiting; children are still killed', posix, async () => {
+test('an app that handles SIGINT itself keeps control of exiting; children still die when it exits', posix, async () => {
   const r = await signalParent('SIGINT', "process.on('SIGINT', () => { console.log('APP'); setTimeout(() => process.exit(7), 200); });");
   assert.equal(r.code, 7, `parent ended with ${JSON.stringify(r)}`);
   assert.match(r.out, /APP/);
   assert.ok(await waitDead(r.grandchild), 'grandchild orphaned');
 });
+
+/**
+ * A parent process that handles `sig` as a run does: its handler cleans up with a command of its
+ * own and exits 7 once that ends. A command is in flight when the signal arrives. With `again` the
+ * signal comes a second time while the cleanup command runs.
+ */
+async function cleanUpOnSignal(sig: NodeJS.Signals, again: boolean): Promise<{ code: number | null; out: string }> {
+  const code = `
+    import { run } from ${JSON.stringify(PROCESS_URL)};
+    let cleaning = false;
+    process.on(${JSON.stringify(sig)}, () => {
+      if (cleaning) return;
+      cleaning = true;
+      run(process.execPath, ['-e', 'setTimeout(() => {}, 1000)']).then((r) => {
+        process.stdout.write('CLEANUP ' + r.code, () => process.exit(7));
+      });
+      console.log('CLEANING');
+    });
+    run(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+    console.log('READY');`;
+  const parent = spawn(node, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let out = '';
+  const said = (word: string): Promise<void> => new Promise((resolve) => {
+    const check = (): void => { if (out.includes(word)) resolve(); else setTimeout(check, 20); };
+    check();
+  });
+  parent.stdout.on('data', (d: Buffer) => { out += d.toString(); });
+  const exited = new Promise<number | null>((r) => parent.on('close', (c) => r(c)));
+  await said('READY');
+  parent.kill(sig);
+  if (again) {
+    await said('CLEANING');
+    parent.kill(sig);
+  }
+  const stuck = setTimeout(() => parent.kill('SIGKILL'), SETTLED_MS);
+  try {
+    return { code: await exited, out };
+  } finally {
+    clearTimeout(stuck);
+  }
+}
+
+// A terminal that closes sends SIGHUP twice. And the handler's first command starts within the
+// signal's own emit, before this package's listener runs.
+for (const [sig, again] of [['SIGINT', false], ['SIGTERM', false], ['SIGHUP', false], ['SIGHUP', true]] as const) {
+  test(`${sig}${again ? ' sent twice' : ''} does not kill what an app that handles it runs to clean up`, posix, async () => {
+    const r = await cleanUpOnSignal(sig, again);
+    assert.match(r.out, /CLEANUP 0/);
+    assert.equal(r.code, 7);
+  });
+}

@@ -1022,6 +1022,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
    * (both stable or fresh observations), and whether it changed the screen. Unset until one runs.
    */
   let lastAct: ActionScreens | undefined = input.observeOnly ? input.ended : input.acted;
+  /** A check after a step that only waited has no device action before it either: its first wait is still to come. */
+  let ownWait = input.observeOnly === true && input.ended?.waited === true;
   /**
    * `lastAct` as a look at `now` needs it: of the screens seen while waiting, those that say what neither
    * end nor `now` does. A step that only checks looks back only when that or the action's screen says more.
@@ -1029,13 +1031,20 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   const lookBack = (now: Observation): ActionScreens | undefined => {
     if (!lastAct) return undefined;
     const { before, after, changed, waited } = lastAct;
+    // Shown on its own, unless `before`, `after` or `now` already says it.
+    const own = lastAct.first;
+    const first = own && [before, after, now].every((o) => differs(own, o)) ? own : undefined;
+    const shown = [before, after, now, ...(first ? [first] : [])];
     const waits: Observation[] = [];
-    for (const seen of lastAct.waits ?? []) if ([before, after, now, ...waits].every((o) => differs(seen, o))) waits.push(seen);
-    const drawn = (lastAct.drawn ?? []).filter((seen) => [before, after, now, ...waits].every((o) => !samePixels(seen, o)));
-    // With no element changed, a toast outside the list may be on the action's end screen and no other.
-    if (!changed && !samePixels(before, after) && !samePixels(after, now)) drawn.unshift(after);
-    if (input.observeOnly && !waits.length && !drawn.length && !(changed && differs(after, now))) return undefined;
-    return { before, after, changed, waits, drawn, ...(waited ? { waited } : {}) };
+    for (const seen of lastAct.waits ?? []) if ([...shown, ...waits].every((o) => differs(seen, o))) waits.push(seen);
+    const drawn = (lastAct.drawn ?? []).filter((seen) => [...shown, ...waits].every((o) => !samePixels(seen, o)));
+    // With no element changed, a toast outside the list may be on this screen and no other, and only the
+    // screen from before tells whether it is new. By the elements alone, as a canvas changes every time.
+    for (const kept of [first, after]) {
+      if (kept && elementFingerprint(before) === elementFingerprint(kept) && !samePixels(before, kept) && !samePixels(kept, now)) drawn.unshift(kept);
+    }
+    if (input.observeOnly && !first && !waits.length && !drawn.length && !(changed && differs(after, now))) return undefined;
+    return { before, after, changed, waits, drawn, ...(first ? { first } : {}), ...(waited ? { waited } : {}) };
   };
   try {
     signal.throwIfAborted();
@@ -1162,6 +1171,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
             ...(act?.changed && differs(act.after, final) ? { finished: act.after } : {}),
             ...(act?.waits?.length ? { waits: act.waits } : {}),
             ...(act?.drawn?.length ? { drawn: act.drawn } : {}),
+            ...(act?.drawn?.includes(act.after) ? { drawnEnd: act.after } : {}),
+            ...(act?.first ? { first: act.first } : {}),
             ...(input.expected !== undefined ? { expected: input.expected } : {}),
             ...(input.earlier ? { earlier: input.earlier } : {}),
             ...(input.platform ? { platform: input.platform } : {}),
@@ -1356,6 +1367,10 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       // A check's first wait stands for an action when none came before it, changed or not.
       const wait = attempted.every((a) => a.action.type === 'wait');
       lastAct = screensAfter(lastAct, { wait, before: actOn, after: current, changed }, input.observeOnly || changed);
+      if (ownWait && wait && lastAct) {
+        ownWait = false;
+        if (differs(actOn, current)) lastAct = { ...lastAct, first: current };
+      }
       // An observe-only step's turns are waits: it has screens to pass on only when it was given an
       // action's (the look at a replayed step, which the check comes after), with its own added.
       if (lastAct && (!input.observeOnly || input.ended)) input.onActionScreens?.(lastAct);

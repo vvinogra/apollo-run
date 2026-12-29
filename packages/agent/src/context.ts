@@ -223,7 +223,7 @@ const budgetOf = (ctx: ContextOptions | undefined): number => (ctx?.maxPromptTok
 const budgetNote = (budget: number): string => `budget ${budget} (maxPromptTokens less ${REPAIR_RESERVE} kept for a repair retry)`;
 
 export type PlannerPromptInput = Omit<PlanInput, 'llm' | 'signal' | 'history' | 'historyStart' | 'historySummary'>;
-export type PlannerFitted = Pick<PlanInput, 'history' | 'historyStart' | 'historySummary' | 'limits' | 'previousObservation' | 'lastPlan' | 'notes' | 'earlier' | 'ended' | 'endedScreenshot'>;
+export type PlannerFitted = Pick<PlanInput, 'history' | 'historyStart' | 'historySummary' | 'limits' | 'previousObservation' | 'lastPlan' | 'notes' | 'earlier' | 'ended' | 'endedScreenshot' | 'firstScreenshot'>;
 
 /**
  * Fit a planner prompt to the budget (`maxPromptTokens` less REPAIR_RESERVE). Tries, in order,
@@ -256,7 +256,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
   }
   const smallest = keeps[keeps.length - 1]!;
   /** `notes`: the most characters of the notes shown, 0 when they are left out. */
-  type Candidate = { keep: number; limits: ObservationLimits | undefined; previous: boolean; cut?: boolean; plan: boolean; notes: number; earlierSteps?: number; earlierKept?: number; endedShot?: boolean; ended?: boolean; waits?: number; drawn?: boolean };
+  type Candidate = { keep: number; limits: ObservationLimits | undefined; previous: boolean; cut?: boolean; plan: boolean; notes: number; earlierSteps?: number; earlierKept?: number; endedShot?: boolean; firstShot?: boolean; ended?: boolean; waits?: number; drawn?: boolean };
   const scrub = input.scrub ?? ((t: string) => t);
   const lastPlan = input.lastPlan ? cutText(scrub(input.lastPlan), PLAN_MAX_CHARS) : undefined;
   const notes = input.notes ? scrub(input.notes) : undefined;
@@ -274,6 +274,11 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
   /** The leanest prompt so far, which the candidates below narrow further. */
   const lean: Candidate = { keep: smallest, limits: leanest, previous: false, cut: true, plan: false, notes: whole };
   if (input.ended) {
+    // The screen after a check's own first wait, kept besides the end screen, loses its screenshot before both.
+    if (input.ended.first) {
+      lean.firstShot = false;
+      candidates.push({ ...lean });
+    }
     lean.endedShot = false;
     candidates.push({ ...lean });
   }
@@ -318,8 +323,8 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
       ...(c.previous && input.previousObservation ? { previousObservation: input.previousObservation } : {}),
       ...(input.ended && c.ended !== false ? {
         ended: { ...input.ended, ...(c.waits === undefined ? {} : { waits: newest(input.ended.waits, c.waits) }), ...(c.drawn === false ? { drawn: [] } : {}) },
-        // A toast only drawn on the end screen is told apart by the screenshot from before, so they go together.
-        ...(c.endedShot === false || (c.drawn === false && input.ended.drawn?.includes(input.ended.after)) ? { endedScreenshot: false } : {}),
+        ...(c.endedShot === false ? { endedScreenshot: false } : {}),
+        ...(c.firstShot === false ? { firstScreenshot: false } : {}),
       } : {}),
       ...(c.plan && lastPlan ? { lastPlan } : {}),
       ...(notes && c.notes ? { notes: cutText(notes, c.notes) } : {}),
@@ -340,7 +345,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
         summarised: turns.length - h.recent.length,
         kept: h.recent.length,
         ...(c.limits !== input.limits && c.limits?.maxElements !== undefined ? { maxElements: c.limits.maxElements } : {}),
-        ...((input.previousObservation && !c.previous) || (input.ended && (c.endedShot === false || c.drawn === false)) ? { droppedScreenshot: true } : {}),
+        ...((input.previousObservation && !c.previous) || (input.ended && (c.endedShot === false || c.firstShot === false || c.drawn === false)) ? { droppedScreenshot: true } : {}),
         ...(c.cut && shortened ? { shortened } : {}),
         ...(lastPlan && !c.plan ? { droppedPlan: true } : {}),
         ...(notes && !c.notes ? { droppedNotes: true } : notes && c.notes < whole && notes.length > c.notes ? { notesCutTo: c.notes } : {}),
@@ -395,8 +400,11 @@ export function fitGrounderPrompt(input: GrounderPromptInput, ctx?: ContextOptio
 /** The newest `max` of the screens. */
 const newest = (screens: readonly Observation[] | undefined, max: number): Observation[] => (max ? (screens ?? []).slice(-max) : []);
 
-export type VerifierPromptInput = Omit<VerifyInput, 'llm' | 'signal' | 'finishedScreenshot' | 'waitScreenshot'>;
-export type VerifierFitted = Pick<VerifyInput, 'limits' | 'finishedScreenshot' | 'earlier' | 'waits' | 'waitScreenshot' | 'drawn'>;
+export type VerifierPromptInput = Omit<VerifyInput, 'llm' | 'signal' | 'finishedScreenshot' | 'firstScreenshot' | 'waitScreenshot' | 'beforeScreenshot'> & {
+  /** The one of `drawn` that is the screen the action ended on: it keeps its screenshot as `finished` does. */
+  drawnEnd?: Observation;
+};
+export type VerifierFitted = Pick<VerifyInput, 'limits' | 'finishedScreenshot' | 'firstScreenshot' | 'earlier' | 'waits' | 'waitScreenshot' | 'drawn' | 'beforeScreenshot'>;
 
 /**
  * Fit a verifier prompt to the budget. Its history is already capped (VERIFIER_HISTORY_LINES), so
@@ -409,13 +417,17 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
   const budget = budgetOf(ctx);
   const system = verifierSystemPrompt(input.platform);
   const trims = trimmedLimits(input.limits, VERIFIER_ELEMENTS);
-  type Candidate = { limits: ObservationLimits | undefined; shot: boolean; earlierSteps?: number; earlierKept?: number; waits?: number; waitShot?: boolean; drawn?: boolean };
+  type Candidate = { limits: ObservationLimits | undefined; shot: boolean; earlierSteps?: number; earlierKept?: number; waits?: number; waitShot?: boolean; firstShot?: boolean; drawn?: boolean };
   const candidates: Candidate[] = [{ limits: input.limits, shot: true }, ...trims.map((limits) => ({ limits, shot: true }))];
-  // A screen seen while waiting loses its screenshot before `finished` does.
+  // The screen after a check's own first wait loses its screenshot first, then the newest one seen while
+  // waiting, both before the screen the action ended on does.
   const waits = input.waits?.length ?? 0;
-  const tight: Candidate = { limits: trims[trims.length - 1] ?? input.limits, shot: true, ...(waits ? { waitShot: false } : {}) };
+  const least: Candidate = { limits: trims[trims.length - 1] ?? input.limits, shot: true, ...(input.first ? { firstShot: false } : {}) };
+  if (input.first) candidates.push({ ...least });
+  const tight: Candidate = { ...least, ...(waits ? { waitShot: false } : {}) };
   if (waits) candidates.push({ ...tight });
-  if (input.finished) candidates.push({ ...tight, shot: false });
+  const end = input.drawnEnd && input.drawn?.includes(input.drawnEnd) ? input.drawnEnd : undefined;
+  if (input.finished || end) candidates.push({ ...tight, shot: false });
   const scrub = input.scrub ?? ((t: string) => t);
   const lean: Candidate = { ...candidates[candidates.length - 1]! };
   // Older screens seen while waiting go before what earlier steps were told or kept.
@@ -443,7 +455,9 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
       ...(c.limits ? { limits: c.limits } : {}),
       ...(c.shot ? {} : { finishedScreenshot: false }),
       ...(c.waitShot === false ? { waitScreenshot: false } : {}),
-      ...(c.drawn === false ? { drawn: [] } : {}),
+      ...(c.firstShot === false ? { firstScreenshot: false } : {}),
+      // Of the drawn screenshots the end screen's stays; the one from before, only there to compare, goes too.
+      ...(c.drawn === false ? (end && c.shot ? { drawn: [end], beforeScreenshot: false } : { drawn: [] }) : {}),
       ...(input.earlier ? { earlier: trimEarlier(input.earlier, scrub, c.earlierSteps ?? EARLIER_STEPS_MAX_CHARS, c.earlierKept ?? EARLIER_KEPT_MAX_CHARS) } : {}),
     };
     tokens = estimatePrompt(system, verifierMessage({ ...input, ...value }), VerifierVerdict, ctx?.imageTokens);

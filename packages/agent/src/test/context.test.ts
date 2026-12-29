@@ -9,6 +9,7 @@ import {
 import { runFlashStep, type FlashEvent } from '../flash.js';
 import { MIN_TARGET_SIZE } from '../observation.js';
 import { PlannerDecision, plannerMessage, plannerSystemPrompt } from '../planner.js';
+import { verifierMessage } from '../verifier.js';
 import { fakeLlm, observation, reply } from '../testing/support.js';
 
 /**
@@ -632,12 +633,74 @@ test('screenshots of pixel-only wait screens are the first the verifier prompt d
   assert.equal(without.value.limits?.maxElements, undefined, 'the element lists are not trimmed for them');
 });
 
-test('an end screen shown only for its pixels loses its screenshot with the one from before', () => {
-  const after = screen(2);
-  const input = { goal: 'g', observation: screen(1), platform: 'android' as const, observeOnly: true, ended: { before: screen(0), after, drawn: [after] } };
+/** The screenshot ids of a message's images, as `screen` numbers them. */
+const shotIds = (parts: readonly unknown[]): number[] => (parts as { type: string; image?: Uint8Array }[])
+  .flatMap((p) => (p.type === 'image' ? [p.image![4]! + 256 * p.image![5]!] : []));
+
+/** `screen(1)`'s elements with the screenshot `shot`: a screen that differs only in what is drawn. */
+const drawnOn = (shot: number): Observation => ({ ...screen(1), screenshot: screen(shot).screenshot });
+
+test('over the budget a check loses the compared screenshots, not those of its end and newest wait screens', () => {
+  // The tap changed no element: the end screen differs from the one before only in what is drawn.
+  const before = screen(1);
+  const after = drawnOn(2);
+  const input = { goal: 'g', observation: screen(3, 150), platform: 'android' as const, observeOnly: true, ended: { before, after, waits: [screen(4), screen(5)], drawn: [after, drawnOn(6)] } };
   const all = fitPlannerPrompt(input, []);
   assert.ok(all.ok && !all.reduced);
+  assert.deepEqual(shotIds(plannerMessage(input)), [2, 5, 1, 6, 3]);
   const without = fitPlannerPrompt(input, [], cap(all.tokens - 500));
   assert.ok(without.ok && without.reduced?.droppedScreenshot);
-  assert.deepEqual([without.value.ended?.drawn, without.value.endedScreenshot], [[], false]);
+  assert.deepEqual(shotIds(plannerMessage({ ...input, ...without.value })), [2, 5, 3]);
+  assert.equal(without.value.limits?.maxElements, undefined, 'the element lists are not trimmed for them');
+});
+
+test('over the budget a verifier keeps the screenshot of an end screen shown only for its pixels', () => {
+  const after = drawnOn(2);
+  const input = { goal: 'g', observation: screen(3, 150), before: screen(1), waits: [screen(4)], drawn: [after, drawnOn(6)], drawnEnd: after, platform: 'android' as const };
+  const all = fitVerifierPrompt(input);
+  assert.ok(all.ok && !all.reduced);
+  assert.deepEqual(shotIds(verifierMessage(input)), [1, 4, 2, 6, 3]);
+  const without = fitVerifierPrompt(input, cap(all.tokens - 500));
+  assert.ok(without.ok && without.reduced?.droppedScreenshot);
+  assert.deepEqual(shotIds(verifierMessage({ ...input, ...without.value })), [4, 2, 3]);
+});
+
+/** The screenshots sent at each budget from `from` down, without repeats, until nothing fits. */
+function shotsByBudget(from: number, at: (budget: number) => readonly unknown[] | undefined): string[] {
+  const seen = new Set<string>();
+  for (let budget = from; budget > 0; budget -= 200) {
+    const parts = at(budget);
+    if (!parts) break;
+    seen.add(shotIds(parts).join());
+  }
+  return [...seen];
+}
+
+test('over the budget the screenshots go in the order compared, after the first wait, newest wait, end screen', () => {
+  const after = drawnOn(2);
+  const verifier = { goal: 'g', observation: screen(3, 150), before: screen(1), waits: [screen(4)], drawn: [after, drawnOn(6)], drawnEnd: after, platform: 'android' as const };
+  const judged = fitVerifierPrompt(verifier);
+  assert.ok(judged.ok);
+  assert.deepEqual(shotsByBudget(judged.tokens, (budget) => {
+    const fit = fitVerifierPrompt(verifier, cap(budget));
+    return fit.ok ? verifierMessage({ ...verifier, ...fit.value }) : undefined;
+  }), ['1,4,2,6,3', '4,2,3', '2,3', '3']);
+
+  // A check after a step that only waited: `first` is the screen after its own first wait.
+  const ended = { before: screen(1), after: screen(7), first: screen(8), waits: [screen(4)], waited: true };
+  const planner = { goal: 'g', observation: screen(3, 150), observeOnly: true, ended, platform: 'android' as const };
+  const planned = fitPlannerPrompt(planner, []);
+  assert.ok(planned.ok);
+  assert.deepEqual(shotsByBudget(planned.tokens, (budget) => {
+    const fit = fitPlannerPrompt(planner, [], cap(budget));
+    return fit.ok ? plannerMessage({ ...planner, ...fit.value }) : undefined;
+  }), ['7,8,4,3', '7,4,3', '3']);
+
+  const checked = { goal: 'g', observation: screen(3, 150), before: screen(1), finished: screen(7), first: screen(8), waits: [screen(4)], platform: 'android' as const };
+  const full = fitVerifierPrompt(checked);
+  assert.ok(full.ok);
+  assert.deepEqual(shotsByBudget(full.tokens, (budget) => {
+    const fit = fitVerifierPrompt(checked, cap(budget));
+    return fit.ok ? verifierMessage({ ...checked, ...fit.value }) : undefined;
+  }), ['7,8,4,3', '7,4,3', '7,3', '3']);
 });

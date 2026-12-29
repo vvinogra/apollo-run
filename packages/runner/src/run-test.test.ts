@@ -1264,3 +1264,36 @@ test('a pixel toast stays with the check on the screens #213 dropped it from', a
     }
   }
 });
+
+test('a check is shown the screen from before an action that changed no element on a canvas screen', async () => {
+  // There every changed pixel counts as a change, and only the screenshot tells what was drawn before.
+  const t = compiled(['Tap Next'], { expected_state: [action('A "Saved" toast')] });
+  for (const verifyExpected of [false, true]) {
+    const s = setup([tap(), done(), done(), ...(verifyExpected ? [verdictPass()] : [])], { test: t });
+    const res = await runTest({ test: t, driver: new CanvasToastDriver({ 1: '@102' }), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected });
+    assert.equal(res.status, 'passed', res.message);
+    const shots = shotsOf(s.calls.at(-1)!);
+    assert.ok(shots.includes(0) && shots.includes(102), `${verifyExpected}: ${shots}`);
+    assert.equal(shots.filter((n) => n === 102).length, 1, `${verifyExpected}: ${shots}`);
+  }
+});
+
+test('the check after a step that only waited keeps the screenshot of its own first wait', async () => {
+  const t = compiled([], { steps: [action('Tap Next'), action('Wait for the list')], expected_state: [action('A "Saved" toast')] });
+  const turns = [tap(), done(), wait(), done(), wait(), wait(), wait(), done()];
+  // [name, what each look (counted from the tap) shows]
+  const cases: [string, Record<number, string>][] = [
+    // Later screens with new elements took the only screenshot.
+    ['a screen that lists new elements', { 3: 'Loading@101', 5: 'Saved@103', 6: 'Syncing@104', 7: 'Done@105' }],
+    // Two later screens drawn differently took both.
+    ['a screen that differs only in what is drawn', { 3: 'Loading@101', 5: '@103', 6: '@104', 7: '@105' }],
+  ];
+  for (const [name, looks] of cases) {
+    for (const verifyExpected of [false, true]) {
+      const s = setup([...turns, ...(verifyExpected ? [verdictPass()] : [])], { test: t });
+      const res = await runTest({ test: t, driver: new ToastDriver(looks), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected });
+      assert.equal(res.status, 'passed', `${name}: ${res.message}`);
+      assert.ok(shotsOf(s.calls.at(-1)!).includes(103), `${name}, ${verifyExpected}: ${shotsOf(s.calls.at(-1)!)}`);
+    }
+  }
+});

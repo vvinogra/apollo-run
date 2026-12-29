@@ -627,3 +627,28 @@ test('android: a driver that dies while release is removing the mocked location 
   assert.deepEqual(resets, ['allow']);
   assert.equal(mode(), 'deny');
 });
+
+test('ios: a runner the cleanup has not reached yet is killed before a second signal ends the process', async () => {
+  let release = (): void => {};
+  const host = new FakeHost();
+  const signals = new SignalCleanup(new EventEmitter() as unknown as NodeJS.Process, () => {}, 20_000, () => {});
+  const { driver } = makeIos({ host, signals });
+  await driver.start();
+  await driver.perform({ type: 'set_appearance', mode: 'dark' });
+  // Putting it back hangs, so the cleanup does not get to the runner.
+  host.hooks.push(async (c: RunCall) => {
+    if (c.args.includes('appearance') && c.args.includes('light')) await new Promise<void>((r) => { release = r; });
+    return undefined;
+  });
+  const handled = signals.handle('SIGINT');
+  await new Promise((r) => setTimeout(r, 50));
+  const runners = host.spawned.filter((child) => child.args.includes('launch'));
+  assert.equal(runners.length, 1);
+  assert.equal(runners[0]!.hasExited(), false);
+  signals.hurry();
+  signals.killNow();
+  assert.deepEqual(runners[0]!.signals, ['SIGKILL']);
+  release();
+  await handled;
+  await driver.dispose();
+});

@@ -64,6 +64,7 @@ interface SignalTarget {
 export class SignalCleanup {
   private readonly stacks = new Set<CleanupStack>();
   private installed = false;
+  private readonly kills = new Set<() => void>();
   private handling: Promise<void> | null = null;
   private readonly listener = (signal: NodeJS.Signals): void => { void this.handle(signal); };
 
@@ -88,6 +89,23 @@ export class SignalCleanup {
   /** For a second signal: the process is about to end, so a cleanup stops waiting for a driver. */
   hurry(): void {
     this.again.abort(new Error('a second signal asked to stop now'));
+  }
+
+  /**
+   * For a process this one started and that must not outlive it: `killNow` runs `kill`, which must
+   * be synchronous. Returns its removal, for once the process has exited.
+   */
+  atExit(kill: () => void): () => void {
+    this.kills.add(kill);
+    return () => { this.kills.delete(kill); };
+  }
+
+  /** Right before the process exits: kills what a cleanup has not ended yet. It waits for nothing. */
+  killNow(): void {
+    for (const kill of this.kills) {
+      try { kill(); } catch { /* the others must still be killed */ }
+    }
+    this.kills.clear();
   }
 
   register(stack: CleanupStack): () => void {

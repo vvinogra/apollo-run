@@ -845,3 +845,21 @@ test('a restore about to finish is not cut by a second Ctrl-C', async () => {
   assert.deepEqual(said, []);
   await driver.dispose();
 });
+
+test('a second Ctrl-C kills a runner that ignores SIGTERM before the process exits', async () => {
+  const signals = new SignalCleanup(new EventEmitter() as unknown as NodeJS.Process, () => {}, 20_000, () => {});
+  const { driver, host, state } = makeDevice({ signals });
+  await driver.start();
+  for (const child of host.spawned) child.ignoresSigterm = true;
+  state.processes = [{ processIdentifier: 777, executable: RUNNER_URL + 'apollo-ios-test-Runner' }];
+  const handled = signals.handle('SIGINT');
+  await new Promise((r) => setTimeout(r, 50));
+  signals.hurry();
+  let timer: NodeJS.Timeout | undefined;
+  const ended = await Promise.race([handled.then(() => 'ended'), new Promise((r) => { timer = setTimeout(r, 1_500, 'still waiting'); })]);
+  clearTimeout(timer);
+  assert.equal(ended, 'ended');
+  for (const child of host.spawned) assert.deepEqual(child.signals, ['SIGTERM', 'SIGKILL'], child.file);
+  assert.ok(state.calls.some((c) => c.includes('terminate') && c.at(-1) === '777'), 'the runner on the phone is ended too');
+  await driver.dispose().catch(() => undefined);
+});

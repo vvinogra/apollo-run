@@ -130,6 +130,8 @@ export class FakeChild implements ChildHandle {
    * finalises its file and exits 0), or null for one the signal itself kills.
    */
   sigintExitCode: number | null = 0;
+  /** A process too slow to exit on SIGTERM: only SIGKILL ends it. */
+  ignoresSigterm = false;
   private code: number | null | undefined = null;
   private done = false;
   private resolveExit!: (v: { code: number | null; signal: NodeJS.Signals | null }) => void;
@@ -143,6 +145,7 @@ export class FakeChild implements ChildHandle {
   kill(signal: NodeJS.Signals = 'SIGTERM'): boolean {
     if (this.done) return false;
     this.signals.push(signal);
+    if (signal === 'SIGTERM' && this.ignoresSigterm) return true;
     if (signal === 'SIGINT' && this.sigintExitCode !== null) this.exit(this.sigintExitCode);
     else this.exit(null, signal);
     return true;

@@ -11,7 +11,7 @@ import { CleanupStack, sharedSignalCleanup, type SignalCleanup } from './cleanup
 import { parseHierarchy } from './hierarchy.js';
 import { assertCoordinates, assertFinite } from './quote.js';
 import { DEFAULT_STABLE_CAP_MS, pollUntilStable } from './stable.js';
-import { abortError } from './process.js';
+import { abortError, stopChild, type ChildHandle } from './process.js';
 import { systemClock, type Clock } from './clock.js';
 
 export interface BaseDriverOptions {
@@ -342,6 +342,18 @@ export abstract class GrpcDriverBase implements Driver {
     const unfinished = [...this.runningEntries].map((name) => new Error(`cleanup ${name}: not finished: a second signal asked to stop`));
     // Taken from the stack now, so that nothing else runs one and keeps what it says.
     return [...this.entryErrors, ...unfinished, ...await this.runEntries(this.driverRestores)];
+  }
+
+  /** A process this driver runs for its session: a second signal must not leave it running. */
+  protected ownProcess(child: ChildHandle): ChildHandle {
+    const remove = this.signals.atExit(() => { child.kill('SIGKILL'); });
+    void child.exited.then(remove);
+    return child;
+  }
+
+  /** Ends such a process. After a second signal it gets little time before SIGKILL. */
+  protected endOwnProcess(child: ChildHandle, graceMs: number): Promise<boolean> {
+    return stopChild(child, { graceMs, hurried: this.signals.hurried });
   }
 
   /** True when the on-device driver reports the capability. */

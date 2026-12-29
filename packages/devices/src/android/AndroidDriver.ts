@@ -31,7 +31,7 @@ import { GrpcDriverClient } from '../grpc/client.js';
 import { CaptureProcess, RecordingSlot, ScreenRecording } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
-import { defaultSpawner, LineRing, attachRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
+import { defaultSpawner, LineRing, attachRing, type ChildHandle, type Spawner } from '../core/process.js';
 import { assertCoordinates, assertLocale } from '../core/quote.js';
 import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
 import { Adb, ANDROID_DRIVER_PACKAGE, ANDROID_HELPER_PACKAGES, ANDROID_KEYCODES, ANDROID_PERMISSIONS, ANDROID_TEST_PACKAGE, type TaskActivity } from './adb.js';
@@ -397,7 +397,7 @@ export class AndroidDriver extends GrpcDriverBase {
     ]);
     this.assertAlive(); // never start a process once dispose began
     this.instrumentationLog = new LineRing(80);
-    const child = this.spawn(this.adb.path, args);
+    const child = this.ownProcess(this.spawn(this.adb.path, args));
     attachRing(child, this.instrumentationLog);
     this.instrumentation = child;
   }
@@ -406,7 +406,7 @@ export class AndroidDriver extends GrpcDriverBase {
   private async stopInstrumentation(capMs: number, signal?: AbortSignal): Promise<boolean> {
     const child = this.instrumentation;
     this.instrumentation = null;
-    if (child) await stopChild(child, { graceMs: Math.min(2_000, Math.max(100, capMs / 2)) });
+    if (child) await this.endOwnProcess(child, Math.min(2_000, Math.max(100, capMs / 2)));
     return this.stopStaleDriver(capMs, signal);
   }
 

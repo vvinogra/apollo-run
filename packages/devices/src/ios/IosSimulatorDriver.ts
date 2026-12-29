@@ -22,7 +22,7 @@ import { GrpcDriverBase, type BaseDriverOptions, type Restore } from '../core/ba
 import { CaptureProcess, RecordingSlot, ScreenRecording } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
-import { attachRing, defaultSpawner, LineRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
+import { attachRing, defaultSpawner, LineRing, type ChildHandle, type Spawner } from '../core/process.js';
 import { assertAppId, assertCoordinates, assertLocale } from '../core/quote.js';
 import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
 import { GrpcDriverClient } from '../grpc/client.js';
@@ -267,9 +267,9 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     this.runnerLog = new LineRing(20);
     // SIMCTL_CHILD_* reaches the runner without the prefix. The token is in the
     // environment, not the command line, so other users cannot read it from ps.
-    const child = this.spawn('xcrun', ['simctl', 'launch', '--console', '--terminate-running-process', this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID], {
+    const child = this.ownProcess(this.spawn('xcrun', ['simctl', 'launch', '--console', '--terminate-running-process', this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID], {
       env: { ...process.env, SIMCTL_CHILD_port: String(this.port), SIMCTL_CHILD_apolloToken: this.sessionToken },
-    });
+    }));
     // `simctl launch --console` prints nothing of its own until the runner exits, so the runner's
     // first output is the sign that it is running.
     const launch: { startedAt: number; upAt: number | null } = { startedAt: this.clock.now(), upAt: null };
@@ -289,7 +289,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   private async stopRunner(opts: { strict?: boolean } = {}): Promise<void> {
     const child = this.runner;
     this.runner = null;
-    if (child) await stopChild(child, { graceMs: 2_000 });
+    if (child) await this.endOwnProcess(child, 2_000);
     try {
       await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID);
     } catch (e) {

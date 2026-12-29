@@ -244,6 +244,8 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
   const exitOnce = (): void => {
     if (exited) return;
     exited = true;
+    // What the drivers run and the release above did not get to end.
+    driverSignals.killNow();
     deps.exit(EXIT_INTERRUPTED);
   };
   const onSignal = (): void => {

@@ -94,8 +94,18 @@ export function attachRing(child: ChildHandle, ring: LineRing): void {
   child.stderr?.on('data', (d: Buffer) => ring.push(d));
 }
 
+/** The grace a child still gets once `hurried` aborts: the caller's process is about to end. */
+const HURRIED_GRACE_MS = 300;
+
+export interface EndOptions {
+  signal?: NodeJS.Signals;
+  graceMs?: number;
+  /** Once aborted, SIGKILL follows within `HURRIED_GRACE_MS`, whatever `graceMs` allows. */
+  hurried?: AbortSignal;
+}
+
 /** Kill a child and wait (bounded) for it to exit. SIGTERM first, SIGKILL after `graceMs`. True once it exited. */
-export async function stopChild(child: ChildHandle, opts: { signal?: NodeJS.Signals; graceMs?: number } = {}): Promise<boolean> {
+export async function stopChild(child: ChildHandle, opts: EndOptions = {}): Promise<boolean> {
   return (await endChild(child, opts)) !== 'stuck';
 }
 
@@ -106,21 +116,28 @@ export async function stopChild(child: ChildHandle, opts: { signal?: NodeJS.Sign
 export type ChildEnd = 'already-exited' | 'exited' | 'killed' | 'stuck';
 
 /** stopChild, saying how the child ended: a recorder that needed SIGKILL never finalised its file. */
-export async function endChild(child: ChildHandle, opts: { signal?: NodeJS.Signals; graceMs?: number } = {}): Promise<ChildEnd> {
+export async function endChild(child: ChildHandle, opts: EndOptions = {}): Promise<ChildEnd> {
   if (child.hasExited()) return 'already-exited';
   child.kill(opts.signal ?? 'SIGTERM');
-  if (await raceTimeout(child.exited, opts.graceMs ?? 3000)) return 'exited';
+  if (await raceTimeout(child.exited, opts.graceMs ?? 3000, opts.hurried)) return 'exited';
   child.kill('SIGKILL');
   return (await raceTimeout(child.exited, 2000)) ? 'killed' : 'stuck';
 }
 
-async function raceTimeout(p: Promise<unknown>, ms: number): Promise<boolean> {
+async function raceTimeout(p: Promise<unknown>, ms: number, hurried?: AbortSignal): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<false>((r) => { timer = setTimeout(() => r(false), ms); });
+  let cut = (): void => {};
+  const timeout = new Promise<false>((r) => {
+    timer = setTimeout(r, ms, false);
+    cut = () => { clearTimeout(timer); timer = setTimeout(r, Math.min(ms, HURRIED_GRACE_MS), false); };
+  });
+  if (hurried?.aborted) cut();
+  else hurried?.addEventListener('abort', cut, { once: true });
   try {
     return await Promise.race([p.then(() => true as const), timeout]);
   } finally {
     clearTimeout(timer);
+    hurried?.removeEventListener('abort', cut);
   }
 }
 

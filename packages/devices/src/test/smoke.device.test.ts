@@ -1,7 +1,11 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import { resolveAdbPath } from '../android/adb.js';
 import { AndroidDriver } from '../android/AndroidDriver.js';
 import { IosSimulatorDriver } from '../ios/IosSimulatorDriver.js';
 import { Simctl } from '../ios/simctl.js';
@@ -60,6 +64,9 @@ async function nativeSize(udid: string): Promise<ImageSize> {
   return size;
 }
 
+const run = promisify(execFile);
+const adbShell = (serial: string, ...args: string[]) => run(resolveAdbPath(), ['-s', serial, 'shell', ...args], { timeout: 60_000 });
+
 const android = process.env['APOLLO_SMOKE_ANDROID'];
 test('smoke: Android emulator', { skip: !android && 'set APOLLO_SMOKE_ANDROID=<serial>' }, async (t) => {
   const driver = await new AndroidDriver({ device: { id: android!, platform: 'android', kind: 'emulator', name: android!, osVersion: '' }, helperInstall: {} }).start();
@@ -67,14 +74,39 @@ test('smoke: Android emulator', { skip: !android && 'set APOLLO_SMOKE_ANDROID=<s
     await smoke(driver, t);
     // The host pings every 10 s while a call runs; a server that allows one ping in 5 minutes drops the call after 30 s.
     await t.test('a call the driver stays quiet on for over 30 s keeps its connection', async (quiet) => {
-      // Two frames 40 s apart: the driver sends nothing until it has both.
+      // Two frames 40 s apart: the driver sends nothing until it has both. The notification shade opens
+      // and shuts between them: the events once held the driver back far past its cap.
+      const events = sleep(30_000).then(async () => {
+        await adbShell(android!, 'cmd', 'statusbar', 'expand-notifications');
+        await sleep(1_000);
+        await adbShell(android!, 'cmd', 'statusbar', 'collapse');
+      });
       const { waitedMs, totalMs, stable, polls } = await driver.waitForStable({ pollMs: 40_000, capMs: 45_000 });
+      await events;
       // In the CI log: how much of the call was waiting for the screen, and what came after it.
       quiet.diagnostic(`waited ${waitedMs} ms of ${totalMs} ms, stable=${stable}, ${polls} screenshots`);
       // The whole call, not `waitedMs`: that leaves out the tree read when the screen settles.
       assert.ok((totalMs ?? 0) >= 35_000, `answered after ${totalMs} ms`);
+      assert.ok((waitedMs ?? Infinity) <= 50_000, `waited ${waitedMs} ms with a cap of 45000 ms`);
       // Waited on the device, in one call: a driver that says it cannot is polled by the host instead.
       assert.ok((driver as unknown as { hasCapability(name: string): boolean }).hasCapability('observe_when_stable'));
+    });
+    await t.test('a screen that never stops reporting changes does not carry the wait past its cap', async (busy) => {
+      // A list dragged slowly for 20 s reports that it scrolled all the while: the screen is never idle.
+      // Settings is stopped first: left scrolled to its end, its list would not move and report nothing.
+      await adbShell(android!, 'am', 'force-stop', 'com.android.settings');
+      await adbShell(android!, 'am', 'start', '-W', '-a', 'android.settings.SETTINGS');
+      const screen = (await driver.observe()).screen ?? { width: 1080, height: 2400 };
+      const x = String(Math.round(screen.width / 2));
+      const drag = adbShell(android!, 'input', 'swipe', x, String(Math.round(screen.height * 0.75)), x, String(Math.round(screen.height * 0.25)), '20000');
+      // Time for adb to start the drag and the list to move: it takes a second or two on a slow emulator.
+      await sleep(2_000);
+      const { waitedMs, totalMs, stable, polls } = await driver.waitForStable({ capMs: 5_000 });
+      busy.diagnostic(`waited ${waitedMs} ms of ${totalMs} ms, stable=${stable}, ${polls} screenshots`);
+      // Room for the two reads of the elements on a slow emulator. Each once waited up to 10 s for the screen to be idle.
+      assert.ok((totalMs ?? Infinity) <= 15_000, `answered after ${totalMs} ms with a cap of 5000 ms`);
+      await drag;
+      await driver.perform({ type: 'home' });
     });
   } finally {
     await driver.dispose();

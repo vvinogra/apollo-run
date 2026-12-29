@@ -6,4 +6,4 @@
 ## 2. Tests
 
 - [x] 2.1 JVM tests that fail without the two bounds
-- [ ] 2.2 Smoke checks on the emulator: events during a 40 s poll, and a screen that is never idle
+- [x] 2.2 Smoke checks on the emulator: events during a 40 s poll, and a screen that is never idle

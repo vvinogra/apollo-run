@@ -758,3 +758,15 @@ test('the first-wait list is left out only when the prompt already holds it', ()
   const buttons = (of: Observation): Observation => ({ ...of, hierarchy: of.hierarchy.slice(1) });
   assert.equal(times(sent({ goal: 'g', observation: buttons(screen(9)), ended: { ...ended, first: buttons(first) } }), 'Button 1 with a fairly long label on page 9'), 1);
 });
+
+test('an end screen drawn as the current screen is does not send that image twice', () => {
+  const words = (parts: readonly unknown[]): string => (parts as { type: string; text?: string }[]).map((p) => p.text ?? '').join('\n');
+  const ended = { before: screen(1), after: screen(2), drawn: [], waited: true };
+  for (const endedScreenshot of [true, false]) {
+    const parts = plannerMessage({ goal: 'g', observation: screen(2), observeOnly: true, ended, endedScreenshot });
+    assert.deepEqual(shotIds(parts), [2]);
+    assert.match(words(parts), /The screenshot after the first wait is the current screenshot\./);
+  }
+  // Drawn differently, it is sent.
+  assert.deepEqual(shotIds(plannerMessage({ goal: 'g', observation: screen(3), observeOnly: true, ended })), [2, 3]);
+});

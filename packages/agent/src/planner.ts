@@ -492,7 +492,9 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
     // A change that is only drawn leaves the list as it was: said once, the screenshots get the room.
     const ended = after.text === before.text ? `(the same element list as the screen ${was})` : after.text;
     const head = `${rule}\n\nScreen ${was} (element list only):\n${before.text}\n\nScreen ${end}:\n${ended}`;
-    if (input.endedScreenshot === false) parts.push({ type: 'text', text: head });
+    // As the verifier, which leaves such a screen out: the same image is not sent twice.
+    if (Buffer.compare(input.ended.after.screenshot, input.observation.screenshot) === 0) parts.push({ type: 'text', text: `${head}\n\nThe screenshot ${end} is the current screenshot.` });
+    else if (input.endedScreenshot === false) parts.push({ type: 'text', text: head });
     else parts.push({ type: 'text', text: `${head}\n\nScreenshot ${end}:` }, after.image);
     const { first } = input.ended;
     if (first) {

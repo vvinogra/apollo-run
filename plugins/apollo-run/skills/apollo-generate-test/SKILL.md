@@ -217,7 +217,9 @@ test (the env file's `app` ids). Write steps with these verbs: "Tap", "Type ... 
 "Scroll down to ...", "Go back", "Wait for the list to load".
 
 A step may leave the app: tap "Allow" on a permission dialog, change something in the Settings app, go
-to the home screen and come back. Say how to answer a permission dialog when it matters ("Tap
+to the home screen and come back. Launching the app under test restarts it, and it loses what it held,
+so to come back to a screen write "Go back" or "open the app from the home screen", not "launch the
+app". Say how to answer a permission dialog when it matters ("Tap
 \"Take photo\" and allow the camera"). When the check after it is about the dialog itself, say "and
 leave the permission dialog open". Start another app from the home screen: only the app under test
 can be launched directly.

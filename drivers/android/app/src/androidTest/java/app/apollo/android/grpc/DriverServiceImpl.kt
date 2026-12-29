@@ -114,15 +114,17 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
             // apollo-run: let the keyboard finish connecting first, or the keys arrive out of order,
             // and put the text right if they still did.
             if (request.value.isNotEmpty()) ApolloActions.awaitTextInputReady()
+            // apollo-run: a note for the caller when the text was not seen to arrive.
+            var note: String? = null
             if (request.shouldEraseText && !(request.hasEraseCount() && request.eraseCount > 0)) {
                 ApolloActions.clearFocusedField()
-                typeChecked(request.value, cleared = true)
+                note = typeChecked(request.value, cleared = true)
             } else if (!request.shouldEraseText) {
-                typeChecked(request.value, cleared = false)
+                note = typeChecked(request.value, cleared = false)
             } else {
                 DeviceActions.enterText(request.value, request.shouldEraseText, request.eraseCount)
             }
-            sendSuccessResponse(responseObserver)
+            sendSuccessResponse(responseObserver, note)
         } catch (e: Exception) {
             sendErrorResponse(responseObserver, "EnterText failed: ${e.message}")
         }
@@ -133,13 +135,12 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
      * replaces all the field holds is set in one go (ACTION_SET_TEXT): key by key, the end of a long
      * text was lost.
      */
-    private fun typeChecked(value: String, cleared: Boolean) {
-        if (value.isEmpty()) return
+    private fun typeChecked(value: String, cleared: Boolean): String? {
+        if (value.isEmpty()) return null
         val field = ApolloActions.focusedField()
         if (field == null) {
             // No field to check against, as in a game or a terminal; a key may give one focus on the way.
-            ApolloActions.typeBlind(value) { DeviceActions.enterText(value, false, 0) }
-            return
+            return ApolloActions.typeBlind(value) { DeviceActions.enterText(value, false, 0) }
         }
         // Also how a second try goes in: a long text is then not pasted, so it stays off the clipboard.
         ApolloActions.typeChecked(field, value, cleared) { text, replacesAll ->
@@ -149,6 +150,7 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
                 DeviceActions.enterText(text, false, 0)
             }
         }
+        return null
     }
 
     override fun eraseText(request: EraseTextRequest, responseObserver: StreamObserver<ActionResponse>) {

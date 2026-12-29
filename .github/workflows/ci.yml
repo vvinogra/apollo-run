@@ -6,9 +6,11 @@ on:
 # Least privilege: the workflow only reads the repository.
 permissions:
   contents: read
+# A newer push to a pull request replaces its run. On main every commit keeps its own run, as in
+# devices.yml: each gets a group of its own.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build:
     # Named, not `-latest`: it fixes the ffmpeg release the report viewer's video test records with.

@@ -184,7 +184,7 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
     const seen = format(input.first);
     const shot = input.firstScreenshot !== false;
     // Not said twice, as in the planner's message.
-    const listsNew = seen.text !== before?.text && seen.text !== (input.finished && format(input.finished).text);
+    const listsNew = ![input.before, input.finished, ...(input.waits ?? [])].some((o) => o && format(o).text === seen.text);
     if (listsNew) earlierScreen(input.first, 'after the first wait of this check', shot);
     else if (shot) {
       paragraph('Screenshot after the first wait of this check, which lists no new element:');

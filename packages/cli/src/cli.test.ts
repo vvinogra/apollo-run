@@ -505,12 +505,52 @@ for (const code of ['EIO', 'EPIPE']) {
   });
 }
 
-test('without a hang-up, a broken pipe still ends a run as before', async (t) => {
+// Ctrl-C and a group's SIGTERM reach the whole pipeline, so `| tee` is gone when the notice is written.
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  test(`a run goes on when the ${signal} that stops it also ends the reader of its output`, async (t) => {
+    const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
+    let lost = false;
+    const [stdout, stderr] = [losableStream('EPIPE', () => lost), losableStream('EPIPE', () => lost)];
+    Object.assign(w.deps, { stdout, stderr });
+    const log: string[] = [];
+    w.deps.createPool = () => loggingPool(log, (app) => {
+      const perform = app.perform.bind(app);
+      app.perform = async (a, s) => { lost = true; w.signals.emit(signal, signal); await perform(a, s); };
+    });
+    assert.equal(await main(['run'], w.deps), 4);
+    assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
+  });
+}
+
+test('a write that fails just before the run hears the signal does not end it', async (t) => {
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
+  const stderr = losableStream('EPIPE', () => false);
+  Object.assign(w.deps, { stderr });
+  const log: string[] = [];
+  w.deps.createPool = () => loggingPool(log, (app) => {
+    const perform = app.perform.bind(app);
+    app.perform = async (a, s) => {
+      // The reader went first: the write fails while the signal still waits for its turn.
+      stderr.emit('error', writeError('EPIPE'));
+      await new Promise(setImmediate);
+      w.signals.emit('SIGINT', 'SIGINT');
+      await perform(a, s);
+    };
+  });
+  assert.equal(await main(['run'], w.deps), 4);
+  assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
+  // Past the wait for a signal: the failed write ends nothing.
+  await new Promise((done) => setTimeout(done, 200));
+});
+
+test('without a signal, a broken pipe still ends the command', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
   const [stdout, stderr] = [losableStream('EPIPE', () => false), losableStream('EPIPE', () => false)];
   Object.assign(w.deps, { stdout, stderr });
   assert.equal(await main(['run'], w.deps), 0);
-  assert.throws(() => stdout.emit('error', writeError('EPIPE')), /EPIPE/);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  stdout.emit('error', writeError('EPIPE'));
+  assert.throws(() => t.mock.timers.tick(100), /EPIPE/);
 });
 
 test('device reset: a timed-out attempt is reset before the retry leases a device', async (t) => {

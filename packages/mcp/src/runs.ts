@@ -96,7 +96,7 @@ export interface RunServiceDeps {
    * DEFAULT_CLOSE_TIMEOUT_MS.
    */
   closeTimeoutMs?: number;
-  /** Aborted by a signal during the shutdown: the pool's release starts at once, whatever the runs do. */
+  /** Aborted by a signal during the shutdown: the pool's release no longer waits for the runs. */
   hurry?: AbortSignal;
   log(line: string): void;
   options?: RunServiceOptions;
@@ -967,8 +967,8 @@ export class RunService {
   /**
    * Shutdown: cancel every run and end the host session, wait for them, then release the pool. If
    * runs are still ending `poolReleaseDelayMs(closeTimeoutMs)` after shutdown began, or when `hurry`
-   * aborts, the release starts anyway, so it starts before the process ends; from then on no pool is
-   * created.
+   * aborts and the host session has ended, the release starts anyway, so it starts before the
+   * process ends; from then on no pool is created.
    */
   #close(): void {
     const reason = this.#deps.shutdown.reason instanceof Error ? this.#deps.shutdown.reason.message : 'the server is shutting down';
@@ -985,8 +985,11 @@ export class RunService {
           Promise.allSettled([...running.map((r) => r.done), hostReleased]).then(() => false),
           new Promise<boolean>((resolve) => {
             timer = setTimeout(() => resolve(true), delayMs);
-            if (hurry?.aborted) resolve(true);
-            else hurry?.addEventListener('abort', () => resolve(true), { once: true });
+            // Hurried, the runs are not waited for. The host session still is: it releases its own
+            // device, maybe with a reset that a release of the whole pool would skip.
+            const now = (): void => void hostReleased.then(() => resolve(running.some((r) => !r.ended)));
+            if (hurry?.aborted) now();
+            else hurry?.addEventListener('abort', now, { once: true });
           }),
         ]);
         clearTimeout(timer);

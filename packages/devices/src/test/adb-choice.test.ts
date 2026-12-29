@@ -2,8 +2,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { createServer, type AddressInfo } from 'node:net';
 import { delimiter, join, relative } from 'node:path';
 import { Adb, resolveAdbPath } from '../android/adb.js';
+import { PortAllocator } from '../core/ports.js';
 import { discoverAndroid } from '../discovery.js';
 import { FakeHost } from '../testing/fakes.js';
 import { makeAndroid, testTempDir } from './helpers.js';
@@ -254,4 +256,36 @@ test('android: an adb command that timed out says so', async () => {
   await assert.rejects(adb.devices({ timeoutMs: 10_000 }), /adb devices -l failed \(-1\): timed out after 10 s/);
   await assert.rejects(adb.shellChecked('emulator-5554', ['getprop', 'ro.x']), /adb shell getprop ro\.x failed \(-1\): timed out after 60 s/);
   await assert.rejects(adb.install('emulator-5554', '/tmp/a.apk'), /adb install \/tmp\/a\.apk failed: timed out after 180 s/);
+});
+
+test('android: a driver that does not answer behind a tunneled adb server says why', async () => {
+  // A tunneled server counts as local. It lists the forward, yet nothing listens on that port here.
+  const failing = async (env: NodeJS.ProcessEnv, listening: boolean, lost = false): Promise<string> => {
+    const host = new FakeHost();
+    const ports = new PortAllocator({ start: 50_000, end: 50_010, isBindable: async () => true, isListening: async () => listening });
+    const { driver, rpc } = makeAndroid({ host, adb: adbFor(host, env), ports, readinessTimeoutMs: 100 });
+    let asked = false;
+    // A server that was restarted meanwhile no longer lists the forward.
+    host.hooks.push((c) => (lost && asked && c.args.includes('--list') ? { code: 0, stdout: '', stderr: '' } : undefined));
+    rpc.on('getHierarchy', () => { asked = true; throw Object.assign(new Error('connect ECONNREFUSED'), { code: 14 }); });
+    const error = await driver.start().then(() => assert.fail('it started'), (e: Error & { reason?: string }) => e);
+    assert.equal(error.reason, 'grpc_unreachable');
+    await driver.dispose();
+    return error.message;
+  };
+  for (const env of [{}, { ADB_SERVER_SOCKET: 'tcp:localhost:5038' }, { ADB_SERVER_SOCKET: 'localfilesystem:/tmp/adb.sock' }]) {
+    assert.match(await failing(env, false), /ECONNREFUSED.*lists the forward of port \d+.*nothing listens.*tunnel.*Run apollo-run where the adb server runs/s);
+    assert.doesNotMatch(await failing(env, true), /tunnel/);
+    assert.doesNotMatch(await failing(env, false, true), /tunnel/);
+  }
+});
+
+test('the port allocator sees what listens on this computer', async () => {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const ports = new PortAllocator();
+  assert.equal(await ports.isListening(port), true);
+  await new Promise((resolve) => server.close(resolve));
+  assert.equal(await ports.isListening(port), false);
 });

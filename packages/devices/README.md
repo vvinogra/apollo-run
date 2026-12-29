@@ -58,7 +58,9 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
   what `-H` and `-P` say through `adb`'s own variables, so a recording asks the same server. The
   driver's port is reached on `127.0.0.1` and `scrcpy` gets no `--tunnel-host`, so neither works
   through a server on another computer, and their errors say so: connecting straight there would send
-  the session token, typed text and the screen unencrypted.
+  the session token, typed text and the screen unencrypted. A server behind a tunnel counts as this
+  computer: a driver that does not answer while the server lists its forward and nothing listens on
+  the port here fails saying so.
 - **Ports**: one allocator per process; the same port is used on both sides of
   the forward, the forward is checked in `adb forward --list`, and only our own
   forward is removed (never `--remove-all`).

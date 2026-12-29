@@ -167,6 +167,10 @@ the computer the devices are on. Forwarding the driver's port here with `ssh -L`
 apollo-run takes a port nothing listens on. Any way of writing this computer (`localhost`, `127.1`,
 `[::1]`) counts as this computer, and so does a socket file (`ADB_SERVER_SOCKET=localfilesystem:...`).
 
+So a server reached through a tunnel (`ssh -L` of its port or socket) counts as this computer and
+does not work either. It shows when a driver does not answer: the server lists the forward, yet
+nothing listens on that port here, and the error says to run apollo-run where the server runs.
+
 How a device is chosen:
 
 - `--platform android|ios` uses only devices of that platform. Tests for the other platform are

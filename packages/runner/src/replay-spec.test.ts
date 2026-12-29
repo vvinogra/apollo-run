@@ -35,6 +35,8 @@
 // Scenario: Keys nothing was seen to take
 //   runner/src/replayer.test.ts > typing that nothing was seen to take is not a replay hit: the live agent judges the screen
 //   runner/src/replayer.test.ts > after keys that nothing was seen to take, the replay sends nothing more
+// Scenario: Keys that used the last action
+//   runner/src/replayer.test.ts > keys nothing was seen to take that used the last action still get the live agent's look, which acts no more
 // Scenario: Passing test
 //   runner/src/recorder.test.ts > a passing test writes one entry per action step, keyed by the chain over setup, steps and assertions
 // Scenario: Failing test

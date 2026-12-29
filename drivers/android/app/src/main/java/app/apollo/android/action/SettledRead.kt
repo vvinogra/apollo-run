@@ -19,8 +19,8 @@ interface SettledScreen<F : Any, T, S> {
     /** Waits until no accessibility event came for [idleMs]; false when that did not happen in [timeoutMs]. */
     fun waitForIdle(idleMs: Long, timeoutMs: Long): Boolean
 
-    /** Whether no accessibility event came since [since]. Must answer within a fraction of a second. */
-    fun quietSince(since: Long): Boolean
+    /** Whether no accessibility event came since [since]. Must answer within [limitMs]. */
+    fun quietSince(since: Long, limitMs: Long): Boolean
 
     /** The current frame, or null when it could not be captured. */
     fun capture(): F?
@@ -75,6 +75,7 @@ class SettledRead<F : Any, T, S>(private val screen: SettledScreen<F, T, S>) {
         val started = screen.now()
         val elapsed = { screen.now() - started }
         val treeWait = { max(capMs - elapsed(), MIN_TREE_WAIT_MS) }
+        val quiet = { since: Long -> screen.quietSince(since, max(capMs - elapsed(), MIN_QUIET_ANSWER_MS)) }
         // False once events never stopped (an animation that reports itself): then frames alone decide.
         var useEvents = screen.waitForIdle(IDLE_MS, capMs)
         var rejectedByEvents = 0
@@ -108,12 +109,12 @@ class SettledRead<F : Any, T, S>(private val screen: SettledScreen<F, T, S>) {
                     val screenshot = screen.encode(second)
                     // Matching frames with an event in every round are a screen that keeps reporting
                     // small updates, such as a clock: after a few rounds the frames are proof enough.
-                    if (!useEvents || rejectedByEvents >= MAX_EVENT_REJECTIONS || screen.quietSince(heldSince)) {
+                    if (!useEvents || rejectedByEvents >= MAX_EVENT_REJECTIONS || quiet(heldSince)) {
                         return Result(screenshot, tree, true, elapsed() - treeMs, polls, treeMs)
                     }
                     rejectedByEvents++
                 }
-                val changing = useEvents && !screen.quietSince(heldSince)
+                val changing = useEvents && !quiet(heldSince)
                 heldSince = secondSince
                 val left = capMs - elapsed()
                 if (left < pollMs) break
@@ -130,7 +131,9 @@ class SettledRead<F : Any, T, S>(private val screen: SettledScreen<F, T, S>) {
             val waitedMs = elapsed()
             val screenshot = screen.encode(last)
             val treeStarted = screen.now()
-            val tree = screen.readTree(treeWait())
+            // Nothing is promised about this pair, so it gets only what the cap leaves: a single reading
+            // (no time to settle) has to be done within the second its caller gives it.
+            val tree = screen.readTree(max(capMs - elapsed(), 0))
             return Result(screenshot, tree, false, waitedMs, polls, screen.now() - treeStarted)
         } finally {
             held?.let { screen.release(it) }
@@ -143,11 +146,19 @@ class SettledRead<F : Any, T, S>(private val screen: SettledScreen<F, T, S>) {
         const val MIN_PAUSE_MS = 100L
 
         /**
-         * What a tree read may always wait for a quiet screen, even with the cap used up: the quiet
-         * UiAutomator asks for. With none, both frames can fall between a new screen's last event and
-         * its drawing, and the old screen is returned as settled next to the new elements.
+         * What a tree read between two frames may always wait for a quiet screen, even with the cap
+         * used up: the quiet UiAutomator asks for. With none, both frames can fall between a new
+         * screen's last event and its drawing, and the old screen is returned as settled next to the
+         * new elements.
          */
         const val MIN_TREE_WAIT_MS = 500L
+
+        /**
+         * What a quiet check is always given to answer. With more of the cap left it gets that: when
+         * something did come, the check takes as long as it came after the moment asked about, and a
+         * screen that is drawn late is drawn in that time.
+         */
+        const val MIN_QUIET_ANSWER_MS = 100L
 
         /** Limit of a repeated idle wait, so a screen that starts animating does not use up the whole cap. */
         const val REIDLE_CAP_MS = 1_000L

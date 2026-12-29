@@ -1299,4 +1299,26 @@ class TypedTextTest {
         once.typeIn(email)
         assertEquals(listOf("type $email"), once.done)
     }
+
+    @Test
+    fun aStartThatCameAheadOfASecondTryShortOfTwoKeysIsNotLeftInTheField() {
+        // "qa@" or "qa" of the first try, then the second one without two of its keys.
+        for (stuck in listOf(3, 2)) {
+            val field = FakeField(email, "q@exmple.com", stuck = stuck)
+            field.typeIn(email)
+            assertEquals(email, field.text)
+            assertEquals(listOf("type $email", "type $email", "set $email"), field.done)
+        }
+    }
+
+    @Test
+    fun whatAFieldMakesOfASecondTryIsNotTakenForTwoLostKeys() {
+        // A mark doubled by the field, and a prefix of its own before a text cut at the end.
+        for ((value, shows) in listOf("00 a1 b0" to "00  a1 b0", "@hcfe" to "@@hc")) {
+            val field = FakeField("", shows)
+            field.typeIn(value)
+            assertEquals(shows, field.text)
+            assertEquals(listOf("type $value", "type $value"), field.done)
+        }
+    }
 }

@@ -121,8 +121,11 @@ export async function endChild(child: ChildHandle, opts: EndOptions = {}): Promi
   child.kill(opts.signal ?? 'SIGTERM');
   if (await raceTimeout(child.exited, opts.graceMs ?? 3000, opts.hurried)) return 'exited';
   child.kill('SIGKILL');
-  return (await raceTimeout(child.exited, 2000)) ? 'killed' : 'stuck';
+  return (await raceTimeout(child.exited, KILL_WAIT_MS)) ? 'killed' : 'stuck';
 }
+
+/** How long endChild waits for a process it has sent SIGKILL. */
+export const KILL_WAIT_MS = 2_000;
 
 async function raceTimeout(p: Promise<unknown>, ms: number, hurried?: AbortSignal): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;

@@ -22,7 +22,7 @@
 // (never kept broken). No CI job records a simulator yet, so confirm it on a Mac.
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
-import type { Driver } from '@apollo-run/devices';
+import { IOS_RECORDING_STOP_MAX_MS, type Driver } from '@apollo-run/devices';
 import type { CompiledTest } from '@apollo-run/spec';
 import type { Clock } from './budget.js';
 
@@ -30,8 +30,8 @@ import type { Clock } from './budget.js';
 export const VIDEO_FILE = 'video.mp4';
 /** How long one startRecording call may take before runTest stops waiting for it. */
 export const DEFAULT_RECORDING_TIMEOUT_MS = 10_000;
-/** The same for stopRecording: over the 30 s a driver gives a recorder to write its video. */
-export const DEFAULT_RECORDING_STOP_TIMEOUT_MS = 35_000;
+/** The same for stopRecording: over the longest a driver takes (an iOS simulator's). */
+export const DEFAULT_RECORDING_STOP_TIMEOUT_MS = IOS_RECORDING_STOP_MAX_MS + 3_000;
 /** The `recording` warning of a test that is not recorded because it uses secrets. */
 export const SECRET_TEST_NOT_RECORDED = 'not recorded: the test uses secrets';
 /** The `recording` warning of a test that is not recorded because its sink does not keep videos (`ArtifactSink.handlesVideo`). */

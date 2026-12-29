@@ -269,12 +269,13 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             // Clearing the whole field says itself that there is none.
             let clearsAll: Bool = request.shouldEraseText && count <= 0
             let sendsKeys: Bool = request.shouldEraseText || !request.value.isEmpty
-            if !clearsAll && sendsKeys && nothingHasTheKeyboard() { return (false, noFieldHasTheKeyboard) }
+            let taker: KeyTaker = !clearsAll && sendsKeys ? keyTaker() : .possible
+            if taker == .untapped { return (false, noFieldHasTheKeyboard) }
             if request.shouldEraseText {
                 let erased = count > 0 ? performDeleteSync(count: count) : clearFocusedField()
                 if !erased.0 { return erased }
             }
-            return typeCheckedSync(request.value)
+            return noted(typeCheckedSync(request.value), taker)
         }
         
         var response = APActionResponse()
@@ -287,8 +288,9 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         // apollo-run: honour `count`; 0/unset clears the whole focused field.
         let result = await MainActor.run { () -> (Bool, String) in
             guard request.hasCount && request.count > 0 else { return clearFocusedField() }
-            if nothingHasTheKeyboard() { return (false, noFieldHasTheKeyboard) }
-            return performDeleteSync(count: Int(request.count))
+            let taker = keyTaker()
+            if taker == .untapped { return (false, noFieldHasTheKeyboard) }
+            return noted(performDeleteSync(count: Int(request.count)), taker)
         }
         
         var response = APActionResponse()
@@ -395,9 +397,8 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             var message = ""
             
             // apollo-run: with nothing to take them these keys go nowhere, and XCTest still calls them typed.
-            if ["enter", "return", "delete", "backspace"].contains(key), nothingHasTheKeyboard() {
-                return (false, noFieldHasTheKeyboard)
-            }
+            let taker: KeyTaker = ["enter", "return", "delete", "backspace"].contains(key) ? keyTaker() : .possible
+            if taker == .untapped { return (false, noFieldHasTheKeyboard) }
 
             switch key {
             case "home":
@@ -416,7 +417,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
                 success = false
                 message = "Unsupported key: \(key)"
             }
-            return (success, message)
+            return noted((success, message), taker)
         }
         
         var response = APActionResponse()
@@ -1385,28 +1386,49 @@ private func performShortcutSync(_ key: String, modifiers: KeyModifierFlags) {
 }
 
 private let noFieldHasTheKeyboard = "no field has the keyboard; tap the field first"
+private let nothingSeenToTakeKeys = "no field or keyboard is to be seen: check that the input had an effect"
 
-/// Whether nothing takes keys, said only when that is certain: the app in front is known, nothing in
-/// it has the keyboard, no keyboard is up (an input of an app's own shows in no other way) and its
-/// screen can be read.
+/// Who takes keys, as far as XCTest can tell.
+private enum KeyTaker {
+    /// Something has the keyboard, or it cannot be told.
+    case possible
+    /// A field is there to tap, and neither it nor anything else is seen to have the keyboard.
+    case untapped
+    /// Nothing is seen to take keys, and there is no field to tap: an input the app hides looks the same.
+    case unseen
+}
+
+/// Success said of keys that nothing was seen to take says so.
+private func noted(_ result: (Bool, String), _ taker: KeyTaker) -> (Bool, String) {
+    taker == .unseen && result.0 && result.1.isEmpty ? (true, nothingSeenToTakeKeys) : result
+}
+
+/// An input that is hidden, clear or of no size is not in XCTest's tree, and keys reach it all the
+/// same, with no keyboard up when the app has keys of its own or a hardware keyboard is connected.
+/// So typing is refused only where there is a field to tap instead.
 @MainActor
-private func nothingHasTheKeyboard() -> Bool {
+private func keyTaker() -> KeyTaker {
     // Not on a screen last read in pieces: each query there takes seconds to fail.
-    if XCViewHierarchyManager.readInPieces { return false }
+    if XCViewHierarchyManager.readInPieces { return .possible }
     // SpringBoard can say it is in front while an app the runner does not know is open: not certain.
     guard let front = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds),
           front.id != XCViewHierarchyManager.springboardBundleId
-    else { return false }
+    else { return .possible }
     let app = front.app
     let field = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
     let keyboard = app.keyboards.firstMatch
     // The ordinary case, answered at once: a wait takes a second before it first looks.
-    if field.exists || keyboard.exists { return false }
+    if field.exists || keyboard.exists { return .possible }
     // On a screen too deep for XCTest a query finds nothing that is there.
-    guard (try? app.snapshot()) != nil else { return false }
+    guard (try? app.snapshot()) != nil else { return .possible }
     // Right after a tap the focus may still be on its way.
-    return !field.waitForExistence(timeout: 2) && !keyboard.exists
-        && !XCViewHierarchyManager.springboardApplication.keyboards.firstMatch.exists
+    if field.waitForExistence(timeout: 2) || keyboard.exists
+        || XCViewHierarchyManager.springboardApplication.keyboards.firstMatch.exists { return .possible }
+    // Not a text view, which may be one that is only read, such as terms with links in them.
+    let enabled = NSPredicate(format: "enabled == true")
+    let toTap = [app.textFields, app.secureTextFields, app.searchFields]
+        .contains { (fields: XCUIElementQuery) -> Bool in fields.matching(enabled).firstMatch.exists }
+    return toTap ? .untapped : .unseen
 }
 
 /// Empty the field that has the keyboard, and check that it is empty.

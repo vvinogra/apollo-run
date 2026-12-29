@@ -149,6 +149,17 @@ test('smoke: iOS simulator', { skip: !ios && 'set APOLLO_SMOKE_IOS=<udid>' }, as
     await assert.rejects(driver.perform({ type: 'press_key', key: 'delete' }), /no field has the keyboard/);
     await assert.rejects(driver.perform({ type: 'input_text', text: 'nowhere' }), /no field has the keyboard/);
     await assert.rejects(driver.perform({ type: 'erase_text', count: 2 }), /no field has the keyboard/);
+    // About has no field to tap. A field an app hides looks the same from outside, so the keys are
+    // sent, and the driver says it saw nothing take them.
+    for (const label of ['General', 'About']) {
+      const row = (await driver.waitForStable({ capMs: 5_000 })).hierarchy.find((n) => n.label === label || n.text === label);
+      assert.ok(row, `Settings shows ${label}`);
+      await driver.perform({ type: 'tap', target: { x: row.bounds.x + row.bounds.width / 2, y: row.bounds.y + row.bounds.height / 2 } });
+    }
+    await driver.waitForStable({ capMs: 5_000 });
+    for (const action of [{ type: 'press_key', key: 'delete' }, { type: 'input_text', text: 'nowhere' }, { type: 'erase_text', count: 2 }] as const) {
+      assert.match((await driver.perform(action))?.note ?? '', /no field or keyboard is to be seen/, action.type);
+    }
   } finally {
     await driver.dispose();
   }

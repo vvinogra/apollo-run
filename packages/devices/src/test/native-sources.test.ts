@@ -214,7 +214,7 @@ test('iOS: input_text clear removes the old text before typing, and erase_text w
 });
 
 test('iOS: input_text is typed through the check, and what the keyboard covers is marked', () => {
-  assert.match(read(ios, 'GrpcDriverServer.swift'), /return typeCheckedSync\(request\.value\)/);
+  assert.match(read(ios, 'GrpcDriverServer.swift'), /return noted\(typeCheckedSync\(request\.value\), taker\)/);
   assert.match(read(ios, 'Managers/XCViewHierarchyManager.swift'), /markCoveredByKeyboard\(&flattenedHierarchy, screenSize: screenSize\)/);
 });
 
@@ -287,21 +287,26 @@ test('iOS: Return and Delete are typed as text is, which waits and can fail', ()
   assert.match(server, /case "delete", "backspace":\s*\(success, message\) = performDeleteSync\(count: 1\)/);
 });
 
-test('iOS: Return and Delete with nothing to take them are refused, only when that is certain', () => {
+test('iOS: keys are refused only where there is a field to tap, and nothing is seen to take them', () => {
   const server = read(ios, 'GrpcDriverServer.swift');
-  assert.match(server, /\["enter", "return", "delete", "backspace"\]\.contains\(key\), nothingHasTheKeyboard\(\) \{\s*return \(false, noFieldHasTheKeyboard\)/);
+  assert.match(server, /\["enter", "return", "delete", "backspace"\]\.contains\(key\) \? keyTaker\(\) : \.possible\s*if taker == \.untapped \{ return \(false, noFieldHasTheKeyboard\) \}/);
   assert.match(server, /let noFieldHasTheKeyboard = "no field has the keyboard/);
-  // On a screen read in pieces nothing is certain, and asking XCTest costs seconds a query.
-  assert.match(server, /func nothingHasTheKeyboard\(\) -> Bool \{\s*(?:\/\/[^\n]*\n\s*)*if XCViewHierarchyManager\.readInPieces \{ return false \}/);
   // Text and a counted erase go the same way; clearing the whole field already says there is none.
-  assert.match(server, /let clearsAll: Bool = request\.shouldEraseText && count <= 0\s*let sendsKeys: Bool = [^\n]*\s*if !clearsAll && sendsKeys && nothingHasTheKeyboard\(\) \{ return \(false, noFieldHasTheKeyboard\) \}/);
-  assert.match(server, /if nothingHasTheKeyboard\(\) \{ return \(false, noFieldHasTheKeyboard\) \}\s*return performDeleteSync\(count: Int\(request\.count\)\)/);
-  // No focused element, no keyboard up, and a screen XCTest can read: a query finds nothing on one too deep.
-  const rule = /func nothingHasTheKeyboard\(\) -> Bool \{([\s\S]*?)\n\}/.exec(server)?.[1] ?? '';
-  assert.match(rule, /front\.id != XCViewHierarchyManager\.springboardBundleId\s*else \{ return false \}/);
+  assert.match(server, /let taker: KeyTaker = !clearsAll && sendsKeys \? keyTaker\(\) : \.possible\s*if taker == \.untapped \{ return \(false, noFieldHasTheKeyboard\) \}/);
+  assert.match(server, /return noted\(typeCheckedSync\(request\.value\), taker\)/);
+  assert.match(server, /if taker == \.untapped \{ return \(false, noFieldHasTheKeyboard\) \}\s*return noted\(performDeleteSync\(count: Int\(request\.count\)\), taker\)/);
+  // Success said of keys nothing was seen to take says so.
+  assert.match(server, /taker == \.unseen && result\.0 && result\.1\.isEmpty \? \(true, nothingSeenToTakeKeys\) : result/);
+  const rule = /func keyTaker\(\) -> KeyTaker \{([\s\S]*?)\n\}/.exec(server)?.[1] ?? '';
+  // On a screen read in pieces nothing is certain, and asking XCTest costs seconds a query.
+  assert.match(rule, /^\s*(?:\/\/[^\n]*\n\s*)*if XCViewHierarchyManager\.readInPieces \{ return \.possible \}/);
+  assert.match(rule, /front\.id != XCViewHierarchyManager\.springboardBundleId\s*else \{ return \.possible \}/);
   assert.match(rule, /hasKeyboardFocus == true/);
-  assert.match(rule, /guard \(try\? app\.snapshot\(\)\) != nil else \{ return false \}/);
-  assert.match(rule, /!field\.waitForExistence\(timeout: 2\) && !keyboard\.exists\s*&& !XCViewHierarchyManager\.springboardApplication\.keyboards/);
+  assert.match(rule, /guard \(try\? app\.snapshot\(\)\) != nil else \{ return \.possible \}/);
+  assert.match(rule, /field\.waitForExistence\(timeout: 2\) \|\| keyboard\.exists\s*\|\| XCViewHierarchyManager\.springboardApplication\.keyboards/);
+  // A hidden input is not in the tree: without a field to tap, nothing is certain.
+  assert.match(rule, /\[app\.textFields, app\.secureTextFields, app\.searchFields\]/);
+  assert.match(rule, /return toTap \? \.untapped : \.unseen/);
 });
 
 test('iOS: what a restart of the runner must not lose is kept for its session', () => {

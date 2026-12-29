@@ -9,6 +9,7 @@ import { resolveAdbPath } from '../android/adb.js';
 import { AndroidDriver } from '../android/AndroidDriver.js';
 import { IosSimulatorDriver } from '../ios/IosSimulatorDriver.js';
 import { Simctl } from '../ios/simctl.js';
+import type { DriverRpc } from '../grpc/messages.js';
 import type { Driver } from '../types.js';
 import { testTempDir } from './helpers.js';
 import { IOS_SCREENSHOT_MAX_LONG_EDGE, imageSize, iosScreenshotSize, type ImageSize } from './image-size.js';
@@ -91,20 +92,50 @@ test('smoke: Android emulator', { skip: !android && 'set APOLLO_SMOKE_ANDROID=<s
       // Waited on the device, in one call: a driver that says it cannot is polled by the host instead.
       assert.ok((driver as unknown as { hasCapability(name: string): boolean }).hasCapability('observe_when_stable'));
     });
-    await t.test('a screen that never stops reporting changes does not carry the wait past its cap', async (busy) => {
-      // A list dragged slowly for 20 s reports that it scrolled all the while: the screen is never idle.
+    /**
+     * Drags the settings list slowly for [dragMs]: it reports that it scrolled all the while, so the
+     * screen is never idle. `done` resolves when the drag ends.
+     */
+    const dragSettings = async (dragMs: number) => {
       // Settings is stopped first: left scrolled to its end, its list would not move and report nothing.
       await adbShell(android!, 'am', 'force-stop', 'com.android.settings');
       await adbShell(android!, 'am', 'start', '-W', '-a', 'android.settings.SETTINGS');
       const screen = (await driver.observe()).screen ?? { width: 1080, height: 2400 };
       const x = String(Math.round(screen.width / 2));
-      const drag = adbShell(android!, 'input', 'swipe', x, String(Math.round(screen.height * 0.75)), x, String(Math.round(screen.height * 0.25)), '20000');
+      const done = adbShell(android!, 'input', 'swipe', x, String(Math.round(screen.height * 0.75)), x, String(Math.round(screen.height * 0.25)), String(dragMs));
       // Time for adb to start the drag and the list to move: it takes a second or two on a slow emulator.
       await sleep(2_000);
+      return { done };
+    };
+
+    await t.test('a screen that never stops reporting changes does not carry the wait past its cap', async (busy) => {
+      const { done: drag } = await dragSettings(20_000);
       const { waitedMs, totalMs, stable, polls } = await driver.waitForStable({ capMs: 5_000 });
       busy.diagnostic(`waited ${waitedMs} ms of ${totalMs} ms, stable=${stable}, ${polls} screenshots`);
       // Room for the two reads of the elements on a slow emulator. Each once waited up to 10 s for the screen to be idle.
       assert.ok((totalMs ?? Infinity) <= 15_000, `answered after ${totalMs} ms with a cap of 5000 ms`);
+      await drag;
+      await driver.perform({ type: 'home' });
+    });
+
+    await t.test('a read of the elements of a screen that is never idle does not wait 10 s for it', async (busy) => {
+      const { done } = await dragSettings(30_000);
+      let dragging = true;
+      const drag = done.then(() => { dragging = false; });
+      const timed = async <T>(call: () => Promise<T>) => {
+        const started = Date.now();
+        return { result: await call(), ms: Date.now() - started };
+      };
+      const observed = await timed(() => driver.observe());
+      // What the readiness check calls. No driver method reads the elements alone.
+      const rpc = (driver as unknown as { rpc: DriverRpc }).rpc;
+      const tree = await timed(() => rpc.call('getHierarchy', {}, { timeoutMs: 30_000 }));
+      busy.diagnostic(`observe ${observed.ms} ms, getHierarchy ${tree.ms} ms`);
+      assert.ok(dragging, 'the drag ended, and the screen may have gone idle, before both reads did');
+      assert.ok(tree.result.success, tree.result.message);
+      // Each read waits 2 s for an idle screen and then reads it. It once waited 10 s.
+      assert.ok(observed.ms <= 8_000, `the observation took ${observed.ms} ms`);
+      assert.ok(tree.ms <= 8_000, `the elements took ${tree.ms} ms`);
       await drag;
       await driver.perform({ type: 'home' });
     });

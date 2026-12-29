@@ -665,6 +665,25 @@ test('Android: a swipe right after Home is not refused', { skip }, async () => {
   }
 });
 
+// The screen is busy by itself: Home pressed while a finger dragged another app left the launcher not
+// responding, and its dialog over everything that ran next.
+appTest('sample app on Android: Home on a screen that is never idle does not wait 10 s for it', async (t) => {
+  const driver = await sampleDriver();
+  try {
+    await startSampleWith('ticking');
+    await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
+    const started = Date.now();
+    await driver.perform({ type: 'home' });
+    const ms = Date.now() - started;
+    t.diagnostic(`home ${ms} ms`);
+    // It waits 5 s for a quiet screen before the key: a faster one means the screen was idle.
+    assert.ok(ms >= 4_000, `the screen was idle: Home took ${ms} ms`);
+    assert.ok(ms <= 9_000, `Home took ${ms} ms`);
+  } finally {
+    await driver.dispose();
+  }
+});
+
 appTest('sample app on Android: a screenshot taken right after a screen opens or closes shows the screen its elements are from', async (t) => {
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({

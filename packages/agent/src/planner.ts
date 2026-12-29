@@ -489,7 +489,9 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
       : [ENDED_RULE, 'before that action', 'that action ended on'];
     const before = listed(input.ended.before);
     const after = listed(input.ended.after);
-    const head = `${rule}\n\nScreen ${was} (element list only):\n${before.text}\n\nScreen ${end}:\n${after.text}`;
+    // A change that is only drawn leaves the list as it was: said once, the screenshots get the room.
+    const ended = after.text === before.text ? `(the same element list as the screen ${was})` : after.text;
+    const head = `${rule}\n\nScreen ${was} (element list only):\n${before.text}\n\nScreen ${end}:\n${ended}`;
     if (input.endedScreenshot === false) parts.push({ type: 'text', text: head });
     else parts.push({ type: 'text', text: `${head}\n\nScreenshot ${end}:` }, after.image);
     const { first } = input.ended;

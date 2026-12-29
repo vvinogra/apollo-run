@@ -175,8 +175,10 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
   }
   const earlierScreen = (obs: Observation, when: string, shot: boolean): void => {
     const shown = format(obs);
-    if (!shot) return paragraph(`Screen ${when} (element list only, no screenshot):\n${shown.text}`);
-    paragraph(`Screen ${when}:\n${shown.text}\n\nScreenshot ${when}:`);
+    // As in the planner's message: a list that is the one from before is not said again.
+    const list = shown.text === before?.text ? '(the same element list as the screen before the last action)' : shown.text;
+    if (!shot) return paragraph(`Screen ${when} (element list only, no screenshot):\n${list}`);
+    paragraph(`Screen ${when}:\n${list}\n\nScreenshot ${when}:`);
     picture(shown.image);
   };
   if (input.finished) earlierScreen(input.finished, 'when the agent finished', input.finishedScreenshot !== false);

@@ -722,3 +722,24 @@ test('a verifier prompt that only drops the first-wait screenshot says so', () =
   assert.equal(without.value.firstScreenshot, false);
   assert.equal(without.reduced?.droppedScreenshot, true);
 });
+
+test('an end screen that lists what the screen before does is not listed twice', () => {
+  const words = (parts: readonly unknown[]): string => (parts as { type: string; text?: string }[]).map((p) => p.text ?? '').join('\n');
+  const times = (text: string, part: string): number => text.split(part).length - 1;
+  const after = drawnOn(2);
+  const ended = { before: screen(1), after, drawn: [after], waited: true };
+  for (const endedScreenshot of [true, false]) {
+    const parts = plannerMessage({ goal: 'g', observation: screen(3), observeOnly: true, ended, endedScreenshot });
+    assert.equal(times(words(parts), '"Page 1"'), 1);
+    assert.match(words(parts), /Screen after the first wait:\n\(the same element list as the screen before the first wait\)/);
+    assert.equal(shotIds(parts).includes(2), endedScreenshot, 'the screenshot of the first wait stays');
+    const judged = verifierMessage({ goal: 'g', observation: screen(3), before: screen(1), finished: after, finishedScreenshot: endedScreenshot });
+    assert.equal(times(words(judged), '"Page 1"'), 1);
+    assert.match(words(judged), /Screen when the agent finished.*:\n\(the same element list as the screen before the last action\)/);
+    assert.equal(shotIds(judged).includes(2), endedScreenshot);
+  }
+  // A screen that lists something else is still listed whole.
+  const other = { ...ended, after: screen(4), drawn: [] };
+  assert.match(words(plannerMessage({ goal: 'g', observation: screen(3), observeOnly: true, ended: other })), /"Page 4"/);
+  assert.match(words(verifierMessage({ goal: 'g', observation: screen(3), before: screen(1), finished: screen(4) })), /"Page 4"/);
+});

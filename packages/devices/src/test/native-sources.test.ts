@@ -201,7 +201,7 @@ test('both drivers make the taps of a repeat themselves, a short gap apart, and 
 test('iOS: input_text clear removes the old text before typing, and erase_text without a count clears the field', () => {
   const server = read(ios, 'GrpcDriverServer.swift');
   assert.match(server, /if request\.shouldEraseText \{[\s\S]{0,200}clearFocusedField\(\)[\s\S]{0,100}if !erased\.0 \{ return erased \}/);
-  assert.match(server, /request\.hasCount && request\.count > 0 \? performDeleteSync\(count: Int\(request\.count\)\) : clearFocusedField\(\)/);
+  assert.match(server, /guard request\.hasCount && request\.count > 0 else \{ return clearFocusedField\(\) \}/);
   assert.doesNotMatch(server, /Int\(request\.count\) : 100/);
   // Select all then delete, so the cursor position does not matter; an empty field is checked for.
   assert.match(server, /performShortcutSync\("a", modifiers: \.command\)/);
@@ -251,6 +251,13 @@ test('iOS: a screen too deep for one snapshot is read in pieces and acted on, an
   assert.match(read(ios, 'ApolloActions.swift'), /canFindElements\(in: app\) else \{ return dismissKeyboardByTouch\(in: app\) \}/);
 });
 
+test('iOS: the screen size needs no element where the private snapshot request is missing', () => {
+  // A frame of zero would filter every element out, so a screen too deep for one snapshot read empty.
+  const manager = read(ios, 'Managers/XCViewHierarchyManager.swift');
+  assert.match(manager, /DeepSnapshot\.frame\(of: app\)\?\.size \?\? wholeScreenSize\(\)/);
+  assert.match(manager, /func wholeScreenSize\(\) -> CGSize \{\s*let size: CGSize = XCUIScreen\.main\.screenshot\(\)\.image\.size\s*return CGSize\(width: size\.width\.rounded\(\), height: size\.height\.rounded\(\)\)/);
+});
+
 test('iOS: a call XCTest fails without throwing is answered as a failure', () => {
   // XCTest records such a failure and returns, and the runner no longer ends on it: each call says so itself.
   assert.match(read(ios, 'ApolloDriverTest.swift'), /override func record\(_ issue: XCTIssue\) \{\s*ApolloActions\.lastIssue = issue\.compactDescription/);
@@ -282,7 +289,13 @@ test('iOS: Return and Delete are typed as text is, which waits and can fail', ()
 
 test('iOS: Return and Delete with nothing to take them are refused, only when that is certain', () => {
   const server = read(ios, 'GrpcDriverServer.swift');
-  assert.match(server, /\["enter", "return", "delete", "backspace"\]\.contains\(key\), nothingHasTheKeyboard\(\) \{\s*return \(false, "no field has the keyboard/);
+  assert.match(server, /\["enter", "return", "delete", "backspace"\]\.contains\(key\), nothingHasTheKeyboard\(\) \{\s*return \(false, noFieldHasTheKeyboard\)/);
+  assert.match(server, /let noFieldHasTheKeyboard = "no field has the keyboard/);
+  // On a screen read in pieces nothing is certain, and asking XCTest costs seconds a query.
+  assert.match(server, /func nothingHasTheKeyboard\(\) -> Bool \{\s*(?:\/\/[^\n]*\n\s*)*if XCViewHierarchyManager\.readInPieces \{ return false \}/);
+  // Text and a counted erase go the same way; clearing the whole field already says there is none.
+  assert.match(server, /let clearsAll: Bool = request\.shouldEraseText && count <= 0\s*let sendsKeys: Bool = [^\n]*\s*if !clearsAll && sendsKeys && nothingHasTheKeyboard\(\) \{ return \(false, noFieldHasTheKeyboard\) \}/);
+  assert.match(server, /if nothingHasTheKeyboard\(\) \{ return \(false, noFieldHasTheKeyboard\) \}\s*return performDeleteSync\(count: Int\(request\.count\)\)/);
   // No focused element, no keyboard up, and a screen XCTest can read: a query finds nothing on one too deep.
   const rule = /func nothingHasTheKeyboard\(\) -> Bool \{([\s\S]*?)\n\}/.exec(server)?.[1] ?? '';
   assert.match(rule, /front\.id != XCViewHierarchyManager\.springboardBundleId\s*else \{ return false \}/);

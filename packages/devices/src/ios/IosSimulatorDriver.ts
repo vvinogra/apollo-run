@@ -211,6 +211,8 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       if (e instanceof AppMetadataError) throw new DriverActionError('install_app', e.message, { cause: e });
       throw e;
     }
+    // A mend still ending an app or replacing the runner would hold up what follows.
+    await this.mended(signal);
     try {
       await this.simctl.install(this.udid, path, signal);
     } catch (e) {
@@ -247,7 +249,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
         launch, launchTimeoutMs: this.launchTimeoutMs,
         now: () => this.clock.now(), sleep: (ms, s) => this.clock.sleep(ms, s),
         processExited: () => (child && child.hasExited()
-          ? `XCTest runner exited (code ${String(child.exitCode())}): ${this.runnerLog.recent(5).join(' | ') || 'no output'}`
+          ? `XCTest runner exited (code ${String(child.exitCode())}): ${this.runnerLog.recent(5).join(' | ') || 'no output'}${this.runnerExitHint()}`
           : null),
       });
     } catch (e) {
@@ -260,6 +262,15 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       }
       throw e;
     }
+  }
+
+  /**
+   * iPadOS remembers the window a runner first had, over a reinstall and a restart. One built without
+   * a launch screen got one that Home does not close, so XCTest cannot put it in the background.
+   */
+  private runnerExitHint(): string {
+    if (!this.runnerLog.recent(20).some((line) => line.includes('Failed to background test runner'))) return '';
+    return `. Hint: if an older runner ran on this iPad simulator, shut it down and erase it (xcrun simctl erase ${this.udid}, which deletes its apps and data), or use a new one`;
   }
 
   private spawnRunner(): void {

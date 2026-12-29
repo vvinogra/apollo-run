@@ -70,6 +70,8 @@ const SECURE: readonly (readonly [string, number, number, number, string])[] = [
   ['the field dropped its old text when typing started', 3, 8, 8, 'whole 0 false '],
   ['fewer characters than were typed', 3, 8, 6, 'missing 6 false '],
   ['nothing arrived, which is said', 3, 8, 3, 'changed+same 0 false '],
+  ['nothing arrived in a field that held as much', 8, 8, 8, 'changed+same 0 false '],
+  ['nothing arrived in a field that held more', 10, 4, 10, 'changed+same 0 false '],
   ['the field emptied itself, which reads the same', 0, 8, 0, 'changed+same 0 false '],
 ];
 
@@ -100,4 +102,20 @@ test('iOS typed text: what counts as lost or reordered keys, and what is the app
   CASES.forEach(([what, , , , want], i) => assert.equal(got[i], want, what));
   const secure = run(binary, ['--secure', ...SECURE.flatMap(([, before, typed, after]) => [String(before), String(typed), String(after)])]);
   SECURE.forEach(([what, , , , want], i) => assert.equal(secure[i], want, what));
+});
+
+/** [what is left after deleting everything, the kind of field, the text left, is it empty] */
+const CLEARED: readonly (readonly [string, 'one-line' | 'multiline', string, boolean])[] = [
+  ['nothing', 'one-line', '', true],
+  ['the empty line of a web editor', 'multiline', '\n', true],
+  ['a character', 'multiline', 'a', false],
+  ['two line breaks', 'multiline', '\n\n', false],
+  ['a line break in a one-line field', 'one-line', '\n', false],
+];
+
+test('iOS typed text: what counts as an emptied field', (t) => {
+  const binary = build(t);
+  if (!binary) return;
+  const got = run(binary, ['--cleared', ...CLEARED.flatMap(([, kind, left]) => [kind, left])]);
+  CLEARED.forEach(([what, , , want], i) => assert.equal(got[i], String(want), what));
 });

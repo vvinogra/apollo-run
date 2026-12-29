@@ -265,8 +265,12 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         // apollo-run: honour should_erase_text / erase_count. When the old text cannot be
         // removed nothing is typed, so it is never appended to.
         let result = await MainActor.run { () -> (Bool, String) in
+            let count = request.hasEraseCount ? Int(request.eraseCount) : 0
+            // Clearing the whole field says itself that there is none.
+            let clearsAll: Bool = request.shouldEraseText && count <= 0
+            let sendsKeys: Bool = request.shouldEraseText || !request.value.isEmpty
+            if !clearsAll && sendsKeys && nothingHasTheKeyboard() { return (false, noFieldHasTheKeyboard) }
             if request.shouldEraseText {
-                let count = request.hasEraseCount ? Int(request.eraseCount) : 0
                 let erased = count > 0 ? performDeleteSync(count: count) : clearFocusedField()
                 if !erased.0 { return erased }
             }
@@ -282,7 +286,9 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
     nonisolated func eraseText(request: APEraseTextRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
         // apollo-run: honour `count`; 0/unset clears the whole focused field.
         let result = await MainActor.run { () -> (Bool, String) in
-            request.hasCount && request.count > 0 ? performDeleteSync(count: Int(request.count)) : clearFocusedField()
+            guard request.hasCount && request.count > 0 else { return clearFocusedField() }
+            if nothingHasTheKeyboard() { return (false, noFieldHasTheKeyboard) }
+            return performDeleteSync(count: Int(request.count))
         }
         
         var response = APActionResponse()
@@ -390,7 +396,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             
             // apollo-run: with nothing to take them these keys go nowhere, and XCTest still calls them typed.
             if ["enter", "return", "delete", "backspace"].contains(key), nothingHasTheKeyboard() {
-                return (false, "no field has the keyboard; tap the field first")
+                return (false, noFieldHasTheKeyboard)
             }
 
             switch key {
@@ -1378,11 +1384,15 @@ private func performShortcutSync(_ key: String, modifiers: KeyModifierFlags) {
     _ = semaphore.wait(timeout: .now() + 5.0)
 }
 
+private let noFieldHasTheKeyboard = "no field has the keyboard; tap the field first"
+
 /// Whether nothing takes keys, said only when that is certain: the app in front is known, nothing in
 /// it has the keyboard, no keyboard is up (an input of an app's own shows in no other way) and its
 /// screen can be read.
 @MainActor
 private func nothingHasTheKeyboard() -> Bool {
+    // Not on a screen last read in pieces: each query there takes seconds to fail.
+    if XCViewHierarchyManager.readInPieces { return false }
     // SpringBoard can say it is in front while an app the runner does not know is open: not certain.
     guard let front = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds),
           front.id != XCViewHierarchyManager.springboardBundleId
@@ -1408,12 +1418,12 @@ private func clearFocusedField() -> (Bool, String) {
         return (false, "cannot clear: no field has the keyboard; tap the field first")
     }
     // One snapshot a read: querying a field that went away records a test failure and reads as empty.
-    /// The field's value, and the text in it; nil once no field has the keyboard.
-    func read() -> (value: String?, text: String)? {
+    /// The field's value, the text in it and whether it holds lines; nil once no field has the keyboard.
+    func read() -> (value: String?, text: String, multiline: Bool)? {
         guard let snapshot = field() else { return nil }
         let value = snapshot.value as? String
         // An empty field reports its placeholder as the value.
-        return (value, value == snapshot.placeholderValue ? "" : value ?? "")
+        return (value, value == snapshot.placeholderValue ? "" : value ?? "", snapshot.elementType == .textView)
     }
     // The keys can still be arriving when they have been sent: wait until the text stops changing.
     func settledText() -> String? {
@@ -1446,7 +1456,8 @@ private func clearFocusedField() -> (Bool, String) {
         if now == left { break }
         left = now
     }
-    return left.isEmpty ? (true, "") : (false, "cannot clear: the field still holds \(left.count) characters after deleting")
+    return TypedText.isCleared(left, multiline: before.multiline)
+        ? (true, "") : (false, "cannot clear: the field still holds \(left.count) characters after deleting")
 }
 
 /// Converts the current UIDeviceOrientation to UIInterfaceOrientation for EventRecord

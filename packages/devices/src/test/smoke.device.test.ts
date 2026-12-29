@@ -191,7 +191,10 @@ test('smoke: iOS simulator', { skip: !ios && 'set APOLLO_SMOKE_IOS=<udid>' }, as
     }
     await driver.waitForStable({ capMs: 5_000 });
     for (const action of [{ type: 'press_key', key: 'delete' }, { type: 'input_text', text: 'nowhere' }, { type: 'erase_text', count: 2 }] as const) {
-      assert.match((await driver.perform(action))?.note ?? '', /no field or keyboard is to be seen/, action.type);
+      const said = await driver.perform(action);
+      assert.match(said?.note ?? '', /no field that takes input, is to be seen/, action.type);
+      // The mark a replay goes by: the runner's words are the ones the adapter knows.
+      assert.equal(said?.unseen, true, action.type);
     }
   } finally {
     await driver.dispose();

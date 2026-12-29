@@ -736,13 +736,16 @@ test('what the iOS driver says about a text that did not arrive is passed on', a
 test('what the iOS driver says about a key or a counted erase that nothing was seen to take is passed on', async () => {
   const { driver, rpc } = makeDevice();
   await driver.start();
-  const message = 'no field or keyboard is to be seen: check that the input had an effect';
+  const message = 'no keyboard, and no field that takes input, is to be seen: check that the input had an effect';
   for (const [method, action] of [['pressKey', { type: 'press_key', key: 'delete' }], ['eraseText', { type: 'erase_text', count: 2 }]] as const) {
     rpc.on(method, () => ({ success: true, message }));
-    assert.deepEqual(await driver.perform(action), { note: message }, method);
+    // Marked, so that a replay, which looks at nothing, does not count the action as done.
+    assert.deepEqual(await driver.perform(action), { note: message, unseen: true }, method);
     rpc.on(method, () => ({ success: true }));
     assert.equal(await driver.perform(action), undefined, method);
   }
+  rpc.on('enterText', () => ({ success: true, message }));
+  assert.deepEqual(await driver.perform({ type: 'input_text', text: 'abc' }), { note: message, unseen: true });
   await driver.dispose();
 });
 

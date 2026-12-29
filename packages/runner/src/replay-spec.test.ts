@@ -15,6 +15,9 @@
 // Scenario: Selector not found
 //   runner/src/replayer.test.ts > a renamed button misses: only that step calls the model, and the cache is updated
 //   runner/src/replayer.test.ts > a miss after some replayed actions runs the rest of the step live from the current screen
+// Scenario: Keys nothing was seen to take
+//   runner/src/replayer.test.ts > typing that nothing was seen to take is not a replay hit: the live agent judges the screen
+//   runner/src/replayer.test.ts > after keys that nothing was seen to take, the replay sends nothing more
 // Scenario: Secret replayed
 //   runner/src/replayer.test.ts > a secret typed on replay reaches the driver; events and the record keep only the placeholder
 // Scenario: Hidden duplicate

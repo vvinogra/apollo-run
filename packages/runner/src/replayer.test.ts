@@ -1586,3 +1586,54 @@ test('what the look at a replayed step writes down does not stop later steps rep
   assert.equal(second.calls, 1);
   assert.deepEqual(second.res.cache, { hits: 2, misses: 0, healQueued: 0, healed: 0 });
 });
+
+const UNSEEN = 'no keyboard, and no field that takes input, is to be seen: check that the input had an effect';
+
+/** A FakeApp whose typing and keys nothing is seen to take, as the iOS driver says it. */
+function unseenKeys(): FakeApp {
+  const app = new FakeApp(counterApp());
+  const perform = app.perform.bind(app);
+  app.perform = async (action, signal) => {
+    await perform(action, signal);
+    if (action.type === 'input_text' || action.type === 'erase_text' || action.type === 'press_key') return { note: UNSEEN, unseen: true };
+  };
+  return app;
+}
+
+test('typing that nothing was seen to take is not a replay hit: the live agent judges the screen', async () => {
+  const typed: CachedStep['actions'][number] = { action: { type: 'input_text', text: 'milk' }, before: 'a', after: 'b' };
+  const erased: CachedStep['actions'][number] = { action: { type: 'erase_text', count: 2 }, before: 'a', after: 'b' };
+  const entered: CachedStep['actions'][number] = { action: { type: 'press_key', key: 'enter' }, before: 'a', after: 'b' };
+  const failed = reply({ ...base, decision: { status: 'failed', reason: 'the screen holds an error message' } });
+  for (const cached of [typed, erased, entered]) {
+    // A screen that stopped working since the recording, and an input the app hides: only a look tells them apart.
+    for (const [verdict, status] of [[failed, 'failed'], [done(), 'passed']] as const) {
+      const store = newStore();
+      await seed(store, ['Type milk'], { screen: SCOPE.screen!, actions: [cached] });
+      const app = unseenKeys();
+      const r = await run(compiled([step('Type milk')]), [verdict], { cache: { store, appVersion: '1' } }, app);
+      const { type } = cached.action;
+      assert.equal(r.res.status, status, `${type}: ${r.res.message}`);
+      assert.equal(r.calls, 1, type);
+      assert.deepEqual(r.res.steps[0]!.replay, { status: 'miss', actions: 1, reason: `action 1 (${type}): ${UNSEEN}` });
+      assert.deepEqual(app.performed, [cached.action], `${type}: an input the app hides is typed into, once`);
+      // The planner is told both what the replay did and that nothing was seen to take it.
+      const asked = JSON.stringify(r.requests[0]).replaceAll('\\', '');
+      assert.match(asked, /this step already did it, replayed from an earlier run/);
+      assert.match(asked, /no field that takes input, is to be seen/);
+      assert.equal(r.res.cache!.healQueued, 0, 'what the keys did is in doubt: the entry is not healed');
+    }
+  }
+});
+
+test('after keys that nothing was seen to take, the replay sends nothing more', async () => {
+  const store = newStore();
+  await seed(store, ['Type milk and tap Next'], { screen: SCOPE.screen!, actions: [{ action: { type: 'input_text', text: 'milk' }, before: 'a', after: 'b' }, nextTapAction()] });
+  const app = unseenKeys();
+  const r = await run(compiled([step('Type milk and tap Next')]), [tapNext(), done()], { cache: { store, appVersion: '1' } }, app);
+  assert.equal(r.res.status, 'passed', r.res.message);
+  assert.deepEqual(app.performed.map((a) => a.type), ['input_text', 'tap'], 'the tap is the live agent\'s, not the replay\'s');
+  assert.equal(app.data.count, 1);
+  assert.deepEqual(r.res.steps[0]!.result!.actions.map((a) => a.action.type), ['input_text', 'tap']);
+  assert.equal(r.calls, 2);
+});

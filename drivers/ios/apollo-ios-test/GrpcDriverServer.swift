@@ -1386,7 +1386,7 @@ private func performShortcutSync(_ key: String, modifiers: KeyModifierFlags) {
 }
 
 private let noFieldHasTheKeyboard = "no field has the keyboard; tap the field first"
-private let nothingSeenToTakeKeys = "no field or keyboard is to be seen: check that the input had an effect"
+private let nothingSeenToTakeKeys = "no keyboard, and no field that takes input, is to be seen: check that the input had an effect"
 
 /// Who takes keys, as far as XCTest can tell.
 private enum KeyTaker {

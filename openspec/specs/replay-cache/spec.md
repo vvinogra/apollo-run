@@ -37,6 +37,13 @@ A step with a valid cache entry SHALL replay its actions with no model call when
 - **WHEN** the CLI runs with no `app_file` for the run's platform
 - **THEN** the cache is written but not read, and one warning says how to enable replay
 
+### Requirement: Keys nothing was seen to take
+Typing or a key that the driver says nothing was seen to take SHALL be a replay miss at that action, although it was sent: the live agent SHALL be told so and judge the screen, and the step's entry SHALL NOT be healed.
+
+#### Scenario: Keys nothing was seen to take
+- **WHEN** a replayed step types where nothing is seen to take the keys
+- **THEN** nothing more is replayed, and the step passes only if the live agent says so
+
 ### Requirement: Record on green
 When a test passes, the runner SHALL store each action step's resolved actions under the step's chained key; a test that does not pass SHALL store nothing except self-healed steps. `--cache off` SHALL neither read nor write the cache; `--cache update` SHALL not read it and, on a pass, SHALL drop entries past the test's last step. A failed cache write SHALL NOT change the test's result.
 

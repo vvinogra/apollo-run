@@ -173,13 +173,21 @@ const jsonText = (document: unknown): string => `${JSON.stringify(document, null
 /** A problem as a run's result or plan lists it: an error with its code, and whether it is only a warning. */
 type ListedProblem = CodedShownError & { warning: boolean };
 
+/** How long a broken pipe waits for the stop signal that may have broken it, in ms. */
+const STOP_SIGNAL_WAIT_MS = 100;
+
 /**
- * A terminal that hung up fails every later write to it with EIO, and a pipe whose reader the same
- * hang-up ended (`| tee`) with EPIPE. With no listener that would end the process, in the middle of
- * releasing the devices.
+ * A terminal that hung up fails every later write to it with EIO. A pipe fails with EPIPE once its
+ * reader is gone, and the signal that stops a run ends the reader too (`| tee`). With no listener
+ * either one would end the process, in the middle of releasing the devices.
  */
-function outliveHangUp(stream: Output, hungUp: () => boolean): void {
-  stream.on?.('error', (error) => { if (error.code !== 'EIO' && !(error.code === 'EPIPE' && hungUp())) throw error; });
+function outliveLostOutput(stream: Output, stopped: () => boolean): void {
+  stream.on?.('error', (error) => {
+    if (error.code === 'EIO') return;
+    if (error.code !== 'EPIPE') throw error;
+    // The signal that ended the reader may still wait for its turn: hear it before judging.
+    if (!stopped()) setTimeout(() => { if (!stopped()) throw error; }, STOP_SIGNAL_WAIT_MS);
+  });
 }
 
 /**
@@ -249,7 +257,8 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
   // the run's own cancel drives the stop, and a second signal still exits at once.
   const driverSignals = new SignalCleanup(deps.signals, () => {}, undefined, (message) => stderr.write(`warning: ${message}\n`));
   let interrupts = 0;
-  let hungUp = false;
+  // A signal asked the run to stop. Not `interrupts`, which the end of the run raises too.
+  let signalled = false;
   let exited = false;
   const exitOnce = (): void => {
     if (exited) return;
@@ -259,12 +268,10 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
     deps.exit(EXIT_INTERRUPTED);
   };
   const onSignal = (signal: NodeJS.Signals): void => {
+    signalled = true;
     // SIGHUP is the terminal closing, which the shell and then the kernel can both send: a repeat is
     // not a second Ctrl-C.
-    if (signal === 'SIGHUP') {
-      hungUp = true;
-      if (interrupts > 0) return;
-    }
+    if (signal === 'SIGHUP' && interrupts > 0) return;
     interrupts++;
     if (interrupts === 1) {
       // The pool's drivers stop on this signal too (driverSignals below): a step on a real device
@@ -292,8 +299,8 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
       exitOnce();
     }
   };
-  outliveHangUp(deps.stdout, () => hungUp);
-  outliveHangUp(deps.stderr, () => hungUp);
+  outliveLostOutput(deps.stdout, () => signalled);
+  outliveLostOutput(deps.stderr, () => signalled);
   deps.signals.on('SIGINT', onSignal);
   deps.signals.on('SIGTERM', onSignal);
   deps.signals.on('SIGHUP', onSignal);

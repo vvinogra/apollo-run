@@ -48,8 +48,9 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
   locales and URLs are validated.
 - **adb server**: `-H`/`-P` come from options or `ADB_SERVER_HOST` /
   `ANDROID_ADB_SERVER_PORT`, and `-s <serial>` is always passed. `adb` itself also reads
-  `ADB_SERVER_SOCKET` and `ANDROID_ADB_SERVER_ADDRESS`; a server they or `-H` name on another
-  computer is treated as remote (no host paths for it, no forwards for network capture).
+  `ADB_SERVER_SOCKET` (only when given no `-H` or `-P`) and `ANDROID_ADB_SERVER_ADDRESS`; a server
+  that they or `-H` name on another computer is treated as remote (no host paths for it, no
+  forwards for network capture).
 - **Ports**: one allocator per process; the same port is used on both sides of
   the forward, the forward is checked in `adb forward --list`, and only our own
   forward is removed (never `--remove-all`).

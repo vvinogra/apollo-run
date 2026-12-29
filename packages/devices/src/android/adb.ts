@@ -71,12 +71,14 @@ export class Adb {
     }
     this.serverArgs = [...(host ? ['-H', host] : []), ...(portRaw !== undefined ? ['-P', String(portRaw)] : [])];
     const socket = env['ADB_SERVER_SOCKET'];
-    // As adb picks its server: without -H it reads ANDROID_ADB_SERVER_ADDRESS, unless
-    // ADB_SERVER_SOCKET is set and there is no -P (which makes adb pass the socket over).
-    const address = !host && (!socket || portRaw !== undefined) ? env['ANDROID_ADB_SERVER_ADDRESS'] : undefined;
-    const elsewhere = (name: string | undefined): boolean => name !== undefined && name !== '' && !isLoopbackHost(name);
-    this.remote = elsewhere(host) || elsewhere(address)
-      || (socket !== undefined && socket !== '' && !/^tcp:((localhost|127\.0\.0\.1|\[::1\]):)?\d+$/.test(socket));
+    // As adb picks its server: ADB_SERVER_SOCKET names it unless -H or -P is given, which make adb
+    // pass the socket over; otherwise -H does, else ANDROID_ADB_SERVER_ADDRESS, else it is local.
+    if (socket && !host && portRaw === undefined) {
+      this.remote = !/^tcp:((localhost|127\.0\.0\.1|\[::1\]):)?\d+$/.test(socket);
+    } else {
+      const name = host || env['ANDROID_ADB_SERVER_ADDRESS'];
+      this.remote = !!name && !isLoopbackHost(name);
+    }
   }
 
   private readonly remote: boolean;
@@ -132,7 +134,7 @@ export class Adb {
   /**
    * True when commands go to an adb server on another host (a non-loopback `-H` or
    * `ANDROID_ADB_SERVER_ADDRESS`, or an inherited `ADB_SERVER_SOCKET` that is not a loopback `tcp:`
-   * address): host paths are not the server's.
+   * address, each where adb goes by it): host paths are not the server's.
    */
   get remoteServer(): boolean {
     return this.remote;

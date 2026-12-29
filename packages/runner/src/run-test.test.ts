@@ -1278,6 +1278,25 @@ test('a check is shown the screen from before an action that changed no element 
   }
 });
 
+test('the screen after a check\'s own first wait is listed when it was seen, after the older waited screens', async () => {
+  const t = compiled([], { steps: [action('Tap Next'), action('Wait for the list')], expected_state: [action('A "Saved" toast')] });
+  // The step waits three times, the check three times: a waited screen is older and one newer than its first.
+  const turns = [tap(), done(), wait(), wait(), wait(), done(), wait(), wait(), wait(), done()];
+  // Look n, counted from the tap, lists "Screen n": each lists something new.
+  const looks = Object.fromEntries(Array.from({ length: 14 }, (_, i) => [i + 1, `Screen ${i + 1}@${101 + i}`]));
+  const s = setup([...turns, verdictPass()], { test: t });
+  const res = await runTest({ test: t, driver: new ToastDriver(looks), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected: true });
+  assert.equal(res.status, 'passed', res.message);
+  // The check's last planner turn and the verifier.
+  for (const call of s.calls.slice(-2)) {
+    const text = userText(call);
+    const listed = [...text.matchAll(/"Screen (\d+)"/g)].map((m) => Number(m[1]));
+    assert.match(text, /after (this check's first wait|the first wait of this check)/);
+    assert.deepEqual(listed, [...listed].sort((a, b) => a - b));
+    assert.match(text, /after (this check's first wait|the first wait of this check)[\s\S]*?"Screen 7"[\s\S]*Screen seen while waiting[\s\S]*"Screen 8"/);
+  }
+});
+
 test('the check after a step that only waited keeps the screenshot of its own first wait', async () => {
   const t = compiled([], { steps: [action('Tap Next'), action('Wait for the list')], expected_state: [action('A "Saved" toast')] });
   const turns = [tap(), done(), wait(), done(), wait(), wait(), wait(), done()];

@@ -694,7 +694,7 @@ test('over the budget the screenshots go in the order compared, after the first 
   assert.deepEqual(shotsByBudget(planned.tokens, (budget) => {
     const fit = fitPlannerPrompt(planner, [], cap(budget));
     return fit.ok ? plannerMessage({ ...planner, ...fit.value }) : undefined;
-  }), ['7,8,4,3', '7,4,3', '3']);
+  }), ['7,4,8,3', '7,4,3', '3']);
 
   const checked = { goal: 'g', observation: screen(3, 150), before: screen(1), finished: screen(7), first: screen(8), waits: [screen(4)], platform: 'android' as const };
   const full = fitVerifierPrompt(checked);
@@ -702,7 +702,7 @@ test('over the budget the screenshots go in the order compared, after the first 
   assert.deepEqual(shotsByBudget(full.tokens, (budget) => {
     const fit = fitVerifierPrompt(checked, cap(budget));
     return fit.ok ? verifierMessage({ ...checked, ...fit.value }) : undefined;
-  }), ['7,8,4,3', '7,4,3', '7,3', '3']);
+  }), ['7,4,8,3', '7,4,3', '7,3', '3']);
 });
 
 test('a check does not take the first-wait screen of an earlier look for its own', async () => {

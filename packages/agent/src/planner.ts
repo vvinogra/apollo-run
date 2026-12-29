@@ -339,6 +339,8 @@ export interface ActionScreens {
    * which keeps its screenshot as `after` does.
    */
   first?: Observation;
+  /** With `first`: how many of `waits`, the newest ones, were seen after it. The others are older. */
+  sinceFirst?: number;
 }
 
 export interface PlanInput {
@@ -365,7 +367,7 @@ export interface PlanInput {
   /** The turn only checks the screen (FlashStepInput.observeOnly); the planner is told so. */
   observeOnly?: boolean;
   /** With observeOnly: the screens around the last action of the step before (FlashStepInput.ended). */
-  ended?: Pick<ActionScreens, 'before' | 'after' | 'waits' | 'drawn' | 'waited' | 'first'>;
+  ended?: Pick<ActionScreens, 'before' | 'after' | 'waits' | 'drawn' | 'waited' | 'first' | 'sinceFirst'>;
   /**
    * Whether `ended.after` is shown with its screenshot (default true). False: its element list only,
    * which the context budget falls back to when the prompt would not fit otherwise.
@@ -496,25 +498,29 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
     if (Buffer.compare(input.ended.after.screenshot, input.observation.screenshot) === 0) parts.push({ type: 'text', text: `${head}\n\nThe screenshot ${end} is the current screenshot.` });
     else if (input.endedScreenshot === false) parts.push({ type: 'text', text: head });
     else parts.push({ type: 'text', text: `${head}\n\nScreenshot ${end}:` }, after.image);
-    const { first } = input.ended;
-    if (first) {
+    const { first, sinceFirst = 0, waits = [] } = input.ended;
+    const ownFirst = (): void => {
+      if (!first) return;
       const seen = listed(first);
       // On a dense screen a list said twice costs more than the screenshot. Only the lists this message
       // holds count: of the current screen it holds the interactive elements (`current`).
-      const said = [before, after, ...(input.ended.waits ?? []).map(listed), current].some((o) => o.text === seen.text);
+      const said = [before, after, ...waits.map(listed), current].some((o) => o.text === seen.text);
       const list = said ? undefined : seen.text;
       if (input.endedScreenshot === false || input.firstScreenshot === false) {
         if (list) parts.push({ type: 'text', text: `Screen after this check's first wait (element list only):\n${list}` });
       } else if (list) parts.push({ type: 'text', text: `Screen after this check's first wait:\n${list}\n\nScreenshot after this check's first wait:` }, seen.image);
       else parts.push({ type: 'text', text: 'Screenshot after this check\'s first wait, which lists no new element:' }, seen.image);
-    }
-    const waits = input.ended.waits ?? [];
+    };
+    // Where it was seen: the screens read as oldest first.
+    const firstAt = Math.max(0, waits.length - sinceFirst);
     for (const [i, obs] of waits.entries()) {
+      if (i === firstAt) ownFirst();
       const seen = listed(obs);
       // As the verifier: the newest keeps its screenshot, for what is drawn but in no element list.
       if (input.endedScreenshot === false || i < waits.length - 1) parts.push({ type: 'text', text: `Screen seen while waiting since (element list only):\n${seen.text}` });
       else parts.push({ type: 'text', text: `Screen seen while waiting since:\n${seen.text}\n\nScreenshot seen while waiting since:` }, seen.image);
     }
+    if (firstAt === waits.length) ownFirst();
     if (drawn.length) {
       parts.push({ type: 'text', text: `${DRAWN_RULE}\n\nScreenshot ${was}:` }, before.image);
       for (const seen of drawn) if (seen !== input.ended.after && seen !== first) parts.push({ type: 'text', text: 'Screenshot seen while waiting since:' }, listed(seen).image);

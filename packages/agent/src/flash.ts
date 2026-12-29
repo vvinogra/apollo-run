@@ -638,13 +638,16 @@ export function screensAfter(
   if (!last) return undefined;
   let waits = last.waits ?? [];
   let drawn = last.drawn ?? [];
+  let added = 0;
   for (const seen of [before, after]) {
     // By the elements alone: on an opaque screen the fingerprint holds the pixels too.
     const print = elementFingerprint(seen);
-    if ([last.before, last.after, ...waits].every((o) => elementFingerprint(o) !== print)) waits = [...waits, seen].slice(-MAX_WAIT_SCREENS);
-    else if ([last.before, last.after, ...waits, ...drawn].every((o) => !samePixels(o, seen))) drawn = [...drawn, seen].slice(-MAX_DRAWN_SCREENS);
+    if ([last.before, last.after, ...waits].every((o) => elementFingerprint(o) !== print)) {
+      waits = [...waits, seen].slice(-MAX_WAIT_SCREENS);
+      added++;
+    } else if ([last.before, last.after, ...waits, ...drawn].every((o) => !samePixels(o, seen))) drawn = [...drawn, seen].slice(-MAX_DRAWN_SCREENS);
   }
-  return { ...last, waits, drawn };
+  return { ...last, waits, drawn, ...(last.first ? { sinceFirst: (last.sinceFirst ?? 0) + added } : {}) };
 }
 
 /** Usage a model error reports for calls that were charged before it failed. */
@@ -1026,7 +1029,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   let ownWait = input.observeOnly === true && input.ended?.waited === true;
   // An earlier look's own first wait is not this one's: `ended` may carry it.
   if (lastAct?.first) {
-    const { first: _earlier, ...screens } = lastAct;
+    const { first: _earlier, sinceFirst: _since, ...screens } = lastAct;
     lastAct = screens;
   }
   /**
@@ -1042,6 +1045,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
     const shown = [before, after, now, ...(first ? [first] : [])];
     const waits: Observation[] = [];
     for (const seen of lastAct.waits ?? []) if ([...shown, ...waits].every((o) => differs(seen, o))) waits.push(seen);
+    const later = lastAct.sinceFirst ? (lastAct.waits ?? []).slice(-lastAct.sinceFirst) : [];
+    const sinceFirst = waits.filter((seen) => later.includes(seen)).length;
     // `first` stays among the drawn ones, so the screen from before is still sent to compare it with.
     const drawn = (lastAct.drawn ?? [])
       .map((seen) => (first && samePixels(seen, first) ? first : seen))
@@ -1052,7 +1057,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       if (kept && !drawn.includes(kept) && elementFingerprint(before) === elementFingerprint(kept) && !samePixels(before, kept) && !samePixels(kept, now)) drawn.unshift(kept);
     }
     if (input.observeOnly && !first && !waits.length && !drawn.length && !(changed && differs(after, now))) return undefined;
-    return { before, after, changed, waits, drawn, ...(first ? { first } : {}), ...(waited ? { waited } : {}) };
+    return { before, after, changed, waits, drawn, ...(first ? { first, sinceFirst } : {}), ...(waited ? { waited } : {}) };
   };
   try {
     signal.throwIfAborted();
@@ -1180,7 +1185,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
             ...(act?.waits?.length ? { waits: act.waits } : {}),
             ...(act?.drawn?.length ? { drawn: act.drawn } : {}),
             ...(act?.drawn?.includes(act.after) ? { drawnEnd: act.after } : {}),
-            ...(act?.first ? { first: act.first } : {}),
+            ...(act?.first ? { first: act.first, sinceFirst: act.sinceFirst ?? 0 } : {}),
             ...(input.expected !== undefined ? { expected: input.expected } : {}),
             ...(input.earlier ? { earlier: input.earlier } : {}),
             ...(input.platform ? { platform: input.platform } : {}),

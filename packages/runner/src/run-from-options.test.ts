@@ -901,3 +901,14 @@ test('what cleanup could not do is said when the device reset fails too', async 
   await w.run({ paths: ['a.yaml'] }, { pool: () => ({ ...pool(), release }) });
   assert.match(w.stderr.text, /^warning: releasing device sim-1 after test a: cleanup restore appearance: no such luck$/m);
 });
+
+test('a driver that did not stop is warned about once, by the failed reset', async (t) => {
+  const w = await world(t, { '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n' });
+  const { pool } = iosPool();
+  const stuck = new Error('cleanup runner: the XCTest runner did not stop: no answer');
+  const release = async (): Promise<void> => {
+    throw new DeviceResetError('sim-1', `the on-device driver did not stop: ${stuck.message}`, { cause: new AggregateError([stuck]) });
+  };
+  await w.run({ paths: ['a.yaml'] }, { pool: () => ({ ...pool(), release }) });
+  assert.equal(w.stderr.text.split('the XCTest runner did not stop').length - 1, 1, w.stderr.text);
+});

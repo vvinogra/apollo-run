@@ -236,3 +236,17 @@ test('listing for a platform names the steps it refuses, without making them pro
   assert.match(listing.warnings[0]!.message, /^line 3: this step fails on iOS/);
   assert.deepEqual((await listWorkspaceTests(workspaceAt(root))).warnings, []);
 });
+
+test('with each role\'s device known, a step that device refuses is warned about', async () => {
+  const t = await compile([
+    'name: T',
+    'devices: { a: {}, b: {} }',
+    'steps:',
+    '  - { device: { network: offline }, on: a }',
+    '  - { device: { network: offline }, on: b }',
+    '  - { device: { network: offline }, on: b, platform: android }',
+  ]);
+  const found = testWarnings(t, (role) => (role === 'b' ? 'ios' : 'android'));
+  assert.deepEqual(found.map((w) => w.source.line), [5]);
+  assert.match(found[0]!.message, /^this step fails on iOS \(.*\); limit it with platform: android$/);
+});

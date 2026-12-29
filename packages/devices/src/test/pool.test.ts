@@ -633,3 +633,35 @@ test('a dispose error while giving back a driver created during shutdown does no
   await assert.rejects(w, PoolClosedError);
   assert.deepEqual(pool.leased(), []);
 });
+
+test('a device behind an adb server on another computer is leased only when no other matches', async () => {
+  const far: DeviceInfo = { ...devices[0]!, remoteAdbHost: '192.0.2.2' };
+  const sim = devices[2]!;
+  const pool = poolWith([far, sim]);
+  const first = await pool.acquire({});
+  assert.equal(first.device.id, sim.id);
+  // While the other is busy, it is waited for: the far one could not be driven.
+  const second = pool.acquire({});
+  await pool.release(first);
+  assert.equal((await second).device.id, sim.id);
+  // Asked for by platform or id, or with the other away, it is still leased: its name may reach this computer.
+  const android = await pool.acquire({ platform: 'android' });
+  assert.equal(android.device.id, far.id);
+  await pool.releaseAll();
+  for (const list of [[far], [far, { ...sim, state: 'shutdown' as const }]]) {
+    const only = poolWith(list);
+    assert.equal((await only.acquire({})).device.id, far.id);
+    await only.releaseAll();
+  }
+  // Two roles of one test each get a device.
+  const both = poolWith([far, sim]);
+  const roles = await both.acquireMany([{}, {}]);
+  assert.deepEqual(roles.map((d) => d.device.id).sort(), [sim.id, far.id].sort());
+  await both.releaseAll();
+  // The role with a platform is leased first, also when both are given the same --device list.
+  const ids = [far.id, sim.id];
+  const named = poolWith([far, sim]);
+  const paired = await named.acquireMany([{ ids }, { ids, platform: 'ios' }]);
+  assert.deepEqual(paired.map((d) => d.device.id), [far.id, sim.id]);
+  await named.releaseAll();
+});

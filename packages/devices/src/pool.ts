@@ -487,15 +487,19 @@ export class LocalDevicePool implements DevicePool {
         this.throwIfClosing();
         if (filter.id && devices.length === 0) throw new Error(`device ${filter.id} not found`);
         if (filter.ids && devices.length === 0) throw new Error(`none of the devices ${filter.ids.join(', ')} is connected${filter.platform ? ` as an ${filter.platform} device` : ''}`);
-        const usable = devices.filter((d) => (d.state ?? 'ready') === 'ready' && !this.quarantined.has(d.id));
+        // A device behind an adb server on another computer is likely out of reach: it is taken only
+        // when no other matching device can be leased, now or once that one is free.
+        const near = devices.filter((d) => d.remoteAdbHost === undefined && leasable(d) && !this.quarantined.has(d.id));
+        const candidates = near.length > 0 ? near : devices;
+        const usable = candidates.filter((d) => (d.state ?? 'ready') === 'ready' && !this.quarantined.has(d.id));
         if (usable.length === 0 && devices.length > 0 && devices.every((d) => this.quarantined.has(d.id))) {
           throw new DeviceResetError(devices.map((d) => d.id).join(', '), `not leased again: ${devices.map((d) => this.quarantined.get(d.id)).join('; ')}`);
         }
         if (devices.length === 0) throw new Error(`no ${filter.platform ?? 'matching'} device connected`);
         if (usable.length === 0) {
           // Waiting only makes sense for a device that may become ready by itself.
-          const reasons = devices.map(notReadyReason).join('; ');
-          if (!devices.some((d) => d.state !== undefined && TRANSIENT_STATES.has(d.state))) {
+          const reasons = candidates.map(notReadyReason).join('; ');
+          if (!candidates.some((d) => d.state !== undefined && TRANSIENT_STATES.has(d.state))) {
             throw new Error(`no usable ${filter.platform ?? 'matching'} device: ${reasons}`);
           }
           notReadySince ??= Date.now();
@@ -854,7 +858,7 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
 
 /** How constrained a filter is, for leasing order: an id, then a platform, then anything. */
 function rank(f: DeviceFilter): number {
-  return f.id ? 0 : f.ids ? 1 : f.platform ? 2 : 3;
+  return f.id ? 0 : (f.ids ? 2 : 4) - (f.platform ? 1 : 0);
 }
 
 /**

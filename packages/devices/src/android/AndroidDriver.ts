@@ -255,7 +255,7 @@ export class AndroidDriver extends GrpcDriverBase {
     });
     // The driver's UiAutomation puts back the rotation it found as it goes, which can undo the restore
     // made while it lived. Added before the instrumentation's entry, so it runs after that one.
-    this.cleanup.add('restore rotation, once the driver stopped', async () => {
+    this.cleanup.add('rotation, once the driver stopped', async () => {
       if (!this.leaseSignal?.aborted) await this.rotationOnceStopped?.(AbortSignal.timeout(10_000));
     });
     // Not confirmed gone (still running, or adb could not tell): a dispose with reset quarantines the device.

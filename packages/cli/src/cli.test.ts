@@ -2128,6 +2128,7 @@ test('a second signal kills what the drivers run before the process exits, whate
     w.deps.exit = (code) => { events.push(`exit ${code}`); };
     w.deps.createPool = ({ signals }) => {
       signals.atExit(() => { events.push('runner killed'); });
+      signals.tellsWhatIsLeft(() => ['dev: cleanup restore system locales: not finished']);
       return {
         ...hangingPool(() => setImmediate(() => {
           w.signals.emit('SIGINT');
@@ -2142,6 +2143,7 @@ test('a second signal kills what the drivers run before the process exits, whate
     await main(['run'], w.deps);
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(events, ['runner killed', 'exit 130'], release);
+    assert.match(w.stderr.text, /^warning: dev: cleanup restore system locales: not finished$/m, release);
   }
 });
 

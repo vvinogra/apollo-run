@@ -304,6 +304,7 @@ function signalled(): { send(name: ShutdownSignal): void; done: Promise<number>;
       cwd: tmpdir(), home: '', stdin: new PassThrough(), stdout: new PassThrough(),
       stderr: { write: (s: string) => (log += s) }, signals, abort: abort.signal,
       hurryDrivers: () => { hurried++; },
+      whatIsLeft: () => ['dev: cleanup restore system locales: not finished'],
     },
     { closeTimeoutMs: 60_000 },
   );
@@ -322,6 +323,7 @@ test('runStdio: a second signal hurries the drivers, the one after it resolves a
   assert.equal(getEventListeners(run.abort.signal, 'abort').length, 0, 'the abort listener is removed');
   assert.match(run.log(), /SIGTERM while shutting down/);
   assert.match(run.log(), /SIGINT again; exiting now/);
+  assert.match(run.log(), /warning: dev: cleanup restore system locales: not finished/);
 });
 
 test('runStdio: a repeated SIGHUP, as a closing terminal sends it, is one request', TIMEOUT, async () => {

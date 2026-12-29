@@ -52,9 +52,9 @@ test('android: rotation settings are put back, and one that was never set is del
   await driver.perform({ type: 'rotate', orientation: 'landscape' });
   assert.equal(rpc.methods().filter((m) => m === 'setOrientation').length, 1);
   await driver.dispose();
-  assert.deepEqual(changes(host.adbCommands(), /^shell settings (put|delete)/), [
-    'shell settings delete system user_rotation', 'shell settings put system accelerometer_rotation 1',
-  ]);
+  // Once through the living driver's session, and again once the driver is stopped.
+  const put = ['shell settings delete system user_rotation', 'shell settings put system accelerometer_rotation 1'];
+  assert.deepEqual(changes(host.adbCommands(), /^shell settings (put|delete)/), [...put, ...put]);
 });
 
 /** An Android driver whose stored locale list follows what `setLocale` last wrote. */

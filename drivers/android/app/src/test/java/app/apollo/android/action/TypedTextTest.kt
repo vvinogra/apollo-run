@@ -942,22 +942,39 @@ class TypedTextTest {
         private val takes: Boolean = true,
         /** A toast or an error that is gone after the first pause. */
         private val flash: Boolean = false,
+        /** How many pauses a set text takes to show. */
+        private val slow: Int = 0,
     ) : BlindScreen {
         val set = mutableListOf<String>()
-        private var pauses = 0
+        var pauses = 0
+            private set
+        var looks = 0
+            private set
+        private var pending: (() -> Unit)? = null
+        private var due = 0
 
         override fun fields() = now
 
-        override fun changed() = changes || (flash && pauses == 0)
+        override fun changed(): Boolean {
+            looks++
+            return changes || (flash && pauses == 0)
+        }
 
         override fun set(id: Any, text: String): Boolean {
             set.add(text)
-            if (takes) now = now.map { if (it.id == id) it.copy(text = text) else it }
+            val apply = { now = now.map { if (it.id == id) it.copy(text = text) else it } }
+            if (takes) {
+                if (slow == 0) apply() else {
+                    pending = apply
+                    due = pauses + slow
+                }
+            }
             return true
         }
 
         override fun pause() {
             pauses++
+            if (pauses == due) pending?.invoke()
         }
     }
 
@@ -992,6 +1009,20 @@ class TypedTextTest {
         val screen = FakeScreen(listOf(field("Hi wolrd!")))
         blindly(screen, "world", listOf(field("Hi !", focused = false)))
         assertEquals(listOf("Hi world!"), screen.set)
+    }
+
+    @Test
+    fun blindKeysOutOfOrderAreSetInAFieldThatShowsItLate() {
+        val screen = FakeScreen(listOf(field("wolrd")), slow = 3)
+        blindly(screen, "world", listOf(field("", focused = false)))
+        assertEquals(listOf("world"), screen.set)
+    }
+
+    @Test
+    fun aStillScreenWithNoFieldIsNotLookedAtInEveryRound() {
+        val screen = FakeScreen(emptyList())
+        failure { blindly(screen, before = emptyList()) }
+        assertTrue("${screen.looks} looks in ${screen.pauses} rounds", screen.looks <= 6)
     }
 
     @Test
@@ -1059,7 +1090,9 @@ class TypedTextTest {
     fun blindTypingOfACodeSplitOverBoxesIsJudgedAcrossThem() {
         fun boxes(digits: String, focus: Int) = (0..5).map { field(digits.getOrNull(it)?.toString().orEmpty(), it, it == focus) }
         val empty = boxes("", -1)
-        blindly(FakeScreen(boxes("123456", 5)), "123456", empty)
+        val whole = FakeScreen(boxes("123456", 5))
+        blindly(whole, "123456", empty)
+        assertEquals(0, whole.pauses)
         assertEquals(
             "5 of the 6 characters arrived in a field that took focus while they were typed",
             failure { blindly(FakeScreen(boxes("12346", 4)), "123456", empty) },

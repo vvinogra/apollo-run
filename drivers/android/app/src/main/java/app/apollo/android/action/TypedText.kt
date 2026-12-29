@@ -204,6 +204,9 @@ interface BlindScreen {
 /** How long, in pauses, what was typed blindly is waited for. */
 private const val BLIND_ROUNDS = 20
 
+/** In how many of those the screen is looked at once: a picture takes long, and the call has a deadline. */
+private const val ROUNDS_A_LOOK = 5
+
 /** What a field holds that it did not: [text], at [at]. */
 private class New(val field: FieldText, val text: String, val at: Int)
 
@@ -246,7 +249,9 @@ private fun holdsWhole(before: FieldText?, now: FieldText, value: String): Boole
 fun checkBlindTyping(screen: BlindScreen, before: List<FieldText>, value: String, log: (String) -> Unit) {
     val was = before.associateBy { it.id }
     fun seen() = screen.fields().filter { it.id in was || it.focused }
-    fun whole(fields: List<FieldText>) = fields.any { holdsWhole(was[it.id], it, value) }
+    // In one field, or split over several.
+    fun whole(fields: List<FieldText>) = fields.any { holdsWhole(was[it.id], it, value) } ||
+        fields.joinToString("") { newText(was[it.id], it).text } == value
     var fields = seen()
     if (whole(fields)) return
     // Looked at as the keys land too: a toast or an error they brought up may be gone later.
@@ -256,7 +261,7 @@ fun checkBlindTyping(screen: BlindScreen, before: List<FieldText>, value: String
     while (rounds++ < BLIND_ROUNDS && !whole(fields) && !(fields.isEmpty() && changed)) {
         screen.pause()
         fields = seen()
-        if (fields.isEmpty()) changed = changed || screen.changed()
+        if (fields.isEmpty() && rounds % ROUNDS_A_LOOK == 0) changed = changed || screen.changed()
     }
     if (whole(fields)) return
 
@@ -286,8 +291,10 @@ fun checkBlindTyping(screen: BlindScreen, before: List<FieldText>, value: String
             val right = field.text.replaceRange(one.at, one.at + one.text.length, value)
             log("typed text: keys arrived out of order in a field that took focus on the way; setting the text")
             check(screen.set(field.id, right)) { failed }
-            screen.pause()
-            check(screen.fields().firstOrNull { it.id == field.id }.let { it == null || it.text == right }) { failed }
+            fun shown() = screen.fields().firstOrNull { it.id == field.id }.let { it == null || it.text == right }
+            var waited = 0
+            while (waited++ < BLIND_ROUNDS && !shown()) screen.pause()
+            check(shown()) { failed }
         }
         TypedText.CUT_OFF, TypedText.GAPPED -> {
             // A text with a line break is pasted in one go, and a field may drop what formats a number:

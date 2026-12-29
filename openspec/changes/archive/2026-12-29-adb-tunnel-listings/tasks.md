@@ -1,0 +1,4 @@
+- [x] Put what to do first in the driver error, with tests
+- [x] Find a tunneled server for listings and `doctor`, with tests
+- [x] Choose devices in `run_tests` and `acquire_device` as the pool does, with tests
+- [x] Update docs and add a changeset

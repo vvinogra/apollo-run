@@ -26,6 +26,19 @@ export interface DeviceInfo {
    * driver's port opens. The pool still leases the device: that name may reach this computer.
    */
   remoteAdbHost?: string;
+  /**
+   * Android: its adb server counts as local, yet opens its forwards elsewhere (a tunnel), so no
+   * driver can be reached. Set only by a listing that asked (`ListOptions.checkTunnel`).
+   */
+  adbTunneled?: boolean;
+}
+
+export interface ListOptions {
+  /**
+   * For telling a user of the devices: also find out whether a local adb server is tunneled
+   * (`DeviceInfo.adbTunneled`), which makes a forward on one device and removes it again.
+   */
+  checkTunnel?: boolean;
 }
 
 export interface Point { x: number; y: number }
@@ -414,7 +427,7 @@ export interface DevicePool {
    * The devices discovery finds, in every state (only `leasable` ones can be leased or waited
    * for). `signal` cancels the listing: an abort rejects instead of waiting out the tools' timeouts.
    */
-  list(signal?: AbortSignal): Promise<DeviceInfo[]>;
+  list(signal?: AbortSignal, opts?: ListOptions): Promise<DeviceInfo[]>;
   acquire(filter: DeviceFilter, signal?: AbortSignal, opts?: AcquireOptions): Promise<Driver>;
   /** Lease one device per filter, all or none, in filter order (multi-device tests). */
   acquireMany?(filters: readonly DeviceFilter[], signal?: AbortSignal): Promise<Driver[]>;

@@ -64,7 +64,7 @@ export const listDevicesTool = defineTool({
   hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async run(input, ctx) {
     const pool = ctx.runs.pool();
-    const devices = await pool.list();
+    const devices = await pool.list(undefined, { checkTunnel: true });
     const leased = new Set(pool.leased?.() ?? []);
     const host = ctx.runs.host.active;
     return {

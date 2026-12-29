@@ -63,7 +63,7 @@ import {
   type StepAction,
   type TargetGrounding,
 } from '@apollo-run/agent';
-import { DEFAULT_READINESS_TIMEOUT_MS, IOS_LAUNCH_TIMEOUT_MS, SPRINGBOARD, iosSystemAlerts, readinessTimeoutFromEnv, usableDevices, isWirelessAdbSerial, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type Platform, type Point, type UiNode } from '@apollo-run/devices';
+import { DEFAULT_READINESS_TIMEOUT_MS, IOS_LAUNCH_TIMEOUT_MS, SPRINGBOARD, iosSystemAlerts, readinessTimeoutFromEnv, preferNear, usableDevices, isWirelessAdbSerial, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type Platform, type Point, type UiNode } from '@apollo-run/devices';
 import type { Env } from '@apollo-run/providers';
 import { ALLOW_NAMES, withBuildAppIds } from '@apollo-run/runner';
 import { createRedactor, REDACTED, secretForms } from '@apollo-run/security';
@@ -830,18 +830,18 @@ export class HostSessions {
     }
     const leased = new Set(pool.leased?.() ?? []);
     // A device the pool never waits for (shut down, unauthorized) or never leases again (quarantined
-    // after its reset failed) is no alternative to a busy one, nor a device to pin.
-    const busy = matching.filter((d) => leased.has(d.id));
-    const free = usableDevices(matching, pool).filter((d) => !leased.has(d.id));
+    // after its reset failed) is no alternative to a busy one, nor a device to pin. As the pool
+    // chooses, one behind an adb server that counts as remote is none while there is a nearer one.
+    const usable = new Set(usableDevices(matching, pool));
+    const choice = preferNear(matching.filter((d) => leased.has(d.id) || usable.has(d)));
+    const busy = choice.filter((d) => leased.has(d.id));
+    const free = choice.filter((d) => !leased.has(d.id));
     if (free.length === 0 && busy.length > 0) {
       const every = busy.length === matching.length ? 'every matching device' : 'every usable matching device';
       const which = busy.length === 1 ? `device ${busy[0]!.id} is` : `${every} (${busy.map((d) => d.id).join(', ')}) is`;
       throw new HostRefusal(`${which} in use by a run of this server; wait for the run to end (get_run) or stop it (stop_run), then acquire again`, 'busy');
     }
-    const readies = free.filter((d) => (d.state ?? 'ready') === 'ready');
-    // One behind an adb server that counts as remote is likely out of reach, so any other comes
-    // first; it is still tried when there is no other, as that name may reach this computer.
-    const ready = readies.find((d) => d.remoteAdbHost === undefined) ?? readies[0];
+    const ready = free.find((d) => (d.state ?? 'ready') === 'ready');
     // None ready: the pool waits for a booting one, or says why none can be used.
     return ready ? { ...filter, id: ready.id } : filter;
   }

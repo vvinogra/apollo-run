@@ -274,14 +274,16 @@ export class Adb {
   }
 
   /**
-   * Forward a free port of this computer, adb's choice, to the device's `devicePort`, and return it:
-   * how network capture reaches a server on the device. Not cancellable, so that the port adb chose
-   * is always known and can be removed.
+   * Forward a free port, adb's choice (on the server's computer), to the device's TCP port or
+   * socket `to`, and return it: how network capture reaches a server on the device, and how a
+   * tunneled adb server is found out. Not cancellable, so that the port adb chose is always known
+   * and can be removed.
    */
-  async forwardAnyPort(serial: string, devicePort: number): Promise<number> {
-    assertPort(devicePort);
-    const out = (await this.checked(serial, ['forward', 'tcp:0', `tcp:${devicePort}`], { timeoutMs: 15_000 })).trim();
-    if (!/^\d+$/.test(out) || Number(out) === 0 || Number(out) > 65535) throw new Error(`adb forward tcp:0 tcp:${devicePort} did not print the port it chose: ${JSON.stringify(out.slice(0, 100))}`);
+  async forwardAnyPort(serial: string, to: number | `localabstract:${string}`, timeoutMs = 15_000): Promise<number> {
+    if (typeof to === 'number') assertPort(to);
+    const remote = typeof to === 'number' ? `tcp:${to}` : to;
+    const out = (await this.checked(serial, ['forward', 'tcp:0', remote], { timeoutMs })).trim();
+    if (!/^\d+$/.test(out) || Number(out) === 0 || Number(out) > 65535) throw new Error(`adb forward tcp:0 ${remote} did not print the port it chose: ${JSON.stringify(out.slice(0, 100))}`);
     return Number(out);
   }
 

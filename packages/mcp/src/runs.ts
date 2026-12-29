@@ -12,7 +12,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { Profile, StructuredLlm } from '@apollo-run/agent';
-import { createDevicePool, usableDevices, type DeviceInfo, type DevicePool } from '@apollo-run/devices';
+import { createDevicePool, preferNear, usableDevices, type DeviceInfo, type DevicePool } from '@apollo-run/devices';
 import { createLlmClient, type CostMeter, type Env, type ProvidersConfig } from '@apollo-run/providers';
 import {
   defaultUserConfigPath,
@@ -763,17 +763,20 @@ export class RunService {
     for (const test of plan.selected) {
       for (const need of deviceNeeds(test, request.platform)) {
         const platforms: readonly string[] | undefined = need.platform ? [need.platform] : appPlatforms.length ? appPlatforms : undefined;
-        const matching = devices.filter((d) => !platforms || platforms.includes(d.platform));
+        // As the pool chooses: a device behind a remote adb server is no alternative to a nearer one.
+        const all = devices.filter((d) => !platforms || platforms.includes(d.platform));
+        const matching = preferNear(all);
         if (matching.length === 0 || !matching.every((d) => d.id === id)) continue;
         const which = platforms?.length === 1 ? `${platforms[0]} ` : '';
         const why = need.from === 'test'
           ? ` (test ${test.id} runs on ${need.platform} only)`
           : need.from === 'role'
             ? ` (device role "${need.role}" of test ${test.id} runs on ${need.platform})`
-            : !need.platform && platforms ? ` (the env's app is ${platforms.join(' and ')} only)` : '';
+            : !need.platform && platforms?.length === 1 ? ` (the env's app is ${platforms[0]} only)` : '';
+        const where = matching.length < all.length ? ' not behind a remote adb server' : '';
         // A test id or role comes from a test file: scrubbed with the env's vault, as the run's reports are.
         throw new Error(plan.env.vault.scrub(
-          `the only ${which}device${why}, ${id}, is held by host session ${held.id} (acquire_device), ` +
+          `the only ${which}device${where}${why}, ${id}, is held by host session ${held.id} (acquire_device), ` +
             `so the run would wait for it; ${release}`,
         ));
       }

@@ -337,18 +337,21 @@ export class AndroidDriver extends GrpcDriverBase {
     return `adb's server counts as on another computer${this.adb.remoteHost ? ` (${this.adb.remoteHost})` : ''}`;
   }
 
-  /** A driver nothing answers for, with its forwarded port on another computer: say so. */
+  /**
+   * A driver nothing answers for, with its forwarded port on another computer: say so. What to do
+   * comes first: progress lines and summary.md show only the start of a message.
+   */
   private async whereThePortIs(e: unknown, signal?: AbortSignal): Promise<unknown> {
     if (!(e instanceof DriverNotReadyError) || e.reason !== 'grpc_unreachable') return e;
     let why: string;
     if (this.adb.remoteServer) {
-      why = `${this.elsewhere}: if it is one, \`adb forward\` opened the driver's port (${this.port}) there, and apollo-run connects to 127.0.0.1. Run apollo-run on that computer.`;
+      why = `run apollo-run where the adb server runs, as it counts as on another computer${this.adb.remoteHost ? ` (${this.adb.remoteHost})` : ''}. If it is one, \`adb forward\` opened the driver's port (${this.port}) there, and apollo-run connects to 127.0.0.1.`;
     } else if (await this.forwardOpenedElsewhere(signal)) {
-      why = `adb's server lists the forward of port ${this.port}, but nothing listens on it on this computer: the server seems to be reached through a tunnel or a forwarded port, from another computer, a container or a VM, and \`adb forward\` opens the driver's port over there. Run apollo-run where the adb server runs.`;
+      why = `adb's server seems to be reached through a tunnel: run apollo-run where the adb server runs. It lists the forward of port ${this.port}, but nothing listens on it on this computer, so the server is reached from another computer, a container or a VM, and \`adb forward\` opens the driver's port over there.`;
     } else {
       return e;
     }
-    return new DriverNotReadyError(e.reason, `${e.message.replace(/^driver not ready \(\w+\): /, '')}. ${why}`, { cause: e });
+    return new DriverNotReadyError(e.reason, `${why} ${e.message.replace(/^driver not ready \(\w+\): /, '')}`, { cause: e });
   }
 
   /**

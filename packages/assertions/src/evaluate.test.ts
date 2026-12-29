@@ -419,3 +419,20 @@ test('app_in_foreground with an id per platform takes the device platform\'s', a
   await assert.rejects(waitForAssertion(driver, { app_in_foreground: { android: 'a' } }, { platform: 'ios' }), /no app id for ios/);
   assert.equal(calls, 0);
 });
+
+test('not_visible: a hierarchy that holds only part of the screen is no reading', async () => {
+  const part = { ...obs([node({ text: 'Home' })]), hierarchyTruncated: true };
+  const r = evaluateAssertion({ not_visible: 'Login' }, part);
+  assert.deepEqual([r.passed, r.noReading], [false, true]);
+  assert.match(r.reason, /cannot tell whether "Login" is visible: the screen was read only in part/);
+  // What is in the part that was read counts, for and against.
+  assert.equal(evaluateAssertion({ not_visible: 'Home' }, part).noReading, undefined);
+  assert.equal(evaluateAssertion({ visible: 'Home' }, part).passed, true);
+  const d = fakeDevice(() => part);
+  const waited = await waitForAssertion(d.driver, { not_visible: 'Login' }, { timeoutMs: 600, now: d.now, sleep: d.sleep });
+  assert.deepEqual([waited.passed, waited.readings, waited.lastWasReading, waited.unconfirmed], [false, 0, false, undefined]);
+  // A whole read after partial ones still passes, on its own two readings.
+  const later = fakeDevice((t) => (t < 300 ? part : obs([node({ text: 'Home' })])));
+  const passed = await waitForAssertion(later.driver, { not_visible: 'Login' }, { timeoutMs: 1500, now: later.now, sleep: later.sleep });
+  assert.deepEqual([passed.passed, passed.attempts], [true, 3]);
+});

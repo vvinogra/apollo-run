@@ -638,3 +638,106 @@ test('a runner replaced mid-session is still asked to put the appearance and ori
   const restores = rpc.calls.slice(before).filter((c) => c.method === 'setAppearance' || c.method === 'setOrientation').map((c) => Object.values(c.req as object)[0]);
   assert.deepEqual(restores, ['ORIENTATION_UNSPECIFIED', 'APPEARANCE_UNSPECIFIED']);
 });
+
+const lostDriver = (): Error => Object.assign(new Error('14 UNAVAILABLE: Connection dropped'), { code: 14 });
+
+test('the simulated location is sent again to a runner that replaced the one it was set on', async () => {
+  const { driver, rpc } = makeDevice();
+  await driver.start();
+  await driver.perform({ type: 'set_location', lat: 52.52, lon: 13.405 });
+  let died = false;
+  rpc.on('getScreenshotAndHierarchy', () => {
+    if (!died) { died = true; throw lostDriver(); }
+    return { success: true, screenshot: 'AQID', hierarchy: IOS_HIERARCHY, screenWidth: 390, screenHeight: 844 };
+  });
+  const from = rpc.calls.length;
+  await driver.observe();
+  const after = rpc.calls.slice(from);
+  const sent = after.findIndex((c) => c.method === 'setLocation');
+  assert.ok(sent > 0 && sent < after.length - 1, `before the read is repeated: ${after.map((c) => c.method).join(' ')}`);
+  assert.deepEqual(after[sent]!.req, { latitude: 52.52, longitude: 13.405 });
+  // A runner that does not take it is no runner to go on with.
+  rpc.on('setLocation', () => ({ success: false, message: 'not authorized' }));
+  died = false;
+  await assert.rejects(driver.observe(), { message: 'set_location failed: the simulated location could not be set again on the restarted driver: not authorized' });
+  await driver.dispose();
+});
+
+test('a changed language alone starts no runner at release; an app launched after it does', async () => {
+  for (const launches of [false, true]) {
+    const { driver, rpc, host } = makeDevice();
+    await driver.start();
+    await driver.perform({ type: 'set_locale', locale: 'de_DE' });
+    if (launches) await driver.perform({ type: 'launch_app', appId: 'com.example.app' });
+    const before = spawned(host, 'xcodebuild').length;
+    let dead = true;
+    rpc.on('getDriverInfo', () => {
+      if (dead) { dead = false; throw lostDriver(); }
+      return { success: true, protocolVersion: 'apollo.driver/1', platform: 'ios', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: UDID };
+    });
+    const from = rpc.calls.length;
+    await driver.dispose();
+    assert.equal(spawned(host, 'xcodebuild').length - before, launches ? 1 : 0, `launched after it: ${launches}`);
+    assert.equal(rpc.calls.slice(from).some((c) => c.method === 'killApp'), launches);
+  }
+});
+
+test('Ctrl-C replaces a dead runner to stop the apps launched in a changed language, and sends no location', async () => {
+  const { driver, rpc, host, sig } = makeDevice();
+  await driver.start();
+  await driver.perform({ type: 'set_locale', locale: 'de_DE' });
+  await driver.perform({ type: 'launch_app', appId: 'com.example.app' });
+  await driver.perform({ type: 'set_location', lat: 52.52, lon: 13.405 });
+  const before = spawned(host, 'xcodebuild').length;
+  let dead = true;
+  rpc.on('getDriverInfo', () => {
+    if (dead) { dead = false; throw lostDriver(); }
+    return { success: true, protocolVersion: 'apollo.driver/1', platform: 'ios', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: UDID };
+  });
+  const from = rpc.calls.length;
+  await sig.signals.handle('SIGINT');
+  assert.equal(spawned(host, 'xcodebuild').length - before, 1);
+  assert.ok(rpc.calls.slice(from).some((c) => c.method === 'killApp'));
+  assert.ok(!rpc.calls.slice(from).some((c) => c.method === 'setLocation'), 'the runner that only restores is not sent the location');
+  await driver.dispose();
+});
+
+test('a runner that is hung at release is replaced, so that the restores are made', async () => {
+  const { driver, rpc, host } = makeDevice();
+  await driver.start();
+  await driver.perform({ type: 'set_appearance', mode: 'dark' });
+  const hung = (): boolean => spawned(host, 'xcodebuild').length === 1;
+  rpc.on('getDriverInfo', () => {
+    if (hung()) throw Object.assign(new Error('4 DEADLINE_EXCEEDED'), { code: 4 });
+    return { success: true, protocolVersion: 'apollo.driver/1', platform: 'ios', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: UDID };
+  });
+  rpc.on('setAppearance', () => {
+    if (hung()) throw Object.assign(new Error('4 DEADLINE_EXCEEDED'), { code: 4 });
+    return { success: true };
+  });
+  await driver.dispose();
+  assert.equal(spawned(host, 'xcodebuild').length, 2);
+});
+
+test('what the iOS driver says about a text that did not arrive is passed on', async () => {
+  const { driver, rpc } = makeDevice();
+  await driver.start();
+  rpc.on('enterText', () => ({ success: true, message: 'the field reads as it did before typing' }));
+  assert.deepEqual(await driver.perform({ type: 'input_text', text: 'abc' }), { note: 'the field reads as it did before typing' });
+  let limit = 0;
+  rpc.on('enterText', (_req, opts) => { limit = opts?.timeoutMs ?? 0; return { success: true }; });
+  assert.equal(await driver.perform({ type: 'input_text', text: 'abc' }), undefined);
+  assert.ok(limit >= 60_000, `a very deep screen takes seconds to read, several times over: ${limit}`);
+  await driver.dispose();
+});
+
+test('a screen the driver read only in part is marked so', async () => {
+  const { driver, rpc } = makeDevice();
+  await driver.start();
+  const reply = { success: true, screenshot: 'AQID', hierarchy: IOS_HIERARCHY, screenWidth: 390, screenHeight: 844 };
+  rpc.on('getScreenshotAndHierarchy', () => ({ ...reply, hierarchyTruncated: true }));
+  assert.equal((await driver.observe()).hierarchyTruncated, true);
+  rpc.on('getScreenshotAndHierarchy', () => ({ ...reply, hierarchyTruncated: false }));
+  assert.equal('hierarchyTruncated' in await driver.observe(), false);
+  await driver.dispose();
+});

@@ -94,6 +94,12 @@ export abstract class GrpcDriverBase implements Driver {
   private inNewLanguage: Set<string> | undefined;
   /** Set once a restore was registered that the on-device driver has to make (reviveForRestores). */
   protected restoresNeedDriver = false;
+  /** Set by an adapter whose apps launched in a changed language only the on-device driver can stop. */
+  protected driverStopsApps = false;
+  /** Set once dispose began: a driver started from here on serves the restores only. */
+  protected releasing = false;
+  /** Set while the driver is mended after a launch the caller gave up on: the next call waits for it. */
+  private mending: Promise<void> | null = null;
   /**
    * Per-driver secret passed to the on-device driver at launch and sent as
    * gRPC metadata on every call. The driver rejects calls without it, so
@@ -176,7 +182,8 @@ export abstract class GrpcDriverBase implements Driver {
   }
 
   async dispose(opts: DisposeOptions = {}): Promise<void> {
-    if (!this.disposed && this.restoresNeedDriver) await this.reviveForRestores();
+    this.releasing = true;
+    if (!this.disposed && this.restoresWaitForDriver()) await this.reviveForRestores();
     if (this.disposed) {
       if (opts.reset) throw new DeviceResetError(this.device.id, 'the driver was already disposed without a reset');
       return;
@@ -185,6 +192,7 @@ export abstract class GrpcDriverBase implements Driver {
     const errors = await this.cleanup.runAll();
     // A restart that was in flight stops at its next lifetime check; anything
     // it registered before that is cleaned up here.
+    await this.mending;
     await this.restarting?.catch(() => undefined);
     if (this.cleanup.size > 0) errors.push(...(await this.cleanup.runAll()));
     this.rpc.close();
@@ -307,6 +315,7 @@ export abstract class GrpcDriverBase implements Driver {
       foregroundApp: res.foregroundApp || this.foregroundFromHierarchy(res.hierarchy),
       takenAt: Date.now(),
       screen: { width: res.screenWidth, height: res.screenHeight },
+      ...(res.hierarchyTruncated ? { hierarchyTruncated: true } : {}),
     };
   }
 
@@ -360,6 +369,36 @@ export abstract class GrpcDriverBase implements Driver {
     return { ...obs, stable: res.stable, waitedMs: res.waitedMs, polls: res.polls, observeMs: Math.max(0, totalMs - res.waitedMs), totalMs };
   }
 
+  /**
+   * A launch the caller gave up on may still be running, and one that hangs holds the on-device driver
+   * for good. Unless the driver answers, `endApp` and a restart follow, behind the cancelled call; the
+   * calls after it wait for both. Nothing is touched once the driver or its lease is gone.
+   */
+  protected mendAfterAbandonedLaunch(endApp: (signal: AbortSignal) => Promise<void>): void {
+    // Every call waits for a mend, so a launch given up on while one runs never reached the driver.
+    if (this.mending || this.isShutDown()) return;
+    const generation = this.generation;
+    const signal = this.lifetime.signal;
+    this.mending = (async () => {
+      try {
+        await this.rpc.call('getDriverInfo', {}, { timeoutMs: 5_000, signal });
+        return;
+      } catch {
+        // Held by the launch, or gone with it.
+      }
+      if (this.isShutDown()) return;
+      // The app first: a new runner could not read a screen held by an app that answers nothing.
+      await endApp(signal).catch(() => undefined);
+      // A restart that fails is reported by the next call, which finds no driver.
+      await this.restartOnce(undefined, generation).catch(() => undefined);
+    })().finally(() => { this.mending = null; });
+  }
+
+  /** Wait until the driver is mended, or the caller gives up. */
+  protected async mended(signal?: AbortSignal): Promise<void> {
+    if (this.mending) await unlessAborted(this.mending, signal);
+  }
+
   /** What a failed `launchApp` call ends with. An adapter that can say more, or mend the driver, does. */
   protected async launchError(e: unknown, _appId: string, _signal: AbortSignal | undefined): Promise<unknown> {
     return e;
@@ -391,10 +430,14 @@ export abstract class GrpcDriverBase implements Driver {
         assertFinite('long_press target', action.target.x, action.target.y);
         await this.write('longPress', { point: round(action.target), durationMs: action.durationMs ?? 1000 }, signal);
         return;
-      case 'input_text':
-        // The driver types a text a second time when characters went missing: a long one needs longer.
-        await this.write('enterText', { value: action.text, shouldEraseText: action.clear ?? false }, signal, 30_000 + action.text.length * 50);
-        return;
+      case 'input_text': {
+        // The driver types a text a second time when characters went missing: a long one needs longer,
+        // and so does iOS, which takes seconds for each read of a very deep screen.
+        const limit = (this.device.platform === 'ios' ? 60_000 : 30_000) + action.text.length * 50;
+        const typed = await this.write('enterText', { value: action.text, shouldEraseText: action.clear ?? false }, signal, limit);
+        // iOS says here when nothing arrived; what an Android driver answers with is not for the caller.
+        return this.device.platform === 'ios' && typed.message ? { note: typed.message } : undefined;
+      }
       case 'erase_text':
         await this.write('eraseText', action.count !== undefined ? { count: action.count } : {}, signal);
         return;
@@ -466,6 +509,7 @@ export abstract class GrpcDriverBase implements Driver {
     const signal = this.withLease(opts.signal);
     opts = { ...opts, ...(signal ? { signal } : {}) };
     const callOpts = { timeoutMs: opts.timeoutMs, signal };
+    await this.mended(signal);
     const generation = this.generation;
     try {
       return await this.rpc.call(method, req, callOpts);
@@ -477,7 +521,8 @@ export abstract class GrpcDriverBase implements Driver {
   }
 
   private async cleanUpForSignal(): Promise<void> {
-    if (this.restoresNeedDriver) {
+    this.releasing = true;
+    if (this.restoresWaitForDriver()) {
       const revived = this.reviveForRestores();
       const limit = this.signals.exitAfterMs;
       // Where the signal ends the process, half of the time is left for the cleanup itself.
@@ -487,6 +532,11 @@ export abstract class GrpcDriverBase implements Driver {
     }
     const errors = await this.cleanup.runAll();
     if (errors.length > 0) throw new Error(errors.map((e) => e.message).join('; '));
+  }
+
+  /** Whether a restore that release makes goes through the on-device driver, which must then be alive. */
+  private restoresWaitForDriver(): boolean {
+    return this.restoresNeedDriver || (this.driverStopsApps && !!this.inNewLanguage?.size);
   }
 
   /**
@@ -499,7 +549,8 @@ export abstract class GrpcDriverBase implements Driver {
     try {
       await this.rpc.call('getDriverInfo', {}, { timeoutMs: 5_000 });
     } catch (e) {
-      if (isDriverGone(e)) await this.restartOnce(undefined, generation).catch(() => undefined);
+      // A driver that no longer answers in time is as much use to the restores as a dead one.
+      if (isDriverGone(e) || (e as { code?: unknown }).code === 4 /* DEADLINE_EXCEEDED */) await this.restartOnce(undefined, generation).catch(() => undefined);
     }
   }
 
@@ -533,18 +584,7 @@ export abstract class GrpcDriverBase implements Driver {
     this.restarting ??= this.restartDriver(this.lifetime.signal)
       .then(() => { this.generation++; })
       .finally(() => { this.restarting = null; });
-    const shared = this.restarting;
-    if (!signal) return shared;
-    if (signal.aborted) throw abortError(signal);
-    let onAbort: (() => void) | undefined;
-    try {
-      await Promise.race([shared, new Promise<never>((_, reject) => {
-        onAbort = () => reject(abortError(signal));
-        signal.addEventListener('abort', onAbort, { once: true });
-      })]);
-    } finally {
-      if (onAbort) signal.removeEventListener('abort', onAbort);
-    }
+    await unlessAborted(this.restarting, signal);
   }
 
   /**
@@ -578,6 +618,7 @@ export abstract class GrpcDriverBase implements Driver {
    */
   protected async write<M extends RpcMethod>(method: M, req: RpcMap[M][0], signal?: AbortSignal, timeoutMs = 30_000): Promise<RpcMap[M][1]> {
     signal = this.withLease(signal);
+    await this.mended(signal);
     const generation = this.generation;
     let res: RpcMap[M][1];
     try {
@@ -624,6 +665,21 @@ export function toProtoArguments(args: Record<string, string> = {}): Record<stri
 /** The driver protocol's permission values: "allow", "deny" or "unset" (proto/apollo/driver.proto). */
 export function toProtoPermissions(perms: Record<string, PermissionState>): Record<string, string> {
   return Object.fromEntries(Object.entries(perms).map(([k, v]) => [k, v === 'grant' ? 'allow' : v === 'unset' ? 'unset' : 'deny']));
+}
+
+/** `shared` for every caller; a caller's `signal` only ends that caller's wait. */
+async function unlessAborted(shared: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (!signal) return shared;
+  if (signal.aborted) throw abortError(signal);
+  let onAbort: (() => void) | undefined;
+  try {
+    await Promise.race([shared, new Promise<never>((_, reject) => {
+      onAbort = () => reject(abortError(signal));
+      signal.addEventListener('abort', onAbort, { once: true });
+    })]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
 }
 
 export function isDriverGone(e: unknown): boolean {

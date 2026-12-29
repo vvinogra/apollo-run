@@ -223,6 +223,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       installedApps: () => this.simctl.listAppIds(this.udid),
       endApp: () => this.simctl.terminate(this.udid, appId),
       restartRunner: () => this.restartOnce(signal),
+      abandoned: () => this.mendAfterAbandonedLaunch(() => this.simctl.terminate(this.udid, appId)),
     }, signal);
   }
 

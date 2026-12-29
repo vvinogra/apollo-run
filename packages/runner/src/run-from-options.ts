@@ -577,8 +577,13 @@ export interface ResolvedRun {
   listError?: string;
   /** `--capture-network`, in a run: the capture, opened. A dry run only checks mitmdump. */
   capture?: RunNetworkCapture;
-  /** Writes the step warnings of `tests` for the platforms `on`, each one once a run. */
-  warnSteps(tests: readonly CompiledTest[], on: Parameters<typeof stepWarnings>[2]): void;
+  /**
+   * Writes the step warnings of `tests` for the platforms `on`, each one once a run. Returns those
+   * of them that the platform added, for the reports.
+   */
+  warnSteps(tests: readonly CompiledTest[], on: Parameters<typeof stepWarnings>[2]): { testId: string; message: string }[];
+  /** What `warnSteps` returned for the run's platform. */
+  planWarnings: readonly { testId: string; message: string }[];
   /** Masks the env's secrets (its vault). */
   scrub(text: string): string;
   /** A debug line (scrubbed, held until the env is loaded); undefined without `deps.debug`. */
@@ -843,15 +848,25 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
   // Before anything runs, and in a dry run: steps that will pass but do less than they read like.
   // Each is said once: without a run platform, the refused steps are known only test by test.
   const warned = new Set<string>();
-  const warnSteps = (tests: readonly CompiledTest[], on: Parameters<typeof stepWarnings>[2]): void => {
-    if (!workspace) return;
-    for (const w of stepWarnings(tests, workspace.root, on)) {
-      const line = `warning: ${scrub(printable(`${w.file}: ${w.message}`))}\n`;
-      if (!warned.has(line)) stderr.write(line);
-      warned.add(line);
+  const warnSteps = (tests: readonly CompiledTest[], on: Parameters<typeof stepWarnings>[2]): { testId: string; message: string }[] => {
+    const added: { testId: string; message: string }[] = [];
+    if (!workspace) return added;
+    for (const t of tests) {
+      // What is said of the test on any platform is in the reports already, as `load_warning` or,
+      // for a push the app never got, `push_not_delivered`: only what the platform adds is returned.
+      const onAny = new Set(stepWarnings([t], workspace.root).map((w) => `${w.file}: ${w.message}`));
+      for (const w of stepWarnings([t], workspace.root, on)) {
+        const message = `${w.file}: ${w.message}`;
+        const line = `warning: ${scrub(printable(message))}\n`;
+        if (warned.has(line)) continue;
+        warned.add(line);
+        stderr.write(line);
+        if (!onAny.has(message)) added.push({ testId: t.id, message });
+      }
     }
+    return added;
   };
-  if (plan) warnSteps(plan.selected, platform);
+  const planWarnings = plan ? warnSteps(plan.selected, platform) : [];
   if (plan && workspace) deps.onPlan?.(plan, workspace);
   for (const s of plan?.skipped ?? []) info(scrub(`skipped ${s.test.id}: ${s.reason}\n`));
 
@@ -985,6 +1000,7 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
     ...(listError !== undefined ? { listError } : {}),
     ...(capture ? { capture } : {}),
     warnSteps,
+    planWarnings,
     scrub,
     ...(debug ? { debug } : {}),
     info,
@@ -995,7 +1011,7 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
 export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsDeps): Promise<RunFromOptionsResult> {
   const { stdout, stderr, env, cwd } = deps;
   const resolved = await resolveRun(opts, deps);
-  const { artifactsDir, workspace, plan, platform, models, allow, tests, notRerun, problems, capture, warnSteps, scrub, debug, info } = resolved;
+  const { artifactsDir, workspace, plan, platform, models, allow, tests, notRerun, problems, capture, warnSteps, planWarnings, scrub, debug, info } = resolved;
   const vault = plan?.env.vault;
 
   const app = plan?.env.app ?? {};
@@ -1088,6 +1104,8 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       return {};
     } catch (err) {
       if (err instanceof DeviceResetError) {
+        // What cleanup could not do comes as the cause: the reset's reason does not say it.
+        if (err.cause instanceof AggregateError) warn(`releasing device ${who} after test ${testId}: ${err.cause.errors.map(messageOf).join('; ')}`);
         quarantined.set(driver.device.id, err.message);
         const message = `device ${who} is quarantined after test ${testId}, later tests do not use it: ${err.message}`;
         warn(message);
@@ -1255,13 +1273,12 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     acquireDriver: async (test, signal): Promise<DriverLease> => {
       const lease = await leaseTest(test, signal);
       // Without a run platform, what each step runs on is known only now.
-      if (!platform) {
-        warnSteps([test], (role) => {
-          const device = role === undefined ? lease : lease.devices?.[role];
-          return device?.platform ?? device?.driver.device?.platform;
-        });
-      }
-      return lease;
+      if (platform) return lease;
+      const refused = warnSteps([test], (role) => {
+        const device = role === undefined ? lease : lease.devices?.[role];
+        return device?.platform ?? device?.driver.device?.platform;
+      });
+      return refused.length ? { ...lease, stepWarnings: refused.map((w) => w.message) } : lease;
     },
     llm,
     budget: resolved.budget,
@@ -1279,6 +1296,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
         kind: 'spec', code: 'load_warning', testId: t.id, warning: true,
         message: `${workspace ? toPosix(path.relative(workspace.root, source.file)) : source.file}: ${source.line === undefined ? '' : `line ${source.line}: `}${message}`,
       }))),
+      ...planWarnings.map((w): RunProblem => ({ kind: 'spec', code: 'load_warning', warning: true, testId: w.testId, message: scrub(w.message) })),
     ],
     ...(workspace ? { filePathPrefix: toPosix(path.relative(workspace.root, workspace.testsDir)) } : {}),
     testOptions: {

@@ -327,9 +327,12 @@ export interface ActionScreens {
   changed: boolean;
   /** The screens seen around the waits that followed it, oldest first, that list new elements. */
   waits?: readonly Observation[];
-  /** Screens seen around those waits that list no new element and differ only in pixels, oldest first. */
+  /**
+   * Screens from after the action that list no new element and differ only in pixels, oldest first:
+   * seen around the waits, and `after` itself when the action changed no element.
+   */
   drawn?: readonly Observation[];
-  /** No action came first: `before`, and `after` with it, is the screen before the first wait. */
+  /** No action came first: `before` and `after` are those of a check's first wait. */
   waited?: boolean;
 }
 
@@ -434,7 +437,7 @@ const OBSERVE_ONLY_RULE = `This step only checks: answer done or failed from the
 /** The verifier's rule for a short-lived message, said to a check that looks after the step that made it. */
 const ENDED_RULE = 'The screens below are from the last action performed before this check: the screen it was performed on, the screen it ended on and any seen while waiting since. A short-lived message (a toast, a snackbar) that may be gone now counts as shown only when it is on a screen from after that action was performed, was not on the screen before it, and nothing on the current screen contradicts it. Judge everything else from the current screen.';
 const WAITED_RULE = 'The screens below were seen while waiting, with no other action before the wait: the screen before the first wait and those seen since. A short-lived message (a toast, a snackbar) that may be gone now counts as shown only when it is on one of the later ones, was not on the screen before the first wait, and nothing on the current screen contradicts it. Judge everything else from the current screen.';
-const DRAWN_RULE = 'Screenshots of screens seen while waiting that list no new element follow, after the one from before for comparison: a short-lived message drawn on one of them and not on the one from before was on screen.';
+const DRAWN_RULE = 'Some screens list no new element, so compare what is drawn: the screenshot from before follows, then any not shown above. A short-lived message drawn on a later one and not on the one from before was on screen.';
 
 /**
  * The user message: goal, history, policy, the earlier steps and what they kept, the planner's last plan and
@@ -474,17 +477,14 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
       ...(input.platform ? { platform: input.platform } : {}),
     });
     const { waited, drawn = [] } = input.ended;
-    const was = waited ? 'before the first wait' : 'before that action';
+    const [rule, was, end] = waited
+      ? [WAITED_RULE, 'before the first wait', 'after the first wait']
+      : [ENDED_RULE, 'before that action', 'that action ended on'];
     const before = listed(input.ended.before);
-    const head = `${waited ? WAITED_RULE : ENDED_RULE}\n\nScreen ${was} (element list only):\n${before.text}`;
-    // With no action before the waits there is no screen it ended on.
-    if (waited) parts.push({ type: 'text', text: head });
-    else {
-      const after = listed(input.ended.after);
-      const text = `${head}\n\nScreen that action ended on:\n${after.text}`;
-      if (input.endedScreenshot === false) parts.push({ type: 'text', text });
-      else parts.push({ type: 'text', text: `${text}\n\nScreenshot that action ended on:` }, after.image);
-    }
+    const after = listed(input.ended.after);
+    const head = `${rule}\n\nScreen ${was} (element list only):\n${before.text}\n\nScreen ${end}:\n${after.text}`;
+    if (input.endedScreenshot === false) parts.push({ type: 'text', text: head });
+    else parts.push({ type: 'text', text: `${head}\n\nScreenshot ${end}:` }, after.image);
     const waits = input.ended.waits ?? [];
     for (const [i, obs] of waits.entries()) {
       const seen = listed(obs);
@@ -494,7 +494,7 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
     }
     if (drawn.length) {
       parts.push({ type: 'text', text: `${DRAWN_RULE}\n\nScreenshot ${was}:` }, before.image);
-      for (const seen of drawn) parts.push({ type: 'text', text: 'Screenshot seen while waiting since:' }, listed(seen).image);
+      for (const seen of drawn) if (seen !== input.ended.after) parts.push({ type: 'text', text: 'Screenshot seen while waiting since:' }, listed(seen).image);
     }
   }
   if (input.previousObservation) {

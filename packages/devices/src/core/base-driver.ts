@@ -100,6 +100,12 @@ export abstract class GrpcDriverBase implements Driver {
   private restoringThroughDriver: Promise<Error[]> | undefined;
   /** A driver could not be replaced during release: no restore tries again. */
   private notReplaceable = false;
+  /** The cleanup entries `start` made: the driver itself and what it is reached through. */
+  private readonly driverEntries = new Set<string>();
+  /** The run of the other entries a signal makes while a dead driver is replaced. */
+  private releasingWithoutDriver: Promise<Error[]> | undefined;
+  /** What a signal's cleanup could not do where the process goes on: the release reports it. */
+  private readonly signalErrors: Error[] = [];
   /** Set by an adapter whose apps launched in a changed language only the on-device driver can stop. */
   protected driverStopsApps = false;
   /** Set once dispose began: a driver started from here on serves the restores only. */
@@ -173,6 +179,7 @@ export abstract class GrpcDriverBase implements Driver {
       this.cleanup.add('temp-dir', () => rmSync(dir, { recursive: true, force: true }));
       await this.setup(this.lifetime.signal);
       if (this.lifetime.signal.aborted) throw abortError(this.lifetime.signal);
+      for (const name of this.cleanup.names()) this.driverEntries.add(name);
       return this;
     } catch (e) {
       // Cleanup errors must not hide why setup failed; they are attached as the cause chain instead.
@@ -199,12 +206,15 @@ export abstract class GrpcDriverBase implements Driver {
       return;
     }
     this.disposed = true;
-    const errors = [...restored, ...await this.cleanup.runAll()];
+    const found = [...restored, ...await this.cleanup.runAll()];
     // A restart that was in flight stops at its next lifetime check; anything
     // it registered before that is cleaned up here.
     await this.mending;
     await this.restarting?.catch(() => undefined);
-    if (this.cleanup.size > 0) errors.push(...(await this.cleanup.runAll()));
+    if (this.cleanup.size > 0) found.push(...(await this.cleanup.runAll()));
+    found.push(...await this.releasingWithoutDriver ?? [], ...this.signalErrors);
+    // A run shared with a signal's cleanup gives both the same errors.
+    const errors = [...new Set(found)];
     this.rpc.close();
     this.unregisterSignals?.();
     this.unregisterSignals = null;
@@ -284,13 +294,16 @@ export abstract class GrpcDriverBase implements Driver {
    * caller of a release waits for the one run, so none stops the driver under it.
    */
   private restoreThroughDriver(): Promise<Error[]> {
-    return (this.restoringThroughDriver ??= (async () => {
-      const errors: Error[] = [];
-      for (const name of [...this.driverRestores].reverse()) {
-        await this.cleanup.runOne(name).catch((e: unknown) => errors.push(new Error(`cleanup ${name}: ${e instanceof Error ? e.message : String(e)}`, { cause: e })));
-      }
-      return errors;
-    })());
+    return (this.restoringThroughDriver ??= this.runEntries(this.driverRestores));
+  }
+
+  /** Run the named cleanup entries, the last one registered first. Never throws; returns the errors. */
+  private async runEntries(names: readonly string[]): Promise<Error[]> {
+    const errors: Error[] = [];
+    for (const name of [...names].reverse()) {
+      await this.cleanup.runOne(name).catch((e: unknown) => errors.push(new Error(`cleanup ${name}: ${e instanceof Error ? e.message : String(e)}`, { cause: e })));
+    }
+    return errors;
   }
 
   /** True when the on-device driver reports the capability. */
@@ -558,27 +571,37 @@ export abstract class GrpcDriverBase implements Driver {
 
   private async cleanUpForSignal(): Promise<void> {
     this.releasing = true;
-    const restored: Error[] = [];
-    if (this.restoresWaitForDriver()) {
-      const revived = this.reviveForRestores();
-      const limit = this.signals.exitAfterMs;
+    const errors: Error[] = [];
+    const limit = this.signals.exitAfterMs;
+    // A driver still starting has no release to come: `start` only attaches it to its own failure.
+    const started = this.driverEntries.size > 0;
+    // Once a release runs the cleanup (`disposed`), this shares that run instead of going beside it.
+    if (!this.disposed && this.restoresWaitForDriver()) {
+      // Replacing a dead driver takes long, and a second signal ends the process: what needs no
+      // driver is released meanwhile.
+      const others = (this.releasingWithoutDriver ??= this.runEntries(
+        this.cleanup.names().filter((name) => !this.driverEntries.has(name) && !this.driverRestores.includes(name)),
+      ));
+      // Where the signal ends the process there is no time to replace a driver that dies from here
+      // on, so only the restores a release already has under way are waited for: runAll would stop
+      // the driver under them.
+      const restored = this.reviveForRestores().then(async () => {
+        errors.push(...await (limit === undefined ? this.restoreThroughDriver() : this.restoringThroughDriver) ?? []);
+      });
       if (limit === undefined) {
-        await revived;
-        restored.push(...await this.restoreThroughDriver());
+        await restored;
       } else {
-        // The signal ends the process, too soon to replace a driver that dies from here on: half
-        // of the time is left for the cleanup itself. Restores a release already has under way are
-        // waited for within the first half, as runAll would stop the driver under them.
+        // Half of the time is left for the cleanup itself.
         let timer: NodeJS.Timeout | undefined;
-        await Promise.race([
-          revived.then(async () => { restored.push(...await this.restoringThroughDriver ?? []); }),
-          new Promise((r) => { timer = setTimeout(r, limit / 2); }),
-        ]);
+        await Promise.race([restored, new Promise((r) => { timer = setTimeout(r, limit / 2); })]);
         clearTimeout(timer);
       }
+      errors.push(...await others);
     }
-    const errors = [...restored, ...await this.cleanup.runAll()];
-    if (errors.length > 0) throw new Error(errors.map((e) => e.message).join('; '));
+    errors.push(...await this.cleanup.runAll());
+    // Where the process goes on, a release follows and reports these: once is enough.
+    if (limit === undefined && started && !this.signals.hurried.aborted) this.signalErrors.push(...errors);
+    else if (errors.length > 0) throw new Error(errors.map((e) => e.message).join('; '));
   }
 
   /** Whether a restore that release makes goes through the on-device driver, which must then be alive. */
@@ -629,7 +652,9 @@ export abstract class GrpcDriverBase implements Driver {
     this.assertAlive();
     if (seenGeneration !== undefined && seenGeneration !== this.generation && !this.restarting) return;
     if (this.notReplaceable) throw new DriverNotReadyError('aborted', `driver for ${this.device.id} could not be replaced during release`);
-    this.restarting ??= this.restartDriver(this.lifetime.signal)
+    const { hurried } = this.signals;
+    if (hurried.aborted) throw new DriverNotReadyError('aborted', `driver for ${this.device.id} is not replaced: a second signal asked to stop`);
+    this.restarting ??= this.restartDriver(AbortSignal.any([this.lifetime.signal, hurried]))
       .then(() => { this.generation++; }, (e: unknown) => {
         if (this.releasing) this.notReplaceable = true;
         throw e;

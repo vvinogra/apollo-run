@@ -159,4 +159,16 @@ test('media push and reverse forwards use fixed argument shapes', async () => {
   assert.equal(new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_HOST: '127.0.0.1' } }).remoteServer, false);
   assert.equal(new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_SOCKET: 'tcp:10.0.0.2:5037' } }).remoteServer, true);
   assert.equal(new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_SOCKET: 'tcp:localhost:5037' } }).remoteServer, false);
+  // adb's own variable for the host, as adb picks it: -H and ADB_SERVER_SOCKET win over it, -P does
+  // not, and -P makes adb pass the socket over.
+  const elsewhere = (env: NodeJS.ProcessEnv): boolean => new Adb({ adbPath: 'adb', run: host.run, env }).remoteServer;
+  const address = { ANDROID_ADB_SERVER_ADDRESS: '10.0.0.2' };
+  assert.equal(elsewhere(address), true);
+  assert.equal(elsewhere({ ANDROID_ADB_SERVER_ADDRESS: '127.0.0.1' }), false);
+  assert.equal(elsewhere({ ANDROID_ADB_SERVER_ADDRESS: 'localhost' }), false);
+  assert.equal(elsewhere({ ANDROID_ADB_SERVER_ADDRESS: '0.0.0.0' }), false, 'what a server listening on every interface is told reaches this computer');
+  assert.equal(elsewhere({ ...address, ANDROID_ADB_SERVER_PORT: '5038' }), true);
+  assert.equal(elsewhere({ ...address, ADB_SERVER_SOCKET: 'tcp:localhost:5037' }), false);
+  assert.equal(elsewhere({ ...address, ADB_SERVER_SOCKET: 'tcp:localhost:5037', ANDROID_ADB_SERVER_PORT: '5038' }), true);
+  assert.equal(elsewhere({ ...address, ADB_SERVER_HOST: '127.0.0.1' }), false);
 });

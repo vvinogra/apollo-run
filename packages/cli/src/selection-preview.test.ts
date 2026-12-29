@@ -353,9 +353,14 @@ test('list checks the flows of a folder shared with suites or env files, at the 
       'shared/ci/prod.yaml': ENV,
       'shared/auth/broken.yaml': 'steps: 7\n',
       'shared/top.yaml': 'name: Top\nsteps: 7\n',
+      // Files that do not parse, found by their text: after a byte order mark, and with a quoted key.
+      'shared/bom.yaml': '\uFEFFsteps:\n  - [\n',
+      'shared/quoted.yaml': 'name: Quoted\n"steps":\n  - [\n',
+      'shared/auth/single.yaml': "'steps':\n  - [\n",
     }));
     const listed = await w.list(['--env', 'dev']);
-    assert.deepEqual([listed.code, listed.problems.map((p) => p.file).sort()], [2, ['shared/auth/broken.yaml', 'shared/top.yaml']], paths);
+    assert.deepEqual([listed.code, [...new Set(listed.problems.map((p) => p.file))].sort()], [2,
+      ['shared/auth/broken.yaml', 'shared/auth/single.yaml', 'shared/bom.yaml', 'shared/quoted.yaml', 'shared/top.yaml']], paths);
   }
 });
 

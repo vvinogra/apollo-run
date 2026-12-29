@@ -696,6 +696,9 @@ test('android capture proxy: no forwards to the device with an adb server on ano
   const { driver } = makeAndroid({ host, adb: new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_HOST: '10.0.0.2' } }) });
   assert.equal(driver.forwardToDevice, undefined);
   assert.equal(driver.remoteAdbServer, true, 'so a capture can say the device\'s own localhost is out of reach');
+  const named = makeAndroid({ host, adb: new Adb({ adbPath: 'adb', run: host.run, env: { ANDROID_ADB_SERVER_ADDRESS: '10.0.0.2' } }) });
+  assert.equal(named.driver.forwardToDevice, undefined, 'a forward would open on the other computer');
+  assert.equal(named.driver.remoteAdbServer, true);
   assert.equal(makeAndroid({ host: new FakeHost() }).driver.remoteAdbServer, undefined);
 });
 

@@ -227,7 +227,7 @@ export const ERROR_CODES = {
   },
 
   load_warning: {
-    meaning: 'A warning: a test file loaded, but a step of it does less than it reads like, such as a flow call that checks nothing on a platform.',
+    meaning: 'A warning: a test file loaded, but a step of it does less than it reads like, such as a flow call that checks nothing on a platform, or the run\'s platform refuses it.',
     exitCode: null,
     retryable: false,
     hint: 'Fix the step the message names; "apollo-run list" shows these without running anything.',

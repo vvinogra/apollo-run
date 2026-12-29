@@ -87,7 +87,7 @@ export interface VerifyInput {
   /** Whether the newest of `waits` is shown with its screenshot (default true); the others are lists only. */
   waitScreenshot?: boolean;
   /**
-   * Screens seen while waiting that list no new element and differ only in pixels, sent as screenshots;
+   * Screens from after the last action that list no new element and differ only in pixels, sent as screenshots;
    * `before` is then sent with its screenshot too, so a message drawn on both is known to be old.
    */
   drawn?: readonly Observation[];
@@ -176,7 +176,7 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
   const waits = input.waits ?? [];
   waits.forEach((obs, i) => earlierScreen(obs, 'seen while waiting', input.waitScreenshot !== false && i === waits.length - 1));
   for (const obs of drawn) {
-    paragraph('Screenshot seen while waiting, which lists no new element:');
+    paragraph('Screenshot from after the last action, which lists no new element:');
     picture(format(obs).image);
   }
   paragraph(`Screen now:\n${now.text}\n\nScreenshot now:`);

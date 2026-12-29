@@ -318,7 +318,8 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
       ...(c.previous && input.previousObservation ? { previousObservation: input.previousObservation } : {}),
       ...(input.ended && c.ended !== false ? {
         ended: { ...input.ended, ...(c.waits === undefined ? {} : { waits: newest(input.ended.waits, c.waits) }), ...(c.drawn === false ? { drawn: [] } : {}) },
-        ...(c.endedShot === false ? { endedScreenshot: false } : {}),
+        // A toast only drawn on the end screen is told apart by the screenshot from before, so they go together.
+        ...(c.endedShot === false || (c.drawn === false && input.ended.drawn?.includes(input.ended.after)) ? { endedScreenshot: false } : {}),
       } : {}),
       ...(c.plan && lastPlan ? { lastPlan } : {}),
       ...(notes && c.notes ? { notes: cutText(notes, c.notes) } : {}),
@@ -339,7 +340,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
         summarised: turns.length - h.recent.length,
         kept: h.recent.length,
         ...(c.limits !== input.limits && c.limits?.maxElements !== undefined ? { maxElements: c.limits.maxElements } : {}),
-        ...((input.previousObservation && !c.previous) || (input.ended && ((c.endedShot === false && (!input.ended.waited || input.ended.waits?.length)) || c.drawn === false)) ? { droppedScreenshot: true } : {}),
+        ...((input.previousObservation && !c.previous) || (input.ended && (c.endedShot === false || c.drawn === false)) ? { droppedScreenshot: true } : {}),
         ...(c.cut && shortened ? { shortened } : {}),
         ...(lastPlan && !c.plan ? { droppedPlan: true } : {}),
         ...(notes && !c.notes ? { droppedNotes: true } : notes && c.notes < whole && notes.length > c.notes ? { notesCutTo: c.notes } : {}),

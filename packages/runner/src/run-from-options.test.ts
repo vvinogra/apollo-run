@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
-import type { DeviceInfo, DevicePool } from '@apollo-run/devices';
+import { DeviceResetError, type DeviceInfo, type DevicePool } from '@apollo-run/devices';
 import { dryRunFromOptions, type DryRunResult } from './dry-run.js';
 import type { ErrorCode } from './error-codes.js';
 import { runResultJson } from './run-result.js';
@@ -873,4 +873,31 @@ test('without --platform, a step the leased device refuses is warned about once,
   w.stderr.text = '';
   await w.run({ paths: ['one.yaml', 'two.yaml'] });
   assert.doesNotMatch(w.stderr.text, /this step fails/, 'an Android device runs it');
+});
+
+test('the warnings about steps a platform refuses are in the reports, from --platform or from the leased device', async (t) => {
+  const files = {
+    '.apollo/flows/offline.yaml': OFFLINE_FLOW,
+    '.apollo/tests/one.yaml': 'name: One\nsteps:\n  - Tap Next\n  - flow: offline\n',
+    '.apollo/tests/two.yaml': 'name: Two\nsteps:\n  - Tap Next\n  - flow: offline\n',
+  };
+  for (const platform of [undefined, 'ios'] as const) {
+    const w = await world(t, files);
+    const result = await w.run({ paths: ['one.yaml', 'two.yaml'], ...(platform ? { platform } : {}) }, { pool: iosPool().pool });
+    const warnings = result.problems.filter((p) => p.warning);
+    assert.deepEqual(warnings.map((p) => [p.code, p.testId]), [['load_warning', 'one']], `--platform ${platform}`);
+    assert.match(warnings[0]!.message, /^\.apollo\/flows\/offline\.yaml: line 2: this step fails on iOS /);
+    assert.match(await readFile(path.join(w.root, 'artifacts', 'summary.md'), 'utf8'), /### Warnings\n\n- one: .*this step fails on iOS/);
+    assert.match(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8'), /this step fails on iOS/);
+  }
+});
+
+test('what cleanup could not do is said when the device reset fails too', async (t) => {
+  const w = await world(t, { '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n' });
+  const { pool } = iosPool();
+  const release = async (): Promise<void> => {
+    throw new DeviceResetError('sim-1', 'the app data stayed', { cause: new AggregateError([new Error('cleanup restore appearance: no such luck')]) });
+  };
+  await w.run({ paths: ['a.yaml'] }, { pool: () => ({ ...pool(), release }) });
+  assert.match(w.stderr.text, /^warning: releasing device sim-1 after test a: cleanup restore appearance: no such luck$/m);
 });

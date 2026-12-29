@@ -450,7 +450,7 @@ plan, with three more fields:
 | `network_capture_incomplete` | A test's network capture is incomplete or missing; the test's own result stands. | 3 | yes |
 | `retry_incomplete` | A retry of a failed test ended in an error, not a verdict, so the failed result stands. Exit 4 when the retry was stopped with the run. | 3 | yes |
 | `push_not_delivered` | A warning: a push step without android_action passed on Android, but only the shell posted a notification; the app never received the push. | none (a warning) | no |
-| `load_warning` | A warning: a test file loaded, but a step of it does less than it reads like, such as a flow call that checks nothing on a platform. | none (a warning) | no |
+| `load_warning` | A warning: a test file loaded, but a step of it does less than it reads like, such as a flow call that checks nothing on a platform, or the run's platform refuses it. | none (a warning) | no |
 | `teardown_failed` | A warning: a test's teardown did not pass; the test's own result stands. | none (a warning) | no |
 | `cancelled_by_signal` | The run was cancelled (Ctrl-C or SIGTERM) before it finished. | 4 | yes |
 | `cost_limit_reached` | The run reached its cost limit before it finished. | 4 | no |

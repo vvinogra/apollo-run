@@ -435,10 +435,24 @@ function flowLines(flows: readonly ReportFlow[]): string[] {
   return hidden ? [...lines, `- ${hidden} more not shown`] : lines;
 }
 
-/** The run's warnings, one line each, as summary.json and junit.xml list them. */
+/**
+ * The run's warnings, one line each, as summary.json and junit.xml list them. Over the limit, each
+ * message is listed once before any is listed again: a warning many tests share crowds no other out.
+ */
 function warningLines(problems: readonly RunProblem[]): string[] {
   const warnings = problems.filter((p) => p.warning);
-  const lines = warnings.slice(0, MAX_WARNING_LINES).map((p) => `- ${p.testId === undefined ? '' : `${mdCell(truncate(p.testId, MAX_TEST_CELL))}: `}${mdCell(shorten(p.message))}`);
+  let ordered = warnings;
+  if (warnings.length > MAX_WARNING_LINES) {
+    const messages = new Set<string>();
+    const first: RunProblem[] = [];
+    const again: RunProblem[] = [];
+    for (const p of warnings) {
+      (messages.has(p.message) ? again : first).push(p);
+      messages.add(p.message);
+    }
+    ordered = [...first, ...again];
+  }
+  const lines = ordered.slice(0, MAX_WARNING_LINES).map((p) => `- ${p.testId === undefined ? '' : `${mdCell(truncate(p.testId, MAX_TEST_CELL))}: `}${mdCell(shorten(p.message))}`);
   const hidden = warnings.length - lines.length;
   return hidden ? [...lines, `- ${hidden} more not shown`] : lines;
 }

@@ -641,6 +641,7 @@ test('rememberMessage: a fixed reason for each way runTest fails a remember step
     [`remember code: "id:code": ambiguous selector (3 matches): TextView#code "${v}", TextView "x", TextView "y" after 5000 ms (9 attempts)`, '3 elements matched, not one'],
     [`remember code: "id:code" has text "${v}" once on a frame that was not stable, not yet confirmed after 5000 ms (9 attempts)`, 'the text read was not confirmed by a second reading in time'],
     [`remember code: "id:row-${v}" is not visible after 5000 ms (9 attempts)`, 'no element matched'],
+    [`remember code: "id:row-${v}" was not found in the part of the screen that was read after 5000 ms (9 attempts)`, 'no element matched in the part of the screen that was read'],
     [`remember code: "id:row-${v}" has no text after 5000 ms (9 attempts)`, 'the element has no text'],
     [`remember code: could not read the screen: observe timed out after 5000 ms (1 attempt)`, 'the screen could not be read'],
     [`remember code: invalid selector: bad "id:${v}["`, 'invalid selector'],

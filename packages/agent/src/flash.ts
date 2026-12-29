@@ -640,16 +640,33 @@ export function screensAfter(
   if (!last) return undefined;
   let waits = last.waits ?? [];
   let drawn = last.drawn ?? [];
+  let again = last.again ?? [];
+  // A first wait that stands for an action is walked from its start; an action's screens end on `after`.
+  let latest = previous ? previous.latest ?? previous.after : before;
   let added = 0;
   for (const seen of [before, after]) {
     // By the elements alone: on an opaque screen the fingerprint holds the pixels too.
     const print = elementFingerprint(seen);
-    if ([last.before, last.after, ...waits].every((o) => elementFingerprint(o) !== print)) {
+    // In the order they are listed.
+    const listed = [last.before, last.after, ...waits];
+    const known = listed.find((o) => elementFingerprint(o) === print);
+    if (!known) {
       waits = [...waits, seen].slice(-MAX_WAIT_SCREENS);
       added++;
-    } else if ([last.before, last.after, ...waits, ...drawn].every((o) => !samePixels(o, seen))) drawn = [...drawn, seen].slice(-MAX_DRAWN_SCREENS);
+      latest = seen;
+      continue;
+    }
+    if (elementFingerprint(latest) !== print && listed.indexOf(latest) > listed.indexOf(known)) {
+      // The check's own first wait may list the screen again at a later place: that listing is marked too.
+      const own = last.first && elementFingerprint(last.first) === print ? [last.first] : [];
+      for (const listing of [known, ...own]) if (!again.includes(listing)) again = [...again, listing];
+    }
+    latest = known;
+    if ([...listed, ...drawn].every((o) => !samePixels(o, seen))) drawn = [...drawn, seen].slice(-MAX_DRAWN_SCREENS);
   }
-  return { ...last, waits, drawn, ...(last.first ? { sinceFirst: (last.sinceFirst ?? 0) + added } : {}) };
+  // Not of a screen no longer listed, which `waits` let go of.
+  again = again.filter((o) => o === last.before || o === last.after || o === last.first || waits.includes(o));
+  return { ...last, waits, drawn, latest, ...(again.length ? { again } : {}), ...(last.first ? { sinceFirst: (last.sinceFirst ?? 0) + added } : {}) };
 }
 
 /** Usage a model error reports for calls that were charged before it failed. */
@@ -1059,7 +1076,9 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       if (kept && !drawn.includes(kept) && elementFingerprint(before) === elementFingerprint(kept) && !samePixels(before, kept) && !samePixels(kept, now)) drawn.unshift(kept);
     }
     if (input.observeOnly && !first && !waits.length && !drawn.length && !(changed && differs(after, now))) return undefined;
-    return { before, after, changed, waits, drawn, ...(first ? { first, sinceFirst } : {}), ...(waited ? { waited } : {}) };
+    // The current screen is given last, so it says itself that the app came back to it.
+    const again = (lastAct.again ?? []).filter((seen) => elementFingerprint(seen) !== elementFingerprint(now));
+    return { before, after, changed, waits, drawn, ...(again.length ? { again } : {}), ...(first ? { first, sinceFirst } : {}), ...(waited ? { waited } : {}) };
   };
   try {
     signal.throwIfAborted();
@@ -1185,6 +1204,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
             ...(act ? { before: act.before } : {}),
             ...(act?.changed && differs(act.after, final) ? { finished: act.after } : {}),
             ...(act?.waits?.length ? { waits: act.waits } : {}),
+            ...(act?.again ? { again: act.again } : {}),
             ...(act?.drawn?.length ? { drawn: act.drawn } : {}),
             ...(act?.drawn?.includes(act.after) ? { drawnEnd: act.after } : {}),
             ...(act?.first ? { first: act.first, sinceFirst: act.sinceFirst ?? 0 } : {}),

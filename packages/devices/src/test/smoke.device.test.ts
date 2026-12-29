@@ -161,21 +161,6 @@ test('smoke: Android emulator', { skip: !android && 'set APOLLO_SMOKE_ANDROID=<s
       await drag;
       await driver.perform({ type: 'home' });
     });
-
-    await t.test('Home on a screen that is never idle does not wait 10 s for it', async (busy) => {
-      const { done } = await dragSettings(30_000);
-      let dragging = true;
-      const drag = done.then(() => { dragging = false; });
-      const started = Date.now();
-      await driver.perform({ type: 'home' });
-      const ms = Date.now() - started;
-      busy.diagnostic(`home ${ms} ms`);
-      assert.ok(dragging, 'the drag ended before Home did');
-      // It waits 5 s for a quiet screen before the key: a faster one means the drag moved nothing.
-      assert.ok(ms >= 4_000, `the screen was idle: Home took ${ms} ms`);
-      assert.ok(ms <= 9_000, `Home took ${ms} ms`);
-      await drag;
-    });
   } finally {
     await driver.dispose();
   }

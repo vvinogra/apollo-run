@@ -4,6 +4,8 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- The camera permission implies a camera. The app opens none, so no device needs one for it. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <!-- The capture smoke test's request (MainActivity), plain HTTP to a server on the test's host. -->
     <uses-permission android:name="android.permission.INTERNET" />

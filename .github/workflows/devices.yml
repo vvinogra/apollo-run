@@ -58,8 +58,10 @@ on:
 # Least privilege: the workflow only reads the repository and uploads artifacts.
 permissions:
   contents: read
+# A newer push to a pull request replaces its run. Every other run has a group of its own: in a
+# shared group only one run can wait, so main lost the commits that a later push overtook.
 concurrency:
-  group: devices-${{ github.ref }}
+  group: devices-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   android-driver:

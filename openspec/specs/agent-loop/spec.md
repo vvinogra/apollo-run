@@ -192,7 +192,7 @@ A check-only step that waits SHALL keep the screens seen around its waits where 
 - **THEN** the check is shown the screen with the toast as the one that action ended on
 
 ### Requirement: A message drawn only in pixels during a wait is judged
-Of the screens seen around waits that list no new element and differ in pixels, the two newest SHALL be shown as screenshots to later turns of a check and to a verifier, with the screenshot from before the action, so that a message already there is known to be old. They SHALL be the first screenshots the prompt budget drops.
+Of the screens seen around waits that list no new element and differ in pixels, the two newest SHALL be shown as screenshots to later turns of a check and to a verifier, with the screenshot from before the action, so that a message already there is known to be old. The prompt budget SHALL drop them before it trims or drops anything else. The newest screen seen around the waits that lists new elements SHALL be shown to a check's later turns with its screenshot, as to a verifier.
 
 #### Scenario: A toast outside the element tree
 - **WHEN** a toast that is in no element list is on screen only between two waits

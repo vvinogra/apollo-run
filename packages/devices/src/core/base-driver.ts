@@ -371,7 +371,8 @@ export abstract class GrpcDriverBase implements Driver {
    * calls after it wait for both. Nothing is touched once the driver or its lease is gone.
    */
   protected mendAfterAbandonedLaunch(endApp: (signal: AbortSignal) => Promise<void>): void {
-    if (this.isShutDown()) return;
+    // Every call waits for a mend, so a launch given up on while one runs never reached the driver.
+    if (this.mending || this.isShutDown()) return;
     const generation = this.generation;
     const signal = this.lifetime.signal;
     this.mending = (async () => {

@@ -139,12 +139,16 @@ enum ApolloActions {
         guard touch(point, in: app) else { return (false, "cannot dismiss the keyboard: the touch was not delivered") }
         for _ in 0..<5 {
             Thread.sleep(forTimeInterval: 0.3)
-            if let now = DeepSnapshot.read(app), now.complete, !DeepControls.hasKeyboard(DeepSnapshot.controls(now.tree)) { return (true, "") }
+            guard let now = DeepSnapshot.read(app), !DeepControls.hasKeyboard(DeepSnapshot.controls(now.tree)) else { continue }
+            // A keyboard not in a part-read tree may be in the rest of it, and reading again reads no more.
+            return now.complete ? (true, "") : (false, "cannot tell whether the keyboard was dismissed: the screen was read only in part")
         }
         return (false, "the keyboard stayed up after its dismiss key was touched")
     }
 
     private static func pinchByTouches(around center: CGPoint, scale: Double, durationMs: Int, in app: XCUIApplication) -> (Bool, String) {
+        // A system alert would take both fingers.
+        if XCViewHierarchyManager.springboardHasOverlay() { return (false, "Pinch failed: a system alert is over the app") }
         let screen: CGSize = XCViewHierarchyManager.screenSize(of: app)
         guard let fingers = DeepControls.pinch(around: center, scale: scale, screen: screen) else {
             return (false, "Pinch failed: there is no room for two fingers around that point")

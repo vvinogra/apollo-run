@@ -120,6 +120,33 @@ test('iOS: a cancelled launch that the runner came out of restarts nothing', asy
   await driver.dispose();
 });
 
+test('iOS: a launch given up on while another is being mended starts no second mend', async () => {
+  const { driver, rpc, host } = makeIos();
+  await driver.start();
+  const first = new AbortController();
+  rpc.on('launchApp', cancelledLaunch(first));
+  let release = (): void => {};
+  const held = new Promise<void>((done) => { release = done; });
+  rpc.on('getDriverInfo', async () => {
+    if (runners(host.spawned) === 1) { await held; throw late(); }
+    return { success: true, protocolVersion: 'apollo.driver/1', platform: 'ios', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: rpc.deviceId ?? '' };
+  });
+  const before = host.calls.length;
+  await assert.rejects(driver.perform(launch('com.example.app'), first.signal));
+  // The second one never reaches the runner: it is given up on while it waits for the mend.
+  const second = new AbortController();
+  const waiting = driver.perform(launch('com.example.other'), second.signal);
+  setTimeout(() => second.abort(new Error('cancelled')), 20);
+  await assert.rejects(waiting);
+  release();
+  await driver.perform({ type: 'home' });
+  const ended = host.calls.slice(before).filter((c) => c.args.includes('terminate')).map((c) => c.args.at(-1));
+  // The runner's own app is stopped by its restart; of the two launched, only the one that was sent.
+  assert.deepEqual(ended.filter((id) => id?.startsWith('com.example.')), ['com.example.app']);
+  assert.equal(runners(host.spawned), 2);
+  await driver.dispose();
+});
+
 test('iOS: an app of Apple\'s that no list can name is said to be perhaps not installed', async () => {
   const recovery: LaunchRecovery = {
     installedApps: async () => [], endApp: async () => {}, restartRunner: async () => {}, abandoned: () => {},

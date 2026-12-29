@@ -354,6 +354,9 @@ test('iOS: a screen too deep for queries is acted on and typed into from the tre
   // A keyboard not in a tree that holds only part of the screen is not "no keyboard".
   assert.match(actions, /guard DeepControls\.hasKeyboard\(tree\) else \{ return reading\.complete \? \(true, ""\) : \(false, cannotTell\) \}/);
   assert.match(actions, /static func backByTouch[\s\S]{0,200}springboardHasOverlay\(\)/, 'a system alert would take the touch');
+  assert.match(actions, /func pinchByTouches[\s\S]{0,200}springboardHasOverlay\(\)/, 'or both fingers');
+  // A read that holds part of the screen cannot say the keyboard is still up, nor that it is gone.
+  assert.match(actions, /return now\.complete \? \(true, ""\) : \(false, "cannot tell whether the keyboard was dismissed/);
 });
 
 test('iOS: what can be checked of a text with a tab or a line break is, and a field left as it was is said so', () => {

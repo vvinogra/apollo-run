@@ -236,7 +236,8 @@ private fun holdsWhole(before: FieldText?, now: FieldText, value: String): Boole
  * Checks what arrived when no field had focus as typing started: a key can give a field focus before the
  * keyboard is connected to it, and the keys then arrive out of order or partly, and typing can move on
  * from field to field (a code split over boxes). So what is new in each text field since [before] is
- * judged, all of it together; a field that appeared since is read only when it has the focus.
+ * judged, all of it together; a field that appeared since is read only when it has the focus, and what it
+ * holds is taken for part of the text only where it is more than half of it.
  *
  * Keys out of order in one field are set right. Lost ones fail, but not before API 26, where a hint
  * reads like a value. When no field took anything and the screen looks as it did, the text went nowhere
@@ -247,24 +248,30 @@ fun checkBlindTyping(screen: BlindScreen, before: List<FieldText>, value: String
     fun seen() = screen.fields().filter { it.id in was || it.focused }
     fun whole(fields: List<FieldText>) = fields.any { holdsWhole(was[it.id], it, value) }
     var fields = seen()
+    if (whole(fields)) return
+    // Looked at as the keys land too: a toast or an error they brought up may be gone later.
+    var changed = screen.changed()
     var rounds = 0
     // A screen with no field to read that changed has nothing to wait for.
-    while (rounds++ < BLIND_ROUNDS && !whole(fields) && !(fields.isEmpty() && screen.changed())) {
+    while (rounds++ < BLIND_ROUNDS && !whole(fields) && !(fields.isEmpty() && changed)) {
         screen.pause()
         fields = seen()
+        if (fields.isEmpty()) changed = changed || screen.changed()
     }
     if (whole(fields)) return
 
     val news = fields.map { newText(was[it.id], it) }.filter { it.text.isNotEmpty() }
     if (news.isEmpty()) {
         // A space or a line break alone may change nothing.
-        check(value.isBlank() || screen.changed()) {
+        check(value.isBlank() || changed || screen.changed()) {
             "none of the ${value.length} characters typed reached a field, and the screen did not change"
         }
         return
     }
     val one = news.singleOrNull()
     val masked = news.any { it.field.masked }
+    // A field that was not there may hold a text of its own.
+    val appeared = news.all { it.field.id !in was }
     val typed = news.joinToString("") { it.text }
     val part = if (masked) value.take(typed.length) else typed
     val count = "${part.length} of the ${value.length} characters arrived"
@@ -286,6 +293,7 @@ fun checkBlindTyping(screen: BlindScreen, before: List<FieldText>, value: String
             // A text with a line break is pasted in one go, and a field may drop what formats a number:
             // neither is keys lost.
             if (value.hasLineBreak || (!masked && unformatted(part) == unformatted(value))) return
+            if (appeared && part.length * 2 <= value.length) return
             check(!screen.tellsHint) { "$count in a field that took focus while they were typed" }
         }
     }

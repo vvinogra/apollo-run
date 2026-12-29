@@ -319,8 +319,12 @@ object ApolloActions {
         val height = full.height - top - bar("navigation_bar_height")
         if (height <= 0) return null
         val picture = Bitmap.createBitmap(full, 0, top, full.width, height)
-        val small = Bitmap.createScaledBitmap(picture, 32, 32, true)
-        val plain = (0 until 32).all { x -> (0 until 32).all { y -> small.getPixel(x, y) == small.getPixel(0, 0) } }
+        val row = IntArray(picture.width)
+        val colour = picture.getPixel(0, 0)
+        val plain = (0 until picture.height).all { y ->
+            picture.getPixels(row, 0, row.size, 0, y, row.size, 1)
+            row.all { it == colour }
+        }
         return picture.takeUnless { plain }
     }
 

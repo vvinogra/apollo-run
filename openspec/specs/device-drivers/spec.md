@@ -174,7 +174,7 @@ On Android, `input_text` SHALL leave what the app makes of the whole text at the
 
 #### Scenario: No field has focus
 - **WHEN** no field has focus as the agent types, and text fields hold the text or part of it afterwards
-- **THEN** what is new in them is judged together: keys out of order in one field are set right, and from API 26 the action fails when only part of the text is there, unless a line break or the field's own dropping of spaces, brackets, dashes, plus signs or commas explains it
+- **THEN** what is new in them is judged together: keys out of order in one field are set right, and from API 26 the action fails when only part of the text is there, unless a line break or the field's own dropping of spaces, brackets, dashes, plus signs or commas explains it; a field that was not there before and holds half of the text or less is left alone
 
 #### Scenario: No field has focus and nothing takes the text
 - **WHEN** no field has focus as the agent types, no text field holds anything new and the screen looks as it did

@@ -940,12 +940,15 @@ class TypedTextTest {
         private val changes: Boolean = false,
         override val tellsHint: Boolean = true,
         private val takes: Boolean = true,
+        /** A toast or an error that is gone after the first pause. */
+        private val flash: Boolean = false,
     ) : BlindScreen {
         val set = mutableListOf<String>()
+        private var pauses = 0
 
         override fun fields() = now
 
-        override fun changed() = changes
+        override fun changed() = changes || (flash && pauses == 0)
 
         override fun set(id: Any, text: String): Boolean {
             set.add(text)
@@ -953,7 +956,9 @@ class TypedTextTest {
             return true
         }
 
-        override fun pause() {}
+        override fun pause() {
+            pauses++
+        }
     }
 
     private fun field(text: String, id: Any = 0, focused: Boolean = true, masked: Boolean = false) =
@@ -1065,6 +1070,21 @@ class TypedTextTest {
     fun blindTypingIsNotJudgedByAFieldThatAppearedWithoutFocus() {
         // The keys opened another screen, whose field holds a text of its own.
         blindly(FakeScreen(listOf(field("1", id = 7, focused = false)), changes = true), "123456")
+    }
+
+    @Test
+    fun blindTypingThatShowedSomethingForAMomentIsNotFailed() {
+        blindly(FakeScreen(listOf(field("", focused = false)), flash = true))
+    }
+
+    @Test
+    fun aFieldThatAppearedWithTextOfItsOwnIsJudgedOnlyWhereItHoldsMostOfTheText() {
+        // Another screen opened with "1" already in its focused field, or a search box lost most keys.
+        blindly(FakeScreen(listOf(field("1", id = 7)), changes = true), "123456")
+        assertEquals(
+            "5 of the 6 characters arrived in a field that took focus while they were typed",
+            failure { blindly(FakeScreen(listOf(field("12346", id = 7)), changes = true), "123456") },
+        )
     }
 
     @Test

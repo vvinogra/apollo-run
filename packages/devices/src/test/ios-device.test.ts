@@ -462,6 +462,19 @@ test('host port taken by another process: iproxy bind failure or a foreign token
   assert.equal(spawned(always.host, 'iproxy').length, 3, 'gives up after three ports');
 });
 
+test('host port taken after the start: the restart moves to another port (appolo-n2y.85)', async () => {
+  const { driver, rpc } = makeDevice();
+  let taken = false;
+  const refuse = () => { if (taken && rpc.connected?.port === 50_000) throw Object.assign(new Error('rejected'), { code: 16 }); };
+  rpc.on('getHierarchy', () => { refuse(); return { success: true, hierarchy: IOS_HIERARCHY, screenWidth: 390, screenHeight: 844 }; });
+  rpc.on('getScreenshotAndHierarchy', () => { refuse(); return { success: true, screenshot: 'AQID', hierarchy: IOS_HIERARCHY, screenWidth: 390, screenHeight: 844 }; });
+  await driver.start();
+  taken = true;
+  await driver.observe();
+  assert.deepEqual(rpc.connected, { host: '127.0.0.1', port: 50_001 });
+  await driver.dispose();
+});
+
 test('SIGINT or abort during readiness stops processes, releases the port and removes the token files', async () => {
   for (const how of ['sigint', 'abort'] as const) {
     const { driver, host, rpc, sig, tempRoot } = makeDevice({ readinessTimeoutMs: 60_000 });

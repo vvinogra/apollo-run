@@ -276,7 +276,16 @@ export class AndroidDriver extends GrpcDriverBase {
     for (let attempt = 0; ; attempt++) {
       // Reuse the port only while it is still this driver's forward and allocation: an earlier
       // restart that moved port and then failed may have given it up.
-      const reuse = keepPort && attempt === 0 && this.forwardedPort === this.port && this.ports.get(this.serial) === this.port;
+      let reuse = keepPort && attempt === 0 && this.forwardedPort === this.port && this.ports.get(this.serial) === this.port;
+      // An adb server that restarted has dropped the forward, and the port may since have gone to another
+      // session: theirs is not to be used, or removed at dispose. A list that cannot be read says nothing.
+      if (reuse) {
+        const held = await this.adb.listForwards(this.serial, signal).catch(() => undefined);
+        if (held && !held.some((f) => f.local === `tcp:${this.port}`)) {
+          this.forwardedPort = null;
+          reuse = false;
+        }
+      }
       if (!reuse) this.port = await this.forwardFreePort(signal, tried);
       tried.add(this.port);
       this.assertAlive();

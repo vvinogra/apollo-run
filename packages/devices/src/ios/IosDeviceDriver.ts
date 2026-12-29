@@ -235,9 +235,15 @@ export class IosDeviceDriver extends GrpcDriverBase {
     this.cleanup.add('rpc', () => this.rpc.close());
     // Runs first on cleanup (LIFO): the session files hold the token.
     this.cleanup.add('session-files', () => this.removeSessionFiles());
-    // The host port was only probed; another process can bind it before iproxy
-    // does. Then iproxy fails to bind, or our client reaches that process's
-    // forward and our token is rejected: move to another port.
+    await this.startOnFreePort(signal);
+  }
+
+  /**
+   * The host port is only probed; another process can bind it before iproxy does. Then iproxy
+   * fails to bind, or our client reaches that process's forward and our token is rejected:
+   * move to another port.
+   */
+  private async startOnFreePort(signal: AbortSignal): Promise<void> {
     const tried = new Set<number>();
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
@@ -429,8 +435,9 @@ export class IosDeviceDriver extends GrpcDriverBase {
 
   protected async restartDriver(signal: AbortSignal): Promise<void> {
     await this.stopRunner();
-    this.assertAlive();
-    await this.startAndAwaitReady(signal);
+    // The port is picked again: another process may have taken ours once iproxy had gone.
+    await this.ports.release(this.udid);
+    await this.startOnFreePort(signal);
     await this.sendLocationAgain(signal);
   }
 

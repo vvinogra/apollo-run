@@ -38,6 +38,9 @@ const DRIVER_GONE = new Set([14 /* UNAVAILABLE */, 1 /* CANCELLED by server shut
 /** iOS reads the language when an app starts, so the change does not show in a running one. */
 const IOS_LOCALE_NOTE = 'the new language applies to apps launched from now on: an app that is already running keeps its language until it is launched again';
 
+/** What the iOS runner says of keys that nothing was seen to take (`nothingSeenToTakeKeys` in GrpcDriverServer.swift). */
+const IOS_UNSEEN_NOTE = 'no keyboard, and no field that takes input, is to be seen: check that the input had an effect';
+
 /**
  * Shared behaviour of the Android and iOS adapters: one action mapping, one
  * observation path, one lifecycle. Platform classes add setup and the
@@ -746,7 +749,8 @@ export abstract class GrpcDriverBase implements Driver {
    * seen to take it. What an Android driver answers with is not for the caller.
    */
   private iosNote(res: { message?: string }): PerformResult | undefined {
-    return this.device.platform === 'ios' && res.message ? { note: res.message } : undefined;
+    if (this.device.platform !== 'ios' || !res.message) return undefined;
+    return { note: res.message, ...(res.message === IOS_UNSEEN_NOTE ? { unseen: true } : {}) };
   }
 
   /**

@@ -305,6 +305,8 @@ export interface FlashStepInput {
    * verifier's action list, so the planner goes on from there instead of doing them again.
    */
   performed?: readonly ResolvedAction[];
+  /** What the driver said of the last of `performed`, shown to the planner with it. */
+  performedNote?: string;
   /**
    * The step only looks: the planner may `wait` for the screen (at most MAX_OBSERVE_WAITS times,
    * counted against nothing) and judge. Any other action it sends is not performed and fails the
@@ -1070,9 +1072,9 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       input.onEvent?.({ type: 'batch-dropped', dropped, reason: why });
       return `the ${dropped} remaining action(s) of your last turn were not performed: ${why}`;
     };
-    for (const p of input.performed ?? []) {
+    for (const [i, p] of (input.performed ?? []).entries()) {
       const changed = p.before !== p.after;
-      note(replayedLine(p, changed ? 'done' : 'done, screen unchanged'), changed ? 'ok' : 'unchanged');
+      note(replayedLine(p, changed ? 'done' : 'done, screen unchanged'), changed ? 'ok' : 'unchanged', i === input.performed!.length - 1 ? input.performedNote : undefined);
       verified.push({ type: p.action.type as ActionIntent['type'], ...(p.selector?.role ? { target: { role: p.selector.role } } : {}), outcome: changed ? 'ok' : 'screen unchanged' });
     }
     /** Set while the foreground app is outside the app ids: only launch_app of one of them may follow. */

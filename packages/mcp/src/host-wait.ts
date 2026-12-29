@@ -49,21 +49,28 @@ export interface WaitHit {
 
 /**
  * Check `check` every `pollMs` until it finds something or `timeoutMs` passed; the last check runs
- * at the deadline with `final` true. Cancelled with `signal` (rejects with its reason).
+ * at the deadline with `final` true. With `confirm`, a finding counts only when the check before
+ * it, at least `pollMs` earlier, found something too; one found near the deadline gets that second
+ * check a whole `pollMs` later, past the deadline. Cancelled with `signal` (rejects with its reason).
  */
 export async function pollUntil(
   check: (final: boolean) => Promise<WaitHit | undefined>,
-  opts: { timeoutMs: number; pollMs: number; signal: AbortSignal; now?: () => number },
+  opts: { timeoutMs: number; pollMs: number; signal: AbortSignal; confirm?: boolean; now?: () => number },
 ): Promise<{ hit: WaitHit | undefined; elapsedMs: number }> {
   const now = opts.now ?? Date.now;
   const start = now();
   const deadline = start + opts.timeoutMs;
+  // Whether the previous check found something that this one has to confirm.
+  let pending = false;
   for (;;) {
     opts.signal.throwIfAborted();
     const final = now() >= deadline;
     const hit = await check(final);
-    if (hit || final) return { hit, elapsedMs: now() - start };
-    await sleep(Math.max(0, Math.min(opts.pollMs, deadline - now())), undefined, { signal: opts.signal });
+    if (hit && (!opts.confirm || pending)) return { hit, elapsedMs: now() - start };
+    if (!hit && final) return { hit: undefined, elapsedMs: now() - start };
+    pending = hit !== undefined;
+    const wait = pending ? opts.pollMs : Math.max(0, Math.min(opts.pollMs, deadline - now()));
+    await sleep(wait, undefined, { signal: opts.signal });
   }
 }
 

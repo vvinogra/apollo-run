@@ -52,6 +52,30 @@ precedence: the env variables above, then the compiled-in hashes, then the
 manifest. The host copies each artifact into a private temp dir, hashes the copy
 and installs the copy, so it cannot be swapped between check and install.
 
+## Android dependency checksums
+
+Gradle fails the build when a download's SHA-256 is not in `android/gradle/verification-metadata.xml`
+(plugins, libraries, their POMs, and the build tools). Only the source and javadoc jars an IDE
+fetches are trusted without one. The list records what the repositories served when it was written,
+so it catches a file that changes later, not one that was already wrong then.
+
+After a plugin or library version changes, add the new entries from an empty Gradle home, so that
+nothing comes out of your cache, and read the diff before you commit it:
+
+```bash
+cd drivers/android
+GRADLE_USER_HOME=$(mktemp -d) ./gradlew --no-daemon --rerun-tasks --continue --write-verification-metadata sha256 \
+  app:assembleDebug app:assembleDebugAndroidTest sample:assembleDebug build app:fetchHostTools
+```
+
+The command ends with one lint error from the sample app, which is expected: `build` is there for
+what release builds and lint download, and `--continue` runs the other tasks anyway. A task it does
+not run, such as a connected test, can still ask for a file the list lacks.
+
+`app:fetchHostTools` adds protoc, its gRPC plugin and aapt2 for Linux, macOS and Windows: a build
+on one of them fetches only its own. A new Android plugin version also needs the new aapt2 version
+in `android/app/build.gradle.kts`.
+
 ## Sample app
 
 `android/sample` (`app.apollo.sample`) is a small app of plain framework

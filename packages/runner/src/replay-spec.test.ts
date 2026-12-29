@@ -32,6 +32,9 @@
 //   runner/src/replayer.test.ts > a cached action the policy refuses is a miss and is never sent
 // Scenario: App build unknown
 //   cli/src/cli.test.ts > replay cache: with no app_file the cache is written but never read, with one warning saying how to enable it
+// Scenario: Keys nothing was seen to take
+//   runner/src/replayer.test.ts > typing that nothing was seen to take is not a replay hit: the live agent judges the screen
+//   runner/src/replayer.test.ts > after keys that nothing was seen to take, the replay sends nothing more
 // Scenario: Passing test
 //   runner/src/recorder.test.ts > a passing test writes one entry per action step, keyed by the chain over setup, steps and assertions
 // Scenario: Failing test

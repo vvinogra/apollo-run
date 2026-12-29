@@ -73,13 +73,15 @@ const DEFAULT_KILL_GRACE_MS = 2000;
  * tracked:
  *
  * - on `exit`, every group is SIGKILLed;
- * - on SIGINT, SIGTERM and SIGHUP, every group is SIGKILLed. If nothing else
- *   listens for that signal, the signal is then re-raised with its default
- *   action (this process dies of it, as it would have without us). If the
- *   application has its own listener, exiting is left to it: we never hijack
- *   an app's signal handling.
+ * - on SIGINT, SIGTERM or SIGHUP, if nothing else listens for that signal,
+ *   every group is SIGKILLed and the signal is re-raised with its default
+ *   action (this process dies of it, as it would have without us);
+ * - if the application has its own listener, nothing is killed: what stops,
+ *   and when the process exits, are its own. A kill here would also end the
+ *   commands it runs to clean up, those its listener has just started and
+ *   those under way when a signal comes again.
  *
- * Callers should still abort their AbortSignal on SIGINT.
+ * So an application with a listener aborts its AbortSignal to stop commands.
  */
 const liveGroups = new Set<number>();
 let exitHookInstalled = false;
@@ -94,13 +96,11 @@ function killGroups(): void {
 
 function onSignal(sig: ForwardedSignal): void {
   const own = signalHandlers.get(sig);
+  if (process.listeners(sig).some((l) => l !== own)) return;
+  // Nobody else handles it: die of the signal, as the default action would have.
   killGroups();
-  const others = process.listeners(sig).filter((l) => l !== own);
   uninstallSignalHandlers();
-  if (others.length === 0) {
-    // Nobody else handles it: die of the signal, as the default action would have.
-    process.kill(process.pid, sig);
-  }
+  process.kill(process.pid, sig);
 }
 
 function installSignalHandlers(): void {
@@ -108,7 +108,8 @@ function installSignalHandlers(): void {
   for (const sig of FORWARDED_SIGNALS) {
     const h = (): void => onSignal(sig);
     signalHandlers.set(sig, h);
-    process.on(sig, h);
+    // First in line: a `once` listener of the application's is off the list by the time it runs.
+    process.prependListener(sig, h);
   }
 }
 

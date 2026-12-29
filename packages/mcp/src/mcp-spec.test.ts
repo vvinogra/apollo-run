@@ -643,6 +643,14 @@
 //   packages/mcp/src/host.test.ts > host-agent: a device behind an adb server on another computer is not listed as ready, and a reachable one is preferred
 // Scenario: The only device
 //   packages/mcp/src/host.test.ts > host-agent: acquire_device still tries a device behind a server that counts as remote, as its name may reach this computer
+// Requirement: A signal during the shutdown lets the devices be released
+// Scenario: A signal after stdin closed
+//   packages/mcp/src/stdio.test.ts > a signal during the shutdown (${first}, then SIGTERM) lets a release under way finish before the exit
+// Scenario: A release that does not finish
+//   packages/mcp/src/stdio.test.ts > a second signal (${second}) leaves no driver process running
+// Requirement: A gone wait takes two readings
+// Scenario: A list caught while it reloads
+//   packages/mcp/src/host-wait.test.ts > wait_for_condition gone: one reading without the element is not enough (a list caught while it reloads)
 //
 // Requirement text with no scenario of its own: SIGHUP and SIGINT (stdio.test.ts > ${signal} shuts the
 // server down gracefully), no secret value in results (runs.test.ts > secrets: env secret values never

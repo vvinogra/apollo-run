@@ -79,6 +79,28 @@ test('wait_for_condition gone: matched once no element holds the text', async (t
   await call(w, 'release_device', { session });
 });
 
+test('wait_for_condition gone: one reading without the element is not enough (a list caught while it reloads)', async (t) => {
+  let blank = false;
+  const w = await world(t, {}, {
+    driver: (app) => {
+      const observe = app.observe.bind(app);
+      return Object.assign(app, {
+        observe: async (signal?: AbortSignal) => {
+          const obs = await observe(signal);
+          if (!blank) return obs;
+          blank = false;
+          return { ...obs, hierarchy: [] };
+        },
+      });
+    },
+  });
+  const session = await acquire(w);
+  blank = true;
+  const { out } = await call<Waited>(w, 'wait_for_condition', { session, gone: 'Log in', timeoutS: 1 });
+  assert.equal(out.matched, false);
+  await call(w, 'release_device', { session });
+});
+
 test('wait_for_condition gone: an element absent from a screen read only in part is not gone', async (t) => {
   let part = true;
   const w = await world(t, {}, {
@@ -411,4 +433,18 @@ test('waitCondition and pollUntil: one condition; polls until a hit or the deadl
   const stop = new AbortController();
   setTimeout(() => stop.abort(new Error('cancelled')), 30);
   await assert.rejects(pollUntil(async () => undefined, { timeoutMs: 10_000, pollMs: 10, signal: stop.signal }), /cancelled|aborted/);
+});
+
+test('pollUntil with confirm: a finding counts on two checks in a row, the second past the deadline if need be', async () => {
+  const opts = { pollMs: 20, confirm: true, signal: new AbortController().signal };
+  // Found on every other check only: never two in a row.
+  let checks = 0;
+  const flicker = await pollUntil(async () => (++checks % 2 ? { detail: 'yes' } : undefined), { ...opts, timeoutMs: 100 });
+  assert.equal(flicker.hit, undefined);
+  // First found by the check at the deadline: one more, a whole poll later.
+  const finals: boolean[] = [];
+  const late = await pollUntil(async (final) => (finals.push(final), final ? { detail: 'yes' } : undefined), { ...opts, timeoutMs: 30 });
+  assert.equal(late.hit?.detail, 'yes');
+  assert.deepEqual(finals.slice(-2), [true, true]);
+  assert.ok(late.elapsedMs >= 45, `elapsed ${late.elapsedMs}`);
 });

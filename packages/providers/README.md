@@ -94,6 +94,9 @@ so it is **untrusted** by default. An untrusted `models:` config:
 - may not set `base_url` for `google-vertex` or `amazon-bedrock` at all, since
   those authenticate with ambient credentials (ADC, AWS keys).
 
+A message shows a base URL without its user, password, query and fragment, and with `***` for a
+path segment that reads like a key (a UUID, or a long run of letters and digits).
+
 Base URLs from the environment (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`,
 `OLLAMA_BASE_URL`, `AWS_ENDPOINT_URL*`) are trusted. A config from a trusted source,
 such as the user's own `~/.config/apollo/config.yaml` or CLI flags, is loaded with

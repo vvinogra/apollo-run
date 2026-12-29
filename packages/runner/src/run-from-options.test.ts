@@ -843,3 +843,22 @@ test('load warnings are printed by a run and a dry run and listed in its reports
   const coded = runResultJson(result, { cwd: w.root, strict: false }).problems.filter((p) => p.testId === 'warned');
   assert.deepEqual(coded.map((p) => [p.code, p.warning]), [['load_warning', true]]);
 });
+
+const OFFLINE_FLOW = 'steps:\n  - device: { network: offline }\n';
+
+test('without --platform, a step the leased device refuses is warned about once, when a run has that device', async (t) => {
+  const files = {
+    '.apollo/flows/offline.yaml': OFFLINE_FLOW,
+    '.apollo/tests/one.yaml': 'name: One\nsteps:\n  - Tap Next\n  - flow: offline\n',
+    '.apollo/tests/two.yaml': 'name: Two\nsteps:\n  - Tap Next\n  - flow: offline\n',
+  };
+  const warning = /^warning: \.apollo\/flows\/offline\.yaml: line 2: this step fails on iOS .*; limit it with platform: android$/gm;
+  const w = await world(t, files);
+  await w.dry({ paths: ['one.yaml', 'two.yaml'] });
+  assert.doesNotMatch(w.stderr.text, /this step fails/, 'no device yet');
+  await w.run({ paths: ['one.yaml', 'two.yaml'] }, { pool: iosPool().pool });
+  assert.equal(w.stderr.text.match(warning)?.length, 1, w.stderr.text);
+  w.stderr.text = '';
+  await w.run({ paths: ['one.yaml', 'two.yaml'] });
+  assert.doesNotMatch(w.stderr.text, /this step fails/, 'an Android device runs it');
+});

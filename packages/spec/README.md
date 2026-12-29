@@ -167,7 +167,7 @@ language until it is launched again, so relaunch the app in the next step.
 - a step the only platform it can run on refuses: `device: {network: ...}` and an `image` with `to: camera` on iOS,
   `android_action` or a payload over 4096 bytes on iOS, `data` without `android_action` on
   Android. A test or role with both platforms, and `teardown`, still load: with `--platform`, `list` and a
-  run warn about each step that platform refuses;
+  run warn about each step that platform refuses, and a run without it warns once a test has its devices;
 - an inbox a test's `otp: {email}` reads that is incomplete (a `mailpit` without `url`, say).
 
 They also warn, and `run` lists the warnings in its reports, about what loads but likely checks

@@ -147,7 +147,11 @@ export abstract class GrpcDriverBase implements Driver {
   async start(signal?: AbortSignal): Promise<this> {
     if (this.started) throw new Error('driver already started');
     this.started = true;
-    this.unregisterSignals = this.signals.register(this.cleanup);
+    // Ctrl-C runs dispose's first two steps, without marking the driver disposed: the release that
+    // follows may still have to reset the device.
+    const onSignal = new CleanupStack();
+    onSignal.add(`of ${this.device.id}`, () => this.cleanUpForSignal());
+    this.unregisterSignals = this.signals.register(onSignal);
     const onAbort = (): void => this.lifetime.abort(signal?.reason);
     signal?.addEventListener('abort', onAbort, { once: true });
     if (signal?.aborted) onAbort();
@@ -470,6 +474,12 @@ export abstract class GrpcDriverBase implements Driver {
       await this.restartOnce(opts.signal, generation);
       return this.rpc.call(method, req, callOpts);
     }
+  }
+
+  private async cleanUpForSignal(): Promise<void> {
+    if (this.restoresNeedDriver) await this.reviveForRestores();
+    const errors = await this.cleanup.runAll();
+    if (errors.length > 0) throw new Error(errors.map((e) => e.message).join('; '));
   }
 
   /**

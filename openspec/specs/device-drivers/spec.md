@@ -319,7 +319,7 @@ The Android driver SHALL NOT have a gesture, tap or key going on 500 ms after a 
 - **THEN** it starts at once
 
 ### Requirement: Session settings are restored
-A driver SHALL restore, when it is released, the appearance, language, rotation and app permissions its session changed, whether the test passed, failed or was interrupted. It SHALL NOT touch a setting the session did not change, or a device whose lease was lost. A setting that cannot be restored SHALL be reported as a release warning.
+A driver SHALL restore, when it is released, the appearance, language, rotation and app permissions its session changed, whether the test passed, failed or was interrupted. It SHALL NOT touch a setting the session did not change, or a device whose lease was lost. A setting that cannot be restored SHALL be reported as a release warning. On Ctrl-C, a driver that died SHALL first be replaced where a restore needs it, and what could not be restored SHALL be printed.
 
 #### Scenario: Dark mode in one test
 - **WHEN** a test switches the device to dark mode and passes
@@ -340,6 +340,10 @@ A driver SHALL restore, when it is released, the appearance, language, rotation 
 #### Scenario: Nothing changed
 - **WHEN** a test changes no setting
 - **THEN** release reads and writes none
+
+#### Scenario: Ctrl-C after the runner died
+- **WHEN** the iOS runner that must put the rotation back has died and the user presses Ctrl-C
+- **THEN** a new runner puts it back, and a restore that fails is printed
 
 ### Requirement: iOS text clearing
 On iOS, `input_text` with `clear` and `erase_text` without a count SHALL remove all text of the focused field, whatever its length and cursor position, and SHALL fail when they cannot confirm the field is empty. `input_text` with `clear` SHALL NOT type when clearing failed. A given `count` SHALL delete exactly that many characters before the cursor.

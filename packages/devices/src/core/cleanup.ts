@@ -71,6 +71,8 @@ export class SignalCleanup {
     private readonly target: SignalTarget = process,
     private readonly onSignal: (signal: NodeJS.Signals) => void = (s) => process.exit(s === 'SIGINT' ? 130 : 143),
     private readonly timeoutMs = 10_000,
+    /** Gets what a cleanup run by a signal could not do: nothing else would say it. */
+    private readonly report: (message: string) => void = (message) => { process.stderr.write(`apollo-run: ${message}\n`); },
   ) {}
 
   register(stack: CleanupStack): () => void {
@@ -86,7 +88,9 @@ export class SignalCleanup {
   handle(signal: NodeJS.Signals): Promise<void> {
     if (this.handling) return this.handling;
     this.handling = (async () => {
-      const all = Promise.all([...this.stacks].map((s) => s.runAll()));
+      const all = Promise.all([...this.stacks].map(async (s) => {
+        for (const error of await s.runAll()) this.report(error.message);
+      }));
       let timer: NodeJS.Timeout | undefined;
       await Promise.race([all, new Promise((r) => { timer = setTimeout(r, this.timeoutMs); })]);
       clearTimeout(timer);

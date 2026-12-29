@@ -402,3 +402,20 @@ test('android: a driver that cannot reset a mocked location is never sent the re
   assert.deepEqual(resets, []);
   assert.equal(mode(), 'deny', 'the app-op is put back all the same');
 });
+
+test('ios simulator: Ctrl-C replaces a runner that died before it puts the orientation back', async () => {
+  const { driver, rpc, host, sig } = makeIos();
+  await driver.start();
+  await driver.perform({ type: 'rotate', orientation: 'landscape' });
+  // Dead until a new one is connected.
+  const connects = rpc.connects;
+  const gone = (): void => { if (rpc.connects === connects) throw Object.assign(new Error('gone'), { code: 14 }); };
+  rpc.on('getDriverInfo', () => { gone(); return { success: true, protocolVersion: 'apollo.driver/1', platform: '', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: rpc.deviceId ?? UDID }; });
+  rpc.on('setOrientation', () => { gone(); return { success: true, orientation: 'Portrait' }; });
+  await sig.signals.handle('SIGINT');
+  assert.equal((rpc.calls.filter((c) => c.method === 'setOrientation').at(-1)?.req as { orientation: string }).orientation, 'ORIENTATION_UNSPECIFIED');
+  assert.equal(host.spawned.filter((c) => c.args.includes('--console')).length, 2);
+  assert.ok(host.spawned.every((c) => c.hasExited()), 'the new runner is stopped too');
+  // The release that follows may still reset the device.
+  await driver.dispose({ reset: true });
+});

@@ -62,11 +62,11 @@ private fun followsSeparator(part: String, whole: String): Boolean {
 }
 
 /**
- * Whether all of [part] could have been typed after a comma that something came before: a tag field
- * takes what is before the comma, and a key lost after it leaves a part that [followsSeparator] does not.
+ * Whether all of [part] could have been typed after a comma or a space that something came before: a tag
+ * field takes what is before it, and a key lost after it leaves a part that [followsSeparator] does not.
  */
 private fun mayFollowTag(part: String, whole: String) = whole.indices.any { at ->
-    whole[at] == ',' && !whole.take(at).all(::isSeparator) && isSubsequence(part, whole.substring(at + 1))
+    isSeparator(whole[at]) && !whole.take(at).all(::isSeparator) && isSubsequence(part, whole.substring(at + 1))
 }
 
 /** [text] without what a field that formats a phone or card number or an amount may drop. */
@@ -81,11 +81,11 @@ private fun withoutBreaks(text: String) = text.filterNot(::isLineBreak).trimEnd(
  * on return, a tag made at a comma or a space) and hold only what followed. That is its doing: typed
  * again, the start would be sent or added twice. A password's part is only a length, so that is not asked.
  */
-private fun judgePart(field: TypedField, part: String, value: String, maxLength: Int): TypedText {
+private fun judgePart(masked: Boolean, part: String, value: String, maxLength: Int): TypedText {
     if (value.hasLineBreak && withoutBreaks(part) == withoutBreaks(value)) return TypedText.CHANGED
     val verdict = typedText(part, value, maxLength)
     val missing = verdict == TypedText.CUT_OFF || verdict == TypedText.GAPPED
-    return if (missing && !field.masked && followsSeparator(part, value)) TypedText.CHANGED else verdict
+    return if (missing && !masked && followsSeparator(part, value)) TypedText.CHANGED else verdict
 }
 
 private fun cutByLimit(kept: String, value: String, maxLength: Int) = IllegalStateException(
@@ -166,7 +166,7 @@ fun typeIntoClearedField(field: TypedField, value: String, log: (String) -> Unit
  * A text with a line break is never typed again, as the break may have sent what came before it. It goes
  * in in one go (pasted or set), so no key is lost, and what the field made of it is left so. A field that
  * holds only what followed a line break, a space or a comma is left alone, and one that may have made a
- * tag at a comma and then lost a key fails.
+ * tag at a comma or a space and then lost a key fails.
  *
  * Throws when the field declares a length limit and kept only the start, or when what it holds cannot
  * be put right. The messages give counts only (the text may be a secret).
@@ -174,32 +174,134 @@ fun typeIntoClearedField(field: TypedField, value: String, log: (String) -> Unit
 fun typeIntoField(field: TypedField, value: String, log: (String) -> Unit) =
     Typing(field, value, cleared = false, null, log).run()
 
+/** A text field as the check after blind typing reads it; [id] tells it apart from one reading to the next. */
+data class FieldText(
+    val id: Any,
+    val text: String,
+    val masked: Boolean = false,
+    val maxLength: Int = -1,
+    val focused: Boolean = false,
+)
+
+/** The screen, as the check of a typing that started with no field focused reads it. */
+interface BlindScreen {
+    /** Whether an empty field reads "" and not its hint (API 26 and up). */
+    val tellsHint: Boolean
+
+    /** Every text field on screen now, in screen order. */
+    fun fields(): List<FieldText>
+
+    /** Whether the screen looks other than before the typing; true when that cannot be told. */
+    fun changed(): Boolean
+
+    /** Sets [text] into the field [id]; false when refused. */
+    fun set(id: Any, text: String): Boolean
+
+    /** Waits a moment for keys still on their way. */
+    fun pause()
+}
+
+/** How long, in pauses, what was typed blindly is waited for. */
+private const val BLIND_ROUNDS = 20
+
+/** In how many of those the screen is looked at once: a picture takes long, and the call has a deadline. */
+private const val ROUNDS_A_LOOK = 5
+
+/** What a field holds that it did not: [text], at [at]. */
+private class New(val field: FieldText, val text: String, val at: Int)
+
+private fun newText(before: FieldText?, now: FieldText): New {
+    val old = before?.text.orEmpty()
+    // Dots tell only how many characters there are.
+    if (now.masked) {
+        val count = maxOf(0, now.text.length - old.length)
+        return New(now, now.text.takeLast(count), now.text.length - count)
+    }
+    if (old == now.text) return New(now, "", 0)
+    val start = old.commonPrefixWith(now.text).length
+    val end = old.substring(start).commonSuffixWith(now.text.substring(start)).length
+    return New(now, now.text.substring(start, now.text.length - end), start)
+}
+
+/** Whether [now] is what [before] read with [value] typed into it: at the cursor, or over a selection. */
+private fun holdsWhole(before: FieldText?, now: FieldText, value: String): Boolean {
+    val old = before?.text.orEmpty()
+    if (now.masked) return now.text.length == value.length || now.text.length - old.length == value.length
+    if (old == now.text) return false
+    return (0..now.text.length - value.length).any { at ->
+        val head = now.text.substring(0, at)
+        val tail = now.text.substring(at + value.length)
+        now.text.startsWith(value, at) && head.length + tail.length <= old.length && old.startsWith(head) && old.endsWith(tail)
+    }
+}
+
 /**
- * Checks what arrived when no field had focus as typing started and [field] has it by now: a key can give
- * a field focus before the keyboard is connected to it, and the keys then arrive out of order or partly.
- * What the field held is not known, so only the text, or a part of it, alone in the field is judged. Keys
- * out of order are set whole; lost ones fail. Before API 26 a hint reads like a value, so only the order
- * is checked there.
+ * Checks what arrived when no field had focus as typing started: a key can give a field focus before the
+ * keyboard is connected to it, and the keys then arrive out of order or partly, and typing can move on
+ * from field to field (a code split over boxes). So what is new in each text field since [before] is
+ * judged, all of it together; a field that appeared since is read only when it has the focus, and what it
+ * holds is taken for part of the text only where it is more than half of it.
+ *
+ * Keys out of order in one field are set right. Lost ones fail, but not before API 26, where a hint
+ * reads like a value. When no field took anything and the screen looks as it did, the text went nowhere
+ * and that fails too; a screen that changed is a game's or a terminal's, and is not checked.
  */
-fun checkBlindTyping(field: TypedField, value: String, log: (String) -> Unit) {
-    val now = field.read(value)?.takeIf { it.isNotEmpty() } ?: return
-    val part = if (field.masked) value.take(now.length) else now
-    val count = "${part.length} of the ${value.length} characters arrived"
-    when (judgePart(field, part, value, field.maxLength)) {
-        TypedText.WHOLE, TypedText.CHANGED -> return
-        TypedText.TOO_LONG -> throw cutByLimit(part, value, field.maxLength)
-        TypedText.REORDERED -> {
-            log("typed text: keys arrived out of order in a field that took focus on the way; setting the text")
-            val set = field.set(value) && field.read(value).let { it == null || it == value }
-            check(set) { "$count out of order, and the field did not take the text set" }
+fun checkBlindTyping(screen: BlindScreen, before: List<FieldText>, value: String, log: (String) -> Unit) {
+    val was = before.associateBy { it.id }
+    fun seen() = screen.fields().filter { it.id in was || it.focused }
+    // In one field, or split over several.
+    fun whole(fields: List<FieldText>) = fields.any { holdsWhole(was[it.id], it, value) } ||
+        fields.joinToString("") { newText(was[it.id], it).text } == value
+    var fields = seen()
+    if (whole(fields)) return
+    // Looked at as the keys land too: a toast or an error they brought up may be gone later.
+    var changed = screen.changed()
+    var rounds = 0
+    // A screen with no field to read that changed has nothing to wait for.
+    while (rounds++ < BLIND_ROUNDS && !whole(fields) && !(fields.isEmpty() && changed)) {
+        screen.pause()
+        fields = seen()
+        if (fields.isEmpty() && rounds % ROUNDS_A_LOOK == 0) changed = changed || screen.changed()
+    }
+    if (whole(fields)) return
+
+    val news = fields.map { newText(was[it.id], it) }.filter { it.text.isNotEmpty() }
+    if (news.isEmpty()) {
+        // A space or a line break alone may change nothing.
+        check(value.isBlank() || changed || screen.changed()) {
+            "none of the ${value.length} characters typed reached a field, and the screen did not change"
         }
-        // A code split over boxes leaves a few characters in the last one: lost keys are judged only
-        // where more than half the text is.
+        return
+    }
+    val one = news.singleOrNull()
+    val masked = news.any { it.field.masked }
+    // A field that was not there may hold a text of its own.
+    val appeared = news.all { it.field.id !in was }
+    val typed = news.joinToString("") { it.text }
+    val part = if (masked) value.take(typed.length) else typed
+    val count = "${part.length} of the ${value.length} characters arrived"
+    val limit = one?.field?.maxLength ?: -1
+    val room = if (one == null || limit < 0) -1 else maxOf(0, limit - (one.field.text.length - one.text.length))
+    when (judgePart(masked, part, value, room)) {
+        TypedText.WHOLE, TypedText.CHANGED -> return
+        TypedText.TOO_LONG -> throw cutByLimit(part, value, limit)
+        TypedText.REORDERED -> {
+            val failed = "$count out of order, and the field did not take the text set"
+            val field = checkNotNull(one) { failed }.field
+            val right = field.text.replaceRange(one.at, one.at + one.text.length, value)
+            log("typed text: keys arrived out of order in a field that took focus on the way; setting the text")
+            check(screen.set(field.id, right)) { failed }
+            fun shown() = screen.fields().firstOrNull { it.id == field.id }.let { it == null || it.text == right }
+            var waited = 0
+            while (waited++ < BLIND_ROUNDS && !shown()) screen.pause()
+            check(shown()) { failed }
+        }
         TypedText.CUT_OFF, TypedText.GAPPED -> {
             // A text with a line break is pasted in one go, and a field may drop what formats a number:
             // neither is keys lost.
-            if (value.hasLineBreak || (!field.masked && unformatted(part) == unformatted(value))) return
-            check(!field.tellsHint || part.length * 2 <= value.length) { "$count in a field that took focus while they were typed" }
+            if (value.hasLineBreak || (!masked && unformatted(part) == unformatted(value))) return
+            if (appeared && part.length * 2 <= value.length) return
+            check(!screen.tellsHint) { "$count in a field that took focus while they were typed" }
         }
     }
 }
@@ -391,9 +493,9 @@ private class Typing(
         }
     }
 
-    /** Typed or set again, a tag made from what came before a comma would be made twice. */
+    /** Typed or set again, a tag made from what came before a comma or a space would be made twice. */
     private fun checkNoTag(part: String) = check(field.masked || !mayFollowTag(part, value)) {
-        "${part.length} of the ${value.length} characters arrived, and the field may have made a tag at a comma, so they are not typed again"
+        "${part.length} of the ${value.length} characters arrived, and the field may have made a tag at a comma or a space, so they are not typed again"
     }
 
     /** Sets the text where typing [first] of it went wrong; the field reads [full] by now. */
@@ -518,5 +620,5 @@ private class Typing(
     private fun same(a: String, b: String) = if (field.masked) a.length == b.length else a == b
 
     private fun judge(part: String) =
-        judgePart(field, part, value, if (field.maxLength < 0) -1 else maxOf(0, field.maxLength - head.length - tail.length))
+        judgePart(field.masked, part, value, if (field.maxLength < 0) -1 else maxOf(0, field.maxLength - head.length - tail.length))
 }

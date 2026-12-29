@@ -89,9 +89,11 @@ export class Adb {
     this.path = opts.adbPath ?? resolveAdbPath(env);
     this.runFn = opts.run ?? defaultRunner;
     const host = opts.serverHost ?? env['ADB_SERVER_HOST'];
-    const portRaw = opts.serverPort ?? (env['ANDROID_ADB_SERVER_PORT'] ? Number(env['ANDROID_ADB_SERVER_PORT']) : undefined);
+    const portSaid = env['ANDROID_ADB_SERVER_PORT'];
+    const portRaw = opts.serverPort ?? (portSaid ? Number(portSaid) : undefined);
     if (portRaw !== undefined && (!Number.isInteger(portRaw) || portRaw <= 0 || portRaw > 65535)) {
-      throw new TypeError(`invalid adb server port: ${String(portRaw)}`);
+      const what = opts.serverPort === undefined ? `ANDROID_ADB_SERVER_PORT is ${JSON.stringify(portSaid)}` : String(portRaw);
+      throw new TypeError(`invalid adb server port: ${what}`);
     }
     this.serverArgs = [...(host ? ['-H', host] : []), ...(portRaw !== undefined ? ['-P', String(portRaw)] : [])];
     // -H and -P said with adb's own variables, without the socket they make adb pass over.
@@ -102,9 +104,11 @@ export class Adb {
     // As adb picks its server: ADB_SERVER_SOCKET names it unless -H or -P is given, which make adb
     // pass the socket over; otherwise -H does, else ANDROID_ADB_SERVER_ADDRESS, else it is local.
     if (socket && !host && portRaw === undefined) {
-      // `tcp:port`, `tcp:host:port` or `tcp:[v6]:port`; a socket of any other shape counts as remote.
+      // `tcp:port`, `tcp:host:port`, `tcp:[v6]:port`, or a Unix socket, which is on this computer;
+      // any other shape (`vsock:`) counts as remote.
       const tcp = /^tcp:(?:(\[[^\]]+\]|[^:[\]]+):)?\d+$/.exec(socket);
-      this.remote = !tcp || (tcp[1] !== undefined && !isLoopbackHost(tcp[1]));
+      const unix = /^(localfilesystem|local|localabstract|localreserved):./.test(socket);
+      this.remote = !unix && (!tcp || (tcp[1] !== undefined && !isLoopbackHost(tcp[1])));
       this.remoteHost = this.remote ? tcp?.[1]?.replace(/^\[|\]$/g, '') : undefined;
     } else {
       const name = host || env['ANDROID_ADB_SERVER_ADDRESS'];
@@ -186,8 +190,8 @@ export class Adb {
 
   /**
    * True when commands go to an adb server on another host (a non-loopback `-H` or
-   * `ANDROID_ADB_SERVER_ADDRESS`, or an inherited `ADB_SERVER_SOCKET` that is not a loopback `tcp:`
-   * address, each where adb goes by it): host paths are not the server's.
+   * `ANDROID_ADB_SERVER_ADDRESS`, or an inherited `ADB_SERVER_SOCKET` that is neither a loopback
+   * `tcp:` address nor a Unix socket, each where adb goes by it): host paths are not the server's.
    */
   get remoteServer(): boolean {
     return this.remote;

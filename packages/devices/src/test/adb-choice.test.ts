@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { delimiter, join, relative } from 'node:path';
 import { Adb, resolveAdbPath } from '../android/adb.js';
+import { discoverAndroid } from '../discovery.js';
 import { FakeHost } from '../testing/fakes.js';
 import { makeAndroid, testTempDir } from './helpers.js';
 
@@ -73,7 +74,7 @@ test('the other computer adb\'s server is on is named where adb goes by it', () 
   assert.equal(where({ ADB_SERVER_SOCKET: 'tcp:[fd00::2]:5037' }), 'fd00::2');
   assert.equal(where({ ADB_SERVER_SOCKET: 'tcp:localhost:5037' }), undefined);
   assert.equal(where({ ADB_SERVER_SOCKET: 'tcp:5037' }), undefined);
-  // No computer is named by this one; it still counts as remote (see remoteServer).
+  // A socket file is on this computer.
   assert.equal(where({ ADB_SERVER_SOCKET: 'localfilesystem:/tmp/adb.sock' }), undefined);
 });
 
@@ -221,4 +222,27 @@ test('android: a server named 127.1 is used as a local one', () => {
   const { driver } = makeAndroid({ host, adb: adbFor(host, { ANDROID_ADB_SERVER_ADDRESS: '127.1' }) });
   assert.notEqual(driver.remoteAdbServer, true);
   assert.equal(typeof driver.forwardToDevice, 'function');
+});
+
+test('a server on a socket file is on this computer', () => {
+  const host = new FakeHost();
+  for (const socket of ['localfilesystem:/tmp/adb.sock', 'local:/tmp/adb.sock', 'localabstract:adb', 'localreserved:adb']) {
+    const adb = adbFor(host, { ADB_SERVER_SOCKET: socket });
+    assert.equal(adb.remoteServer, false, socket);
+    const { driver } = makeAndroid({ host, adb });
+    assert.notEqual(driver.remoteAdbServer, true, socket);
+    assert.equal(typeof driver.forwardToDevice, 'function', socket);
+  }
+  // vsock reaches another machine, and a socket of no known shape is not taken for this one.
+  for (const socket of ['vsock:2:5037', 'something:else', 'tcp:[]:5037']) assert.equal(adbFor(host, { ADB_SERVER_SOCKET: socket }).remoteServer, true, socket);
+});
+
+test('android: devices of a server on another computer say which computer', async () => {
+  const host = new FakeHost();
+  host.hooks.push((c) => (c.args.includes('devices') ? { code: 0, stdout: 'List of devices attached\nemulator-5554\tdevice\nR58M\tunauthorized\n', stderr: '' } : undefined));
+  const far = await discoverAndroid(adbFor(host, { ANDROID_ADB_SERVER_ADDRESS: '10.0.0.2' }));
+  assert.deepEqual(far.map((d) => d.remoteAdbHost), ['10.0.0.2', '10.0.0.2']);
+  for (const env of [{}, { ADB_SERVER_SOCKET: 'localfilesystem:/tmp/adb.sock' }]) {
+    assert.ok((await discoverAndroid(adbFor(host, env))).every((d) => !('remoteAdbHost' in d)), JSON.stringify(env));
+  }
 });

@@ -25,7 +25,7 @@ apollo-run SHALL connect to the Android driver on `127.0.0.1` and never through 
 ## MODIFIED Requirements
 
 ### Requirement: An Android recording asks the same adb server
-apollo-run SHALL start `scrcpy` so that its `adb` asks the server apollo-run's own commands ask. When apollo-run passes `-H` or `-P`, `scrcpy` SHALL get the same in `ANDROID_ADB_SERVER_ADDRESS` and `ANDROID_ADB_SERVER_PORT`, without `ADB_SERVER_SOCKET`. For a server on another computer, `scrcpy` SHALL get an IPv4 address of it in `--tunnel-host`; when it has none, starting the recording SHALL fail and say so.
+apollo-run SHALL start `scrcpy` so that its `adb` asks the server apollo-run's own commands ask. When apollo-run passes `-H` or `-P`, `scrcpy` SHALL get the same in `ANDROID_ADB_SERVER_ADDRESS` and `ANDROID_ADB_SERVER_PORT`, without `ADB_SERVER_SOCKET`. For a server on another computer, a recording that fails, or writes no video, SHALL fail saying that the server is on another computer.
 
 #### Scenario: A port beside a socket
 - **WHEN** a recording starts with `ADB_SERVER_SOCKET` naming one server and `ANDROID_ADB_SERVER_PORT` set
@@ -35,10 +35,10 @@ apollo-run SHALL start `scrcpy` so that its `adb` asks the server apollo-run's o
 - **WHEN** a recording starts with `ADB_SERVER_HOST` set
 - **THEN** `scrcpy` gets that host in `ANDROID_ADB_SERVER_ADDRESS`
 
-#### Scenario: A server on another computer, named
-- **WHEN** a recording starts with the server on a computer named by a host name
-- **THEN** `scrcpy` gets `--tunnel-host` with that computer's IPv4 address
+#### Scenario: A recorder that gives up behind a server on another computer
+- **WHEN** `scrcpy` fails and the server counts as on another computer
+- **THEN** the error names that computer and says to run apollo-run on it
 
-#### Scenario: A server without an IPv4 address
-- **WHEN** a recording starts with the server named by an IPv6 address
-- **THEN** the start fails, naming IPv4, and no `scrcpy` is started
+#### Scenario: A stop before the recorder has given up
+- **WHEN** a recording through a server on another computer stops cleanly with no video file
+- **THEN** stopping fails, saying no video was written and why

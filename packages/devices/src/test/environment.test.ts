@@ -706,7 +706,9 @@ test('android recording: scrcpy gets the adb server that -H and -P give adb, thr
   const scrcpyEnv = async (env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv | undefined> => {
     const host = new FakeHost();
     const { driver } = makeAndroid({ host, adb: new Adb({ adbPath: 'adb', run: host.run, env }) });
-    await driver.startRecording(join(testTempDir('apollo-rec-'), 'v.mp4'));
+    const video = join(testTempDir('apollo-rec-'), 'v.mp4');
+    await driver.startRecording(video);
+    writeFileSync(video, 'video'); // else a recording through a server elsewhere reports it wrote none
     await driver.stopRecording();
     await driver.dispose();
     return host.spawned.find((c) => c.file === 'scrcpy')!.env;

@@ -111,7 +111,9 @@ async function scrcpy(env: NodeJS.ProcessEnv): Promise<{ args: readonly string[]
   const { driver } = makeAndroid({ host, adb: adbFor(host, env) });
   await driver.start();
   try {
-    await driver.startRecording(join(testTempDir('apollo-rec-'), 'v.mp4'));
+    const video = join(testTempDir('apollo-rec-'), 'v.mp4');
+    await driver.startRecording(video);
+    writeFileSync(video, 'video');
     await driver.stopRecording();
     const child = host.spawned.find((c) => c.file === 'scrcpy')!;
     return { args: child.args, env: child.env };
@@ -120,26 +122,51 @@ async function scrcpy(env: NodeJS.ProcessEnv): Promise<{ args: readonly string[]
   }
 }
 
-test('android recording: scrcpy runs the adb apollo-run runs', async () => {
-  const local = await scrcpy({ PATH: '/bin' });
-  assert.equal(local.env?.['ADB'], '/sdk/adb');
-  assert.deepEqual(local.args.filter((a) => a.startsWith('--tunnel')), []);
+test('android recording: scrcpy runs the adb apollo-run runs, and is asked for no tunnel elsewhere', async () => {
+  for (const env of [{ PATH: '/bin' }, { ADB_SERVER_HOST: '10.0.0.2' }, { ADB_SERVER_SOCKET: 'tcp:10.0.0.9:5037' }]) {
+    const started = await scrcpy(env);
+    assert.equal(started.env?.['ADB'], '/sdk/adb');
+    assert.deepEqual(started.args.filter((a) => a.startsWith('--tunnel')), []);
+  }
 });
 
-test('android recording: with adb\'s server on another computer, scrcpy tunnels to it by IPv4 address', async () => {
-  const tunnel = async (env: NodeJS.ProcessEnv): Promise<string[]> => (await scrcpy(env)).args.filter((a) => a.startsWith('--tunnel'));
-  assert.deepEqual(await tunnel({ ADB_SERVER_HOST: '10.0.0.2' }), ['--tunnel-host=10.0.0.2']);
-  assert.deepEqual(await tunnel({ ADB_SERVER_SOCKET: 'tcp:10.0.0.9:5037' }), ['--tunnel-host=10.0.0.9']);
-  // scrcpy takes no host names. This one is not in the list of names for this computer, and
-  // resolves without a name server: 2130706433 is 127.0.0.1 written as one number.
-  assert.deepEqual(await tunnel({ ADB_SERVER_HOST: '2130706433' }), ['--tunnel-host=127.0.0.1']);
-});
-
-test('android recording: a server scrcpy cannot reach fails the start and launches no recorder', async () => {
+/** The error of a recording whose scrcpy does `ends`, or undefined when both calls resolve. */
+async function failure(env: NodeJS.ProcessEnv, ends: 'at once' | 'later' | 'nothing written' | 'video'): Promise<string | undefined> {
   const host = new FakeHost();
-  const { driver } = makeAndroid({ host, adb: adbFor(host, { ADB_SERVER_HOST: 'fd00::2' }) });
+  const { driver } = makeAndroid({ host, adb: adbFor(host, env) });
   await driver.start();
-  await assert.rejects(driver.startRecording(join(testTempDir('apollo-rec-'), 'v.mp4')), /scrcpy.*IPv4.*fd00::2/);
-  assert.equal(host.spawned.some((c) => c.file === 'scrcpy'), false);
-  await driver.dispose();
+  try {
+    const video = join(testTempDir('apollo-rec-'), 'v.mp4');
+    const child = () => host.spawned.find((c) => c.file === 'scrcpy')!;
+    const starting = driver.startRecording(video);
+    if (ends === 'at once') setTimeout(() => { child().stderr.write('ERROR: Server connection failed\n'); child().exit(1); }, 20);
+    await starting;
+    if (ends === 'later') child().exit(1);
+    if (ends === 'video') writeFileSync(video, 'video');
+    await driver.stopRecording();
+    return undefined;
+  } catch (e) {
+    return (e as Error).message;
+  } finally {
+    await driver.dispose();
+  }
+}
+
+test('android recording: a failure behind a server on another computer says why no video can come back', async () => {
+  const remote = { ADB_SERVER_HOST: '10.0.0.2' };
+  const why = /adb's server counts as on another computer \(10\.0\.0\.2\).*Run apollo-run on that computer/;
+  const atOnce = await failure(remote, 'at once');
+  assert.match(atOnce!, /exited during startup.*Server connection failed/);
+  assert.match(atOnce!, why);
+  const later = await failure(remote, 'later');
+  assert.match(later!, /^stopRecording failed: scrcpy recording did not stop cleanly/);
+  assert.match(later!, why);
+  // Stopped before scrcpy gave up: it exits 0 and has written nothing.
+  const early = await failure(remote, 'nothing written');
+  assert.match(early!, /^stopRecording failed: scrcpy recording wrote no video/);
+  assert.match(early!, why);
+  assert.equal(await failure(remote, 'video'), undefined);
+  // On this computer, nothing changes.
+  assert.doesNotMatch((await failure({}, 'later'))!, /another computer/);
+  assert.equal(await failure({}, 'nothing written'), undefined);
 });

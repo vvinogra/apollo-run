@@ -998,7 +998,7 @@ export class RunService {
         if (late) {
           const ending = running.filter((r) => !r.ended).length;
           this.#deps.log(
-            `${ending} run(s) still ending ${hurry?.aborted ? 'at a second signal' : `${delayMs} ms after shutdown began`}; ` +
+            `${ending} run(s) still ending ${hurry?.aborted ? 'at a signal during the shutdown' : `${delayMs} ms after shutdown began`}; ` +
               (pool?.releaseAll ? 'releasing the device pool now' : 'no device pool to release, and none is created from now on'),
           );
         }

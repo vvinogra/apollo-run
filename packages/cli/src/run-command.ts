@@ -173,20 +173,17 @@ const jsonText = (document: unknown): string => `${JSON.stringify(document, null
 /** A problem as a run's result or plan lists it: an error with its code, and whether it is only a warning. */
 type ListedProblem = CodedShownError & { warning: boolean };
 
-/** How long a broken pipe waits for the stop signal that may have broken it, in ms. */
-const STOP_SIGNAL_WAIT_MS = 100;
-
 /**
  * A terminal that hung up fails every later write to it with EIO. A pipe fails with EPIPE once its
- * reader is gone, and the signal that stops a run ends the reader too (`| tee`). With no listener
- * either one would end the process, in the middle of releasing the devices.
+ * reader is gone: the signal that stops a run ends the reader too (`| tee`), or the reader has seen
+ * enough (`| head`). With no listener either one would end the process, in the middle of releasing
+ * the devices. `readerGone` is called on each EPIPE.
  */
-function outliveLostOutput(stream: Output, stopped: () => boolean): void {
+function outliveLostOutput(stream: Output, readerGone: () => void): void {
   stream.on?.('error', (error) => {
     if (error.code === 'EIO') return;
     if (error.code !== 'EPIPE') throw error;
-    // The signal that ended the reader may still wait for its turn: hear it before judging.
-    if (!stopped()) setTimeout(() => { if (!stopped()) throw error; }, STOP_SIGNAL_WAIT_MS);
+    readerGone();
   });
 }
 
@@ -257,8 +254,6 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
   // the run's own cancel drives the stop, and a second signal still exits at once.
   const driverSignals = new SignalCleanup(deps.signals, () => {}, undefined, (message) => stderr.write(`warning: ${message}\n`));
   let interrupts = 0;
-  // A signal asked the run to stop. Not `interrupts`, which the end of the run raises too.
-  let signalled = false;
   let exited = false;
   const exitOnce = (): void => {
     if (exited) return;
@@ -268,7 +263,6 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
     deps.exit(EXIT_INTERRUPTED);
   };
   const onSignal = (signal: NodeJS.Signals): void => {
-    signalled = true;
     // SIGHUP is the terminal closing, which the shell and then the kernel can both send: a repeat is
     // not a second Ctrl-C.
     if (signal === 'SIGHUP' && interrupts > 0) return;
@@ -299,8 +293,17 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
       exitOnce();
     }
   };
-  outliveLostOutput(deps.stdout, () => signalled);
-  outliveLostOutput(deps.stderr, () => signalled);
+  // A reader that left: cancelled as by a first Ctrl-C, so nothing is spent on output nobody reads.
+  // It is not a signal, so one that follows still counts as the first. After a signal, or once the
+  // run is over, there is nothing left to cancel.
+  const readerGone = (): void => {
+    if (interrupts > 0 || controller.signal.aborted) return;
+    // Aborted first: a write to a lost stream fails too and calls this again.
+    controller.abort(new Error('cancelled: the reader of the output is gone'));
+    stderr.write(`\napollo-run: the reader of its output is gone; cancelling the ${dryRun ? 'dry run' : 'run'} (stopping the devices, writing reports)\n`);
+  };
+  outliveLostOutput(deps.stdout, readerGone);
+  outliveLostOutput(deps.stderr, readerGone);
   deps.signals.on('SIGINT', onSignal);
   deps.signals.on('SIGTERM', onSignal);
   deps.signals.on('SIGHUP', onSignal);

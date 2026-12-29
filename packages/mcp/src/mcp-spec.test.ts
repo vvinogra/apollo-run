@@ -651,6 +651,11 @@
 // Requirement: A gone wait takes two readings
 // Scenario: A list caught while it reloads
 //   packages/mcp/src/host-wait.test.ts > wait_for_condition gone: one reading without the element is not enough (a list caught while it reloads)
+// Scenario: A screen with no element
+//   packages/mcp/src/host-wait.test.ts > wait_for_condition gone: a screen with no element is no reading of it
+// Requirement: A first signal lets the calls finish
+// Scenario: A call that ends after its driver is released
+//   packages/mcp/src/stdio.test.ts > a first ${signal} lets a call finish although its driver is released sooner
 //
 // Requirement text with no scenario of its own: SIGHUP and SIGINT (stdio.test.ts > ${signal} shuts the
 // server down gracefully), no secret value in results (runs.test.ts > secrets: env secret values never

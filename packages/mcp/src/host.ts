@@ -469,6 +469,13 @@ interface LastObservation {
   listed: ReadonlyMap<number, UiNode>;
 }
 
+/**
+ * Why an observation cannot show that an element is absent, or undefined: it may be in the part not
+ * read, and a screen with no element is one not drawn yet or a driver hiccup, as `not_visible` has it.
+ */
+const notAReading = (obs: Observation): string | undefined =>
+  obs.hierarchyTruncated ? 'the screen was read only in part' : obs.hierarchy.length === 0 ? 'no element was read from the screen' : undefined;
+
 /** One leased device driven by the host. */
 export class HostSession {
   readonly controller = new AbortController();
@@ -932,11 +939,11 @@ export class HostSessions {
         const obs = hit?.obs ?? (await this.#stable(session, signal));
         const { observation, masked, listed } = this.#record(session, obs, scrub.text);
         // Why a 'gone' missed, when the screen does not show the element and yet cannot say it is gone.
-        const unread = !hit && condition.kind === 'gone' && obs.hierarchyTruncated && !findElement(obs, condition.text, scrub.text);
+        const unread = !hit && condition.kind === 'gone' && !findElement(obs, condition.text, scrub.text) ? notAReading(obs) : undefined;
         return {
           matched: hit !== undefined,
           condition: describeCondition(condition, scrub.text),
-          detail: hit?.detail ?? (unread ? 'cannot tell whether it is gone: the screen was read only in part' : null),
+          detail: hit?.detail ?? (unread === undefined ? null : `cannot tell whether it is gone: ${unread}`),
           elapsedMs,
           observation,
           screenshot: includeScreenshot ? await this.#screenshot(session, obs, { masked, listed }, 'asked', ctx, signal, scrub) : null,
@@ -962,8 +969,7 @@ export class HostSessions {
         // Gone: no shown element holds it, listed or not; the detail carries no index.
         const node = findElement(obs, text, scrub);
         if (node) seen = elementDetail(node, scrub).replace(/^\[\d+\] /, '');
-        // Absent from a screen read only in part, it may be in the part not read: no reading.
-        return node || obs.hierarchyTruncated ? undefined : { detail: seen === undefined ? null : `gone: ${seen}`, obs };
+        return node || notAReading(obs) !== undefined ? undefined : { detail: seen === undefined ? null : `gone: ${seen}`, obs };
       };
     }
     if (condition.kind === 'log') {

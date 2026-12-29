@@ -50,10 +50,9 @@ export class GrpcDriverClient implements DriverRpc {
     this.close();
     this.token = opts.token;
     const Ctor = driverServiceConstructor();
-    // An IPv6 address goes in brackets.
-    this.client = new Ctor(`${host.includes(':') ? `[${host}]` : host}:${port}`, grpc.credentials.createInsecure(), {
-      // The port is one adb forwards, reached as adb reaches its server: never through a proxy,
-      // which grpc-js would take from http_proxy even for this computer's own address.
+    this.client = new Ctor(`${host}:${port}`, grpc.credentials.createInsecure(), {
+      // The port is one adb forwards to this computer: never through a proxy, which grpc-js would
+      // take from http_proxy even for 127.0.0.1, and which would get the token and the screens.
       'grpc.enable_http_proxy': 0,
       'grpc.keepalive_time_ms': 10_000,
       'grpc.keepalive_timeout_ms': 5_000,

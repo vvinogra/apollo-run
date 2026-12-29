@@ -1,5 +1,4 @@
-// Every adb apollo-run runs, or has run for it, is the same binary and asks the same server, and the
-// ports adb opens on that server's computer are reached there.
+// Every adb apollo-run runs, or has run for it, is the same binary and asks the same server.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -65,14 +64,23 @@ test('the other computer adb\'s server is on is named where adb goes by it', () 
 
 const adbFor = (host: FakeHost, env: NodeJS.ProcessEnv): Adb => new Adb({ adbPath: '/sdk/adb', run: host.run, env });
 
-test('android: the driver is reached on the computer adb forwards its port on', async () => {
-  for (const [env, at] of [[{}, '127.0.0.1'], [{ ADB_SERVER_HOST: '10.0.0.2' }, '10.0.0.2']] as const) {
+test('android: a driver that does not answer behind a server on another computer says why', async () => {
+  const failing = async (env: NodeJS.ProcessEnv): Promise<{ message: string; reached: string | undefined }> => {
     const host = new FakeHost();
-    const { driver, rpc } = makeAndroid({ host, adb: adbFor(host, env) });
-    await driver.start();
-    assert.equal(rpc.connected?.host, at);
+    const { driver, rpc } = makeAndroid({ host, adb: adbFor(host, env), readinessTimeoutMs: 100 });
+    rpc.on('getHierarchy', () => { throw Object.assign(new Error('connect ECONNREFUSED'), { code: 14 }); });
+    const error = await driver.start().then(() => assert.fail('it started'), (e: Error & { reason?: string }) => e);
+    assert.equal(error.reason, 'grpc_unreachable');
+    const reached = rpc.connected?.host;
     await driver.dispose();
-  }
+    return { message: error.message, reached };
+  };
+  const remote = await failing({ ADB_SERVER_HOST: '10.0.0.2' });
+  // Not refused up front, and not reached over the network: a tunnel or a name can make 127.0.0.1 right.
+  assert.equal(remote.reached, '127.0.0.1');
+  assert.match(remote.message, /ECONNREFUSED/);
+  assert.match(remote.message, /adb's server is on another computer \(10\.0\.0\.2\).*`adb forward` opened the driver's port \(\d+\) there.*127\.0\.0\.1/);
+  assert.doesNotMatch((await failing({})).message, /another computer/);
 });
 
 test('android: the long-running adb commands get the same environment', async () => {

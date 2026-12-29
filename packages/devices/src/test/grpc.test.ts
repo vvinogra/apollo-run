@@ -78,23 +78,7 @@ test('the client sends the session token as metadata, and GetDriverInfo carries 
   }
 });
 
-test('the client reaches a driver at an IPv6 address', async () => {
-  const server = new grpc.Server();
-  server.addService(driverServiceConstructor().service, { back: (_c: unknown, cb: grpc.sendUnaryData<unknown>) => cb(null, { success: true }) });
-  const port = await new Promise<number>((resolve, reject) => {
-    server.bindAsync('[::1]:0', grpc.ServerCredentials.createInsecure(), (err, p) => (err ? reject(err) : resolve(p)));
-  });
-  const client = new GrpcDriverClient();
-  client.connect('::1', port);
-  try {
-    assert.deepEqual(await client.call('back', {}, { timeoutMs: 5_000 }), { success: true });
-  } finally {
-    client.close();
-    server.forceShutdown();
-  }
-});
-
-test('the client goes to the driver itself, as adb does, whatever proxy the environment names', async () => {
+test('the client goes to the driver itself, whatever proxy the environment names', async () => {
   const proxied: unknown[] = [];
   const proxy = createServer((socket) => { proxied.push(socket.remotePort); socket.destroy(); });
   await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));

@@ -11,16 +11,16 @@ apollo-run SHALL run `adb` by the full path of `$ANDROID_HOME/platform-tools/adb
 - **WHEN** neither SDK variable is set
 - **THEN** `scrcpy` gets the full path of the `adb` on `PATH`
 
-### Requirement: Forwarded ports are reached on the adb server's computer
-When the adb server is on another computer that `-H`, `ANDROID_ADB_SERVER_ADDRESS` or a `tcp:` `ADB_SERVER_SOCKET` names, the Android driver SHALL be reached on that computer, where `adb forward` opens its port. The connection SHALL never go through an HTTP proxy.
+### Requirement: The driver's forwarded port is reached on this computer
+apollo-run SHALL connect to the Android driver on `127.0.0.1` and never through an HTTP proxy. When the driver does not answer and the adb server counts as on another computer, the error SHALL say that `adb forward` opened the driver's port on that computer.
 
-#### Scenario: A server on another computer
-- **WHEN** `ADB_SERVER_HOST` is `10.0.0.2`
-- **THEN** the driver connects to its forwarded port on `10.0.0.2`
+#### Scenario: Nothing answers behind a server on another computer
+- **WHEN** `ADB_SERVER_HOST` is `10.0.0.2` and nothing answers on the driver's port
+- **THEN** the error names that computer, the port and `127.0.0.1`
 
-#### Scenario: A server on this computer
-- **WHEN** nothing names another computer
-- **THEN** the driver connects to `127.0.0.1`
+#### Scenario: A proxy in the environment
+- **WHEN** `http_proxy` is set
+- **THEN** the driver is still reached directly
 
 ## MODIFIED Requirements
 

@@ -497,8 +497,9 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
     const { first } = input.ended;
     if (first) {
       const seen = listed(first);
-      // On a dense screen a list said twice costs more than the screenshot.
-      const said = [before, after, ...[...(input.ended.waits ?? []), input.observation].map(listed)].some((o) => o.text === seen.text);
+      // On a dense screen a list said twice costs more than the screenshot. Only the lists this message
+      // holds count: of the current screen it holds the interactive elements (`current`).
+      const said = [before, after, ...(input.ended.waits ?? []).map(listed), current].some((o) => o.text === seen.text);
       const list = said ? undefined : seen.text;
       if (input.endedScreenshot === false || input.firstScreenshot === false) {
         if (list) parts.push({ type: 'text', text: `Screen after this check's first wait (element list only):\n${list}` });

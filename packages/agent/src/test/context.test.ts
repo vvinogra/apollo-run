@@ -743,3 +743,18 @@ test('an end screen that lists what the screen before does is not listed twice',
   assert.match(words(plannerMessage({ goal: 'g', observation: screen(3), observeOnly: true, ended: other })), /"Page 4"/);
   assert.match(words(verifierMessage({ goal: 'g', observation: screen(3), before: screen(1), finished: screen(4) })), /"Page 4"/);
 });
+
+test('the first-wait list is left out only when the prompt already holds it', () => {
+  const words = (parts: readonly unknown[]): string => (parts as { type: string; text?: string }[]).map((p) => p.text ?? '').join('\n');
+  const times = (text: string, part: string): number => text.split(part).length - 1;
+  /** Screen 9's elements, drawn differently. */
+  const first = { ...screen(9), screenshot: screen(8).screenshot };
+  const ended = { before: screen(1), after: screen(2), first, waited: true };
+  const sent = (input: Parameters<typeof plannerMessage>[0]): string => words(plannerMessage({ ...input, observeOnly: true }));
+  // The current screen's list holds its interactive elements only: its title is in no list but this one.
+  for (const firstScreenshot of [true, false]) assert.equal(times(sent({ goal: 'g', observation: screen(9), ended, firstScreenshot }), '"Page 9"'), 1);
+  // Listed whole elsewhere in the prompt: as a screen seen while waiting, or as a current screen of buttons only.
+  assert.equal(times(sent({ goal: 'g', observation: screen(3), ended: { ...ended, waits: [screen(9)] } }), '"Page 9"'), 1);
+  const buttons = (of: Observation): Observation => ({ ...of, hierarchy: of.hierarchy.slice(1) });
+  assert.equal(times(sent({ goal: 'g', observation: buttons(screen(9)), ended: { ...ended, first: buttons(first) } }), 'Button 1 with a fairly long label on page 9'), 1);
+});

@@ -249,11 +249,15 @@ When the screen an action or a check's first wait ended on lists the same as the
 - **THEN** the elements are listed once, and the screenshot of the first wait is still shown
 
 ### Requirement: A first-wait list is left out only when the prompt holds it
-The element list of the screen after a check's own first wait SHALL be left out only when the prompt holds that same list. Of the current screen the planner's prompt holds the interactive elements only.
+The element list of the screen after a check's own first wait SHALL be left out only when the prompt holds that same list. Of the current screen the planner's prompt holds the interactive elements only, so the elements with text of a first-wait screen still on display SHALL be listed too, unless none is missing. That list takes only room the prompt has left.
 
 #### Scenario: Text that is no interactive element
 - **WHEN** a check's own first wait ends on a screen that lists what the current screen does, a text among it
 - **THEN** the planner is still given that text in a list
+
+#### Scenario: A message that stays
+- **WHEN** a check waits, after an action, an assert or an earlier step's wait, and its first wait ends on a message that is no control and stays on screen
+- **THEN** the planner is given the message in a list
 
 ### Requirement: A check's planner is not sent the current image twice
 When the screen the step before ended on (after its last action, or its first wait if it only waited) is drawn exactly as the current screen is, a check's planner SHALL be told so rather than be sent that screenshot again.
@@ -263,7 +267,7 @@ When the screen the step before ended on (after its last action, or its first wa
 - **THEN** the planner is sent its screenshot once, as the current screenshot
 
 ### Requirement: Waited screens are given in the order seen
-A check's planner and the verifier SHALL be given the screen after a check's own first wait after the listed screens seen before it and ahead of those seen since. A screen seen again keeps its first place, but one the check's own first wait shows again is given at that later place. Of a listed screen seen again after one listed below it, both prompts SHALL say the app came back to it, unless it is the current screen.
+A check's planner and the verifier SHALL be given the screen after a check's own first wait after the listed screens seen before it and ahead of those seen since. A screen seen again keeps its first place, but one the check's own first wait shows again is given at that later place.
 
 #### Scenario: An error the app got past
 - **WHEN** the step before a check saw an error while waiting and the check's own first wait then sees the success
@@ -279,3 +283,10 @@ When the screenshot from before the last action is drawn exactly as another scre
 #### Scenario: An action that drew nothing
 - **WHEN** the screen looks as it did before the last action
 - **THEN** the planner is sent one screenshot, said to be both the current and the previous one
+
+### Requirement: A return to a screen is told
+A screen is listed once, so a check's planner and the verifier SHALL be told of each listed screen the app came back to after others, a last return to the current screen aside. When the screen changed again after the first such return, each listed screen's heading SHALL also say when it was on, counted from the oldest.
+
+#### Scenario: An error that came back
+- **WHEN** a wait sees an error, the app goes back to the screen the action ended on and the error shows again
+- **THEN** both prompts say that the error was on after that screen was last

@@ -223,7 +223,7 @@ const budgetOf = (ctx: ContextOptions | undefined): number => (ctx?.maxPromptTok
 const budgetNote = (budget: number): string => `budget ${budget} (maxPromptTokens less ${REPAIR_RESERVE} kept for a repair retry)`;
 
 export type PlannerPromptInput = Omit<PlanInput, 'llm' | 'signal' | 'history' | 'historyStart' | 'historySummary'>;
-export type PlannerFitted = Pick<PlanInput, 'history' | 'historyStart' | 'historySummary' | 'limits' | 'previousObservation' | 'lastPlan' | 'notes' | 'earlier' | 'ended' | 'endedScreenshot' | 'firstScreenshot'>;
+export type PlannerFitted = Pick<PlanInput, 'history' | 'historyStart' | 'historySummary' | 'limits' | 'previousObservation' | 'lastPlan' | 'notes' | 'earlier' | 'ended' | 'endedScreenshot' | 'firstScreenshot' | 'stayed'>;
 
 /**
  * Fit a planner prompt to the budget (`maxPromptTokens` less REPAIR_RESERVE). Tries, in order,
@@ -338,11 +338,21 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
     if (!value.notes) delete message.notes;
     if (!value.earlier) delete message.earlier;
     if (!value.ended) delete message.ended;
+    delete message.stayed;
     const parts = plannerMessage(message);
     const shots = parts.filter((p) => p.type === 'image').length;
     if (i === 0) full = shots;
     tokens = estimatePrompt(system, parts, schema, ctx?.imageTokens);
     if (tokens <= budget) {
+      // The list of a screen still on display, which the current screenshot shows, takes only room that
+      // is left: nothing else goes for it.
+      if (input.stayed) {
+        const fuller = estimatePrompt(system, plannerMessage({ ...message, stayed: true }), schema, ctx?.imageTokens);
+        if (fuller <= budget) {
+          value.stayed = true;
+          tokens = fuller;
+        }
+      }
       if (i === 0) return { ok: true, value, tokens };
       const reduced: ContextReduction = {
         tokens,

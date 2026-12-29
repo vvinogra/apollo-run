@@ -786,3 +786,18 @@ test('no screenshot is reported dropped when the end screen is the current one',
   assert.ok(none.ok && none.reduced);
   assert.equal(none.reduced.droppedScreenshot, undefined);
 });
+
+test('the list of a screen still on display takes only room that is left', () => {
+  // Lines of text that are no control: the planner's list of the current screen holds none of them.
+  const texts = Array.from({ length: MIN_ELEMENTS }, (_, i): UiNode => ({ index: i, role: 'android.widget.TextView', text: `Line ${i}: ${'long text '.repeat(7)}`, bounds: { x: 0, y: 100 + 90 * i, width: 1080, height: 80 }, enabled: true, children: [] }));
+  const input = { goal: 'g', observeOnly: true, observation: { ...screen(1, 0), hierarchy: texts }, previousObservation: screen(2) };
+  const without = fitPlannerPrompt(input, []);
+  assert.ok(without.ok);
+  const whole = fitPlannerPrompt({ ...input, stayed: true }, []);
+  assert.ok(whole.ok);
+  assert.equal(whole.value.stayed, true);
+  assert.ok(whole.tokens > without.tokens);
+  // With room for no more than before, the prompt is as before: nothing is dropped or trimmed for the list.
+  const tight = fitPlannerPrompt({ ...input, stayed: true }, [], { maxPromptTokens: without.tokens + REPAIR_RESERVE });
+  assert.deepEqual(tight, without);
+});

@@ -625,6 +625,15 @@
 //   packages/mcp/src/host.test.ts > host-agent: acquire_device sends progress while it waits for a device and while its driver starts
 // Scenario: No progress token
 //   packages/mcp/src/host.test.ts > host-agent: acquire_device sends no progress to a call that did not ask for it
+// Requirement: A part-read screen does not show that an element is gone
+// Scenario: Gone on a part-read screen
+//   packages/mcp/src/host-wait.test.ts > wait_for_condition gone: an element absent from a screen read only in part is not gone
+//
+// Requirement: install_app reports progress
+// Scenario: A long install
+//   packages/mcp/src/host.test.ts > host-agent: install_app sends progress while the build installs, and none to a call that did not ask
+// Scenario: An install without a progress token
+//   packages/mcp/src/host.test.ts > host-agent: install_app sends progress while the build installs, and none to a call that did not ask
 //
 // Requirement text with no scenario of its own: SIGHUP and SIGINT (stdio.test.ts > ${signal} shuts the
 // server down gracefully), no secret value in results (runs.test.ts > secrets: env secret values never

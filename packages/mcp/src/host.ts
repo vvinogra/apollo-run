@@ -129,8 +129,8 @@ function optInFor(intent: ActionIntent, policy: ActionPolicy, violation: string)
 export const HOST_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 /** Longest acquire_device waits for a device; a driver's start gets as long where hostStartTimeoutMs adds nothing. */
 export const HOST_ACQUIRE_TIMEOUT_MS = 180_000;
-/** How often acquire_device says what it is doing, for a client that asked for progress. */
-export const HOST_ACQUIRE_PROGRESS_MS = 10_000;
+/** How often acquire_device and install_app say what they are doing, for a client that asked for progress. */
+export const HOST_PROGRESS_MS = 10_000;
 /** The longest delay a timer holds; a longer one fires at once. */
 const MAX_TIMER_MS = 2_147_483_647;
 
@@ -147,14 +147,14 @@ function hostStartTimeoutMs(device: Pick<DeviceInfo, 'platform' | 'kind'>, env: 
 }
 
 /**
- * Progress notifications for acquire_device (none when the client asked for none): one at once, one
+ * Progress notifications for a slow call (none when the client asked for none): one at once, one
  * when `doing` changes what it says, and one every `everyMs` until `stop`, so a client that starts
- * its own limit again at each one does not cancel a slow start. The seconds are the current step's.
+ * its own limit again at each one does not cancel the call. The seconds are the current step's.
  */
-function acquireProgress(send: HostCallContext['progress'], everyMs: number): { doing(what: string): void; stop(): void } {
+function progressTicker(send: HostCallContext['progress'], everyMs: number, first: string): { doing(what: string): void; stop(): void } {
   if (!send) return { doing: () => undefined, stop: () => undefined };
   let since = Date.now();
-  let what = 'waiting for a device';
+  let what = first;
   let sent = 0;
   const tell = (): void => send({ progress: ++sent, message: `${what} (${Math.round((Date.now() - since) / 1000)} s)` });
   tell();
@@ -380,7 +380,7 @@ export type HostScreenshot = z.input<typeof HostScreenshot>;
 /** What a tool call gives the session manager. */
 export interface HostCallContext {
   signal: AbortSignal;
-  /** `ToolContext.progress`: acquire_device says what it is doing. */
+  /** `ToolContext.progress`: acquire_device and install_app say what they are doing. */
   progress?: ((update: { progress: number; message?: string }) => void) | undefined;
   /** The server's redactor (`ctx.redact`). */
   redact(text: string): string;
@@ -414,7 +414,7 @@ export interface HostSessionsDeps {
   acquireTimeoutMs?: number;
   /** How long its driver may then take to start. Default: by the device (HOST_ACQUIRE_TIMEOUT_MS, more for an iOS simulator). */
   startTimeoutMs?: number;
-  /** How often acquire_device says what it is doing. Default HOST_ACQUIRE_PROGRESS_MS. */
+  /** How often acquire_device and install_app say what they are doing. Default HOST_PROGRESS_MS. */
   progressMs?: number;
   /** `driver.waitForStable` settings for every observation (tests shorten them). */
   stable?: { pollMs?: number; capMs?: number };
@@ -599,7 +599,7 @@ export class HostSessions {
     }
     if (this.#acquiring) throw new HostRefusal('another acquire_device call is leasing a device; wait for it', 'busy');
     this.#acquiring = true;
-    const progress = acquireProgress(ctx.progress, this.#deps.progressMs ?? HOST_ACQUIRE_PROGRESS_MS);
+    const progress = progressTicker(ctx.progress, this.#deps.progressMs ?? HOST_PROGRESS_MS, 'waiting for a device');
     try {
       return await this.#acquire(req, ctx, progress.doing);
     } finally {
@@ -927,10 +927,12 @@ export class HostSessions {
         const { hit, elapsedMs } = await pollUntil(check, { timeoutMs, pollMs: WAIT_POLL_MS, signal });
         const obs = hit?.obs ?? (await this.#stable(session, signal));
         const { observation, masked, listed } = this.#record(session, obs, scrub.text);
+        // Why a 'gone' missed, when the screen does not show the element and yet cannot say it is gone.
+        const unread = !hit && condition.kind === 'gone' && obs.hierarchyTruncated && !findElement(obs, condition.text, scrub.text);
         return {
           matched: hit !== undefined,
           condition: describeCondition(condition, scrub.text),
-          detail: hit?.detail ?? null,
+          detail: hit?.detail ?? (unread ? 'cannot tell whether it is gone: the screen was read only in part' : null),
           elapsedMs,
           observation,
           screenshot: includeScreenshot ? await this.#screenshot(session, obs, { masked, listed }, 'asked', ctx, signal, scrub) : null,
@@ -956,7 +958,8 @@ export class HostSessions {
         // Gone: no shown element holds it, listed or not; the detail carries no index.
         const node = findElement(obs, text, scrub);
         if (node) seen = elementDetail(node, scrub).replace(/^\[\d+\] /, '');
-        return node ? undefined : { detail: seen === undefined ? null : `gone: ${seen}`, obs };
+        // Absent from a screen read only in part, it may be in the part not read: no reading.
+        return node || obs.hierarchyTruncated ? undefined : { detail: seen === undefined ? null : `gone: ${seen}`, obs };
       };
     }
     if (condition.kind === 'log') {
@@ -1344,6 +1347,7 @@ export class HostSessions {
     req: { file?: string; symbols?: string; launch: boolean; clearState: boolean },
     ctx: HostCallContext,
   ): Promise<{ appId: string; version: string | null; file: string; symbols: string | null; launched: boolean; observation: HostObservation }> {
+    const progress = progressTicker(ctx.progress, this.#deps.progressMs ?? HOST_PROGRESS_MS, 'preparing the install');
     return this.#call(
       session,
       ctx,
@@ -1395,6 +1399,7 @@ export class HostSessions {
           const root = await ctx.workspace().then((w) => w.root, () => undefined);
           shown = root !== undefined && isWithin(root, envFile) ? path.relative(root, envFile) : `app_file.${session.device.platform} of env ${session.env!.name}`;
         }
+        progress.doing(`installing the app on ${session.device.id}`);
         const installed = await this.#device(session, (s) => install(file, { expectedAppId: app, signal: s }), signal).catch((err: unknown) => {
           if (signal.aborted) throw err;
           throw new Error(messageOf(err).split(file).join(shown));
@@ -1403,10 +1408,12 @@ export class HostSessions {
         await rememberInstall(session, file, symbols, await session.logs?.size());
         let launched = false;
         if (req.launch) {
+          progress.doing('launching the app');
           await this.#device(session, (s) => session.driver.perform({ type: 'launch_app', appId: app, ...(req.clearState ? { clearState: true } : {}) }, s), signal);
           launched = true;
         }
         this.#deps.log(`host session ${session.id}: installed ${installed.appId} from ${scrub.text(shown)}${launched ? ' and launched it' : ''}`);
+        progress.doing('reading the screen');
         const obs = await this.#stable(session, signal);
         const { observation } = this.#record(session, obs, scrub.text);
         const version = [installed.version, installed.build && `(${installed.build})`].filter(Boolean).join(' ');
@@ -1414,7 +1421,7 @@ export class HostSessions {
         return { appId: installed.appId, version: version || null, file: scrub.text(shown), symbols: symbols ? scrub.text(symbols.shown) : null, launched, observation };
       },
       HOST_INSTALL_TIMEOUT_MS,
-    );
+    ).finally(progress.stop);
   }
 
   /** Read the session app's own data, read-only and masked (host-appstate.ts). */

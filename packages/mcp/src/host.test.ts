@@ -1852,6 +1852,41 @@ test('get_network_requests: when mitmdump dies, the next act_on_device resets th
 
 // ---- install_app (appolo-q7y.5) ----
 
+test('host-agent: install_app sends progress while the build installs, and none to a call that did not ask', async (t) => {
+  const w = await world(t, { '.apollo/env/dev.yaml': APP_ENV, 'build/app.apk': 'apk' }, {
+    host: { progressMs: 50 },
+    driver: (app) => Object.assign(app, {
+      installApp: async (_file: string, o: { expectedAppId?: string }) => {
+        await delay(600);
+        return { appId: o.expectedAppId! };
+      },
+    }),
+  });
+  const session = await acquire(w);
+  const progress: { progress: number; message?: string }[] = [];
+  // A client whose own limit is shorter than the install, and which starts it again at each notification.
+  const result = await w.client.callTool(
+    { name: 'install_app', arguments: { session, file: 'build/app.apk' } },
+    { onprogress: (p) => { progress.push(p); }, timeout: 500, resetTimeoutOnProgress: true },
+  );
+  assert.equal(result.isError, undefined, result.isError ? text(result) : '');
+  assert.ok(progress.every((p, i) => i === 0 || p.progress > progress[i - 1]!.progress), 'progress only grows');
+  assert.ok(progress.some((p) => /^installing the app on emulator-5554 \(\d+ s\)$/.test(p.message ?? '')), progress[0]?.message);
+  assert.ok(progress.some((p) => p.message?.startsWith('launching the app')));
+  const seen = progress.length;
+  await delay(150);
+  assert.equal(progress.length, seen, 'none after the call returned');
+  const notified: string[] = [];
+  const transport = w.client.transport!;
+  const receive = transport.onmessage!.bind(transport);
+  transport.onmessage = (message, extra) => {
+    if ('method' in message) notified.push(message.method);
+    receive(message, extra);
+  };
+  await call(w, 'install_app', { session, file: 'build/app.apk' });
+  assert.deepEqual(notified.filter((m) => m === 'notifications/progress'), []);
+});
+
 test('install_app: installs a workspace build or the env app_file as the session app, then launches it; paths and clearState are guarded', async (t) => {
   const installs: { file: string; expectedAppId: string | undefined }[] = [];
   const w = await world(t, { '.apollo/env/dev.yaml': `${APP_ENV}app_file:\n  android: ../../build/app.apk\n`, 'build/app.apk': 'apk', 'build/other.apk': 'apk' }, {

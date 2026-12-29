@@ -18,6 +18,7 @@ const SessionArg = z.string().regex(HOST_SESSION_ID, 'a session id from acquire_
 
 const hostContext = (ctx: ToolContext): HostCallContext => ({
   signal: ctx.signal,
+  progress: ctx.progress,
   redact: ctx.redact,
   addSecret: ctx.addSecret,
   attachImage: (image) => ctx.attachImage(image),

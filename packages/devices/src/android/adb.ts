@@ -25,7 +25,7 @@ export const ANDROID_HELPER_PACKAGES: readonly string[] = [ANDROID_DRIVER_PACKAG
 export interface AdbOptions {
   /** Path to adb. Default: $ANDROID_HOME/platform-tools/adb, else `adb` on PATH. */
   adbPath?: string;
-  /** adb server host (`-H`). Default: $ADB_SERVER_HOST, unset = local. */
+  /** adb server host (`-H`). Default: $ADB_SERVER_HOST; unset: adb's own choice (local, or $ANDROID_ADB_SERVER_ADDRESS). */
   serverHost?: string;
   /** adb server port (`-P`). Default: $ANDROID_ADB_SERVER_PORT, unset = 5037. */
   serverPort?: number;
@@ -71,7 +71,11 @@ export class Adb {
     }
     this.serverArgs = [...(host ? ['-H', host] : []), ...(portRaw !== undefined ? ['-P', String(portRaw)] : [])];
     const socket = env['ADB_SERVER_SOCKET'];
-    this.remote = (host !== undefined && host !== '' && !isLoopbackHost(host))
+    // As adb picks its server: without -H it reads ANDROID_ADB_SERVER_ADDRESS, unless
+    // ADB_SERVER_SOCKET is set and there is no -P (which makes adb pass the socket over).
+    const address = !host && (!socket || portRaw !== undefined) ? env['ANDROID_ADB_SERVER_ADDRESS'] : undefined;
+    const elsewhere = (name: string | undefined): boolean => name !== undefined && name !== '' && !isLoopbackHost(name);
+    this.remote = elsewhere(host) || elsewhere(address)
       || (socket !== undefined && socket !== '' && !/^tcp:((localhost|127\.0\.0\.1|\[::1\]):)?\d+$/.test(socket));
   }
 
@@ -126,8 +130,9 @@ export class Adb {
   }
 
   /**
-   * True when commands go to an adb server on another host (a non-loopback `-H`, or an inherited
-   * `ADB_SERVER_SOCKET` that is not a loopback `tcp:` address): host paths are not the server's.
+   * True when commands go to an adb server on another host (a non-loopback `-H` or
+   * `ANDROID_ADB_SERVER_ADDRESS`, or an inherited `ADB_SERVER_SOCKET` that is not a loopback `tcp:`
+   * address): host paths are not the server's.
    */
   get remoteServer(): boolean {
     return this.remote;
@@ -438,5 +443,6 @@ export const ANDROID_KEYCODES: Record<string, string> = {
 };
 
 function isLoopbackHost(h: string): boolean {
-  return h === 'localhost' || h === '127.0.0.1' || h === '::1';
+  // Connecting to 0.0.0.0 reaches this computer.
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '0.0.0.0';
 }

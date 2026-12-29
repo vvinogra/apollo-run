@@ -416,8 +416,9 @@ resolves to loopback (a hosts-file entry). The list is read when the capture sta
 test attempt of a run, and at `acquire_device`); a forward added later works too, but a forward
 removed or changed later is not noticed. With an adb server on another computer, both lead to the
 computer that runs apollo-run (a port with no forward to the same port, a forwarded one to the
-forward's port); a run and a host session with capture warn of this. An `ADB_SERVER_SOCKET` that is
-not a loopback `tcp:` address counts as another computer.
+forward's port); a run and a host session with capture warn of this. The server is on another
+computer when `-H`, `ADB_SERVER_HOST` or `ANDROID_ADB_SERVER_ADDRESS` (where `adb` reads it) names a
+host that is not loopback, or `ADB_SERVER_SOCKET` is not a loopback `tcp:` address.
 
 Details: [packages/report-web/README.md](../packages/report-web/README.md),
 [packages/network/README.md](../packages/network/README.md),
@@ -619,7 +620,7 @@ apollo model, provider key or budget:
 | `observe_device` | The screen as the agent's element list plus a screenshot; `changes: true` returns only what was added, moved or removed since the last observation. |
 | `act_on_device` | One action from the planner's schema (`action`), or up to 10 run in order (`actions`), on an element `[index]` or a point. Each is judged under the same action policy as a run, except that here leaving the app needs the `leave-app` opt-in and tapping a permission prompt needs `set-permissions`. The call returns a new observation. |
 | `release_device` | End the session and give the device back. |
-| `wait_for_condition` | Wait up to 60 s for a log line, a request, or an element to appear or go, instead of observing again and again. |
+| `wait_for_condition` | Wait up to 60 s for a log line, a request, or an element to appear or go, instead of observing again and again. A screen read only in part never counts as the element being gone. |
 | `get_app_logs` | The device log since the last action (or the session), only the app's lines, with crashes pulled out and secrets masked. Crashes are mapped back to source when the build's symbols are known (Android `mapping.txt`, iOS dSYM: the env's `symbols:` or `install_app`'s `symbols`). |
 | `save_as_test` | What the session did, as a YAML test in the tests directory, to keep a reproduced bug fixed. |
 | `get_ui_tree` | Every node on screen with its id, to find the code that renders it. |

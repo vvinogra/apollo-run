@@ -475,26 +475,42 @@ test('SIGHUP cancels the run as Ctrl-C does, and a terminal that sends it again 
   assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
 });
 
-test('a run goes on when its terminal hung up and writing to it fails', async (t) => {
-  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
-  let hungUp = false;
-  // As Node's stream of a terminal that is gone: the write returns, and the stream errs afterwards.
-  const terminal = (): EventEmitter & { write(text: string): void } => Object.assign(new EventEmitter(), {
+/** stdout or stderr whose writes fail with `code` once `lost` says so, as Node's streams do: the write returns, and the stream errs afterwards. */
+function losableStream(code: string, lost: () => boolean): EventEmitter & { write(text: string): void } {
+  return Object.assign(new EventEmitter(), {
     write(this: EventEmitter): void {
-      if (hungUp) process.nextTick(() => this.emit('error', Object.assign(new Error('write EIO'), { code: 'EIO' })));
+      if (lost()) process.nextTick(() => this.emit('error', Object.assign(new Error(`write ${code}`), { code })));
     },
   });
-  const [stdout, stderr] = [terminal(), terminal()];
-  Object.assign(w.deps, { stdout, stderr });
-  const log: string[] = [];
-  w.deps.createPool = () => loggingPool(log, (app) => {
-    const perform = app.perform.bind(app);
-    app.perform = async (a, s) => { hungUp = true; w.signals.emit('SIGHUP', 'SIGHUP'); await perform(a, s); };
+}
+
+const writeError = (code: string): Error => Object.assign(new Error(`write ${code}`), { code });
+
+// A terminal that is gone fails with EIO; a pipe whose reader the same hang-up ended, with EPIPE.
+for (const code of ['EIO', 'EPIPE']) {
+  test(`a run goes on when a hang-up makes writing its output fail with ${code}`, async (t) => {
+    const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
+    let hungUp = false;
+    const [stdout, stderr] = [losableStream(code, () => hungUp), losableStream(code, () => hungUp)];
+    Object.assign(w.deps, { stdout, stderr });
+    const log: string[] = [];
+    w.deps.createPool = () => loggingPool(log, (app) => {
+      const perform = app.perform.bind(app);
+      app.perform = async (a, s) => { hungUp = true; w.signals.emit('SIGHUP', 'SIGHUP'); await perform(a, s); };
+    });
+    assert.equal(await main(['run'], w.deps), 4);
+    assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
+    // Any other failure to write still ends the command as before.
+    assert.throws(() => stderr.emit('error', writeError('ENOSPC')), /ENOSPC/);
   });
-  assert.equal(await main(['run'], w.deps), 4);
-  assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
-  // Any other failure to write still ends the command as before.
-  assert.throws(() => stderr.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })), /EPIPE/);
+}
+
+test('without a hang-up, a broken pipe still ends a run as before', async (t) => {
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
+  const [stdout, stderr] = [losableStream('EPIPE', () => false), losableStream('EPIPE', () => false)];
+  Object.assign(w.deps, { stdout, stderr });
+  assert.equal(await main(['run'], w.deps), 0);
+  assert.throws(() => stdout.emit('error', writeError('EPIPE')), /EPIPE/);
 });
 
 test('device reset: a timed-out attempt is reset before the retry leases a device', async (t) => {

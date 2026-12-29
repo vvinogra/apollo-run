@@ -174,11 +174,12 @@ const jsonText = (document: unknown): string => `${JSON.stringify(document, null
 type ListedProblem = CodedShownError & { warning: boolean };
 
 /**
- * A terminal that hung up fails every later write to it with EIO. With no listener that would end
- * the process, in the middle of releasing the devices.
+ * A terminal that hung up fails every later write to it with EIO, and a pipe whose reader the same
+ * hang-up ended (`| tee`) with EPIPE. With no listener that would end the process, in the middle of
+ * releasing the devices.
  */
-function outliveHangUp(stream: Output): void {
-  stream.on?.('error', (error) => { if (error.code !== 'EIO') throw error; });
+function outliveHangUp(stream: Output, hungUp: () => boolean): void {
+  stream.on?.('error', (error) => { if (error.code !== 'EIO' && !(error.code === 'EPIPE' && hungUp())) throw error; });
 }
 
 /**
@@ -248,6 +249,7 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
   // the run's own cancel drives the stop, and a second signal still exits at once.
   const driverSignals = new SignalCleanup(deps.signals, () => {}, undefined, (message) => stderr.write(`warning: ${message}\n`));
   let interrupts = 0;
+  let hungUp = false;
   let exited = false;
   const exitOnce = (): void => {
     if (exited) return;
@@ -259,7 +261,10 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
   const onSignal = (signal: NodeJS.Signals): void => {
     // SIGHUP is the terminal closing, which the shell and then the kernel can both send: a repeat is
     // not a second Ctrl-C.
-    if (signal === 'SIGHUP' && interrupts > 0) return;
+    if (signal === 'SIGHUP') {
+      hungUp = true;
+      if (interrupts > 0) return;
+    }
     interrupts++;
     if (interrupts === 1) {
       // The pool's drivers stop on this signal too (driverSignals below): a step on a real device
@@ -287,8 +292,8 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
       exitOnce();
     }
   };
-  outliveHangUp(deps.stdout);
-  outliveHangUp(deps.stderr);
+  outliveHangUp(deps.stdout, () => hungUp);
+  outliveHangUp(deps.stderr, () => hungUp);
   deps.signals.on('SIGINT', onSignal);
   deps.signals.on('SIGTERM', onSignal);
   deps.signals.on('SIGHUP', onSignal);

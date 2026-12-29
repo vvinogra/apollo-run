@@ -31,6 +31,7 @@
 		A9A9A9A9000000000000B002 /* ScreenshotScaling.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A9A9A9000000000000F002 /* ScreenshotScaling.swift */; };
 		A9A9A9A9000000000000B003 /* TypedText.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A9A9A9000000000000F003 /* TypedText.swift */; };
 		A9A9A9A9000000000000B006 /* DeepTree.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A9A9A9000000000000F006 /* DeepTree.swift */; };
+		A9A9A9A9000000000000B009 /* DeepControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A9A9A9000000000000F009 /* DeepControls.swift */; };
 		A9A9A9A9000000000000B007 /* ScreenPoint.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A9A9A9000000000000F007 /* ScreenPoint.swift */; };
 		A9A9A9A9000000000000B008 /* SessionState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A9A9A9000000000000F008 /* SessionState.swift */; };
 		A9A9A9A9000000000000B005 /* DeepSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A9A9A9000000000000F005 /* DeepSnapshot.swift */; };
@@ -81,6 +82,7 @@
 		A9A9A9A9000000000000F002 /* ScreenshotScaling.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotScaling.swift; sourceTree = "<group>"; };
 		A9A9A9A9000000000000F003 /* TypedText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypedText.swift; sourceTree = "<group>"; };
 		A9A9A9A9000000000000F006 /* DeepTree.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepTree.swift; sourceTree = "<group>"; };
+		A9A9A9A9000000000000F009 /* DeepControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepControls.swift; sourceTree = "<group>"; };
 		A9A9A9A9000000000000F007 /* ScreenPoint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenPoint.swift; sourceTree = "<group>"; };
 		A9A9A9A9000000000000F008 /* SessionState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionState.swift; sourceTree = "<group>"; };
 		A9A9A9A9000000000000F005 /* DeepSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepSnapshot.swift; sourceTree = "<group>"; };
@@ -153,6 +155,7 @@
 				A9A9A9A9000000000000F002 /* ScreenshotScaling.swift */,
 				A9A9A9A9000000000000F003 /* TypedText.swift */,
 				A9A9A9A9000000000000F006 /* DeepTree.swift */,
+				A9A9A9A9000000000000F009 /* DeepControls.swift */,
 				A9A9A9A9000000000000F007 /* ScreenPoint.swift */,
 				A9A9A9A9000000000000F008 /* SessionState.swift */,
 				A9A9A9A9000000000000F005 /* DeepSnapshot.swift */,
@@ -355,6 +358,7 @@
 				A9A9A9A9000000000000B002 /* ScreenshotScaling.swift in Sources */,
 				A9A9A9A9000000000000B003 /* TypedText.swift in Sources */,
 				A9A9A9A9000000000000B006 /* DeepTree.swift in Sources */,
+				A9A9A9A9000000000000B009 /* DeepControls.swift in Sources */,
 				A9A9A9A9000000000000B007 /* ScreenPoint.swift in Sources */,
 				A9A9A9A9000000000000B008 /* SessionState.swift in Sources */,
 				A9A9A9A9000000000000B005 /* DeepSnapshot.swift in Sources */,

@@ -13,15 +13,50 @@ enum DeepSnapshot {
     /// Requests below the first one: bounds the time one read takes.
     static let pieces = 200
 
-    static func read(_ app: XCUIApplication) -> XCViewElement? {
+    /// What a field that takes typing can be.
+    static let textTypes: [XCUIElement.ElementType] = [.textField, .secureTextField, .searchField, .textView, .comboBox]
+
+    /// A read in pieces: the tree, whether all of it is there, and the field that has the keyboard.
+    struct Reading {
+        let tree: XCViewElement
+        let complete: Bool
+        let focused: XCUIElementSnapshot?
+    }
+
+    static func read(_ app: XCUIApplication) -> Reading? {
         guard let element = accessibilityElement(of: app), let top = piece(under: element) else { return nil }
-        return DeepTree.assemble(
+        var focused: XCUIElementSnapshot? = nil
+        let read: (tree: XCViewElement, complete: Bool) = DeepTree.assemble(
             top, levels: levels, reads: pieces,
             children: { (node: Node) -> [Node] in node.children },
             read: { (node: Node) -> Node? in accessibilityElement(of: node.snapshot).flatMap { piece(under: $0) } },
             make: { (node: Node, children: [XCViewElement]) -> XCViewElement in
-                XCViewElement(attributes: node.attributes, children: children)
+                if focused == nil, textTypes.contains(node.snapshot.elementType), hasKeyboard(node.snapshot) { focused = node.snapshot }
+                return XCViewElement(attributes: node.attributes, children: children)
             })
+        return Reading(tree: read.tree, complete: read.complete, focused: focused)
+    }
+
+    /// What a query asks for as `hasKeyboardFocus`, of one snapshot.
+    private static func hasKeyboard(_ snapshot: XCUIElementSnapshot) -> Bool {
+        let object = snapshot as AnyObject
+        guard object.responds(to: NSSelectorFromString("hasKeyboardFocus")) else { return false }
+        return (object.value(forKey: "hasKeyboardFocus") as? Bool) == true
+    }
+
+    /// The tree as DeepControls reads it.
+    static func controls(_ element: XCViewElement) -> ControlNode {
+        func attribute(_ name: String) -> Any? { element.root[XCUIElement.AttributeName(rawValue: name)] }
+        let type: Int = attribute("elementType") as? Int ?? 0
+        let kinds: [XCUIElement.ElementType: ControlNode.Kind] = [.navigationBar: .navigationBar, .button: .button, .keyboard: .keyboard]
+        let kind: ControlNode.Kind = XCUIElement.ElementType(rawValue: UInt(type)).flatMap { kinds[$0] } ?? .other
+        let frame: XCFrame = attribute("frame") as? XCFrame ?? .zero
+        let origin = CGPoint(x: frame["X"] ?? 0, y: frame["Y"] ?? 0)
+        let size = CGSize(width: frame["Width"] ?? 0, height: frame["Height"] ?? 0)
+        let children: [ControlNode] = (element.xcChildren ?? []).map { controls($0) }
+        return ControlNode(
+            kind: kind, identifier: attribute("identifier") as? String ?? "", label: attribute("label") as? String ?? "",
+            frame: CGRect(origin: origin, size: size), children: children)
     }
 
     /// The app's frame, from a request of one level: no depth fails that.

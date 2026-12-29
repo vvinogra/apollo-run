@@ -311,6 +311,7 @@ export abstract class GrpcDriverBase implements Driver {
       foregroundApp: res.foregroundApp || this.foregroundFromHierarchy(res.hierarchy),
       takenAt: Date.now(),
       screen: { width: res.screenWidth, height: res.screenHeight },
+      ...(res.hierarchyTruncated ? { hierarchyTruncated: true } : {}),
     };
   }
 

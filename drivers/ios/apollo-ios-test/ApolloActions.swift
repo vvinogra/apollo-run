@@ -64,8 +64,9 @@ enum ApolloActions {
     static func pinch(center: CGPoint, scale: Double, durationMs: Int) -> (Bool, String) {
         guard scale > 0, scale.isFinite else { return (false, "Pinch failed: the scale must be above 0") }
         let app = foregroundApp()
+        // On a screen too deep for XCTest there is no element to pinch: two fingers do it.
         guard XCViewHierarchyManager.canFindElements(in: app) else {
-            return (false, "cannot pinch: the screen is too deep for XCTest to find an element to pinch")
+            return pinchByTouches(around: center, scale: scale, durationMs: durationMs, in: app)
         }
         let candidates: [XCUIElementQuery] = [
             app.descendants(matching: .map), app.descendants(matching: .webView),
@@ -97,9 +98,7 @@ enum ApolloActions {
         var up = false
         let unanswered = failure(of: { up = keyboard.exists })
         if !up && unanswered == nil { return (true, "") }
-        guard XCViewHierarchyManager.canFindElements(in: app) else {
-            return (false, "cannot dismiss the keyboard: the screen is too deep for XCTest to find its keys")
-        }
+        guard XCViewHierarchyManager.canFindElements(in: app) else { return dismissKeyboardByTouch(in: app) }
         if let unanswered, !up { return (false, "cannot tell whether a keyboard is up: \(unanswered)") }
         for label in ["Hide keyboard", "Dismiss keyboard", "Dismiss"] {
             let key = keyboard.buttons[label]
@@ -108,7 +107,70 @@ enum ApolloActions {
                 if keyboard.waitForNonExistence(timeout: 1.0) { return (true, "") }
             }
         }
-        return (false, "keyboard has no dismiss key; not pressing Return or dragging, which could change the app")
+        return (false, noDismissKey)
+    }
+
+    private static let noDismissKey = "keyboard has no dismiss key; not pressing Return or dragging, which could change the app"
+
+    // apollo-run: on a screen too deep for XCTest to find elements on, the controls are looked for in
+    // the tree read in pieces (DeepControls.swift) and touched where it has them.
+
+    static func backByTouch(in app: XCUIApplication) -> (Bool, String) {
+        // A system alert would take the touch.
+        if XCViewHierarchyManager.springboardHasOverlay() { return (false, "Back not available: a system alert is over the app") }
+        guard let reading = DeepSnapshot.read(app) else {
+            return (false, "Back not available: the screen is too deep for XCTest to find its buttons; tap the back button")
+        }
+        guard let point = DeepControls.backPoint(in: DeepSnapshot.controls(reading.tree), screen: XCViewHierarchyManager.screenSize(of: app)) else {
+            return (false, reading.complete
+                ? "Back not available: no navigation bar back button on screen"
+                : "Back not available: no navigation bar back button in the part of the screen that could be read")
+        }
+        return touch(point, in: app) ? (true, "") : (false, "Back failed: the touch was not delivered")
+    }
+
+    private static func dismissKeyboardByTouch(in app: XCUIApplication) -> (Bool, String) {
+        let cannotTell = "cannot dismiss the keyboard: the screen is too deep for XCTest to find its keys"
+        guard let reading = DeepSnapshot.read(app) else { return (false, cannotTell) }
+        let tree: ControlNode = DeepSnapshot.controls(reading.tree)
+        let screen: CGSize = XCViewHierarchyManager.screenSize(of: app)
+        guard DeepControls.hasKeyboard(tree) else { return reading.complete ? (true, "") : (false, cannotTell) }
+        guard let point = DeepControls.dismissPoint(in: tree, screen: screen) else { return (false, noDismissKey) }
+        guard touch(point, in: app) else { return (false, "cannot dismiss the keyboard: the touch was not delivered") }
+        for _ in 0..<5 {
+            Thread.sleep(forTimeInterval: 0.3)
+            if let now = DeepSnapshot.read(app), now.complete, !DeepControls.hasKeyboard(DeepSnapshot.controls(now.tree)) { return (true, "") }
+        }
+        return (false, "the keyboard stayed up after its dismiss key was touched")
+    }
+
+    private static func pinchByTouches(around center: CGPoint, scale: Double, durationMs: Int, in app: XCUIApplication) -> (Bool, String) {
+        let screen: CGSize = XCViewHierarchyManager.screenSize(of: app)
+        guard let fingers = DeepControls.pinch(around: center, scale: scale, screen: screen) else {
+            return (false, "Pinch failed: there is no room for two fingers around that point")
+        }
+        let seconds: Double = max(0.1, Double(durationMs) / 1000.0)
+        var record = EventRecord(orientation: getCurrentInterfaceOrientation(), style: .multiFinger)
+        for finger in fingers {
+            record = record.addDragEvent(
+                start: screenPoint(finger.from, of: app), end: screenPoint(finger.to, of: app), hold: 0.05, move: seconds, settle: 0.05)
+        }
+        return synthesizeSync(record) ? (true, "") : (false, "Pinch failed: the touch was not delivered")
+    }
+
+    private static func touch(_ point: CGPoint, in app: XCUIApplication) -> Bool {
+        let record = EventRecord(orientation: getCurrentInterfaceOrientation())
+        return synthesizeSync(record.addPointerTouchEvent(at: screenPoint(point, of: app), touchUpAfter: 0.1))
+    }
+
+    private static func synthesizeSync(_ record: EventRecord) -> Bool {
+        let semaphore = DispatchSemaphore(value: 0)
+        var delivered = false
+        RunnerDaemonProxy().synthesize(eventRecord: record) { ok in
+            delivered = ok
+            semaphore.signal()
+        }
+        return semaphore.wait(timeout: .now() + 15.0) == .success && delivered
     }
 
     static func openDeepLink(_ urlString: String) -> (Bool, String) {

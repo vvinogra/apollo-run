@@ -698,3 +698,24 @@ test('a runner that is hung at release is replaced, so that the restores are mad
   await driver.dispose();
   assert.equal(spawned(host, 'xcodebuild').length, 2);
 });
+
+test('what the iOS driver says about a text that did not arrive is passed on', async () => {
+  const { driver, rpc } = makeDevice();
+  await driver.start();
+  rpc.on('enterText', () => ({ success: true, message: 'the field reads as it did before typing' }));
+  assert.deepEqual(await driver.perform({ type: 'input_text', text: 'abc' }), { note: 'the field reads as it did before typing' });
+  rpc.on('enterText', () => ({ success: true }));
+  assert.equal(await driver.perform({ type: 'input_text', text: 'abc' }), undefined);
+  await driver.dispose();
+});
+
+test('a screen the driver read only in part is marked so', async () => {
+  const { driver, rpc } = makeDevice();
+  await driver.start();
+  const reply = { success: true, screenshot: 'AQID', hierarchy: IOS_HIERARCHY, screenWidth: 390, screenHeight: 844 };
+  rpc.on('getScreenshotAndHierarchy', () => ({ ...reply, hierarchyTruncated: true }));
+  assert.equal((await driver.observe()).hierarchyTruncated, true);
+  rpc.on('getScreenshotAndHierarchy', () => ({ ...reply, hierarchyTruncated: false }));
+  assert.equal('hierarchyTruncated' in await driver.observe(), false);
+  await driver.dispose();
+});

@@ -196,9 +196,10 @@ iOS:
 - `EnterText` reads the focused text field back (`TypedText.swift`). Lost or swapped characters are
   deleted and typed once more; what the field does the same way twice stays, except a text cut short by
   a length limit, which fails, as does a password field that took only some of the characters (one that
-  took none reads like a field the app cleared, and passes). A field
-  without a focus the runner can read (a web view, a game), one that moves the keyboard on, and a text
-  with a tab, a delete or (outside a text view) a line break are typed unchecked. Typing again must not
+  took none reads like a field the app cleared, and passes, saying that it reads as before). A field
+  without a focus the runner can read (a web view, a game) and one that moves the keyboard on are typed
+  unchecked. Of a text with a tab, a delete or (outside a text view) a line break, the part before the
+  first of them is checked and the rest typed after it, unchecked. Typing again must not
   send anything twice: a field holding only what followed a line break, a space or a comma is left alone
   (the app took the start, as a send-on-return composer or a tag field does; keys lost up to there look
   the same), one holding part of what follows the last space or comma fails without typing again, and so
@@ -223,12 +224,16 @@ iOS:
   except during a launch or a switch of app: XCTest waits for ever for an app it could not open, so
   there the runner ends and the host starts it again.
   Swipes, drags and long presses are sent as touches at their points on every screen, as taps are. On such a
-  screen `Back`, `Pinch` and `HideKeyboard` report that they cannot find their element, and typed text
-  may go unchecked.
+  screen `Back`, `Pinch` and `HideKeyboard` look for their controls in the tree read in pieces and touch them
+  there (`DeepControls.swift`; a pinch is two fingers), and the focused field that typing is checked against
+  is taken from it too. A tree that holds only part of the screen (more than 200 pieces, or one that cannot
+  be read; with no private request at all, the windows, keyboard and alert that one read holds) is marked
+  `hierarchy_truncated`, and `not_visible` gives no verdict on it.
 - A runner ends with XCTest's failed launch, and a launch that never returns (an app that hangs as it starts)
   keeps it busy. The host then says which app is not installed, or stops the app and replaces the runner
-  (`launch-failure.ts`). What a replaced runner must still know (the locale, and the appearance and orientation
-  from before) it keeps for its session (`SessionState.swift`).
+  (`launch-failure.ts`), also when the caller gave up on the launch. What a replaced runner must still know (the
+  locale, and the appearance and orientation from before) it keeps for its session (`SessionState.swift`); a real
+  iPhone's simulated location, which belongs to the runner, the host sends again.
 - Many XCTest calls do not throw: they record a failure and return as if done. The runner makes those
   through `ApolloActions.failure(of:)` and answers with XCTest's reason: `Home`, rotating, `Back`, `Pinch`,
   deep links, appearance and location. A launch or a switch of app goes through `failure(opening:)`, which

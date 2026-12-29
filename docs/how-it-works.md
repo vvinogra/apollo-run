@@ -577,8 +577,10 @@ Ctrl-C (or SIGTERM) cancels the run: the devices stop at once, so the step in pr
 short, the reports are still written and the run exits 4. A driver that died is replaced where
 a setting needs it, while the rest is released; what could not be put back or cleaned up is said
 once. A second one, or one while the devices are released at the end, exits 130. It replaces no
-driver, waits at most 1 second for one that hangs, says what stayed changed, and kills the runners,
-screen recorders and log streams still running before it exits. SIGHUP, as when
+driver, waits at most 1 second for one that hangs, says what stayed changed (and whether the driver
+on the device may still be running), and kills the runners, screen recorders and log streams still
+running before it exits. Those never receive the signal a terminal sends: they are started outside
+its process group, so the first Ctrl-C can put the settings back through them. SIGHUP, as when
 the terminal closes, does what the first one does; a repeat changes nothing. A reader of the
 output that leaves without a signal (`apollo-run run | head -1`) cancels the run too, and a signal
 after it still counts as the first.

@@ -42,21 +42,21 @@ export interface AdbDevice { serial: string; state: string; model?: string; prod
  * its full path, so that every program told it (scrcpy) runs that same file. `adb` when none is
  * found.
  */
-export function resolveAdbPath(env: NodeJS.ProcessEnv = process.env): string {
-  const exe = process.platform === 'win32' ? 'adb.exe' : 'adb';
+export function resolveAdbPath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
+  const exe = platform === 'win32' ? 'adb.exe' : 'adb';
   for (const root of [env['ANDROID_HOME'], env['ANDROID_SDK_ROOT']]) {
     if (!root) continue;
     const p = join(root, 'platform-tools', exe);
     if (existsSync(p)) return resolve(p);
   }
-  return onPath(exe, env) ?? 'adb';
+  return onPath(exe, env, platform) ?? 'adb';
 }
 
-/** The file a bare `name` runs, looked up as a spawn does: on Windows the current directory first. */
-function onPath(name: string, env: NodeJS.ProcessEnv): string | undefined {
+/** The file of `name` on PATH. On Windows the current directory is looked in too, but last: a file there must not take the place of PATH's. */
+function onPath(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | undefined {
   const path = env['PATH'] ?? env['Path'];
   if (path === undefined) return undefined;
-  for (const dir of [...(process.platform === 'win32' ? ['.'] : []), ...path.split(delimiter)]) {
+  for (const dir of [...path.split(delimiter), ...(platform === 'win32' ? ['.'] : [])]) {
     const file = resolve(dir || '.', name);
     try {
       accessSync(file, constants.X_OK);

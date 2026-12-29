@@ -34,6 +34,21 @@ test('adb is named by its full path, wherever it is found', () => {
   assert.equal(resolveAdbPath({}), 'adb');
 });
 
+test('on Windows the adb on PATH comes before one in the current directory', () => {
+  const onPath = testTempDir('apollo-adb-win-');
+  const here = testTempDir('apollo-adb-cwd-');
+  for (const dir of [onPath, here]) writeFileSync(join(dir, 'adb.exe'), '', { mode: 0o755 });
+  const before = process.cwd();
+  process.chdir(here);
+  try {
+    assert.equal(resolveAdbPath({ PATH: onPath }, 'win32'), join(onPath, 'adb.exe'));
+    // With none on PATH, the one a bare spawn would have run.
+    assert.equal(resolveAdbPath({ PATH: join(onPath, 'missing') }, 'win32'), join(process.cwd(), 'adb.exe'));
+  } finally {
+    process.chdir(before);
+  }
+});
+
 test('a program that runs adb itself is told the adb apollo-run runs', () => {
   const host = new FakeHost();
   const childEnv = new Adb({ adbPath: '/sdk/platform-tools/adb', run: host.run, env: { PATH: '/bin', ADB: '/old/adb' } }).childEnv();
@@ -95,8 +110,9 @@ test('android: the long-running adb commands get the same environment', async ()
     return undefined;
   });
   const read = driver.readAppData('com.example.app', 'a.txt', { maxBytes: 2 });
-  await new Promise((r) => setTimeout(r, 10));
-  host.spawned.at(-1)!.stdout.write('ok');
+  const reading = () => host.spawned.find((c) => c.args.includes('exec-out'));
+  for (let i = 0; i < 2_000 && !reading(); i++) await new Promise((r) => setTimeout(r, 5));
+  reading()!.stdout.write('ok');
   await read;
   const started = host.spawned.filter((c) => c.file === '/sdk/adb');
   assert.deepEqual(started.map((c) => c.args.find((a) => a === 'shell' || a === 'logcat' || a === 'exec-out')), ['shell', 'logcat', 'exec-out']);
@@ -131,7 +147,7 @@ test('android recording: scrcpy runs the adb apollo-run runs, and is asked for n
 });
 
 /** The error of a recording whose scrcpy does `ends`, or undefined when both calls resolve. */
-async function failure(env: NodeJS.ProcessEnv, ends: 'at once' | 'later' | 'nothing written' | 'video'): Promise<string | undefined> {
+async function failure(env: NodeJS.ProcessEnv, ends: 'not installed' | 'at once' | 'later' | 'nothing written' | 'video'): Promise<string | undefined> {
   const host = new FakeHost();
   const { driver } = makeAndroid({ host, adb: adbFor(host, env) });
   await driver.start();
@@ -140,6 +156,7 @@ async function failure(env: NodeJS.ProcessEnv, ends: 'at once' | 'later' | 'noth
     const child = () => host.spawned.find((c) => c.file === 'scrcpy')!;
     const starting = driver.startRecording(video);
     if (ends === 'at once') setTimeout(() => { child().stderr.write('ERROR: Server connection failed\n'); child().exit(1); }, 20);
+    if (ends === 'not installed') setTimeout(() => { Object.assign(child(), { spawnError: () => new Error('spawn scrcpy ENOENT') }); child().exit(-1); }, 20);
     await starting;
     if (ends === 'later') child().exit(1);
     if (ends === 'video') writeFileSync(video, 'video');
@@ -166,6 +183,10 @@ test('android recording: a failure behind a server on another computer says why 
   assert.match(early!, /^stopRecording failed: scrcpy recording wrote no video/);
   assert.match(early!, why);
   assert.equal(await failure(remote, 'video'), undefined);
+  // A recorder that never ran has nothing to do with the server.
+  assert.match((await failure(remote, 'not installed'))!, /spawn scrcpy ENOENT$/);
+  // record_screen appends its own clause after a `;`.
+  for (const message of [atOnce, later, early]) assert.doesNotMatch(message!, /\.$/);
   // On this computer, nothing changes.
   assert.doesNotMatch((await failure({}, 'later'))!, /another computer/);
   assert.equal(await failure({}, 'nothing written'), undefined);

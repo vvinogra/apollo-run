@@ -332,13 +332,6 @@ export class AndroidDriver extends GrpcDriverBase {
     throw new DriverNotReadyError('grpc_unreachable', `no free port for adb forward after ${FORWARD_ATTEMPTS} attempts: ${lastError instanceof Error ? lastError.message : String(lastError)}`, { cause: lastError });
   }
 
-  /**
-   * Start the instrumentation and wait for a real hierarchy read, with one
-   * restart (kill, force-stop, clear the test package, wait for the process to
-   * go) on failure. Both attempts share one readiness deadline, so this fails
-   * within `readinessTimeoutMs` with a named cause. Then checks the driver's
-   * identity.
-   */
   /** How to name adb's server when it counts as on another computer. */
   private get elsewhere(): string {
     return `adb's server counts as on another computer${this.adb.remoteHost ? ` (${this.adb.remoteHost})` : ''}`;
@@ -350,6 +343,13 @@ export class AndroidDriver extends GrpcDriverBase {
     return new DriverNotReadyError(e.reason, `${e.message.replace(/^driver not ready \(\w+\): /, '')}. ${this.elsewhere}: if it is one, \`adb forward\` opened the driver's port (${this.port}) there, and apollo-run connects to 127.0.0.1. Run apollo-run on that computer.`, { cause: e });
   }
 
+  /**
+   * Start the instrumentation and wait for a real hierarchy read, with one
+   * restart (kill, force-stop, clear the test package, wait for the process to
+   * go) on failure. Both attempts share one readiness deadline, so this fails
+   * within `readinessTimeoutMs` with a named cause. Then checks the driver's
+   * identity.
+   */
   private async startAndAwaitReady(signal: AbortSignal): Promise<void> {
     const started = this.clock.now();
     const deadline = started + this.readinessTimeoutMs;
@@ -1141,9 +1141,10 @@ export class AndroidDriver extends GrpcDriverBase {
    * may only be named as if it were elsewhere.
    */
   private whyNoVideo(action: 'startRecording' | 'stopRecording', e: unknown): unknown {
-    if (!this.adb.remoteServer) return e;
     const said = (e instanceof Error ? e.message : String(e)).replace(/^\w+Recording failed: /, '');
-    return new DriverActionError(action, `${said}. ${this.elsewhere}: if it is one, scrcpy waits on this computer for the device, whose connection ends on that one, so no video can come back. Run apollo-run on that computer to record.`, { cause: e });
+    // A recorder that never ran (no scrcpy) has nothing to do with the server.
+    if (!this.adb.remoteServer || /\bspawn \S+ (ENOENT|EACCES)\b/.test(said)) return e;
+    return new DriverActionError(action, `${said}. ${this.elsewhere}: if it is one, scrcpy waits on this computer for the device, whose connection ends on that one, so no video can come back. Run apollo-run on that computer to record`, { cause: e });
   }
 
   async startLogCapture(path: string): Promise<void> {

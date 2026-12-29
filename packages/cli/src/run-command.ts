@@ -271,7 +271,7 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
   // The pool's drivers stop their recorders, port forwards and driver processes on the first signal
   // too, but never exit the process (the default SignalCleanup does, before any sink finished):
   // the cancel above drives the stop, and a second signal still exits at once.
-  const driverSignals = new SignalCleanup(deps.signals, () => {});
+  const driverSignals = new SignalCleanup(deps.signals, () => {}, undefined, (message) => stderr.write(`warning: ${message}\n`));
   // Ref'd on purpose: the run's own timers may be unref'd, and the process must not exit mid-run.
   const keepAlive = setInterval(() => {}, 60_000);
 

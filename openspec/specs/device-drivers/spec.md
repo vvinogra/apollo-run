@@ -319,7 +319,7 @@ The Android driver SHALL NOT have a gesture, tap or key going on 500 ms after a 
 - **THEN** it starts at once
 
 ### Requirement: Session settings are restored
-A driver SHALL restore, when it is released, the appearance, language, rotation and app permissions its session changed, whether the test passed, failed or was interrupted. It SHALL NOT touch a setting the session did not change, or a device whose lease was lost. A setting that cannot be restored SHALL be reported as a release warning. On iOS, a runner that no longer answers at release SHALL be replaced when restores need it, and a changed language with no app launched in it SHALL start none.
+A driver SHALL restore, when it is released, the appearance, language, rotation and app permissions its session changed, whether the test passed, failed or was interrupted. It SHALL NOT touch a setting the session did not change, or a device whose lease was lost. A setting that cannot be restored SHALL be reported as a release warning. On Ctrl-C, a driver that died SHALL first be replaced where a restore needs it, and what could not be restored SHALL be printed.
 
 #### Scenario: Dark mode in one test
 - **WHEN** a test switches the device to dark mode and passes
@@ -340,6 +340,14 @@ A driver SHALL restore, when it is released, the appearance, language, rotation 
 #### Scenario: Nothing changed
 - **WHEN** a test changes no setting
 - **THEN** release reads and writes none
+
+#### Scenario: Ctrl-C after the runner died
+- **WHEN** the iOS runner that must put the rotation back has died and the user presses Ctrl-C
+- **THEN** a new runner puts it back, and a restore that fails is printed
+- **AND** where the signal ends the process, waiting for that runner leaves time to clean up the rest
+
+### Requirement: A hung iOS runner is replaced at release
+On iOS, a runner that no longer answers at release SHALL be replaced when restores need it, and a changed language with no app launched in it SHALL start none.
 
 #### Scenario: A hung runner at release
 - **WHEN** the runner stopped answering and the session had changed the appearance

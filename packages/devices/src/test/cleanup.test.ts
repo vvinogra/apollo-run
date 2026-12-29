@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
-import { CleanupStack } from '../core/cleanup.js';
+import { EventEmitter } from 'node:events';
+import { CleanupStack, SignalCleanup } from '../core/cleanup.js';
 import { FakeHost, stripAdbPrefix } from '../testing/fakes.js';
 import { makeAndroid, makeIos } from './helpers.js';
 
@@ -122,4 +123,14 @@ test('CleanupStack runs in reverse order, collects errors, and shares concurrent
   assert.equal(e1, e2);
   assert.match(e1[0]!.message, /cleanup b: boom/);
   assert.ok(ac.signal.aborted, 'in-flight setup is aborted first');
+});
+
+test('Ctrl-C says what could not be cleaned up', async () => {
+  const said: string[] = [];
+  const signals = new SignalCleanup(new EventEmitter() as unknown as NodeJS.Process, () => {}, 1_000, (m) => said.push(m));
+  const stack = new CleanupStack();
+  stack.add('restore orientation', () => Promise.reject(new Error('the runner is gone')));
+  signals.register(stack);
+  await signals.handle('SIGINT');
+  assert.deepEqual(said, ['cleanup restore orientation: the runner is gone']);
 });

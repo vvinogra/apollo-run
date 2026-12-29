@@ -153,7 +153,11 @@ export abstract class GrpcDriverBase implements Driver {
   async start(signal?: AbortSignal): Promise<this> {
     if (this.started) throw new Error('driver already started');
     this.started = true;
-    this.unregisterSignals = this.signals.register(this.cleanup);
+    // Ctrl-C runs dispose's first two steps, without marking the driver disposed: the release that
+    // follows may still have to reset the device.
+    const onSignal = new CleanupStack();
+    onSignal.add(`of ${this.device.id}`, () => this.cleanUpForSignal());
+    this.unregisterSignals = this.signals.register(onSignal);
     const onAbort = (): void => this.lifetime.abort(signal?.reason);
     signal?.addEventListener('abort', onAbort, { once: true });
     if (signal?.aborted) onAbort();
@@ -179,7 +183,7 @@ export abstract class GrpcDriverBase implements Driver {
 
   async dispose(opts: DisposeOptions = {}): Promise<void> {
     this.releasing = true;
-    if (!this.disposed && (this.restoresNeedDriver || (this.driverStopsApps && !!this.inNewLanguage?.size))) await this.reviveForRestores();
+    if (!this.disposed && this.restoresWaitForDriver()) await this.reviveForRestores();
     if (this.disposed) {
       if (opts.reset) throw new DeviceResetError(this.device.id, 'the driver was already disposed without a reset');
       return;
@@ -514,6 +518,25 @@ export abstract class GrpcDriverBase implements Driver {
       await this.restartOnce(opts.signal, generation);
       return this.rpc.call(method, req, callOpts);
     }
+  }
+
+  private async cleanUpForSignal(): Promise<void> {
+    this.releasing = true;
+    if (this.restoresWaitForDriver()) {
+      const revived = this.reviveForRestores();
+      const limit = this.signals.exitAfterMs;
+      // Where the signal ends the process, half of the time is left for the cleanup itself.
+      let timer: NodeJS.Timeout | undefined;
+      await (limit === undefined ? revived : Promise.race([revived, new Promise((r) => { timer = setTimeout(r, limit / 2); })]));
+      clearTimeout(timer);
+    }
+    const errors = await this.cleanup.runAll();
+    if (errors.length > 0) throw new Error(errors.map((e) => e.message).join('; '));
+  }
+
+  /** Whether a restore that release makes goes through the on-device driver, which must then be alive. */
+  private restoresWaitForDriver(): boolean {
+    return this.restoresNeedDriver || (this.driverStopsApps && !!this.inNewLanguage?.size);
   }
 
   /**

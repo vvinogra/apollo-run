@@ -577,6 +577,8 @@ export interface ResolvedRun {
   listError?: string;
   /** `--capture-network`, in a run: the capture, opened. A dry run only checks mitmdump. */
   capture?: RunNetworkCapture;
+  /** Writes the step warnings of `tests` for the platforms `on`, each one once a run. */
+  warnSteps(tests: readonly CompiledTest[], on: Parameters<typeof stepWarnings>[2]): void;
   /** Masks the env's secrets (its vault). */
   scrub(text: string): string;
   /** A debug line (scrubbed, held until the env is loaded); undefined without `deps.debug`. */
@@ -839,9 +841,17 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
 
   for (const note of buildNotes) stderr.write(`warning: ${scrub(note)}\n`);
   // Before anything runs, and in a dry run: steps that will pass but do less than they read like.
-  if (plan && workspace) {
-    for (const w of stepWarnings(plan.selected, workspace.root, platform)) stderr.write(`warning: ${scrub(printable(`${w.file}: ${w.message}`))}\n`);
-  }
+  // Each is said once: without a run platform, the refused steps are known only test by test.
+  const warned = new Set<string>();
+  const warnSteps = (tests: readonly CompiledTest[], on: Parameters<typeof stepWarnings>[2]): void => {
+    if (!workspace) return;
+    for (const w of stepWarnings(tests, workspace.root, on)) {
+      const line = `warning: ${scrub(printable(`${w.file}: ${w.message}`))}\n`;
+      if (!warned.has(line)) stderr.write(line);
+      warned.add(line);
+    }
+  };
+  if (plan) warnSteps(plan.selected, platform);
   if (plan && workspace) deps.onPlan?.(plan, workspace);
   for (const s of plan?.skipped ?? []) info(scrub(`skipped ${s.test.id}: ${s.reason}\n`));
 
@@ -973,6 +983,7 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
     ...(listed ? { listed } : {}),
     ...(listError !== undefined ? { listError } : {}),
     ...(capture ? { capture } : {}),
+    warnSteps,
     scrub,
     ...(debug ? { debug } : {}),
     info,
@@ -983,7 +994,7 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
 export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsDeps): Promise<RunFromOptionsResult> {
   const { stdout, stderr, env, cwd } = deps;
   const resolved = await resolveRun(opts, deps);
-  const { artifactsDir, workspace, plan, platform, models, allow, tests, notRerun, problems, capture, scrub, debug, info } = resolved;
+  const { artifactsDir, workspace, plan, platform, models, allow, tests, notRerun, problems, capture, warnSteps, scrub, debug, info } = resolved;
   const vault = plan?.env.vault;
 
   const app = plan?.env.app ?? {};
@@ -1198,6 +1209,40 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     };
   };
 
+  const leaseTest = async (test: CompiledTest, signal: AbortSignal | undefined): Promise<DriverLease> => {
+    const p = deps.pool();
+    if (test.devices) return leaseRoles(p, test, signal);
+    // A test whose `platforms:` lists one platform leases only a device of it, as a role does: it
+    // never runs on a platform it excludes. (With a run platform, planRun skipped it.)
+    const need = deviceNeeds(test, platform)[0]!;
+    const filter: DeviceFilter = {
+      ...(need.platform ? { platform: need.platform } : {}),
+      ...(opts.devices?.length ? { ids: opts.devices } : {}),
+    };
+    debug?.(`lease: test ${test.id} needs a device matching ${JSON.stringify(filter)}`);
+    const driver = await p.acquire(filter, signal).catch((err: unknown) => { throw leaseError(err); });
+    debug?.(`lease: test ${test.id} leased ${driver.device.id} (${driver.device.platform} ${driver.device.kind}, ${driver.device.name}, OS ${driver.device.osVersion}); its driver is started`);
+    // Hash this platform's build and install it before the test (and its budget) starts.
+    // pinBuild never rejects; a failed install makes this test an infra error.
+    try {
+      if (cache) await pinBuild(driver.device.platform);
+      await installer?.ensure(driver, signal);
+    } catch (err) {
+      debug?.(`lease: preparing ${driver.device.id} for test ${test.id} failed: ${messageOf(err)}`);
+      // runSuite releases only the leases it gets: give the device back here.
+      await p.release(driver).catch((releaseErr: unknown) => {
+        stderr.write(`warning: ${scrub(`releasing ${driver.device.id} after its install failed: ${messageOf(releaseErr)}`)}\n`);
+      });
+      throw err;
+    }
+    return {
+      driver,
+      platform: driver.device.platform,
+      appIds: appIdsOn(driver.device.platform),
+      release: ({ reset }) => giveBack(p, driver, reset, test.id),
+    };
+  };
+
   const result = await runSuite({
     suiteName: workspace ? path.basename(workspace.root) : 'apollo',
     ...(plan?.suite ? { suite: { name: plan.suite.name, ...(plan.suite.description !== undefined ? { description: plan.suite.description } : {}) } } : {}),
@@ -1207,37 +1252,15 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     ...(plan?.skipped.length ? { skipped: plan.skipped } : {}),
     ...(notRerun.length ? { notRerun } : {}),
     acquireDriver: async (test, signal): Promise<DriverLease> => {
-      const p = deps.pool();
-      if (test.devices) return leaseRoles(p, test, signal);
-      // A test whose `platforms:` lists one platform leases only a device of it, as a role does: it
-      // never runs on a platform it excludes. (With a run platform, planRun skipped it.)
-      const need = deviceNeeds(test, platform)[0]!;
-      const filter: DeviceFilter = {
-        ...(need.platform ? { platform: need.platform } : {}),
-        ...(opts.devices?.length ? { ids: opts.devices } : {}),
-      };
-      debug?.(`lease: test ${test.id} needs a device matching ${JSON.stringify(filter)}`);
-      const driver = await p.acquire(filter, signal).catch((err: unknown) => { throw leaseError(err); });
-      debug?.(`lease: test ${test.id} leased ${driver.device.id} (${driver.device.platform} ${driver.device.kind}, ${driver.device.name}, OS ${driver.device.osVersion}); its driver is started`);
-      // Hash this platform's build and install it before the test (and its budget) starts.
-      // pinBuild never rejects; a failed install makes this test an infra error.
-      try {
-        if (cache) await pinBuild(driver.device.platform);
-        await installer?.ensure(driver, signal);
-      } catch (err) {
-        debug?.(`lease: preparing ${driver.device.id} for test ${test.id} failed: ${messageOf(err)}`);
-        // runSuite releases only the leases it gets: give the device back here.
-        await p.release(driver).catch((releaseErr: unknown) => {
-          stderr.write(`warning: ${scrub(`releasing ${driver.device.id} after its install failed: ${messageOf(releaseErr)}`)}\n`);
+      const lease = await leaseTest(test, signal);
+      // Without a run platform, what each step runs on is known only now.
+      if (!platform) {
+        warnSteps([test], (role) => {
+          const device = role === undefined ? lease : lease.devices?.[role];
+          return device?.platform ?? device?.driver.device?.platform;
         });
-        throw err;
       }
-      return {
-        driver,
-        platform: driver.device.platform,
-        appIds: appIdsOn(driver.device.platform),
-        release: ({ reset }) => giveBack(p, driver, reset, test.id),
-      };
+      return lease;
     },
     llm,
     budget: resolved.budget,

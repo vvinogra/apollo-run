@@ -676,3 +676,18 @@ test('the suite and the flows are named in every report, without touching what w
   assert.doesNotMatch(junitXml(plain), /<properties>\n {6}<property name="suite/);
   assert.doesNotMatch(runSummaryMarkdown(plain), /Suite|### Flows/);
 });
+
+test('markdown summary: the run\'s warnings are listed, and only the warnings', () => {
+  const md = runSummaryMarkdown(run([result({ testId: 'a' })], {
+    problems: [
+      { kind: 'spec', code: 'load_warning', testId: 'a', warning: true, message: 'tests/a.yaml: line 3: push | <b>\nsecond line' },
+      { kind: 'device', code: 'device_quarantined', warning: true, message: 'emulator-5554 was set aside' },
+      { kind: 'sink', code: 'reports_write_failed', message: 'not a warning' },
+    ],
+  }));
+  assert.ok(md.includes('\n### Warnings\n\n- a: tests/a.yaml: line 3: push \\| &lt;b&gt; second line\n- emulator-5554 was set aside\n'), md);
+  assert.ok(!md.includes('not a warning'));
+  assert.ok(!runSummaryMarkdown(run([result({ testId: 'a' })])).includes('### Warnings'));
+  const many = Array.from({ length: 53 }, (_, i) => ({ kind: 'spec' as const, code: 'load_warning' as const, warning: true, message: `w${i}` }));
+  assert.ok(runSummaryMarkdown(run([], { problems: many })).includes('- w49\n- 3 more not shown\n'));
+});

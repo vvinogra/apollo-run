@@ -682,6 +682,26 @@ test('a changed language alone starts no runner at release; an app launched afte
   }
 });
 
+test('Ctrl-C replaces a dead runner to stop the apps launched in a changed language, and sends no location', async () => {
+  const { driver, rpc, host, sig } = makeDevice();
+  await driver.start();
+  await driver.perform({ type: 'set_locale', locale: 'de_DE' });
+  await driver.perform({ type: 'launch_app', appId: 'com.example.app' });
+  await driver.perform({ type: 'set_location', lat: 52.52, lon: 13.405 });
+  const before = spawned(host, 'xcodebuild').length;
+  let dead = true;
+  rpc.on('getDriverInfo', () => {
+    if (dead) { dead = false; throw lostDriver(); }
+    return { success: true, protocolVersion: 'apollo.driver/1', platform: 'ios', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: UDID };
+  });
+  const from = rpc.calls.length;
+  await sig.signals.handle('SIGINT');
+  assert.equal(spawned(host, 'xcodebuild').length - before, 1);
+  assert.ok(rpc.calls.slice(from).some((c) => c.method === 'killApp'));
+  assert.ok(!rpc.calls.slice(from).some((c) => c.method === 'setLocation'), 'the runner that only restores is not sent the location');
+  await driver.dispose();
+});
+
 test('a runner that is hung at release is replaced, so that the restores are made', async () => {
   const { driver, rpc, host } = makeDevice();
   await driver.start();

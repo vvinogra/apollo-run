@@ -927,7 +927,8 @@ export class HostSessions {
       `wait_for_condition ${condition.kind}`,
       async (signal, scrub) => {
         const check = await this.#waitCheck(session, condition, signal, scrub.text);
-        const { hit, elapsedMs } = await pollUntil(check, { timeoutMs, pollMs: WAIT_POLL_MS, signal });
+        // One reading without an element is not yet gone: a list reloading has one like it.
+        const { hit, elapsedMs } = await pollUntil(check, { timeoutMs, pollMs: WAIT_POLL_MS, signal, confirm: condition.kind === 'gone' });
         const obs = hit?.obs ?? (await this.#stable(session, signal));
         const { observation, masked, listed } = this.#record(session, obs, scrub.text);
         // Why a 'gone' missed, when the screen does not show the element and yet cannot say it is gone.

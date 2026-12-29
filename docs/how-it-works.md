@@ -637,7 +637,7 @@ apollo model, provider key or budget:
 | `observe_device` | The screen as the agent's element list plus a screenshot; `changes: true` returns only what was added, moved or removed since the last observation. |
 | `act_on_device` | One action from the planner's schema (`action`), or up to 10 run in order (`actions`), on an element `[index]` or a point. Each is judged under the same action policy as a run, except that here leaving the app needs the `leave-app` opt-in and tapping a permission prompt needs `set-permissions`. The call returns a new observation. |
 | `release_device` | End the session and give the device back. |
-| `wait_for_condition` | Wait up to 60 s for a log line, a request, or an element to appear or go, instead of observing again and again. A screen read only in part never counts as the element being gone. |
+| `wait_for_condition` | Wait up to 60 s for a log line, a request, or an element to appear or go, instead of observing again and again. An element counts as gone once two readings in a row lack it, and a screen read only in part never counts. |
 | `get_app_logs` | The device log since the last action (or the session), only the app's lines, with crashes pulled out and secrets masked. Crashes are mapped back to source when the build's symbols are known (Android `mapping.txt`, iOS dSYM: the env's `symbols:` or `install_app`'s `symbols`). |
 | `save_as_test` | What the session did, as a YAML test in the tests directory, to keep a reproduced bug fixed. |
 | `get_ui_tree` | Every node on screen with its id, to find the code that renders it. |

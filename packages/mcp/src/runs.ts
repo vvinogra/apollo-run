@@ -96,6 +96,8 @@ export interface RunServiceDeps {
    * DEFAULT_CLOSE_TIMEOUT_MS.
    */
   closeTimeoutMs?: number;
+  /** Aborted by a signal during the shutdown: the pool's release starts at once, whatever the runs do. */
+  hurry?: AbortSignal;
   log(line: string): void;
   options?: RunServiceOptions;
 }
@@ -964,8 +966,8 @@ export class RunService {
 
   /**
    * Shutdown: cancel every run and end the host session, wait for them, then release the pool. If
-   * runs are still ending `poolReleaseDelayMs(closeTimeoutMs)` after shutdown began, the release
-   * starts anyway, so it starts before shutdown's bound ends the process; from then on no pool is
+   * runs are still ending `poolReleaseDelayMs(closeTimeoutMs)` after shutdown began, or when `hurry`
+   * aborts, the release starts anyway, so it starts before the process ends; from then on no pool is
    * created.
    */
   #close(): void {
@@ -978,9 +980,14 @@ export class RunService {
     this.#deps.inflight.track(
       (async () => {
         let timer: NodeJS.Timeout | undefined;
+        const hurry = this.#deps.hurry;
         const late = await Promise.race([
           Promise.allSettled([...running.map((r) => r.done), hostReleased]).then(() => false),
-          new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(true), delayMs))),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(true), delayMs);
+            if (hurry?.aborted) resolve(true);
+            else hurry?.addEventListener('abort', () => resolve(true), { once: true });
+          }),
         ]);
         clearTimeout(timer);
         this.#poolClosed = true;
@@ -988,7 +995,7 @@ export class RunService {
         if (late) {
           const ending = running.filter((r) => !r.ended).length;
           this.#deps.log(
-            `${ending} run(s) still ending ${delayMs} ms after shutdown began; ` +
+            `${ending} run(s) still ending ${hurry?.aborted ? 'at a second signal' : `${delayMs} ms after shutdown began`}; ` +
               (pool?.releaseAll ? 'releasing the device pool now' : 'no device pool to release, and none is created from now on'),
           );
         }

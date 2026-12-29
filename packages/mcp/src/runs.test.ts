@@ -73,6 +73,7 @@ interface WorldOptions {
   tools?: readonly AnyTool[];
   pricing?: boolean;
   closeTimeoutMs?: number;
+  hurry?: AbortSignal;
 }
 
 async function world(t: { after(fn: () => Promise<void>): void }, files: Record<string, string>, opts: WorldOptions = {}): Promise<World> {
@@ -111,6 +112,7 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
       shutdown: shutdown.signal,
       inflight,
       ...(opts.closeTimeoutMs !== undefined ? { closeTimeoutMs: opts.closeTimeoutMs } : {}),
+      ...(opts.hurry ? { hurry: opts.hurry } : {}),
     },
     {
       ...(opts.tools ? { tools: opts.tools } : {}),
@@ -516,6 +518,23 @@ test('run directories are reserved: an existing artifacts/mcp/<id> is never reus
   const full = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'] } });
   assert.equal(full.isError, true);
   assert.match(text(full), /no free run directory under artifacts\/mcp after 5 tries \(the last was 20261214-093000-aaaaaa\)/);
+});
+
+test('a second signal releases the device pool at once, without waiting for the runs to end', async (t) => {
+  const hurry = new AbortController();
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { closeTimeoutMs: 60_000, hurry: hurry.signal });
+  let open!: () => void;
+  w.gate = new Promise((resolve) => (open = resolve));
+  await call(w, 'run_tests', { tests: ['a'] });
+  await until('the run to wait for a device', () => w.acquiring > 0);
+  w.shutdown.abort(new Error('apollo-mcp is shutting down: SIGINT'));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(w.poolReleased, false, 'the run is given time to end');
+  hurry.abort();
+  await until('the pool to be released', () => w.poolReleased);
+  assert.match(w.stderr.join(''), /1 run\(s\) still ending at a second signal; releasing the device pool now/);
+  open();
+  await w.inflight.settled();
 });
 
 test('shutdown releases the device pool before its bound, even while a run is still ending', async (t) => {

@@ -1313,8 +1313,12 @@ class TypedTextTest {
 
     @Test
     fun whatAFieldMakesOfASecondTryIsNotTakenForTwoLostKeys() {
-        // A mark doubled by the field, and a prefix of its own before a text cut at the end.
-        for ((value, shows) in listOf("00 a1 b0" to "00  a1 b0", "@hcfe" to "@@hc")) {
+        // A mark doubled by the field; a country code, a year or a label of its own before a text cut
+        // at the end; and a text too short to tell.
+        for ((value, shows) in listOf(
+            "00 a1 b0" to "00  a1 b0", "@hcfe" to "@@hc", "+15550100" to "+1+155501",
+            "20250315" to "20202503", "ID-48213" to "IDID-482", "1234" to "1224",
+        )) {
             val field = FakeField("", shows)
             field.typeIn(value)
             assertEquals(shows, field.text)

@@ -279,7 +279,7 @@ The host SHALL install its own iOS runner on a simulator every time a session st
 A settled observation from an Android driver with `observe_when_stable` SHALL hold a screenshot and an element tree of the same screen. When the screen changes while they are read, the driver SHALL read both again within the cap.
 
 #### Scenario: A tap opens a screen slowly
-- **WHEN** a tap opens a new screen that is drawn after the wait has started, within half a second of its last accessibility event
+- **WHEN** a tap's accessibility events end within a second and the new screen is drawn within half a second of the last one
 - **THEN** the screenshot and the elements are both from the old screen or both from the new one
 
 #### Scenario: Small updates that never stop
@@ -289,6 +289,10 @@ A settled observation from an Android driver with `observe_when_stable` SHALL ho
 #### Scenario: Updates a few hundred milliseconds apart
 - **WHEN** a screen's accessibility events come 200 to 500 ms apart and its frames match
 - **THEN** the wait can end at its cap with `stable: false`, as its read of the elements waits for half a second without an event
+
+#### Scenario: A screen that loads in steps
+- **WHEN** a screen repaints several times and stops changing two seconds or more before the cap
+- **THEN** the wait returns `stable: true`
 
 #### Scenario: A single reading of a changing screen
 - **WHEN** a wait with a cap too short to settle ends on a screen that keeps changing
@@ -801,7 +805,7 @@ On Android, when `input_text` started with no field focused, a field that showed
 - **THEN** it is not taken for filled from the right, and the driver sets the text
 
 ### Requirement: A second typing short of one or two keys is set right
-After `input_text` on Android typed a text a second time, a field holding a start of the text and then all of it but one key SHALL be set to the text, or the action SHALL fail with counts only. So SHALL one holding at least two keys of the start and then all of a text of five keys or more but two, unless that could be the text with keys lost alone or differs only in characters other than letters and digits. Password fields and texts with a line break are not asked.
+After `input_text` on Android typed a text a second time, a field holding a start of the text and then all of it but one key SHALL be set to the text, or the action SHALL fail with counts only. So SHALL one holding two keys or more of the start and then all but two of a text of five keys or more, unless it differs only in characters other than letters and digits, or that rest is itself a start of the text. Password fields and texts with a line break are not asked.
 
 #### Scenario: The first try arrives ahead of a second one that lost a key
 - **WHEN** the field reads `qa@q@example.com` after `qa@example.com` was typed twice
@@ -813,6 +817,10 @@ After `input_text` on Android typed a text a second time, a field holding a star
 
 #### Scenario: A field doubles a mark
 - **WHEN** the field reads `00  a1 b0` after `00 a1 b0` was typed twice
+- **THEN** the field is left as it is
+
+#### Scenario: A field adds a prefix of its own and cuts the end
+- **WHEN** the field reads `+1+155501` after `+15550100` was typed twice
 - **THEN** the field is left as it is
 
 ### Requirement: A second Ctrl-C leaves no runner running

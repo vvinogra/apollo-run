@@ -75,7 +75,11 @@ class SettledRead<F : Any, T, S>(private val screen: SettledScreen<F, T, S>) {
         val started = screen.now()
         val elapsed = { screen.now() - started }
         val treeWait = { max(capMs - elapsed(), MIN_TREE_WAIT_MS) }
-        val quiet = { since: Long -> screen.quietSince(since, max(capMs - elapsed(), MIN_QUIET_ANSWER_MS)) }
+        // Patient: the answer may be waited for, with what the cap leaves beyond a second for another pair.
+        val quiet = { since: Long, patient: Boolean ->
+            val spare = if (patient) capMs - elapsed() - RETRY_RESERVE_MS else 0
+            screen.quietSince(since, max(spare, MIN_QUIET_ANSWER_MS))
+        }
         // False once events never stopped (an animation that reports itself): then frames alone decide.
         var useEvents = screen.waitForIdle(IDLE_MS, capMs)
         var rejectedByEvents = 0
@@ -105,16 +109,20 @@ class SettledRead<F : Any, T, S>(private val screen: SettledScreen<F, T, S>) {
                     held = second
                     screen.release(first)
                 }
+                // Only the first matching pair that events spoil is waited for. A screen that repaints in
+                // steps, or reports small updates all the time, would use up the cap the same way again. Both
+                // questions about that pair wait: with one wait, more screens drawn late slip through.
+                val patient = matches && rejectedByEvents == 0
                 if (matches) {
                     val screenshot = screen.encode(second)
                     // Matching frames with an event in every round are a screen that keeps reporting
                     // small updates, such as a clock: after a few rounds the frames are proof enough.
-                    if (!useEvents || rejectedByEvents >= MAX_EVENT_REJECTIONS || quiet(heldSince)) {
+                    if (!useEvents || rejectedByEvents >= MAX_EVENT_REJECTIONS || quiet(heldSince, patient)) {
                         return Result(screenshot, tree, true, elapsed() - treeMs, polls, treeMs)
                     }
                     rejectedByEvents++
                 }
-                val changing = useEvents && !quiet(heldSince)
+                val changing = useEvents && !quiet(heldSince, patient)
                 heldSince = secondSince
                 val left = capMs - elapsed()
                 if (left < pollMs) break
@@ -131,8 +139,8 @@ class SettledRead<F : Any, T, S>(private val screen: SettledScreen<F, T, S>) {
             val waitedMs = elapsed()
             val screenshot = screen.encode(last)
             val treeStarted = screen.now()
-            // Nothing is promised about this pair, so it gets only what the cap leaves: a single reading
-            // (no time to settle) has to be done within the second its caller gives it.
+            // Nothing is promised about this pair, so its tree read waits for a quiet screen no longer than
+            // the cap leaves: a single reading has no time to settle, and its caller gives it about a second.
             val tree = screen.readTree(max(capMs - elapsed(), 0))
             return Result(screenshot, tree, false, waitedMs, polls, screen.now() - treeStarted)
         } finally {
@@ -154,11 +162,16 @@ class SettledRead<F : Any, T, S>(private val screen: SettledScreen<F, T, S>) {
         const val MIN_TREE_WAIT_MS = 500L
 
         /**
-         * What a quiet check is always given to answer. With more of the cap left it gets that: when
-         * something did come, the check takes as long as it came after the moment asked about, and a
-         * screen that is drawn late is drawn in that time.
+         * What a quiet check is given to answer. When something did come, the check takes as long as it
+         * came after the moment asked about, and a screen that is drawn late is drawn in that time.
          */
         const val MIN_QUIET_ANSWER_MS = 100L
+
+        /**
+         * What a patient quiet check leaves of the cap for the pair after it: an idle wait, two frames
+         * and a tree read. With a cap of about a second, as at the end of an assertion, none is patient.
+         */
+        const val RETRY_RESERVE_MS = 1_000L
 
         /** Limit of a repeated idle wait, so a screen that starts animating does not use up the whole cap. */
         const val REIDLE_CAP_MS = 1_000L

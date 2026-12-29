@@ -263,7 +263,7 @@ When the screen the step before ended on (after its last action, or its first wa
 - **THEN** the planner is sent its screenshot once, as the current screenshot
 
 ### Requirement: Waited screens are given in the order seen
-A check's planner and the verifier SHALL be given the screen after a check's own first wait after the listed screens seen before it and ahead of those seen since. A screen seen again keeps its first place, but one the check's own first wait shows again is given at that later place. A listed screen seen again after one listed below it SHALL be said to have been come back to, unless it is the current screen.
+A check's planner and the verifier SHALL be given the screen after a check's own first wait after the listed screens seen before it and ahead of those seen since. A screen seen again keeps its first place, but one the check's own first wait shows again is given at that later place. Of a listed screen seen again after one listed below it, both prompts SHALL say the app came back to it, unless it is the current screen.
 
 #### Scenario: An error the app got past
 - **WHEN** the step before a check saw an error while waiting and the check's own first wait then sees the success

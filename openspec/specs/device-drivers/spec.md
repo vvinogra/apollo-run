@@ -388,6 +388,13 @@ On iOS, `input_text` with `clear` and `erase_text` without a count SHALL remove 
 - **WHEN** `erase_text` without a count runs on a `contenteditable` editor, which then reads one line break
 - **THEN** the action succeeds
 
+### Requirement: iOS text needs a field
+On iOS, `input_text` with text, and `erase_text` with a count, SHALL fail and say so where the driver is certain that no field has the keyboard.
+
+#### Scenario: Typing with nothing focused
+- **WHEN** the agent types while no field has the keyboard
+- **THEN** the action fails and asks for a tap on the field
+
 ### Requirement: iOS back navigation
 On iOS, `back` SHALL tap only a navigation bar's back button, and SHALL fail without tapping anything when none is on screen.
 
@@ -614,6 +621,17 @@ The iOS driver SHALL read a view tree that XCTest cannot take in one snapshot in
 - **WHEN** a deep screen needs more than 200 further reads
 - **THEN** the observation holds what was read and says it is only part of the screen
 
+### Requirement: The iOS runner starts on an iPad simulator
+The iOS simulator runner SHALL be built with a launch screen, without which XCTest cannot put it in the background on an iPad. Where XCTest cannot, the start SHALL fail and say that erasing the simulator clears what iPadOS remembered of an older runner.
+
+#### Scenario: A new iPad simulator
+- **WHEN** a session starts on an iPad simulator that never ran the runner
+- **THEN** the driver starts
+
+#### Scenario: An iPad simulator that ran an older runner
+- **WHEN** XCTest reports it could not background the runner
+- **THEN** the error says how to erase the simulator
+
 ### Requirement: An iOS action that XCTest cannot do leaves the runner up
 The iOS driver SHALL keep serving after XCTest records a failure, other than from launching or switching apps. A tap, swipe, drag or long press SHALL NOT depend on XCTest finding an element. An action that does, and cannot, SHALL fail instead of retrying without end. On a screen too deep for that, back, pinch and dismissing the keyboard SHALL find their controls in the tree read in pieces and touch them there, and SHALL fail without touching when the tree cannot show what to touch.
 
@@ -807,20 +825,13 @@ apollo-run SHALL start `scrcpy` so that its `adb` asks the server apollo-run's o
 - **WHEN** a recording starts with `ADB_SERVER_HOST` set
 - **THEN** `scrcpy` gets that host in `ANDROID_ADB_SERVER_ADDRESS`
 
-### Requirement: iOS text needs a field
-On iOS, `input_text` with text, and `erase_text` with a count, SHALL fail and say so where the driver is certain that no field has the keyboard.
+### Requirement: Settle wait ends at its cap
+A settle wait on an Android driver with `observe_when_stable` SHALL end at its cap. Past it, the driver SHALL wait for a quiet screen only up to half a second before each read of the elements; the rest of the call SHALL be the time that capturing, reading and encoding take.
 
-#### Scenario: Typing with nothing focused
-- **WHEN** the agent types while no field has the keyboard
-- **THEN** the action fails and asks for a tap on the field
+#### Scenario: A screen that is never idle
+- **WHEN** a screen reports changes all the time and the cap is 5 s
+- **THEN** once the cap is used up, each read of the elements waits half a second for quiet and no longer
 
-### Requirement: The iOS runner starts on an iPad simulator
-The iOS simulator runner SHALL be built with a launch screen, without which XCTest cannot put it in the background on an iPad. Where XCTest cannot, the start SHALL fail and say that erasing the simulator clears what iPadOS remembered of an older runner.
-
-#### Scenario: A new iPad simulator
-- **WHEN** a session starts on an iPad simulator that never ran the runner
-- **THEN** the driver starts
-
-#### Scenario: An iPad simulator that ran an older runner
-- **WHEN** XCTest reports it could not background the runner
-- **THEN** the error says how to erase the simulator
+#### Scenario: Events during a long poll
+- **WHEN** events arrive between two frames taken long apart
+- **THEN** the driver learns within a fraction of a second that the screen was not quiet

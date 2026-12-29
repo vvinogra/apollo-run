@@ -237,14 +237,17 @@ private fun fraction(text: String) =
 /**
  * Whether [now] reads as a field that takes digits at its end and formats them does once all of [value]
  * is in, as "0.00" reads "5.00" after "500", whether what it held stays before them or is replaced. Such
- * a field keeps its separator and the number of digits after it, and drops leading zeros.
+ * a field keeps its separator and the number of digits after it, and drops leading zeros. A typed decimal
+ * part has at most two digits: three after a separator group thousands.
  */
 private fun filledAtEnd(old: String, now: String, value: String): Boolean {
     val decimals = NUMBER.matchEntire(value)?.groupValues?.get(1)?.length ?: return false
     val shape = fraction(old) ?: return false
-    if (fraction(now) != shape || (decimals != 0 && decimals != shape.second)) return false
+    if (fraction(now) != shape || (decimals != 0 && (decimals != shape.second || decimals > 2))) return false
     fun amount(text: String) = text.filter(Char::isDigit).trimStart('0')
-    return amount(now) == amount(value) || amount(now) == amount(old + value)
+    val shown = amount(now)
+    // Replaced, unless the digits could be the old ones with only some of the typed ones after them.
+    return shown == amount(old + value) || (!shown.startsWith(amount(old)) && shown == amount(value))
 }
 
 /** Whether [now] is what [before] read with [value] typed into it: at the cursor, or over a selection. */
@@ -269,8 +272,8 @@ private fun holdsWhole(before: FieldText?, now: FieldText, value: String): Boole
  * from field to field (a code split over boxes). So what is new in each text field since [before] is
  * judged, all of it together; a field that appeared since is read only when it has the focus, and what it
  * holds is taken for part of the text only where it is more than half of it. A password shows only dots:
- * with as many as before it counts as typed into only with focus, and when nothing else is new the focused
- * one is judged by all of them, where they are more than half of the text. A field that takes digits at
+ * with as many as before it counts as typed into only with focus, and when nothing else is new the only
+ * filled one, if focused, is judged by all of them, where they are more than half of the text. A field that takes digits at
  * its end and formats them ("0.00" reads "5.00") holds a number when its digits do.
  *
  * Keys out of order in one field are set right. Lost ones fail, but not before API 26, where a hint
@@ -297,11 +300,13 @@ fun checkBlindTyping(screen: BlindScreen, before: List<FieldText>, value: String
     if (whole(fields)) return
 
     var news = fields.map { newText(was[it.id], it) }.filter { it.text.isNotEmpty() }
-    // A password the keys replaced may show no more dots than before, so nothing in it is new: the focused
-    // one is then judged by all it shows, where that is more than half of the text. Not before API 26,
-    // where the dots may be its hint, nor of a text that submits or moves on to another field.
+    // A password the keys replaced may show no more dots than before, so nothing in it is new: the only
+    // filled one, if focused, is then judged by all it shows, where that is more than half of the text and
+    // less than all a field could keep of it. Not before API 26, where the dots may be its hint, nor of a
+    // text that submits or moves on to another field.
     if (news.isEmpty() && screen.tellsHint && value.isNotBlank() && value.none { it == '\t' || isLineBreak(it) }) {
-        fields.firstOrNull { it.masked && it.focused && it.text.length in value.length / 2 + 1 until value.length }
+        fields.singleOrNull { it.masked && it.text.isNotEmpty() }
+            ?.takeIf { it.focused && it.text.length in value.length / 2 + 1 until unformatted(value).length }
             ?.let { news = listOf(New(it, it.text, 0)) }
     }
     if (news.isEmpty()) {

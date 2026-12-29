@@ -1206,6 +1206,12 @@ class TypedTextTest {
             val login = listOf(field(value.substringBefore('\t'), focused = false), field(dots(value.substringAfter('\t').length), id = 1, masked = true))
             blindly(FakeScreen(login, changes = true), value, login.map { it.copy(focused = false) })
         }
+        // A password that lost its space to the field, typed over itself.
+        val saved = field(dots(8), masked = true)
+        blindly(FakeScreen(listOf(saved), changes = true), "pass word", listOf(saved.copy(focused = false)))
+        // Two filled password fields may hold the text between them.
+        val pair = listOf(field(dots(4), masked = true), field(dots(2), id = 1, focused = false, masked = true))
+        blindly(FakeScreen(pair, changes = true), "123456", pair.map { it.copy(focused = false) })
     }
 
     @Test
@@ -1252,6 +1258,11 @@ class TypedTextTest {
             Triple("$", "0012", "$12"),
             // Not one number: a separator lost between its parts is a lost key.
             Triple("0.0.0.0", "192.168.1.1", "192.1681.1"),
+            // What could be the old digits with only some keys after them is not taken for replaced.
+            Triple("5.0 kg", "500", "50.0 kg"),
+            Triple("1.5", "1.5", "1.5."),
+            // A comma that groups thousands does not stand for the typed decimal point.
+            Triple("$1,000", "1.250", "$1,250"),
         )) {
             val screen = FakeScreen(listOf(field(shows)), changes = true)
             val error = failure { blindly(screen, value, listOf(field(had, focused = false))) }!!

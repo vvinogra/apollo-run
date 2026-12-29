@@ -874,3 +874,20 @@ test('without --platform, a step the leased device refuses is warned about once,
   await w.run({ paths: ['one.yaml', 'two.yaml'] });
   assert.doesNotMatch(w.stderr.text, /this step fails/, 'an Android device runs it');
 });
+
+test('the warnings about steps a platform refuses are in the reports, from --platform or from the leased device', async (t) => {
+  const files = {
+    '.apollo/flows/offline.yaml': OFFLINE_FLOW,
+    '.apollo/tests/one.yaml': 'name: One\nsteps:\n  - Tap Next\n  - flow: offline\n',
+    '.apollo/tests/two.yaml': 'name: Two\nsteps:\n  - Tap Next\n  - flow: offline\n',
+  };
+  for (const platform of [undefined, 'ios'] as const) {
+    const w = await world(t, files);
+    const result = await w.run({ paths: ['one.yaml', 'two.yaml'], ...(platform ? { platform } : {}) }, { pool: iosPool().pool });
+    const warnings = result.problems.filter((p) => p.warning);
+    assert.deepEqual(warnings.map((p) => [p.code, p.testId]), [['load_warning', 'one']], `--platform ${platform}`);
+    assert.match(warnings[0]!.message, /^\.apollo\/flows\/offline\.yaml: line 2: this step fails on iOS /);
+    assert.match(await readFile(path.join(w.root, 'artifacts', 'summary.md'), 'utf8'), /### Warnings\n\n- one: .*this step fails on iOS/);
+    assert.match(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8'), /this step fails on iOS/);
+  }
+});

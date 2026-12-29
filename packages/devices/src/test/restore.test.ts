@@ -484,6 +484,46 @@ test('ios simulator: Ctrl-C while a release is restoring waits for that restore 
   assert.deepEqual(terminated, [false]);
 });
 
+test('ios simulator: Ctrl-C releases what needs no driver while a dead runner is replaced, and a second one ends that wait', async () => {
+  const said: string[] = [];
+  const signals = new SignalCleanup(new EventEmitter() as unknown as NodeJS.Process, () => {}, 20_000, (m) => said.push(m));
+  const { driver, rpc, host, tempRoot } = makeIos({ signals, readinessTimeoutMs: 6_000, host: iosHost({ 'ui appearance': ok('light\n') }) });
+  await driver.start();
+  await driver.perform({ type: 'set_appearance', mode: 'dark' });
+  await driver.perform({ type: 'rotate', orientation: 'landscape' });
+  // Dead, and the runner that would replace it never gets ready.
+  const dead = (): never => { throw Object.assign(new Error('gone'), { code: 14 }); };
+  for (const method of ['getDriverInfo', 'getHierarchy', 'setOrientation'] as const) rpc.on(method, dead);
+  const handled = signals.handle('SIGINT');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(host.simctlCommands().includes(`simctl ui ${UDID} appearance light`), 'what needs no driver is restored at once');
+  const second = Date.now();
+  signals.hurry();
+  await handled;
+  assert.ok(Date.now() - second < 2_000, 'the replacement is not waited for any more');
+  assert.deepEqual(readdirSync(tempRoot), []);
+  assert.ok(host.spawned.every((c) => c.hasExited()));
+  assert.match(said.join('\n'), /restore orientation/);
+  await driver.dispose().catch(() => undefined);
+});
+
+test('ios simulator: a restore that fails on Ctrl-C is reported once, by the release', async () => {
+  // The release runs together with the signal's cleanup, or after it.
+  for (const together of [true, false]) {
+    const said: string[] = [];
+    const signals = new SignalCleanup(new EventEmitter() as unknown as NodeJS.Process, () => {}, 10_000, (m) => said.push(m));
+    const host = iosHost({ 'ui appearance': ok('light\n'), 'ui appearance light': { code: 1, stdout: '', stderr: 'no such luck' } });
+    const { driver } = makeIos({ signals, host });
+    await driver.start();
+    await driver.perform({ type: 'set_appearance', mode: 'dark' });
+    const handled = signals.handle('SIGINT');
+    if (!together) await handled;
+    await assert.rejects(driver.dispose(), /restore appearance: .*no such luck/s, `together: ${together}`);
+    await handled;
+    assert.deepEqual(said, [], `together: ${together}`);
+  }
+});
+
 // ---- A driver that dies or hangs while release is restoring ----
 
 const runners = (host: FakeHost): number => host.spawned.filter((c) => c.args.includes('--console')).length;

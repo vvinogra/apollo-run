@@ -470,16 +470,17 @@ class Doctor {
   /** The Android checks, pushed onto `checks` as they finish. */
   async androidChecks(checks: DoctorCheck[] = []): Promise<DoctorCheck[]> {
     let adbPath = '';
-    let adb: { check: DoctorCheck; present: boolean };
+    let unusable = '';
     try {
       adbPath = new Adb({ env: this.env as NodeJS.ProcessEnv, run: this.run }).path;
-      adb = await this.adb(adbPath);
     } catch (err) {
-      this.opts.signal?.throwIfAborted();
       // A server port that is not a number: no adb command can be made.
-      const fix = 'Set ANDROID_ADB_SERVER_PORT to the port the adb server listens on (5037 unless you changed it), or unset it.';
-      adb = { check: this.blocker({ id: 'adb', title: 'adb', platform: 'android', status: this.severity('android'), summary: messageOf(err), fix }), present: false };
+      unusable = messageOf(err);
     }
+    const fix = 'Set ANDROID_ADB_SERVER_PORT to the port the adb server listens on (5037 unless you changed it), or unset it.';
+    const adb = adbPath
+      ? await this.adb(adbPath)
+      : { check: this.blocker({ id: 'adb', title: 'adb', platform: 'android', status: this.severity('android'), summary: unusable, fix }), present: false };
     checks.push(adb.check, this.androidSdk());
     checks.push(adb.present ? await this.androidDevices(adbPath) : this.blocker({
       id: 'android-devices', title: 'Android devices', platform: 'android', status: this.severity('android'), summary: 'not checked: adb is not usable', fix: adb.check.fix,
@@ -514,7 +515,9 @@ class Doctor {
     const r = ran.result;
     if (r.timedOut) {
       const summary = `\`adb version\` timed out after ${Math.round(this.timeoutMs / 1000)} s`;
-      return { check: this.blocker({ ...base, status: this.severity('android'), summary, fix: this.restartAdbFix() }), present: false };
+      // `adb version` asks no server: a remote one is not why, and is not to be restarted.
+      const fix = this.remoteAdb() ? 'Check that `adb version` answers in a terminal, and reinstall platform-tools if it does not.' : this.restartAdbFix();
+      return { check: this.blocker({ ...base, status: this.severity('android'), summary, fix }), present: false };
     }
     if (r.code !== 0) {
       return { check: this.blocker({ ...base, status: this.severity('android'), summary: `\`adb version\` exited ${r.code}: ${firstLine(r.stderr || r.stdout)}`, fix: ADB_INSTALL }), present: false };
@@ -547,7 +550,7 @@ class Doctor {
       devices = await discoverAndroid(adb, this.opts.signal, { timeoutMs: this.timeoutMs });
     } catch (err) {
       this.opts.signal?.throwIfAborted();
-      const where = adb.remoteServer ? ` (adb's server counts as on another computer${adb.remoteHost ? `: ${adb.remoteHost}` : ''})` : '';
+      const where = adb.remoteHost !== undefined ? ` (adb's server counts as on another computer: ${adb.remoteHost})` : '';
       return this.blocker({ ...base, status: this.severity('android'), summary: `listing devices failed: ${messageOf(err).replace(/:?\s*$/, '')}${where}`, fix: this.restartAdbFix() });
     }
     // Its `adb forward` opens the driver's port over there.

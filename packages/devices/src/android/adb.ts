@@ -109,7 +109,7 @@ export class Adb {
       const tcp = /^tcp:(?:(\[[^\]]+\]|[^:[\]]+):)?\d+$/.exec(socket);
       const unix = /^(localfilesystem|local|localabstract|localreserved):./.test(socket);
       this.remote = !unix && (!tcp || (tcp[1] !== undefined && !isLoopbackHost(tcp[1])));
-      this.remoteHost = this.remote ? tcp?.[1]?.replace(/^\[|\]$/g, '') : undefined;
+      this.remoteHost = this.remote ? (tcp?.[1]?.replace(/^\[|\]$/g, '') ?? socket) : undefined;
     } else {
       const name = host || env['ANDROID_ADB_SERVER_ADDRESS'];
       this.remote = !!name && !isLoopbackHost(name);
@@ -120,7 +120,7 @@ export class Adb {
   private readonly remote: boolean;
   /**
    * The other computer the server is on (see `remoteServer`), where the ports `adb forward` opens
-   * are. Undefined for a server on this computer, and for a socket that names no computer.
+   * are, or the socket where that names none (`vsock:`). Undefined for a server on this computer.
    */
   readonly remoteHost: string | undefined;
 

@@ -75,8 +75,9 @@ export const listDevicesTool = defineTool({
         .filter((d) => !input.platform || d.platform === input.platform)
         .map((d) => {
           // Not shown as ready: its driver's port is opened on the adb server's computer. A device
-          // that is not ready anyway keeps its own state and reason.
-          const far = (d.state ?? 'ready') === 'ready' ? d.remoteAdbHost : undefined;
+          // that is not ready anyway keeps its own state and reason, and one the host session
+          // drives was reached after all.
+          const far = (d.state ?? 'ready') === 'ready' && host?.device.id !== d.id ? d.remoteAdbHost : undefined;
           return {
             id: d.id,
             platform: d.platform,

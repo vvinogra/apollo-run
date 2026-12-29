@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Doctor and an adb server on another computer
-When the adb server counts as on another, named computer, the Android device check of `doctor` SHALL call no device ready: it SHALL say that Android tests cannot drive the devices and why, as a problem that keeps Android from running. For a server that counts as on another computer, no fix of `doctor` SHALL advise restarting it.
+When the adb server counts as on another computer, the Android device check of `doctor` SHALL call no device ready: it SHALL say that Android tests cannot drive the devices and why, as a problem that keeps Android from running. For a server that counts as on another computer, no fix of `doctor` SHALL advise restarting it.
 
 #### Scenario: A server named on another computer
 - **WHEN** `ANDROID_ADB_SERVER_ADDRESS` is `10.0.0.2` and it lists a device

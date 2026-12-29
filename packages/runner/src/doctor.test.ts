@@ -444,8 +444,13 @@ test('doctor: for an adb server on another computer that does not answer, it adv
     for (const table of [dead, { 'adb version': 'timeout' } as Record<string, Answer>]) {
       const { byId } = await doctor(t, table, { env });
       for (const c of [byId.adb!, byId['android-devices']!]) assert.doesNotMatch(c.fix ?? '', /kill-server|start-server/, `${JSON.stringify(env)} ${c.summary}`);
-      assert.match(byId['android-devices']!.fix ?? '', /Run apollo-run on that computer|unset ADB_SERVER_HOST/);
+      assert.match(byId['android-devices']!.fix ?? '', table === dead ? /Run apollo-run on that computer/ : /`adb version`/);
     }
+    // A server that does answer: its devices are not ready, and an unauthorized one brings no restart either.
+    const answered = (await doctor(t, adb({ 'emulator-5554': 'unauthorized' }), { env })).byId['android-devices']!;
+    assert.equal(answered.status, 'fail');
+    assert.match(answered.summary, /counts as on another computer \(.+\).*cannot drive/);
+    assert.doesNotMatch(answered.fix ?? '', /kill-server/);
     const { byId } = await doctor(t, dead, { env });
     assert.match(byId['android-devices']!.summary, /listing devices failed.*cannot connect to daemon.*another computer/s);
   }

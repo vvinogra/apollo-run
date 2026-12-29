@@ -2035,6 +2035,9 @@ test('host-agent: acquire_device still tries a device behind a server that count
   for (const args of [{}, { device: 'emulator-5554' }]) {
     const got = await call<{ session: string; device: { id: string } }>(w, 'acquire_device', args);
     assert.equal(got.out.device.id, 'emulator-5554');
+    // Its session drives it, so it was reached: not called undrivable meanwhile.
+    const listed = await call<{ devices: { state: string; stateReason: string | null; inUse: string | null }[] }>(w, 'list_devices', {});
+    assert.deepEqual(listed.out.devices.map((d) => [d.state, d.stateReason, d.inUse]), [['ready', null, 'host']]);
     await call(w, 'release_device', { session: got.out.session });
   }
 });

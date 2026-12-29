@@ -418,6 +418,10 @@ With the home screen in front, typed keys SHALL NOT be refused, and SHALL carry 
 - **WHEN** the agent presses Return on the home screen with no keyboard up
 - **THEN** the action notes that it saw nothing take it
 
+#### Scenario: A home screen that does not say it is in front
+- **WHEN** no installed app, SpringBoard included, says it is in front, as on iOS 18.5
+- **THEN** the keys are judged as on the home screen
+
 #### Scenario: Typing in the home screen's search
 - **WHEN** the agent types while the search opened from the home screen has the keyboard
 - **THEN** the action succeeds without the note

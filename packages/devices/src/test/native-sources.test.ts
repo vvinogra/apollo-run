@@ -315,7 +315,8 @@ test('iOS: keys are refused only where there is a field to tap, and nothing is s
   const rule = /func keyTaker\(\) -> KeyTaker \{([\s\S]*?)\n\}/.exec(server)?.[1] ?? '';
   // On a screen read in pieces nothing is certain, and asking XCTest costs seconds a query.
   assert.match(rule, /func say\([\s\S]*?\n {4}\}\s*(?:\/\/[^\n]*\n\s*)*if XCViewHierarchyManager\.readInPieces \{ return say\(\.possible,/);
-  assert.match(rule, /guard let front = XCViewHierarchyManager\.foreground\(XCViewHierarchyManager\.availableAppIds\) else \{ return say\(\.possible,/);
+  // With no app seen in front it is judged as the home screen, not passed as taken.
+  assert.match(rule, /let front: \(id: String, app: XCUIApplication\) = XCViewHierarchyManager\.foreground\(XCViewHierarchyManager\.availableAppIds\)\s*\?\? \(XCViewHierarchyManager\.springboardBundleId, XCViewHierarchyManager\.springboardApplication\)/);
   // SpringBoard in front: nothing is refused there, and keys nothing is seen to take say so, but not on
   // the home screen's search, an app of its own with the keyboard.
   assert.match(rule, /waitForExistence[\s\S]*if springboard \{ return homeSearchHasKeyboard\(\) \? say\(\.possible, [^)]*\) : say\(\.unseen, [^)]*\) \}[\s\S]*app\.textFields/);

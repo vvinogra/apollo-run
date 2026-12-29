@@ -1488,7 +1488,10 @@ private func keyTaker() -> KeyTaker {
     }
     // Not on a screen last read in pieces: each query there takes seconds to fail.
     if XCViewHierarchyManager.readInPieces { return say(.possible, "screen read in pieces") }
-    guard let front = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds) else { return say(.possible, "no app in front") }
+    // With no app in front it is the home screen, as for everything else the runner does: there
+    // SpringBoard may not say it is in front either (seen on iOS 18.5).
+    let front: (id: String, app: XCUIApplication) = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds)
+        ?? (XCViewHierarchyManager.springboardBundleId, XCViewHierarchyManager.springboardApplication)
     // SpringBoard can say it is in front while an app the runner does not know is open: not certain,
     // so nothing is refused there, and keys nothing is seen to take are only said to be.
     let springboard = front.id == XCViewHierarchyManager.springboardBundleId

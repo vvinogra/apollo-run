@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { RunOptions, RunResult } from '@apollo-run/security';
+import { SignalCleanup } from '../core/cleanup.js';
 import { Devicectl } from '../ios/devicectl.js';
 import { IOS_SYSTEM_APP_IDS, IosDeviceDriver, xcodebuildHint } from '../ios/IosDeviceDriver.js';
 import { IOS_DRIVER_RUNNER_BUNDLE_ID } from '../ios/IosSimulatorDriver.js';
@@ -74,7 +76,7 @@ function fakeDevicectl(state: DevState): Devicectl {
   return new Devicectl({ run, tempRoot: testTempDir('apollo-devctl-') });
 }
 
-function makeDevice(opts: { artifacts?: ReturnType<typeof deviceArtifacts> & { runnerBundleId?: string }; state?: Partial<DevState>; rpc?: FakeRpc; readinessTimeoutMs?: number; fromEnv?: boolean; ports?: number[]; clock?: FakeClock } = {}) {
+function makeDevice(opts: { artifacts?: ReturnType<typeof deviceArtifacts> & { runnerBundleId?: string }; state?: Partial<DevState>; rpc?: FakeRpc; readinessTimeoutMs?: number; fromEnv?: boolean; ports?: number[]; clock?: FakeClock; signals?: SignalCleanup } = {}) {
   const host = new FakeHost();
   const rpc = opts.rpc ?? new FakeRpc(IOS_HIERARCHY);
   rpc.deviceId ??= UDID;
@@ -85,7 +87,7 @@ function makeDevice(opts: { artifacts?: ReturnType<typeof deviceArtifacts> & { r
   const devicePorts = [...(opts.ports ?? [23_456, 24_567, 25_678])];
   const driver = new IosDeviceDriver({
     device: phone, rpc, devicectl: fakeDevicectl(state), spawn: host.spawn, ports: testPorts(),
-    artifacts: { xctestrun: art.xctestrun, runnerApp: art.runnerApp, ...(art.runnerBundleId ? { runnerBundleId: art.runnerBundleId } : {}) }, signals: sig.signals, tempRoot,
+    artifacts: { xctestrun: art.xctestrun, runnerApp: art.runnerApp, ...(art.runnerBundleId ? { runnerBundleId: art.runnerBundleId } : {}) }, signals: opts.signals ?? sig.signals, tempRoot,
     // `fromEnv`: the budget the driver takes on its own, from the environment or its default.
     ...(opts.fromEnv ? {} : { readinessTimeoutMs: opts.readinessTimeoutMs ?? 2_000 }), readinessPollMs: 10,
     ...(opts.clock ? { clock: opts.clock } : {}),
@@ -783,4 +785,81 @@ test('a runner that cannot be replaced at release is tried once, however many re
   }
   assert.ok(started[0]! > 0, 'it was tried');
   assert.equal(started[1], started[0]);
+});
+
+test('a second Ctrl-C ends the wait for a runner that hangs, releases the rest and says what stayed changed', async () => {
+  type Hang = 'getDriverInfo' | 'setOrientation' | 'setAppearance';
+  const cases: { name: string; hung: Hang[]; fails?: boolean; releasing?: boolean; said: RegExp[] }[] = [
+    { name: 'nothing answers', hung: ['getDriverInfo', 'setOrientation', 'setAppearance'], said: [/restore orientation: left changed/, /restore appearance: left changed/] },
+    { name: 'the first restore hangs', hung: ['setOrientation', 'setAppearance'], said: [/restore orientation: not finished/, /restore appearance: left changed/] },
+    { name: 'the second hangs after the first failed', hung: ['setAppearance'], fails: true, said: [/restore orientation: .*no such luck/, /restore appearance: not finished/] },
+    { name: 'a release is restoring', hung: ['setOrientation', 'setAppearance'], releasing: true, said: [/restore orientation: not finished/, /restore appearance: left changed/] },
+  ];
+  for (const c of cases) {
+    const said: string[] = [];
+    const signals = new SignalCleanup(new EventEmitter() as unknown as NodeJS.Process, () => {}, 20_000, (m) => said.push(m));
+    const { driver, rpc, host, tempRoot } = makeDevice({ signals });
+    // A hung call ends only when the connection is dropped, as the runner's stop does.
+    const waiting: ((e: Error) => void)[] = [];
+    const hang = () => new Promise<never>((_, reject) => { waiting.push(reject); });
+    const close = rpc.close.bind(rpc);
+    rpc.close = () => { close(); for (const reject of waiting.splice(0)) reject(Object.assign(new Error('dropped'), { code: 14 })); };
+    await driver.start();
+    await driver.perform({ type: 'set_appearance', mode: 'dark' });
+    await driver.perform({ type: 'rotate', orientation: 'landscape' });
+    const before = rpc.calls.length;
+    if (c.fails) rpc.on('setOrientation', () => { throw new Error('no such luck'); });
+    for (const method of c.hung) rpc.on(method, hang);
+    const released = c.releasing ? driver.dispose().catch(() => undefined) : undefined;
+    let handled: Promise<void> | undefined;
+    if (!c.releasing) handled = signals.handle('SIGINT');
+    await new Promise((r) => setTimeout(r, 50));
+    signals.hurry();
+    handled ??= signals.handle('SIGINT');
+    let timer: NodeJS.Timeout | undefined;
+    const ended = await Promise.race([handled.then(() => 'ended'), new Promise((r) => { timer = setTimeout(r, 1_800, 'still waiting'); })]);
+    clearTimeout(timer);
+    assert.equal(ended, 'ended', c.name);
+    for (const expected of c.said) assert.match(said.join('\n'), expected, c.name);
+    // Nothing more is tried on a driver that was given up.
+    const tried = rpc.calls.slice(before).filter((call) => call.method === 'setAppearance').length;
+    assert.equal(tried, c.said.some((e) => e.source.includes('appearance: left changed')) ? 0 : 1, c.name);
+    assert.deepEqual(readdirSync(tempRoot), [], c.name);
+    assert.ok(host.spawned.every((child) => child.hasExited()), c.name);
+    await (released ?? driver.dispose().catch(() => undefined));
+  }
+});
+
+test('a restore about to finish is not cut by a second Ctrl-C', async () => {
+  const said: string[] = [];
+  const signals = new SignalCleanup(new EventEmitter() as unknown as NodeJS.Process, () => {}, 20_000, (m) => said.push(m));
+  const { driver, rpc } = makeDevice({ signals });
+  await driver.start();
+  await driver.perform({ type: 'set_appearance', mode: 'dark' });
+  await driver.perform({ type: 'rotate', orientation: 'landscape' });
+  const before = rpc.calls.length;
+  rpc.on('setOrientation', () => new Promise((r) => setTimeout(r, 200, { success: true, orientation: 'Portrait' })));
+  signals.hurry();
+  await signals.handle('SIGINT');
+  assert.deepEqual(rpc.calls.slice(before).map((c) => c.method).filter((m) => m.startsWith('set')), ['setOrientation', 'setAppearance']);
+  assert.deepEqual(said, []);
+  await driver.dispose();
+});
+
+test('a second Ctrl-C kills a runner that ignores SIGTERM before the process exits', async () => {
+  const signals = new SignalCleanup(new EventEmitter() as unknown as NodeJS.Process, () => {}, 20_000, () => {});
+  const { driver, host, state } = makeDevice({ signals });
+  await driver.start();
+  for (const child of host.spawned) child.ignoresSigterm = true;
+  state.processes = [{ processIdentifier: 777, executable: RUNNER_URL + 'apollo-ios-test-Runner' }];
+  const handled = signals.handle('SIGINT');
+  await new Promise((r) => setTimeout(r, 50));
+  signals.hurry();
+  let timer: NodeJS.Timeout | undefined;
+  const ended = await Promise.race([handled.then(() => 'ended'), new Promise((r) => { timer = setTimeout(r, 1_500, 'still waiting'); })]);
+  clearTimeout(timer);
+  assert.equal(ended, 'ended');
+  for (const child of host.spawned) assert.deepEqual(child.signals, ['SIGTERM', 'SIGKILL'], child.file);
+  assert.ok(state.calls.some((c) => c.includes('terminate') && c.at(-1) === '777'), 'the runner on the phone is ended too');
+  await driver.dispose().catch(() => undefined);
 });

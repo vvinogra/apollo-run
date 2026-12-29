@@ -1993,6 +1993,30 @@ test('second signal releases the pool (best effort) before exiting', async (t) =
   assert.equal(driverSignals?.hurried.aborted, true, 'the drivers wait for no replacement any more');
 });
 
+test('a second signal kills what the drivers run before the process exits, whatever the release did', async (t) => {
+  for (const release of ['done', 'hangs'] as const) {
+    const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
+    const events: string[] = [];
+    w.deps.exit = (code) => { events.push(`exit ${code}`); };
+    w.deps.createPool = ({ signals }) => {
+      signals.atExit(() => { events.push('runner killed'); });
+      return {
+        ...hangingPool(() => setImmediate(() => {
+          w.signals.emit('SIGINT');
+          assert.deepEqual(events, [], 'the first signal lets the run end on its own');
+          w.signals.emit('SIGINT');
+          // A third one exits at once, without waiting for the release.
+          if (release === 'hangs') w.signals.emit('SIGINT');
+        })),
+        releaseAll: () => (release === 'done' ? Promise.resolve() : new Promise<void>((r) => setImmediate(r))),
+      };
+    };
+    await main(['run'], w.deps);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(events, ['runner killed', 'exit 130'], release);
+  }
+});
+
 test('a signal while the devices are released at the end of the run exits 130, after the release; the handlers stay until then', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
   const events: string[] = [];

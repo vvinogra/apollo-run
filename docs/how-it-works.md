@@ -550,8 +550,9 @@ prints its stack trace (without it: the message, and how to get the trace).
 Ctrl-C (or SIGTERM) cancels the run: the devices stop at once, so the step in progress is cut
 short, the reports are still written and the run exits 4. A driver that died is replaced where
 a setting needs it, while the rest is released; what could not be put back or cleaned up is said
-once. A second one, or one while the devices are released at the end, exits 130 and replaces no
-driver.
+once. A second one, or one while the devices are released at the end, exits 130. It replaces no
+driver, waits at most 1 second for one that hangs, says what stayed changed, and kills the runner
+processes still running before it exits.
 
 Exit codes: 0 passed, 1 a test failed, 2 usage or config error, 3 a test errored outside its
 verdict (no device, a device, driver or install failure, a refused action), 4 stopped (the run cost

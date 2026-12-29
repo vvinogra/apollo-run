@@ -718,7 +718,7 @@ When the caller gives up on a launch and the runner does not answer, the iOS dri
 - **THEN** the app is ended and the runner replaced, and the next call is served
 
 ### Requirement: A driver lost while restoring is replaced
-A driver that dies or stops answering while release restores settings through it SHALL be replaced and the restore made again. Ctrl-C during a release SHALL wait for the restore under way. Once a replacement fails during release, no other SHALL be tried. After Ctrl-C this applies where the process goes on, and what needs no driver SHALL NOT wait for it; a second Ctrl-C ends the wait. A process the signal ends has no time to start a driver.
+A driver that dies or stops answering while release restores settings through it SHALL be replaced and the restore made again. Ctrl-C during a release SHALL wait for the restore under way. Once a replacement fails during release, no other SHALL be tried. After Ctrl-C this applies where the process goes on, and what needs no driver SHALL NOT wait for it; a second Ctrl-C ends the wait within 1 s, for a driver that hangs too. A process the signal ends has no time to start a driver.
 
 #### Scenario: A driver dies during a restore
 - **WHEN** the driver dies as release puts the orientation back
@@ -731,6 +731,10 @@ A driver that dies or stops answering while release restores settings through it
 #### Scenario: A second Ctrl-C while a driver is replaced
 - **WHEN** the driver that must put a setting back has died, and the user presses Ctrl-C twice during `apollo-run run`
 - **THEN** the settings that need no driver were put back at the first, and the second ends the wait for the driver and releases the rest
+
+#### Scenario: A second Ctrl-C while a driver hangs
+- **WHEN** the driver does not answer as it puts a setting back, and the user presses Ctrl-C twice during `apollo-run run`
+- **THEN** the driver is waited for at most 1 s more and then stopped with the rest, and each setting that stayed changed is printed
 
 ### Requirement: Saved password dots are not taken for typed text
 On Android, when `input_text` started with no field focused, a password field that shows as many dots as before SHALL count as typed into only when it has the focus. When no field holds anything new, the only filled password field, if focused, SHALL be judged by all its dots where they are more than half of the text and fewer than it has besides spaces and punctuation a field may drop; from API 26, for a text without a tab or line break.
@@ -772,6 +776,17 @@ On Android, after `input_text` typed a text a second time, a field that holds a 
 #### Scenario: The first try arrives ahead of a second one that lost a key
 - **WHEN** the field reads `qa@q@example.com` after `qa@example.com` was typed twice
 - **THEN** the driver sets the text, and the field holds `qa@example.com`
+
+### Requirement: A second Ctrl-C leaves no runner running
+After a second Ctrl-C during `apollo-run run`, a runner or port-forward process the run started that does not exit on SIGTERM SHALL get SIGKILL within 300 ms. Before the run exits, each such process that is still running SHALL get SIGKILL, also where the cleanup has not reached it. The exit SHALL NOT wait for this. No process the run did not start SHALL be signalled.
+
+#### Scenario: The runner ignores SIGTERM
+- **WHEN** the runner does not exit on SIGTERM and the user presses Ctrl-C twice
+- **THEN** it is killed within 300 ms of SIGTERM, not at the end of its usual grace
+
+#### Scenario: The cleanup has not reached the runner
+- **WHEN** the second Ctrl-C ends the run while the cleanup still waits for something before the runner
+- **THEN** the runner is killed before the process exits
 
 ### Requirement: An Android recording asks the same adb server
 apollo-run SHALL start `scrcpy` so that its `adb` asks the server apollo-run's own commands ask. When apollo-run passes `-H` or `-P`, `scrcpy` SHALL get the same in `ANDROID_ADB_SERVER_ADDRESS` and `ANDROID_ADB_SERVER_PORT`, without `ADB_SERVER_SOCKET`.

@@ -22,7 +22,7 @@ import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
 import { CaptureProcess } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
-import { attachRing, defaultSpawner, LineRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
+import { attachRing, defaultSpawner, LineRing, type ChildHandle, type Spawner } from '../core/process.js';
 import { assertAppId, assertCoordinates, isAppId } from '../core/quote.js';
 import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
 import { GrpcDriverClient } from '../grpc/client.js';
@@ -307,14 +307,14 @@ export class IosDeviceDriver extends GrpcDriverBase {
       throw e;
     }
     this.xcodebuildLog = new LineRing(40);
-    const xb = this.spawn(this.tools.xcodebuild, [
+    const xb = this.ownProcess(this.spawn(this.tools.xcodebuild, [
       'test-without-building', '-xctestrun', session, '-destination', `id=${this.udid}`,
       '-resultBundlePath', join(dir, `result-${n}.xcresult`),
-    ], { env: process.env });
+    ], { env: process.env }));
     attachRing(xb, this.xcodebuildLog);
     this.xcodebuild = xb;
     this.iproxyLog = new LineRing(10);
-    const ip = this.spawn(this.tools.iproxy, ['-u', this.udid, '-s', '127.0.0.1', `${this.hostPort}:${this.devicePort}`], { env: process.env });
+    const ip = this.ownProcess(this.spawn(this.tools.iproxy, ['-u', this.udid, '-s', '127.0.0.1', `${this.hostPort}:${this.devicePort}`], { env: process.env }));
     attachRing(ip, this.iproxyLog);
     this.iproxy = ip;
     this.rpc.connect('127.0.0.1', this.hostPort, { token: this.sessionToken });
@@ -403,7 +403,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
     const ip = this.iproxy;
     this.xcodebuild = null;
     this.iproxy = null;
-    await Promise.all([xb ? stopChild(xb, { graceMs: 5_000 }) : undefined, ip ? stopChild(ip, { graceMs: 1_000 }) : undefined]);
+    await Promise.all([xb ? this.endOwnProcess(xb, 5_000) : undefined, ip ? this.endOwnProcess(ip, 1_000) : undefined]);
     // Ending xcodebuild does not always end the runner on the device. After the
     // lease is lost another process may own the device and its runner: leave it.
     if (this.leaseLost()) return;

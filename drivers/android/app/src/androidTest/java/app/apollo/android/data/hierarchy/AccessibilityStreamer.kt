@@ -157,7 +157,8 @@ object AccessibilityStreamer {
      */
     /**
      * apollo-run: [waitForIdle] false skips the 500 ms idle wait before the cache refresh, for a
-     * caller that has just waited for the UI to go idle itself (StableObserver).
+     * caller that has just waited for the UI to go idle itself (StableObserver). UiDevice still waits
+     * for an idle screen when the window roots are read, up to Configurator's idle timeout.
      */
     fun getHierarchyForStreamingRefreshed(screenWidth: Int, screenHeight: Int, waitForIdle: Boolean = true): JSONArray {
         val jsonArray = JSONArray()

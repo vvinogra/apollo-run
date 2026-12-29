@@ -240,3 +240,10 @@ Over the prompt budget, the screenshot from before an action, which is there onl
 #### Scenario: A dense screen
 - **WHEN** a check's prompt is over the budget, the end screen differs only in pixels and later waits list new elements
 - **THEN** the compared screenshots are dropped first, and the end screen and the newest wait screen keep theirs while the element lists are trimmed
+
+### Requirement: The end screen's element list is not said twice
+When the screen an action or a check's first wait ended on lists the same as the screen before it, a check and a verifier SHALL be told so rather than be given the list again. Its screenshot SHALL be shown as it would be otherwise.
+
+#### Scenario: A first wait that changed only what is drawn
+- **WHEN** a check after an assert waits, and the first wait changes what is drawn but no element
+- **THEN** the elements are listed once, and the screenshot of the first wait is still shown

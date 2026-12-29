@@ -307,14 +307,18 @@ const someOf = (names: readonly string[]): string =>
 /** Longest discovery reason (`stateReason`) a skip reason quotes. */
 const MAX_STATE_REASON = 100;
 
+/** Whether `d` is not usable only for being behind a remote adb server (`shownDevice`). */
+const behindRemoteAdb = (d: DeviceInfo): boolean => d.remoteAdbHost !== undefined && d.state === 'needs_action';
+
 /**
  * A device that cannot be leased, in a few words, and what to do about it: discovery's
  * `stateReason` (fixed strings in packages/devices, never the device's name), else a fixed hint.
  */
 function unusable(d: DeviceInfo, quarantined: boolean): { what: string; hint?: string } {
   if (quarantined) return { what: 'is quarantined', hint: 'its reset failed; check it, then restart the server to use it again' };
-  // One line, and short: the reason may quote what the device reports (its OS version).
-  const reason = d.stateReason?.replace(/[\p{Cc}\s]+/gu, ' ').trim().slice(0, MAX_STATE_REASON) || undefined;
+  // One line, and short: the reason may quote what the device reports (its OS version). The one for
+  // a remote adb server (`shownDevice`) quotes only that server's name and ends with what to do.
+  const reason = d.stateReason?.replace(/[\p{Cc}\s]+/gu, ' ').trim().slice(0, behindRemoteAdb(d) ? undefined : MAX_STATE_REASON) || undefined;
   switch (d.state) {
     case 'shutdown': return { what: 'is shut down', hint: reason ?? 'boot it first' };
     case 'unauthorized': return { what: 'is unauthorized', hint: reason ?? (d.platform === 'ios' ? 'unlock the device and tap Trust' : 'accept the USB debugging prompt on the device') };
@@ -331,7 +335,9 @@ function unusable(d: DeviceInfo, quarantined: boolean): { what: string; hint?: s
  * first time it comes up, its hint (`sim-1 is shut down: boot it first; sim-2 is shut down`).
  */
 function noUsable(p: Platform | undefined, listed: readonly DeviceInfo[], quarantined: ReadonlyMap<string, string>, others: readonly Platform[]): string {
-  const todo = `connect or boot one${others.length === 1 ? `, or pass --platform ${others[0]} to run only the ${others[0]} tests` : ''}`;
+  // Every Android device comes from the one adb server: behind a remote one, another does not help.
+  const more = p === 'android' && listed.length > 0 && listed.every(behindRemoteAdb) ? '' : 'connect or boot one';
+  const todo = [more, others.length === 1 ? `pass --platform ${others[0]} to run only the ${others[0]} tests` : ''].filter(Boolean).join(', or ');
   const device = p ? `${p} device` : 'device';
   if (listed.length === 0) return `no ${device} connected; ${todo}`;
   const hinted = new Set<string>();
@@ -343,7 +349,7 @@ function noUsable(p: Platform | undefined, listed: readonly DeviceInfo[], quaran
     return `${d.id} ${what}${fresh ? `: ${hint}` : ''}`;
   });
   if (listed.length > MAX_NAMED_DEVICES) named.push(`and ${listed.length - MAX_NAMED_DEVICES} more`);
-  return `no usable ${device} (${named.join('; ')}); ${todo}`;
+  return `no usable ${device} (${named.join('; ')})${todo ? `; ${todo}` : ''}`;
 }
 
 /**
@@ -846,8 +852,10 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
 
   for (const note of buildNotes) stderr.write(`warning: ${scrub(note)}\n`);
   // Before anything runs, and in a dry run: steps that will pass but do less than they read like.
-  // Each is said once: without a run platform, the refused steps are known only test by test.
-  const warned = new Set<string>();
+  // Each line is printed once, and reported for every test it is true of, once: without a run
+  // platform, the refused steps are known only test by test.
+  const printed = new Set<string>();
+  const reported = new Set<string>();
   const warnSteps = (tests: readonly CompiledTest[], on: Parameters<typeof stepWarnings>[2]): { testId: string; message: string }[] => {
     const added: { testId: string; message: string }[] = [];
     if (!workspace) return added;
@@ -858,10 +866,14 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
       for (const w of stepWarnings([t], workspace.root, on)) {
         const message = `${w.file}: ${w.message}`;
         const line = `warning: ${scrub(printable(message))}\n`;
-        if (warned.has(line)) continue;
-        warned.add(line);
-        stderr.write(line);
-        if (!onAny.has(message)) added.push({ testId: t.id, message });
+        if (!printed.has(line)) {
+          printed.add(line);
+          stderr.write(line);
+        }
+        const key = JSON.stringify([t.id, message]);
+        if (onAny.has(message) || reported.has(key)) continue;
+        reported.add(key);
+        added.push({ testId: t.id, message });
       }
     }
     return added;

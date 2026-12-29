@@ -392,6 +392,19 @@ export function usableDevices<D extends Pick<DeviceInfo, 'id' | 'state'>>(device
   return devices.filter((d) => leasable(d) && !quarantined?.has(d.id));
 }
 
+/**
+ * `d` as a user is told of it. A device behind an adb server that counts as remote
+ * (`remoteAdbHost`) that a run would lease or wait for is `needs_action`, with why. Only for
+ * telling: the pool still leases it, as that name may reach this computer.
+ */
+export function shownDevice(d: DeviceInfo): DeviceInfo {
+  if (d.remoteAdbHost === undefined || !leasable(d)) return d;
+  const stateReason =
+    `adb's server counts as on another computer (${d.remoteAdbHost}): if it is one, Android tests cannot drive or record this device, since \`adb forward\` opens ` +
+    'the driver\'s port there. Run apollo-run on that computer; if the server is on this one, name it `localhost`.';
+  return { ...d, state: 'needs_action', stateReason };
+}
+
 function notReadyReason(d: DeviceInfo): string {
   switch (d.state) {
     case 'unauthorized': return `${d.id} is unauthorized (${d.stateReason ?? (d.platform === 'ios' ? 'unlock the device and tap Trust' : 'accept the USB debugging prompt on the device')})`;

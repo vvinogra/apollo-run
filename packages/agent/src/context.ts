@@ -309,6 +309,8 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
   if (input.ended) candidates.push({ ...candidates[candidates.length - 1]!, ended: false });
   // Screenshots that may only show an animation (see ActionScreens.drawn) go before anything else does.
   if (input.ended?.drawn?.length) candidates.splice(1, candidates.length, ...candidates.map((c) => ({ ...c, drawn: false })));
+  // An end screen drawn as the current one is not sent at all: without it only a waited screenshot can go.
+  const endShot = input.ended && (Buffer.compare(input.ended.after.screenshot, input.observation.screenshot) !== 0 || waits > 0);
   let tokens = 0;
   for (const [i, c] of candidates.entries()) {
     const h = compactHistory(c.cut ? shortTurns : turns, c.keep);
@@ -345,7 +347,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
         summarised: turns.length - h.recent.length,
         kept: h.recent.length,
         ...(c.limits !== input.limits && c.limits?.maxElements !== undefined ? { maxElements: c.limits.maxElements } : {}),
-        ...((input.previousObservation && !c.previous) || (input.ended && (c.endedShot === false || c.firstShot === false || c.drawn === false)) ? { droppedScreenshot: true } : {}),
+        ...((input.previousObservation && !c.previous) || (c.endedShot === false && endShot) || c.firstShot === false || c.drawn === false ? { droppedScreenshot: true } : {}),
         ...(c.cut && shortened ? { shortened } : {}),
         ...(lastPlan && !c.plan ? { droppedPlan: true } : {}),
         ...(notes && !c.notes ? { droppedNotes: true } : notes && c.notes < whole && notes.length > c.notes ? { notesCutTo: c.notes } : {}),

@@ -161,11 +161,15 @@ Android uses the `adb` under `ANDROID_HOME`, else under `ANDROID_SDK_ROOT`, else
 `PATH`, and `scrcpy` runs that same one. An adb server on another computer (`ADB_SERVER_HOST`,
 `ANDROID_ADB_SERVER_ADDRESS` or `ADB_SERVER_SOCKET` naming one) does not work yet: the ports
 `adb forward` and `adb reverse` open are on that computer, while the driver is reached and `scrcpy`
-listens on this one. `doctor`, the MCP server's `list_devices` and the errors of a driver that does
-not answer and of a failed recording say so; run apollo-run on the computer the devices are on.
-Forwarding the driver's port here with `ssh -L` does not help, since apollo-run takes a port nothing
-listens on. Any way of writing this computer (`localhost`, `127.1`, `[::1]`) counts as this computer,
-and so does a socket file (`ADB_SERVER_SOCKET=localfilesystem:...`).
+listens on this one. `doctor`, `apollo-run devices`, `run --dry-run`, the MCP server's `list_devices`
+and the errors of a driver that does not answer and of a failed recording say so; run apollo-run on
+the computer the devices are on. Forwarding the driver's port here with `ssh -L` does not help, since
+apollo-run takes a port nothing listens on. Any way of writing this computer (`localhost`, `127.1`,
+`[::1]`) counts as this computer, and so does a socket file (`ADB_SERVER_SOCKET=localfilesystem:...`).
+
+So a server reached through a tunnel (`ssh -L` of its port or socket) counts as this computer and
+does not work either. It shows when a driver does not answer: the server lists the forward, yet
+nothing listens on that port here, and the error says to run apollo-run where the server runs.
 
 How a device is chosen:
 
@@ -325,7 +329,8 @@ that chains the step texts with the test, platform, screen size and the sha256 o
 looked at, below):
 
 - Every cached target must be found again on the live screen (visible, with the same ids, text,
-  label and hint), and every action must pass the same action policy as a live one.
+  label and hint), and every action must pass the same action policy as a live one. A target that is
+  not on the screen yet is looked for again for about 2.5 s.
 - When a target is gone or renamed, that step runs live from the current screen. If it passes, only
   that step's entry is rewritten. This is the self-heal.
 - On iOS, typing or a key that nothing on the screen is seen to take is sent, and the step then runs
@@ -640,7 +645,7 @@ apollo model, provider key or budget:
 | `observe_device` | The screen as the agent's element list plus a screenshot; `changes: true` returns only what was added, moved or removed since the last observation. |
 | `act_on_device` | One action from the planner's schema (`action`), or up to 10 run in order (`actions`), on an element `[index]` or a point. Each is judged under the same action policy as a run, except that here leaving the app needs the `leave-app` opt-in and tapping a permission prompt needs `set-permissions`. The call returns a new observation. |
 | `release_device` | End the session and give the device back. |
-| `wait_for_condition` | Wait up to 60 s for a log line, a request, or an element to appear or go, instead of observing again and again. A screen read only in part never counts as the element being gone. |
+| `wait_for_condition` | Wait up to 60 s for a log line, a request, or an element to appear or go, instead of observing again and again. An element counts as gone once two readings in a row lack it, and a screen read only in part never counts. |
 | `get_app_logs` | The device log since the last action (or the session), only the app's lines, with crashes pulled out and secrets masked. Crashes are mapped back to source when the build's symbols are known (Android `mapping.txt`, iOS dSYM: the env's `symbols:` or `install_app`'s `symbols`). |
 | `save_as_test` | What the session did, as a YAML test in the tests directory, to keep a reproduced bug fixed. |
 | `get_ui_tree` | Every node on screen with its id, to find the code that renders it. |

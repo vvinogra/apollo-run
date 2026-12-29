@@ -349,7 +349,7 @@ A test in `tests`:
 | `needs[].role` | string or null | The device role, for a multi-device test. Null for a one-device test. |
 | `needs[].platform` | one of `android`, `ios` or null | The platform the device must be. Null: any. |
 | `device` | object | Whether the test can get its devices now. |
-| `device.usable` | boolean | Whether devices that fit `needs` are connected and usable now (ready, or booting, offline or busy, which a run waits for). |
+| `device.usable` | boolean | Whether devices that fit `needs` are connected and usable now (ready, or booting, offline or busy, which a run waits for). One behind an adb server on another computer is not. |
 | `device.ids` | array of string | The usable devices that fit, by id. A run leases one per role among them. |
 | `device.reason` | string or null | Why not, and what to do. Null when `usable` is true. |
 
@@ -360,7 +360,9 @@ its app id) and checks that the artifacts directory can be made and written.
 
 What a dry run cannot know: whether a device that is connected now is still there when the run
 leases it, whether the app build installs on that device, and whether the model's key works. A device counts as
-usable when a run would lease it or wait for it (`ready`, `booting`, `offline`).
+usable when a run would lease it or wait for it (`ready`, `booting`, `offline`). One behind an adb
+server on another computer is `needs_action` and not usable, though a run still tries it: the
+server's name may reach this computer.
 
 When a run would lease devices on its own (no test names a platform and there is no `--platform`),
 it does not list them first, and a missing device shows up as each test's result (`not run: no
@@ -561,7 +563,8 @@ code, and are also written to stderr.
 
 `state` is `ready`, `booting`, `offline`, `shutdown`, `unauthorized`, `needs_action` or
 `unsupported`; `stateReason` says what to do when it is not `ready`. Pass a ready device's `id` to
-`apollo-run run --device`.
+`apollo-run run --device`. A ready, booting or offline Android device of an adb server on another
+computer is `needs_action`: the driver's port opens over there.
 
 ### `doctor --json`
 

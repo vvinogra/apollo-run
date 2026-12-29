@@ -183,7 +183,9 @@ export async function devicesCommand(args: readonly string[], deps: DevicesComma
   let devices;
   deps.debug?.(`devices: listing ${platform ?? 'android and ios'} devices`);
   try {
-    devices = (await deps.listDevices(platform)).filter((d) => !platform || d.platform === platform);
+    const listed = await deps.listDevices(platform);
+    const { shownDevice } = await import('@apollo-run/devices');
+    devices = listed.filter((d) => !platform || d.platform === platform).map(shownDevice);
   } catch (err) {
     deps.debug?.(`devices: the listing failed: ${messageOf(err)}`);
     const { codedError } = await import('@apollo-run/runner/error-codes');

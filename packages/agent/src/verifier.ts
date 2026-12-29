@@ -95,6 +95,8 @@ export interface VerifyInput {
   beforeScreenshot?: boolean;
   /** The screen after a check's own first wait, when an earlier step's waits came before it (ActionScreens.first). */
   first?: Observation;
+  /** With `first`: how many of `waits`, the newest ones, were seen after it (ActionScreens.sinceFirst). */
+  sinceFirst?: number;
   /** Whether `first` is shown with its screenshot (default true). */
   firstScreenshot?: boolean;
   /** What was done in this step, oldest first. Structured: never planner-written text. */
@@ -182,7 +184,8 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
     picture(shown.image);
   };
   if (input.finished) earlierScreen(input.finished, 'when the agent finished', input.finishedScreenshot !== false);
-  if (input.first) {
+  const ownFirst = (): void => {
+    if (!input.first) return;
     const seen = format(input.first);
     const shot = input.firstScreenshot !== false;
     // Not said twice, as in the planner's message.
@@ -192,9 +195,15 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
       paragraph('Screenshot after the first wait of this check, which lists no new element:');
       picture(seen.image);
     }
-  }
+  };
   const waits = input.waits ?? [];
-  waits.forEach((obs, i) => earlierScreen(obs, 'seen while waiting', input.waitScreenshot !== false && i === waits.length - 1));
+  // Where it was seen: the screens read as oldest first.
+  const firstAt = Math.max(0, waits.length - (input.sinceFirst ?? 0));
+  waits.forEach((obs, i) => {
+    if (i === firstAt) ownFirst();
+    earlierScreen(obs, 'seen while waiting', input.waitScreenshot !== false && i === waits.length - 1);
+  });
+  if (firstAt === waits.length) ownFirst();
   for (const obs of drawn) {
     // Shown above with its element list.
     if (obs === input.finished || obs === input.first) continue;

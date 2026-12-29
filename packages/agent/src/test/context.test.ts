@@ -694,7 +694,7 @@ test('over the budget the screenshots go in the order compared, after the first 
   assert.deepEqual(shotsByBudget(planned.tokens, (budget) => {
     const fit = fitPlannerPrompt(planner, [], cap(budget));
     return fit.ok ? plannerMessage({ ...planner, ...fit.value }) : undefined;
-  }), ['7,8,4,3', '7,4,3', '3']);
+  }), ['7,4,8,3', '7,4,3', '3']);
 
   const checked = { goal: 'g', observation: screen(3, 150), before: screen(1), finished: screen(7), first: screen(8), waits: [screen(4)], platform: 'android' as const };
   const full = fitVerifierPrompt(checked);
@@ -702,7 +702,7 @@ test('over the budget the screenshots go in the order compared, after the first 
   assert.deepEqual(shotsByBudget(full.tokens, (budget) => {
     const fit = fitVerifierPrompt(checked, cap(budget));
     return fit.ok ? verifierMessage({ ...checked, ...fit.value }) : undefined;
-  }), ['7,8,4,3', '7,4,3', '7,3', '3']);
+  }), ['7,4,8,3', '7,4,3', '7,3', '3']);
 });
 
 test('a check does not take the first-wait screen of an earlier look for its own', async () => {
@@ -742,4 +742,40 @@ test('an end screen that lists what the screen before does is not listed twice',
   const other = { ...ended, after: screen(4), drawn: [] };
   assert.match(words(plannerMessage({ goal: 'g', observation: screen(3), observeOnly: true, ended: other })), /"Page 4"/);
   assert.match(words(verifierMessage({ goal: 'g', observation: screen(3), before: screen(1), finished: screen(4) })), /"Page 4"/);
+});
+
+test('the first-wait list is left out only when the prompt already holds it', () => {
+  const words = (parts: readonly unknown[]): string => (parts as { type: string; text?: string }[]).map((p) => p.text ?? '').join('\n');
+  const times = (text: string, part: string): number => text.split(part).length - 1;
+  /** Screen 9's elements, drawn differently. */
+  const first = { ...screen(9), screenshot: screen(8).screenshot };
+  const ended = { before: screen(1), after: screen(2), first, waited: true };
+  const sent = (input: Parameters<typeof plannerMessage>[0]): string => words(plannerMessage({ ...input, observeOnly: true }));
+  // The current screen's list holds its interactive elements only: its title is in no list but this one.
+  for (const firstScreenshot of [true, false]) assert.equal(times(sent({ goal: 'g', observation: screen(9), ended, firstScreenshot }), '"Page 9"'), 1);
+  // Listed whole elsewhere in the prompt: as a screen seen while waiting, or as a current screen of buttons only.
+  assert.equal(times(sent({ goal: 'g', observation: screen(3), ended: { ...ended, waits: [screen(9)] } }), '"Page 9"'), 1);
+  const buttons = (of: Observation): Observation => ({ ...of, hierarchy: of.hierarchy.slice(1) });
+  assert.equal(times(sent({ goal: 'g', observation: buttons(screen(9)), ended: { ...ended, first: buttons(first) } }), 'Button 1 with a fairly long label on page 9'), 1);
+});
+
+test('an end screen drawn as the current screen is does not send that image twice', () => {
+  const words = (parts: readonly unknown[]): string => (parts as { type: string; text?: string }[]).map((p) => p.text ?? '').join('\n');
+  const ended = { before: screen(1), after: screen(2), drawn: [], waited: true };
+  for (const endedScreenshot of [true, false]) {
+    const parts = plannerMessage({ goal: 'g', observation: screen(2), observeOnly: true, ended, endedScreenshot });
+    assert.deepEqual(shotIds(parts), [2]);
+    assert.match(words(parts), /The screenshot after the first wait is the current screenshot\./);
+  }
+  // Drawn differently, it is sent.
+  assert.deepEqual(shotIds(plannerMessage({ goal: 'g', observation: screen(3), observeOnly: true, ended })), [2, 3]);
+});
+
+test('no screenshot is reported dropped when the end screen is the current one', () => {
+  const alone = { goal: 'g', observation: screen(1), observeOnly: true, platform: 'android' as const };
+  const floor = fitPlannerPrompt(alone, []);
+  assert.ok(floor.ok);
+  const none = fitPlannerPrompt({ ...alone, ended: { before: screen(2), after: screen(1) } }, [], cap(floor.tokens + 50));
+  assert.ok(none.ok && none.reduced);
+  assert.equal(none.reduced.droppedScreenshot, undefined);
 });

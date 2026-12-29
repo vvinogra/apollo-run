@@ -245,36 +245,76 @@ for (const second of ['SIGTERM', 'SIGHUP'] as const) {
     await child.waitForStderr(/fixture: command started/);
     child.proc.kill(second);
     assert.deepEqual(await child.exited, { code: SIGNAL_EXIT[second], signal: null });
+    // The release never ends: the second signal bounds the wait for it.
+    assert.match(child.stderr(), /the releases did not finish within 2000 ms; exiting anyway/);
     // It was sent SIGKILL before the exit; the system may take a moment to take it away.
     for (let i = 0; i < 100 && alive(pid); i++) await sleep(20);
     assert.equal(alive(pid), false, 'the driver process is killed');
   });
 }
 
-for (const signal of ['SIGINT', 'SIGHUP'] as const) {
-  test(`runStdio: a second ${signal} resolves at once and removes the signal listeners`, TIMEOUT, async () => {
-    const stdin = new PassThrough();
-    const stdout = new PassThrough();
-    const listeners = new Map<string, () => void>();
-    const signals: SignalSource = {
-      on: (name, listener) => listeners.set(name, listener),
-      off: (name) => listeners.delete(name),
-    };
-    const abort = new AbortController();
-    let log = '';
-    const done = runStdio(
-      { cwd: tmpdir(), home: '', stdin, stdout, stderr: { write: (s: string) => (log += s) }, signals, abort: abort.signal },
-      { closeTimeoutMs: 60_000 },
-    );
-    assert.deepEqual([...listeners.keys()].sort(), ['SIGHUP', 'SIGINT', 'SIGTERM']);
-    listeners.get(signal)?.();
-    listeners.get(signal)?.();
-    assert.equal(await done, SIGNAL_EXIT[signal]);
-    assert.equal(listeners.size, 0, 'signal listeners are removed');
-    assert.equal(getEventListeners(abort.signal, 'abort').length, 0, 'the abort listener is removed');
-    assert.match(log, new RegExp(`${signal} again; exiting now`));
+// A host that closes stdin and then signals, or sends SIGINT and then SIGTERM, must not cut off
+// the releases under way.
+for (const first of ['SIGINT', 'stdin closed'] as const) {
+  test(`a signal during the shutdown (${first}, then SIGTERM) lets a release under way finish before the exit`, POSIX_SIGNALS, async (t) => {
+    const dir = workspace(t);
+    const marker = path.join(dir, 'cleaned-up');
+    const child = start(t, dir, FIXTURE_BIN);
+    await initialize(child);
+    child.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'slow', arguments: { cleanupMs: 700, marker } } });
+    await child.waitForStderr(/fixture: slow started/);
+    if (first === 'stdin closed') child.proc.stdin.end();
+    else child.proc.kill(first);
+    await child.waitForStderr(/shutting down: /);
+    child.proc.kill('SIGTERM');
+    assert.deepEqual(await child.exited, { code: SIGNAL_EXIT.SIGTERM, signal: null });
+    assert.equal(readFileSync(marker, 'utf8'), 'cleaned up', 'the release finished before the process exited');
   });
 }
+
+/** runStdio with its signals in the test's hands: `send` delivers one, at once. */
+function signalled(): { send(name: ShutdownSignal): void; done: Promise<number>; hurried(): number; log(): string; listeners: Map<string, () => void>; abort: AbortController } {
+  const listeners = new Map<string, () => void>();
+  const signals: SignalSource = {
+    on: (name, listener) => listeners.set(name, listener),
+    off: (name) => listeners.delete(name),
+  };
+  const abort = new AbortController();
+  let log = '';
+  let hurried = 0;
+  const done = runStdio(
+    {
+      cwd: tmpdir(), home: '', stdin: new PassThrough(), stdout: new PassThrough(),
+      stderr: { write: (s: string) => (log += s) }, signals, abort: abort.signal,
+      hurryDrivers: () => { hurried++; },
+    },
+    { closeTimeoutMs: 60_000 },
+  );
+  assert.deepEqual([...listeners.keys()].sort(), ['SIGHUP', 'SIGINT', 'SIGTERM']);
+  return { send: (name) => listeners.get(name)?.(), done, hurried: () => hurried, log: () => log, listeners, abort };
+}
+
+test('runStdio: a second signal hurries the drivers, the one after it resolves at once and removes the listeners', TIMEOUT, async () => {
+  const run = signalled();
+  run.send('SIGINT');
+  run.send('SIGTERM');
+  assert.equal(run.hurried(), 1);
+  run.send('SIGINT');
+  assert.equal(await run.done, SIGNAL_EXIT.SIGINT);
+  assert.equal(run.listeners.size, 0, 'signal listeners are removed');
+  assert.equal(getEventListeners(run.abort.signal, 'abort').length, 0, 'the abort listener is removed');
+  assert.match(run.log(), /SIGTERM while shutting down/);
+  assert.match(run.log(), /SIGINT again; exiting now/);
+});
+
+test('runStdio: a repeated SIGHUP, as a closing terminal sends it, is one request', TIMEOUT, async () => {
+  const run = signalled();
+  run.send('SIGHUP');
+  run.send('SIGHUP');
+  assert.equal(await run.done, SIGNAL_EXIT.SIGHUP);
+  assert.equal(run.hurried(), 0);
+  assert.doesNotMatch(run.log(), /while shutting down|again/);
+});
 
 for (const how of ['stdin closed', 'SIGTERM', 'SIGHUP'] as const) {
   test(`shutdown (${how}) waits for a running tool's 200 ms cleanup before the process exits`, how === 'stdin closed' ? TIMEOUT : POSIX_SIGNALS, async (t) => {

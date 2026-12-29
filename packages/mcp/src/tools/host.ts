@@ -6,6 +6,7 @@
  * planner's schema, given as one flat object (../host-action.ts), under the planner's ActionPolicy,
  * and `release_device` gives the device back. See `../host.ts`.
  */
+import { shownDevice } from '@apollo-run/devices';
 import { z } from 'zod';
 import { HOST_SESSION_ID, HostObservation, HostScreenshot, MAX_ACT_BATCH, type HostCallContext } from '../host.js';
 import { HostActionArg, hostAction } from '../host-action.js';
@@ -39,10 +40,6 @@ const Device = z.object({
   osVersion: z.string(),
 });
 
-const remoteAdbReason = (host: string): string =>
-  `adb's server counts as on another computer (${host}): if it is one, Android tests cannot drive or record this device, since \`adb forward\` opens ` +
-  'the driver\'s port there. Run apollo-run on that computer; if the server is on this one, name it `localhost`.';
-
 export const listDevicesTool = defineTool({
   name: 'list_devices',
   title: 'List devices',
@@ -74,18 +71,16 @@ export const listDevicesTool = defineTool({
       devices: devices
         .filter((d) => !input.platform || d.platform === input.platform)
         .map((d) => {
-          // Not shown as ready: its driver's port is opened on the adb server's computer. A device
-          // that is not ready anyway keeps its own state and reason, and one the host session
-          // drives was reached after all.
-          const far = (d.state ?? 'ready') === 'ready' && host?.device.id !== d.id ? d.remoteAdbHost : undefined;
+          // A device the host session drives was reached after all.
+          const shown = host?.device.id === d.id ? d : shownDevice(d);
           return {
             id: d.id,
             platform: d.platform,
             kind: d.kind,
             name: d.name,
             osVersion: d.osVersion,
-            state: far !== undefined ? 'needs_action' : (d.state ?? 'ready'),
-            stateReason: far !== undefined ? remoteAdbReason(far) : (d.stateReason ?? null),
+            state: shown.state ?? 'ready',
+            stateReason: shown.stateReason ?? null,
             inUse: host?.device.id === d.id ? ('host' as const) : leased.has(d.id) ? ('run' as const) : null,
           };
         }),

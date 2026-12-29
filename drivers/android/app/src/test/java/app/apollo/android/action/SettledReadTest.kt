@@ -12,6 +12,8 @@ class SettledReadTest {
     /**
      * A display on a fake clock. [pixels] and [tree] give what each shows at a time, [events] the times
      * of the accessibility events. Capturing takes 40 ms, reading the tree 60 ms and encoding 80 ms.
+     * With [treeWaitsForQuiet] a tree read first waits, as UiAutomator does, for 500 ms without an
+     * event, as long as it is allowed to and 10 s at most.
      */
     private class FakeScreen(
         val pixels: (Long) -> String,
@@ -19,11 +21,13 @@ class SettledReadTest {
         val events: List<Long> = emptyList(),
         val cancelAt: Long = Long.MAX_VALUE,
         val captures: Boolean = true,
+        val treeWaitsForQuiet: Boolean = false,
     ) : SettledScreen<FakeScreen.Frame, String, String> {
         class Frame(val shows: String, var released: Boolean = false)
 
         var clock = 0L
         val frames = mutableListOf<Frame>()
+        val treeLimits = mutableListOf<Long>()
 
         private fun lastEvent() = events.filter { it <= clock }.maxOrNull() ?: -1_000_000L
         override fun now() = clock
@@ -53,7 +57,11 @@ class SettledReadTest {
             check(!frame.released) { "released twice" }
             frame.released = true
         }
-        override fun readTree(): String = tree(clock).also { clock += 60 }
+        override fun readTree(maxWaitMs: Long): String {
+            treeLimits += maxWaitMs
+            if (treeWaitsForQuiet) waitForIdle(500, minOf(maxWaitMs, 10_000))
+            return tree(clock).also { clock += 60 }
+        }
         override fun encode(frame: Frame): String {
             check(!frame.released) { "encoded a released frame" }
             clock += 80
@@ -139,6 +147,60 @@ class SettledReadTest {
             val screen = FakeScreen({ "step ${(it + phase) / 130}" }, events = (0L..60_000L step 50).toList())
             assertFalse("stable at phase $phase", observe(screen, capMs = 1_000).stable)
         }
+    }
+
+    @Test
+    fun aScreenThatNeverGoesQuietDoesNotHoldTheTreeReadsPastTheCap() {
+        for (pixels in listOf<(Long) -> String>({ "home" }, { "frame $it" })) {
+            val screen = FakeScreen(pixels, events = (0L..120_000L step 100).toList(), treeWaitsForQuiet = true)
+            observe(screen, capMs = 5_000)
+            assertTrue("took ${screen.clock} ms", screen.clock < 6_000)
+        }
+    }
+
+    @Test
+    fun aTreeReadMayWaitForAsLongAsTheCapLeaves() {
+        val screen = FakeScreen({ "home" }, events = listOf(0L), treeWaitsForQuiet = true)
+        assertTrue(observe(screen, capMs = 5_000).stable)
+        // The first idle wait took 200 ms and the frame 40; the read then waited for its 500 ms of quiet.
+        assertEquals(listOf(4_760L), screen.treeLimits)
+        assertEquals("home", screen.tree(screen.clock))
+    }
+
+    /** UiAutomation.waitForIdle as Android runs it: the timeout is looked at only between sleeps. */
+    private fun androidWaitForIdle(lastEvent: Long, idleMs: Long, timeoutMs: Long): Boolean {
+        val started = System.currentTimeMillis()
+        while (System.currentTimeMillis() - started < timeoutMs) {
+            val missing = idleMs - (System.currentTimeMillis() - lastEvent)
+            if (missing <= 0) return true
+            try {
+                Thread.sleep(missing)
+            } catch (_: InterruptedException) {
+                // Android ignores it too.
+            }
+        }
+        return false
+    }
+
+    @Test
+    fun aQuietCheckThatSleepsPastItsTimeoutIsNotWaitedFor() {
+        // An event a moment ago, and the question whether it was quiet for the last 30 s.
+        val started = System.currentTimeMillis()
+        var asking: Thread? = null
+        val quiet = answerWithin(100) {
+            asking = Thread.currentThread()
+            androidWaitForIdle(started, idleMs = 30_000, timeoutMs = 10)
+        }
+        assertFalse(quiet)
+        assertTrue("answered after ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 2_000)
+        asking!!.join(2_000)
+        assertFalse("the interrupted check ends", asking!!.isAlive)
+    }
+
+    @Test
+    fun aQuietScreenIsReportedAsQuiet() {
+        val lastEvent = System.currentTimeMillis() - 60_000
+        assertTrue(answerWithin(100) { androidWaitForIdle(lastEvent, idleMs = 30_000, timeoutMs = 10) })
     }
 
     @Test

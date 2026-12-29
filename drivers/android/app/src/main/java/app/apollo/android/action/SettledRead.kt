@@ -2,6 +2,7 @@
 
 package app.apollo.android.action
 
+import kotlin.concurrent.thread
 import kotlin.math.max
 import kotlin.math.min
 
@@ -18,15 +19,36 @@ interface SettledScreen<F : Any, T, S> {
     /** Waits until no accessibility event came for [idleMs]; false when that did not happen in [timeoutMs]. */
     fun waitForIdle(idleMs: Long, timeoutMs: Long): Boolean
 
-    /** Whether no accessibility event came since [since]. Must not wait for longer than a few ms. */
+    /** Whether no accessibility event came since [since]. Must answer within a fraction of a second. */
     fun quietSince(since: Long): Boolean
 
     /** The current frame, or null when it could not be captured. */
     fun capture(): F?
     fun same(a: F, b: F): Boolean
     fun release(frame: F)
-    fun readTree(): T
+
+    /** Reads the elements. It may wait for a quiet screen first, but no longer than [maxWaitMs]. */
+    fun readTree(maxWaitMs: Long): T
     fun encode(frame: F): S
+}
+
+/**
+ * The answer of [ask], or false when it has none within [limitMs].
+ *
+ * UiAutomation.waitForIdle looks at its global timeout only between sleeps, and each sleep lasts the
+ * idle time still missing. Asked whether the screen has been quiet since a while ago, it can so sleep
+ * for as long as that is ago, whatever its timeout says. The interrupt ends that sleep; the call then
+ * sees that its timeout is over and returns.
+ */
+fun answerWithin(limitMs: Long, ask: () -> Boolean): Boolean {
+    var answer = false
+    val asking = thread(isDaemon = true, name = "quiet-check") { answer = ask() }
+    asking.join(limitMs)
+    if (asking.isAlive) {
+        asking.interrupt()
+        return false
+    }
+    return answer
 }
 
 /**
@@ -52,6 +74,7 @@ class SettledRead<F : Any, T, S>(private val screen: SettledScreen<F, T, S>) {
     fun run(pollMs: Long, capMs: Long): Result<T, S> {
         val started = screen.now()
         val elapsed = { screen.now() - started }
+        val remaining = { max(capMs - elapsed(), 0L) }
         // False once events never stopped (an animation that reports itself): then frames alone decide.
         var useEvents = screen.waitForIdle(IDLE_MS, capMs)
         var rejectedByEvents = 0
@@ -65,7 +88,7 @@ class SettledRead<F : Any, T, S>(private val screen: SettledScreen<F, T, S>) {
                     screen.capture()?.also { held = it; polls++ }
                 } ?: break
                 val firstTaken = screen.now()
-                val tree = screen.readTree()
+                val tree = screen.readTree(remaining())
                 val treeMs = screen.now() - firstTaken
                 // No longer than the time left, so a long poll does not carry the wait past the cap. But
                 // not nothing once that is used up: two frames taken back to back match while changing.
@@ -107,7 +130,7 @@ class SettledRead<F : Any, T, S>(private val screen: SettledScreen<F, T, S>) {
             val waitedMs = elapsed()
             val screenshot = screen.encode(last)
             val treeStarted = screen.now()
-            val tree = screen.readTree()
+            val tree = screen.readTree(remaining())
             return Result(screenshot, tree, false, waitedMs, polls, screen.now() - treeStarted)
         } finally {
             held?.let { screen.release(it) }

@@ -1144,4 +1144,95 @@ class TypedTextTest {
         val field = FakeField(text = "q@aexample.com", ignores = { true })
         assertEquals("14 of the 14 characters arrived out of order, and the field did not take the text set", failure { blind(field) })
     }
+
+    private fun dots(count: Int) = "•".repeat(count)
+
+    private val lostOnTheWay = "arrived in a field that took focus while they were typed"
+
+    @Test
+    fun anUntouchedPasswordIsNotTakenForTheText() {
+        val saved = field(dots(8), id = 1, focused = false, masked = true)
+        val before = listOf(field("", focused = false), saved)
+        assertEquals(
+            "7 of the 8 characters $lostOnTheWay",
+            failure { blindly(FakeScreen(listOf(field("ohn_doe"), saved), changes = true), "john_doe", before) },
+        )
+        val swapped = FakeScreen(listOf(field("ojhn_doe"), saved), changes = true)
+        blindly(swapped, "john_doe", before)
+        assertEquals(listOf("john_doe"), swapped.set)
+    }
+
+    @Test
+    fun aPasswordTheKeysReplacedIsJudgedByAllItsDots() {
+        fun replace(had: Int, shows: Int) = blindly(
+            FakeScreen(listOf(field(dots(shows), masked = true)), changes = true),
+            "abcdef",
+            listOf(field(dots(had), focused = false, masked = true)),
+        )
+        // Fewer dots than before, and as many as before but too few for the text.
+        assertEquals("5 of the 6 characters $lostOnTheWay", failure { replace(8, 5) })
+        assertEquals("5 of the 6 characters $lostOnTheWay", failure { replace(5, 5) })
+        // All of it: over a longer password, over one as long, and after a shorter one.
+        for ((had, shows) in listOf(8 to 6, 6 to 6, 2 to 8)) replace(had, shows)
+    }
+
+    @Test
+    fun aPasswordHintOrALineBreakIsNotTakenForDotsOfTheText() {
+        val nothing = "characters typed reached a field, and the screen did not change"
+        fun still(shown: String, value: String, tellsHint: Boolean) = failure {
+            val saved = field(shown, masked = true)
+            blindly(FakeScreen(listOf(saved), tellsHint = tellsHint), value, listOf(saved.copy(focused = false)))
+        }
+        // Before API 26 an empty password field may read its hint.
+        assertEquals("none of the 4 $nothing", still("PIN", "1234", tellsHint = false))
+        assertEquals("none of the 5 $nothing", still(dots(4), "1234\n", tellsHint = true))
+    }
+
+    @Test
+    fun aFieldThatFillsFromTheRightHoldsTheText() {
+        for ((had, value, shows) in listOf(
+            Triple("0.00", "500", "5.00"),
+            Triple("0.00", "1000", "10.00"),
+            Triple("$0.00", "500", "$5.00"),
+            Triple("00:00", "500", "05:00"),
+            Triple("0.00", "50", "0.50"),
+            Triple("0.00", "0500", "5.00"),
+            Triple("0.10", "10", "10.10"),
+            Triple("0.00", "5,00", "5.00"),
+        )) {
+            val screen = FakeScreen(listOf(field(shows)), changes = true)
+            blindly(screen, value, listOf(field(had, focused = false)))
+            assertEquals(shows, 0, screen.pauses)
+        }
+    }
+
+    @Test
+    fun aKeyLostInAFieldThatFillsFromTheRightStillFails() {
+        for ((had, value, shows) in listOf(
+            Triple("0.00", "500", "0.50"),
+            Triple("0.00", "5000", "5.00"),
+            // A field that showed no digits before drops none: a lost leading zero is a lost key.
+            Triple("", "0012", "12"),
+            Triple("$", "0012", "$12"),
+            // Not one number: a separator lost between its parts is a lost key.
+            Triple("0.0.0.0", "192.168.1.1", "192.1681.1"),
+        )) {
+            val screen = FakeScreen(listOf(field(shows)), changes = true)
+            val error = failure { blindly(screen, value, listOf(field(had, focused = false))) }!!
+            assertTrue(error, error.endsWith(lostOnTheWay))
+        }
+    }
+
+    @Test
+    fun aStartThatCameAheadOfASecondTryShortOfAKeyIsNotLeftInTheField() {
+        // "qa@" of the first try, then the second one without its "a".
+        val field = FakeField(email, "q@example.com", stuck = 3)
+        field.typeIn(email)
+        assertEquals(email, field.text)
+        assertEquals(listOf("type $email", "type $email", "set $email"), field.done)
+        // After a single typing the same text is the app's doing.
+        val once = FakeField(onTyped = { "qa@q@example.com" })
+        once.typeIn(email)
+        assertEquals(listOf("type $email"), once.done)
+    }
 }

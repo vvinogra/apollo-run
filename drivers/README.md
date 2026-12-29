@@ -148,7 +148,9 @@ Android:
   asked of them.
 - `EnterText` with no field focused reads every text field before and after, judges
   what is new in them together, and fails when nothing took the text and the screen
-  (status and navigation bars aside) looks the same.
+  (status and navigation bars aside) looks the same. A password field showing fewer
+  dots than before holds only new ones; an amount or time that fills from the right
+  holds the number when its digits do.
 - `SetLocale` borrows the shell's `WRITE_SETTINGS` as well as
   `CHANGE_CONFIGURATION` (Android 14 refuses the change without it), and takes a
   comma-separated list, which is what the host sends to put the languages back.

@@ -161,7 +161,8 @@ fun typeIntoClearedField(field: TypedField, value: String, log: (String) -> Unit
  * missing is then set.
  *
  * Nothing is judged while the field still changes, so keys that are late are not typed again. A field
- * that holds keys of the text before or after the whole text got them twice, and is set to the text.
+ * that holds keys of the text before or after the whole text got them twice, and is set to the text; so is, after a second typing, one that
+ * holds a start of the text and then all of it but one key.
  *
  * A text with a line break is never typed again, as the break may have sent what came before it. It goes
  * in in one go (pasted or set), so no key is lost, and what the field made of it is left so. A field that
@@ -212,9 +213,9 @@ private class New(val field: FieldText, val text: String, val at: Int)
 
 private fun newText(before: FieldText?, now: FieldText): New {
     val old = before?.text.orEmpty()
-    // Dots tell only how many characters there are.
+    // Dots tell only how many characters there are. Fewer than before: what it held was replaced.
     if (now.masked) {
-        val count = maxOf(0, now.text.length - old.length)
+        val count = if (now.text.length < old.length) now.text.length else now.text.length - old.length
         return New(now, now.text.takeLast(count), now.text.length - count)
     }
     if (old == now.text) return New(now, "", 0)
@@ -223,12 +224,30 @@ private fun newText(before: FieldText?, now: FieldText): New {
     return New(now, now.text.substring(start, now.text.length - end), start)
 }
 
+/** A number with at most one separator, as an amount or a time is typed. */
+private val NUMBER = Regex("""\d+([.,:]\d+)?""")
+
+/**
+ * Whether [now] reads as a field that takes digits at its end and formats them does once all of [value]
+ * is in, as "0.00" reads "5.00" after "500". Such a field shows digits before anything is typed, and
+ * drops leading zeros.
+ */
+private fun filledAtEnd(old: String, now: String, value: String): Boolean {
+    if (!NUMBER.matches(value) || old.none(Char::isDigit) || now.all(Char::isDigit)) return false
+    fun amount(text: String) = text.filter(Char::isDigit).trimStart('0')
+    return amount(now) == amount(old + value)
+}
+
 /** Whether [now] is what [before] read with [value] typed into it: at the cursor, or over a selection. */
 private fun holdsWhole(before: FieldText?, now: FieldText, value: String): Boolean {
     val old = before?.text.orEmpty()
-    if (now.masked) return now.text.length == value.length || now.text.length - old.length == value.length
+    if (now.masked) {
+        // As many dots as before are an untouched password, unless it has the focus the keys went to.
+        if (now.text.length == old.length && !now.focused) return false
+        return now.text.length == value.length || now.text.length - old.length == value.length
+    }
     if (old == now.text) return false
-    return (0..now.text.length - value.length).any { at ->
+    return filledAtEnd(old, now.text, value) || (0..now.text.length - value.length).any { at ->
         val head = now.text.substring(0, at)
         val tail = now.text.substring(at + value.length)
         now.text.startsWith(value, at) && head.length + tail.length <= old.length && old.startsWith(head) && old.endsWith(tail)
@@ -240,7 +259,10 @@ private fun holdsWhole(before: FieldText?, now: FieldText, value: String): Boole
  * keyboard is connected to it, and the keys then arrive out of order or partly, and typing can move on
  * from field to field (a code split over boxes). So what is new in each text field since [before] is
  * judged, all of it together; a field that appeared since is read only when it has the focus, and what it
- * holds is taken for part of the text only where it is more than half of it.
+ * holds is taken for part of the text only where it is more than half of it. A password shows only dots:
+ * with fewer than before it holds only new ones, and with as many it counts as typed into only with focus.
+ * A field that takes digits at its end and formats them ("0.00" reads "5.00") holds a number when its
+ * digits do.
  *
  * Keys out of order in one field are set right. Lost ones fail, but not before API 26, where a hint
  * reads like a value. When no field took anything and the screen looks as it did, the text went nowhere
@@ -265,7 +287,13 @@ fun checkBlindTyping(screen: BlindScreen, before: List<FieldText>, value: String
     }
     if (whole(fields)) return
 
-    val news = fields.map { newText(was[it.id], it) }.filter { it.text.isNotEmpty() }
+    var news = fields.map { newText(was[it.id], it) }.filter { it.text.isNotEmpty() }
+    // The focused field may be a password the keys replaced with as many dots as it showed. Not asked
+    // before API 26, where those may be its hint, nor of a text whose line break may have submitted it.
+    if (news.isEmpty() && screen.tellsHint && value.isNotBlank() && !value.hasLineBreak) {
+        fields.firstOrNull { it.masked && it.focused && it.text.length in 1 until value.length }
+            ?.let { news = listOf(New(it, it.text, 0)) }
+    }
     if (news.isEmpty()) {
         // A space or a line break alone may change nothing.
         check(value.isBlank() || changed || screen.changed()) {
@@ -323,6 +351,8 @@ private class Typing(
     /** What the field reads while empty, where that is known and it is not "". */
     private var hint = left
     private var held = ""
+    /** Whether the text, or a part of it, was typed a second time. */
+    private var typedAgain = false
     private var start = 0
     private var end = 0
 
@@ -377,6 +407,7 @@ private class Typing(
             }
             if (nothingNew(full)) {
                 log("typed text: none of the ${value.length} characters arrived; typing it again")
+                typedAgain = true
                 changed = field.type(value, replacesAll)
                 full = look(field.read(whole)) ?: return
                 check(changed || !nothingNew(full)) { "none of the ${value.length} characters typed reached the field" }
@@ -430,7 +461,14 @@ private class Typing(
             // Cut at the limit, at least as much of the text follows as stands before it: less could be anything.
             val there = rest == value || (part.length == limit && rest.length >= at && value.startsWith(rest))
             there && isSubsequence(part.take(at), value)
-        } || (part.startsWith(value) && isSubsequence(part.substring(value.length), value))
+        } || (part.startsWith(value) && isSubsequence(part.substring(value.length), value)) ||
+            (typedAgain && startThenAllButOne(part))
+    }
+
+    /** The start of a first try that arrived ahead of a second one, which lost a key. */
+    private fun startThenAllButOne(part: String): Boolean {
+        val at = part.length - (value.length - 1)
+        return at in 1..value.length && value.startsWith(part.take(at)) && isSubsequence(part.substring(at), value)
     }
 
     /** Sets the text over one that has keys of it twice; the field reads [full] by now. */
@@ -564,6 +602,7 @@ private class Typing(
         if (start != held.length) {
             check(field.select(start, end)) { "$arrived, and the text to type over could not be selected" }
         }
+        typedAgain = true
         val changed = field.type(value, replacesAll)
         var again = look(field.read(whole)) ?: return
         if (!field.masked && same(again, whole)) again = lookForBoth() ?: return

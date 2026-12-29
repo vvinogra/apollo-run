@@ -150,7 +150,7 @@ export class AndroidDriver extends GrpcDriverBase {
     this.adb = this.baseAdb;
     if (this.baseAdb.remoteServer) this.remoteAdbServer = true;
     else this.forwardToDevice = (devicePort) => this.forwardForProxy(devicePort);
-    this.spawn = opts.spawn ?? defaultSpawner;
+    this.spawn = this.ownSpawner(opts.spawn ?? defaultSpawner);
     this.ports = opts.ports ?? sharedPortAllocator();
     this.artifacts = opts.artifacts ?? resolveAndroidArtifacts();
     this.readinessTimeoutMs = opts.readinessTimeoutMs ?? readinessTimeoutFromEnv();
@@ -397,7 +397,7 @@ export class AndroidDriver extends GrpcDriverBase {
     ]);
     this.assertAlive(); // never start a process once dispose began
     this.instrumentationLog = new LineRing(80);
-    const child = this.ownProcess(this.spawn(this.adb.path, args));
+    const child = this.spawn(this.adb.path, args);
     attachRing(child, this.instrumentationLog);
     this.instrumentation = child;
   }

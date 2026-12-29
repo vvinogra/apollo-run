@@ -213,6 +213,14 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
+      # mitmproxy, pinned as in ci.yml, so the network capture and addon tests run below instead of
+      # skipping. Only that step gets it: the steps that make the package do not.
+      - name: Install mitmproxy
+        run: |
+          python3 -m venv "$RUNNER_TEMP/mitm"
+          "$RUNNER_TEMP/mitm/bin/pip" install --quiet mitmproxy==12.3.1
+          "$RUNNER_TEMP/mitm/bin/mitmdump" --version
+          "$RUNNER_TEMP/mitm/bin/python" -c 'import mitmproxy.test.taddons'
       # The full suite runs on a clean checkout, as in CI, before any driver is built or unpacked
       # into the tree.
       - name: npm test
@@ -220,7 +228,7 @@ jobs:
           npm run build
           export TMPDIR="$RUNNER_TEMP/apollo-tests"
           mkdir -p "$TMPDIR"
-          npm test
+          PATH="$RUNNER_TEMP/mitm/bin:$PATH" APOLLO_MITM_PYTHON="$RUNNER_TEMP/mitm/bin/python" npm test
       # ubuntu-latest ships the Android SDK in ANDROID_HOME.
       - name: Build the Android driver APKs
         run: scripts/build-drivers-android.sh

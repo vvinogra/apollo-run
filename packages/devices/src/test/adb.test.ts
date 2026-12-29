@@ -178,4 +178,5 @@ test('media push and reverse forwards use fixed argument shapes', async () => {
   assert.equal(elsewhere({ ...socket, ADB_SERVER_HOST: '127.0.0.1' }), false);
   assert.equal(elsewhere({ ...socket, ADB_SERVER_HOST: '10.0.0.3' }), true);
   assert.equal(elsewhere({ ...socket, ...address, ANDROID_ADB_SERVER_PORT: '5038' }), true);
+  assert.equal(elsewhere({ ADB_SERVER_SOCKET: 'tcp:0.0.0.0:5037' }), false, '0.0.0.0 reaches this computer, as a socket too');
 });

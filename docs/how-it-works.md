@@ -420,7 +420,8 @@ computer that runs apollo-run (a port with no forward to the same port, a forwar
 forward's port); a run and a host session with capture warn of this. The server is on another
 computer when the host `adb` goes by (`ADB_SERVER_HOST`, else `ANDROID_ADB_SERVER_ADDRESS`) is not
 loopback. With neither `ADB_SERVER_HOST` nor `ANDROID_ADB_SERVER_PORT` set, `adb` goes by
-`ADB_SERVER_SOCKET` instead, if set: any socket but a loopback `tcp:` address counts as remote.
+`ADB_SERVER_SOCKET` instead, if set: any socket but a loopback (or `0.0.0.0`) `tcp:` address
+counts as remote.
 
 Details: [packages/report-web/README.md](../packages/report-web/README.md),
 [packages/network/README.md](../packages/network/README.md),

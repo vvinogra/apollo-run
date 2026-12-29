@@ -58,6 +58,8 @@ export class Adb {
   readonly policy: AdbShellPolicy;
   private readonly serverArgs: string[];
   private readonly runFn: Runner;
+  /** `childEnv()`. */
+  private readonly serverEnv: NodeJS.ProcessEnv | undefined;
 
   constructor(private readonly opts: AdbOptions = {}) {
     this.policy = opts.policy ?? new AdbShellPolicy({ helperPackages: ANDROID_HELPER_PACKAGES });
@@ -70,11 +72,17 @@ export class Adb {
       throw new TypeError(`invalid adb server port: ${String(portRaw)}`);
     }
     this.serverArgs = [...(host ? ['-H', host] : []), ...(portRaw !== undefined ? ['-P', String(portRaw)] : [])];
+    if (this.serverArgs.length > 0) {
+      // -H and -P said with adb's own variables, without the socket they make adb pass over.
+      const child: NodeJS.ProcessEnv = { ...env, ...(host ? { ANDROID_ADB_SERVER_ADDRESS: host } : {}), ...(portRaw !== undefined ? { ANDROID_ADB_SERVER_PORT: String(portRaw) } : {}) };
+      delete child['ADB_SERVER_SOCKET'];
+      this.serverEnv = child;
+    }
     const socket = env['ADB_SERVER_SOCKET'];
     // As adb picks its server: ADB_SERVER_SOCKET names it unless -H or -P is given, which make adb
     // pass the socket over; otherwise -H does, else ANDROID_ADB_SERVER_ADDRESS, else it is local.
     if (socket && !host && portRaw === undefined) {
-      this.remote = !/^tcp:((localhost|127\.0\.0\.1|\[::1\]):)?\d+$/.test(socket);
+      this.remote = !/^tcp:((localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):)?\d+$/.test(socket);
     } else {
       const name = host || env['ANDROID_ADB_SERVER_ADDRESS'];
       this.remote = !!name && !isLoopbackHost(name);
@@ -86,6 +94,14 @@ export class Adb {
   /** The same adb (path, server, runner) with another shell policy, e.g. one locked to the app under test. */
   withPolicy(policy: AdbShellPolicy): Adb {
     return new Adb({ ...this.opts, policy });
+  }
+
+  /**
+   * The environment for a program that runs adb itself (scrcpy), so that its adb asks the same
+   * server; undefined when the inherited environment already does (no `-H` or `-P`).
+   */
+  childEnv(): NodeJS.ProcessEnv | undefined {
+    return this.serverEnv;
   }
 
   /** Arguments that prefix every command: server and, when given, the serial. */

@@ -401,8 +401,10 @@ test('the query process is killed past its memory limit', async () => {
   try {
     const file = path.join(dir, 'copy.db');
     await writeFile(file, db);
-    const big = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT 400000) SELECT length(group_concat(printf('%.1000c', 'x'))) FROM c";
-    await assert.rejects(runSqliteQuery(file, big, { maxRows: 1, maxChars: 100, memoryLimitBytes: 160 * 1024 * 1024 }), (e: unknown) => e instanceof HostRefusal && /likely out of memory/.test(e.message));
+    // Holds 200 MB and never ends, so only the watchdog can stop it. Where SQLite counts its memory (a
+    // Node built on a shared SQLite), its heap limit would race the watchdog, so here it is out of reach.
+    const big = 'WITH RECURSIVE f(y) AS (SELECT 1 UNION ALL SELECT y + 1 FROM f) SELECT count(*) FROM f WHERE length((SELECT randomblob(200000000))) > 0';
+    await assert.rejects(runSqliteQuery(file, big, { maxRows: 1, maxChars: 100, heapLimitBytes: 1024 ** 3, memoryLimitBytes: 160 * 1024 * 1024, timeoutMs: 60_000 }), (e: unknown) => e instanceof HostRefusal && /likely out of memory/.test(e.message));
     assert.deepEqual((await runSqliteQuery(file, 'SELECT 2 AS two', { maxRows: 1, maxChars: 100 })).rows, [[2]]);
   } finally {
     await rm(dir, { recursive: true, force: true });

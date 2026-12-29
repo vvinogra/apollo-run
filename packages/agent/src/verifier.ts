@@ -86,6 +86,11 @@ export interface VerifyInput {
   waits?: readonly Observation[];
   /** Whether the newest of `waits` is shown with its screenshot (default true); the others are lists only. */
   waitScreenshot?: boolean;
+  /**
+   * Screens seen while waiting that list no new element and differ only in pixels, sent as screenshots;
+   * `before` is then sent with its screenshot too, so a message drawn on both is known to be old.
+   */
+  drawn?: readonly Observation[];
   /** What was done in this step, oldest first. Structured: never planner-written text. */
   history?: readonly VerifierAction[];
   platform?: Platform;
@@ -146,13 +151,21 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
     ...(input.platform ? { platform: input.platform } : {}),
   });
   const now = format(input.observation);
-  const before = input.before ? `\n\nScreen before the last action (element list only, no screenshot):\n${format(input.before).text}` : '';
+  const before = input.before ? format(input.before) : undefined;
+  const drawn = input.drawn ?? [];
   const earlier = earlierSections(input.earlier, scrub).map((section) => `\n\n${section}`).join('');
-  const head = `Goal:\n${scrub(input.goal)}\n\nExpected outcome:\n${expected}${earlier}\n\nActions taken:\n${history}${before}`;
+  const head = `Goal:\n${scrub(input.goal)}\n\nExpected outcome:\n${expected}${earlier}\n\nActions taken:\n${history}`;
   const parts: MessagePart[] = [];
   let text = head;
   const paragraph = (p: string): void => { text = text ? `${text}\n\n${p}` : p; };
   const picture = (image: MessagePart): void => { parts.push({ type: 'text', text }, image); text = ''; };
+  if (before) {
+    paragraph(`Screen before the last action (element list only${drawn.length ? '' : ', no screenshot'}):\n${before.text}`);
+    if (drawn.length) {
+      paragraph('Screenshot before the last action:');
+      picture(before.image);
+    }
+  }
   const earlierScreen = (obs: Observation, when: string, shot: boolean): void => {
     const shown = format(obs);
     if (!shot) return paragraph(`Screen ${when} (element list only, no screenshot):\n${shown.text}`);
@@ -162,6 +175,10 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
   if (input.finished) earlierScreen(input.finished, 'when the agent finished', input.finishedScreenshot !== false);
   const waits = input.waits ?? [];
   waits.forEach((obs, i) => earlierScreen(obs, 'seen while waiting', input.waitScreenshot !== false && i === waits.length - 1));
+  for (const obs of drawn) {
+    paragraph('Screenshot seen while waiting, which lists no new element:');
+    picture(format(obs).image);
+  }
   paragraph(`Screen now:\n${now.text}\n\nScreenshot now:`);
   picture(now.image);
   return parts;

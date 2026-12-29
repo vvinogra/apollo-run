@@ -614,23 +614,36 @@ const differs = (a: Observation, b: Observation): boolean =>
 const MAX_WAIT_SCREENS = 2 * MAX_OBSERVE_WAITS;
 
 /**
+ * Screens kept from those waits that list no new element but differ in pixels (a toast that is not in
+ * the element tree), the newest ones. Each is sent as a screenshot, and animations make many.
+ */
+const MAX_DRAWN_SCREENS = 2;
+
+const samePixels = (a: Observation, b: Observation): boolean => a === b || screenshotHash(a) === screenshotHash(b);
+
+/**
  * The screens to look back on after one more turn. A device action starts over. A wait adds what was
- * seen before and after it, where the elements changed, to the screens of the action before it; with no
- * action before it, a wait stands for one when `starts` says so.
+ * seen before and after it to the screens of the action before it: in `waits` where the elements are
+ * new, in `drawn` where only the pixels are. With no action before it, the wait's first screen stands
+ * for one, when `starts` says so or the wait changed the pixels.
  */
 export function screensAfter(
-  last: ActionScreens | undefined,
+  previous: ActionScreens | undefined,
   turn: { wait: boolean; before: Observation; after: Observation; changed: boolean },
   starts = turn.changed,
 ): ActionScreens | undefined {
   const { wait, before, after, changed } = turn;
   if (!wait) return { before, after, changed };
-  if (!last) return starts ? { before, after, changed, waited: true } : undefined;
+  const last = previous ?? (starts || !samePixels(before, after) ? { before, after: before, changed: false, waited: true } : undefined);
+  if (!last) return undefined;
   let waits = last.waits ?? [];
+  let drawn = last.drawn ?? [];
   for (const seen of [before, after]) {
-    if (screenFingerprint(seen) !== screenFingerprint(waits.at(-1) ?? last.after)) waits = [...waits, seen].slice(-MAX_WAIT_SCREENS);
+    const print = screenFingerprint(seen);
+    if ([last.before, last.after, ...waits].every((o) => screenFingerprint(o) !== print)) waits = [...waits, seen].slice(-MAX_WAIT_SCREENS);
+    else if ([last.before, last.after, ...waits, ...drawn].every((o) => !samePixels(o, seen))) drawn = [...drawn, seen].slice(-MAX_DRAWN_SCREENS);
   }
-  return { ...last, waits };
+  return { ...last, waits, drawn };
 }
 
 /** Usage a model error reports for calls that were charged before it failed. */
@@ -1017,8 +1030,9 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
     const { before, after, changed, waited } = lastAct;
     const waits: Observation[] = [];
     for (const seen of lastAct.waits ?? []) if ([before, after, now, ...waits].every((o) => differs(seen, o))) waits.push(seen);
-    if (input.observeOnly && !waits.length && !(changed && differs(after, now))) return undefined;
-    return { before, after, changed, waits, ...(waited ? { waited } : {}) };
+    const drawn = (lastAct.drawn ?? []).filter((seen) => [before, after, now, ...waits].every((o) => !samePixels(seen, o)));
+    if (input.observeOnly && !waits.length && !drawn.length && !(changed && differs(after, now))) return undefined;
+    return { before, after, changed, waits, drawn, ...(waited ? { waited } : {}) };
   };
   try {
     signal.throwIfAborted();
@@ -1144,6 +1158,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
             ...(act ? { before: act.before } : {}),
             ...(act?.changed && differs(act.after, final) ? { finished: act.after } : {}),
             ...(act?.waits?.length ? { waits: act.waits } : {}),
+            ...(act?.drawn?.length ? { drawn: act.drawn } : {}),
             ...(input.expected !== undefined ? { expected: input.expected } : {}),
             ...(input.earlier ? { earlier: input.earlier } : {}),
             ...(input.platform ? { platform: input.platform } : {}),

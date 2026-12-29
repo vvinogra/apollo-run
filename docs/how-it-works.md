@@ -79,8 +79,10 @@ snackbar that action produced still counts after it is gone. The screens seen wh
 in that step and in the look itself, are kept beside them, so a message that was up only during a
 wait counts too. With `--verify-expected` the verifier judges them as well. In `pro` the independent
 verifier judges them together with the last step when that is a plain-language one, else in such a
-look-only step. Only screens whose elements differ are kept from the waits, and the prompt budget
-can drop the oldest. The `assert:` entries are checked deterministically after that.
+look-only step. From the waits, screens whose elements differ are kept, and of those that differ only
+in pixels (a toast drawn outside the element tree) the two newest, sent as screenshots with the one
+from before the action; the prompt budget drops those screenshots before anything else.
+The `assert:` entries are checked deterministically after that.
 
 References: `${variables.x}` and `${params.x}` are filled in when the file loads. `${secrets.x}` is
 never filled in at load time: prompts, logs and reports only ever hold the placeholder, and the
@@ -159,7 +161,8 @@ How a device is chosen:
   skipped, with the reason in every report.
 - `--device <serial or udid>` uses that device. An emulator attached with `adb connect` (an `ip:port`
   serial) works like any other, but the `biometric` step, camera images, `network: offline` (it would
-  cut the connection; the agent is not offered `set_network` there) and the network `speed` and `delay` presets need the emulator's own
+  cut the connection; the agent is not offered `set_network` there and is told not to go offline
+  through the Settings app either) and the network `speed` and `delay` presets need the emulator's own
   `emulator-NNNN` serial.
 - With neither, a test that runs on one platform only leases a device of that platform. If none is
   connected it is skipped, with a reason that says what to connect or boot. The run can still exit 0;

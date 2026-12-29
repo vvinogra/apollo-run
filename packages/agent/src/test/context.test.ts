@@ -619,3 +619,15 @@ test('checkContextOptions rejects a bad maxPromptTokens, keepRecent or imageToke
   checkContextOptions(undefined);
   checkContextOptions({ maxPromptTokens: REPAIR_RESERVE + 1, imageTokens: 0, keepRecent: 1 });
 });
+
+test('screenshots of pixel-only wait screens are the first the verifier prompt drops', () => {
+  // Enough elements that trimming the lists alone would also make room.
+  const alone = { goal: 'g', observation: screen(1, 150), before: screen(0), finished: screen(2), platform: 'android' as const };
+  const all = fitVerifierPrompt({ ...alone, drawn: [screen(3)] });
+  assert.ok(all.ok && !all.reduced);
+  const without = fitVerifierPrompt({ ...alone, drawn: [screen(3)] }, cap(all.tokens - 500));
+  assert.ok(without.ok && without.reduced?.droppedScreenshot);
+  assert.deepEqual(without.value.drawn, []);
+  assert.notEqual(without.value.finishedScreenshot, false, 'the screen the action ended on keeps its screenshot');
+  assert.equal(without.value.limits?.maxElements, undefined, 'the element lists are not trimmed for them');
+});

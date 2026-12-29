@@ -1175,3 +1175,52 @@ test('a message an earlier step showed does not count as new, however long the w
   assert.equal(res.status, 'passed', res.message);
   for (const call of s.calls.slice(5)) assert.doesNotMatch(sinceAction(userText(call)), /TextView "Saved"/);
 });
+
+/** The last byte of every image of a model call's user message: a `shot(n)` screenshot reads as n. */
+const shotsOf = (call: { options: { prompt: unknown } }): number[] => {
+  const bytesIn = (v: unknown): Uint8Array[] => {
+    if (v instanceof Uint8Array) return [v];
+    if (typeof v === 'string') return v.startsWith('iVBOR') ? [Buffer.from(v, 'base64')] : [];
+    return v && typeof v === 'object' ? Object.values(v).flatMap(bytesIn) : [];
+  };
+  return bytesIn(call.options.prompt).map((bytes) => bytes.at(-1)!);
+};
+
+test('a toast drawn only in pixels, seen during a wait, reaches the check', async () => {
+  const expected = { expected_state: [action('A "Saved" toast')] };
+  const assertStep: ResolvedStep = { kind: 'assert', assert: { visible: 'Next' }, source };
+  const afterTap = compiled(['Tap Next'], expected);
+  const afterAssert = compiled([], { steps: [action('Tap Next'), assertStep], ...expected });
+  const stepAndCheck = (checkWaits: number) => [tap(), done(), ...Array.from({ length: checkWaits }, wait), done()];
+  // [name, test, the planner's turns, the look (counted from the tap) the toast is on]
+  const cases: [string, CompiledTest, ReturnType<typeof tap>[], number][] = [
+    ['during the step\'s own wait', afterTap, [tap(), wait(), wait(), done(), done()], 2],
+    ['during the check\'s only wait', afterTap, stepAndCheck(1), 3],
+    ['during an earlier wait of the check', afterTap, stepAndCheck(2), 3],
+    ['during a wait of a check after an assert', afterAssert, stepAndCheck(2), 3],
+    ['during the first wait, which is all there was', afterAssert, stepAndCheck(1), 3],
+  ];
+  for (const [name, t, turns, look] of cases) {
+    for (const verifyExpected of [false, true]) {
+      const s = setup([...turns, ...(verifyExpected ? [verdictPass()] : [])], { test: t });
+      const res = await runTest({ test: t, driver: new ToastDriver({ [look]: '' }), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected, assertions: async () => ({ passed: true, message: 'ok' }) });
+      assert.equal(res.status, 'passed', `${name}: ${res.message}`);
+      const judged = s.calls.at(-1)!;
+      // Unless it is still on screen when the check is judged, only the wait's own screenshot has it.
+      assert.ok(shotsOf(judged).includes(102), `${name}, ${verifyExpected}: ${shotsOf(judged)}`);
+      if (userText(judged).includes('which lists no new element') || userText(judged).includes('list no new element')) {
+        assert.match(userText(judged), /Screenshot before (that action|the first wait|the last action):/, `${name}: the screen to compare with`);
+      }
+    }
+  }
+});
+
+test('a check is shown the screenshot of the newest screen seen while it waits', async () => {
+  // A toast outside the element tree can arrive with a change the list does show.
+  const t = compiled([], { steps: [action('Tap Next'), { kind: 'assert', assert: { visible: 'Next' }, source }], expected_state: [action('A "Saved" toast')] });
+  const s = setup([tap(), done(), wait(), wait(), done()], { test: t });
+  const res = await runTest({ test: t, driver: new ToastDriver({ 3: 'Loading' }), llm: s.factory, budget: s.budget, sink: s.sink, assertions: async () => ({ passed: true, message: 'ok' }) });
+  assert.equal(res.status, 'passed', res.message);
+  assert.match(userText(s.calls.at(-1)!), /Screenshot seen while waiting since:/);
+  assert.ok(shotsOf(s.calls.at(-1)!).includes(101), `${shotsOf(s.calls.at(-1)!)}`);
+});

@@ -11,6 +11,11 @@ export interface AssertionResult {
   passed: boolean;
   /** Why it passed or failed, for logs and reports. */
   reason: string;
+  /**
+   * The screen could not be read well enough to judge: a `not_visible` without a match on a
+   * hierarchy that holds only part of the screen. `passed` is false, and that is no verdict.
+   */
+  noReading?: boolean;
 }
 
 export interface WaitResult extends AssertionResult {
@@ -143,8 +148,9 @@ export function evaluateAssertion(assertion: Assertion, obs: Observation, opts: 
   }
   if ('not_visible' in assertion) {
     const hits = find(assertion.not_visible);
-    return hits.length
-      ? { passed: false, reason: `${q(assertion.not_visible)} is visible (${plural(hits.length, 'match')})` }
+    if (hits.length) return { passed: false, reason: `${q(assertion.not_visible)} is visible (${plural(hits.length, 'match')})` };
+    return obs.hierarchyTruncated
+      ? { passed: false, noReading: true, reason: `cannot tell whether ${q(assertion.not_visible)} is visible: the screen was read only in part` }
       : { passed: true, reason: `${q(assertion.not_visible)} is not visible` };
   }
   if ('text_equals' in assertion) {
@@ -390,12 +396,12 @@ async function pollFor(
       lastWasReading = false;
       passSince = undefined;
     } else {
-      lastWasReading = mode.anyObservationReads || out.obs.hierarchy.length > 0;
+      r = evaluate(out.obs);
+      lastWasReading = !r.noReading && (mode.anyObservationReads || out.obs.hierarchy.length > 0);
       if (lastWasReading) {
         readings++;
         last = out.obs;
       }
-      r = evaluate(out.obs);
       const unstable = (out.obs as Partial<StableObservation>).stable === false;
       if (r.passed) {
         const t = now();

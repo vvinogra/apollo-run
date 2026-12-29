@@ -56,7 +56,7 @@ const CASES: readonly Case[] = [
   ['the wrong order after old text', 'x', 'abc', 'xacb', 'reordered 3 false x'],
   ['a mask formatted the digits', '', '1234567890', '(123) 456-7890', 'changed 0 false '],
   ['autocorrect changed a word', '', 'dont', "don't", 'changed 0 false '],
-  ['nothing arrived', 'abc', 'xyz', 'abc', 'changed 0 false '],
+  ['nothing arrived, which is said', 'abc', 'xyz', 'abc', 'changed+same 0 false '],
   ['the field emptied itself', 'abc', 'xyz', '', 'changed 0 false '],
   ['the app put something else there', '', 'query', 'Results for you', 'changed 0 false '],
   ['the app cut old text', 'hello', 'x', 'hel', 'changed 0 false '],
@@ -69,8 +69,8 @@ const SECURE: readonly (readonly [string, number, number, number, string])[] = [
   ['appended to what was there', 3, 8, 11, 'whole 0 false '],
   ['the field dropped its old text when typing started', 3, 8, 8, 'whole 0 false '],
   ['fewer characters than were typed', 3, 8, 6, 'missing 6 false '],
-  ['nothing arrived', 3, 8, 3, 'changed 0 false '],
-  ['the field emptied itself', 0, 8, 0, 'changed 0 false '],
+  ['nothing arrived, which is said', 3, 8, 3, 'changed+same 0 false '],
+  ['the field emptied itself, which reads the same', 0, 8, 0, 'changed+same 0 false '],
 ];
 
 /** The built front end, or why it cannot be built on this machine. */

@@ -97,6 +97,12 @@ extension TypedText {
         return TypedComparison(outcome: .changed)
     }
 
+    /// Whether the field reads as it did before typing: nothing arrived, or it took the text and
+    /// emptied itself again. A password field can only be judged by its length.
+    static func readsAsBefore(before: String, after: String, secure: Bool) -> Bool {
+        secure ? before.count == after.count : before == after
+    }
+
     /// A password field reads one bullet a character, so only lengths can be compared. Fewer
     /// characters than were typed means some are missing: a password field may drop its old text when
     /// typing starts, so more than that cannot be told from the text having replaced it.

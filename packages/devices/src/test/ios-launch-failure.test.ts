@@ -46,12 +46,17 @@ test('iOS: only a launch that did not come back is explained', async () => {
     installedApps: async () => { asked.push('list'); return []; },
     endApp: async () => { asked.push('end'); },
     restartRunner: async () => { throw new Error('no runner came up'); },
+    abandoned: () => { asked.push('abandoned'); },
   };
   const refused = new DriverActionError('launchApp', 'App failed to reach foreground state: 1');
   assert.equal(await launchFailure(refused, 'com.example.app', recovery, undefined), refused);
+  // A call given up on is left to the driver to mend, behind it; one that was answered is not.
+  const answered = new DriverActionError('launchApp', 'App failed to reach foreground state: 1');
+  assert.equal(await launchFailure(answered, 'com.example.app', recovery, AbortSignal.abort()), answered);
+  assert.deepEqual(asked, []);
   const cancelled = late();
   assert.equal(await launchFailure(cancelled, 'com.example.app', recovery, AbortSignal.abort()), cancelled);
-  assert.deepEqual(asked, []);
+  assert.deepEqual(asked.splice(0), ['abandoned']);
   // A list that says nothing is not "not installed".
   const lost = new DriverActionError('launchApp', 'driver connection lost during the action', { cause: gone() });
   assert.equal(await launchFailure(lost, 'com.example.app', recovery, undefined), lost);
@@ -74,4 +79,81 @@ test('iOS: a step before the launch that fails keeps its own error', async () =>
   assert.ok(!rpc.calls.slice(calls).some((c) => c.method === 'launchApp'));
   assert.equal(runners(host.spawned), 1, 'no restart for it');
   await driver.dispose();
+});
+
+/** `launchApp` that is cancelled while it runs, as a launch that hangs is given up on. */
+const cancelledLaunch = (abort: AbortController) => (_req: unknown, opts?: { signal?: AbortSignal | undefined }) => new Promise<never>((_, reject) => {
+  opts?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('1 CANCELLED: Cancelled on client'), { code: 1 })), { once: true });
+  abort.abort(new Error('cancelled'));
+});
+
+test('iOS: a launch the caller gave up on does not leave the runner held', async () => {
+  const { driver, rpc, host } = makeIos();
+  await driver.start();
+  const abort = new AbortController();
+  rpc.on('launchApp', cancelledLaunch(abort));
+  // XCTest keeps the runner inside the launch: it answers nothing until another one is up.
+  rpc.on('getDriverInfo', () => {
+    if (runners(host.spawned) === 1) throw late();
+    return { success: true, protocolVersion: 'apollo.driver/1', platform: 'ios', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: rpc.deviceId ?? '' };
+  });
+  let servedBy = 0;
+  rpc.on('home', () => { servedBy = runners(host.spawned); return { success: true }; });
+  const before = host.calls.length;
+  await assert.rejects(driver.perform(launch('com.example.app'), abort.signal));
+  await driver.perform({ type: 'home' });
+  assert.equal(servedBy, 2, 'the call after it waits for the new runner');
+  assert.ok(host.calls.slice(before).some((c) => c.args.join(' ').startsWith('simctl terminate') && c.args.at(-1) === 'com.example.app'), 'the app is stopped');
+  await driver.dispose();
+});
+
+test('iOS: a cancelled launch that the runner came out of restarts nothing', async () => {
+  const { driver, rpc, host } = makeIos();
+  await driver.start();
+  const abort = new AbortController();
+  rpc.on('launchApp', cancelledLaunch(abort));
+  const before = host.calls.length;
+  await assert.rejects(driver.perform(launch('com.example.app'), abort.signal));
+  await driver.perform({ type: 'home' });
+  assert.equal(runners(host.spawned), 1);
+  assert.ok(!host.calls.slice(before).some((c) => c.args.includes('terminate')), 'the app is left running');
+  await driver.dispose();
+});
+
+test('iOS: a launch given up on while another is being mended starts no second mend', async () => {
+  const { driver, rpc, host } = makeIos();
+  await driver.start();
+  const first = new AbortController();
+  rpc.on('launchApp', cancelledLaunch(first));
+  let release = (): void => {};
+  const held = new Promise<void>((done) => { release = done; });
+  rpc.on('getDriverInfo', async () => {
+    if (runners(host.spawned) === 1) { await held; throw late(); }
+    return { success: true, protocolVersion: 'apollo.driver/1', platform: 'ios', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: rpc.deviceId ?? '' };
+  });
+  const before = host.calls.length;
+  await assert.rejects(driver.perform(launch('com.example.app'), first.signal));
+  // The second one never reaches the runner: it is given up on while it waits for the mend.
+  const second = new AbortController();
+  const waiting = driver.perform(launch('com.example.other'), second.signal);
+  setTimeout(() => second.abort(new Error('cancelled')), 20);
+  await assert.rejects(waiting);
+  release();
+  await driver.perform({ type: 'home' });
+  const ended = host.calls.slice(before).filter((c) => c.args.includes('terminate')).map((c) => c.args.at(-1));
+  // The runner's own app is stopped by its restart; of the two launched, only the one that was sent.
+  assert.deepEqual(ended.filter((id) => id?.startsWith('com.example.')), ['com.example.app']);
+  assert.equal(runners(host.spawned), 2);
+  await driver.dispose();
+});
+
+test('iOS: an app of Apple\'s that no list can name is said to be perhaps not installed', async () => {
+  const recovery: LaunchRecovery = {
+    installedApps: async () => [], endApp: async () => {}, restartRunner: async () => {}, abandoned: () => {},
+  };
+  const lost = new DriverActionError('launchApp', 'driver connection lost during the action', { cause: gone() });
+  const said = await launchFailure(lost, 'com.apple.Missing', recovery, undefined);
+  assert.equal((said as Error).message, 'launchApp failed: com.apple.Missing could not be launched; it may not be installed (the driver connection was lost)');
+  // Where the list does name Apple's apps, one that is in it keeps the message that says what happened.
+  assert.equal(await launchFailure(lost, 'com.apple.Preferences', { ...recovery, installedApps: async () => ['com.apple.Preferences'] }, undefined), lost);
 });

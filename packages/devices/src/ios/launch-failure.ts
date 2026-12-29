@@ -11,16 +11,24 @@ export interface LaunchRecovery {
   endApp(): Promise<void>;
   /** Replace a runner that is stuck in the launch. */
   restartRunner(): Promise<void>;
+  /** The caller gave up on the launch: end the app and replace the runner, unless it still answers. */
+  abandoned(): void;
 }
 
 /** The error a failed `launch_app` ends with: `e`, or one that says what happened. */
 export async function launchFailure(e: unknown, appId: string, recovery: LaunchRecovery, signal: AbortSignal | undefined): Promise<unknown> {
-  if (signal?.aborted) return e;
+  if (signal?.aborted) {
+    // Given up on, not answered (an answer is a DriverActionError): the launch may still hold the runner.
+    if (!(e instanceof DriverActionError)) recovery.abandoned();
+    return e;
+  }
   // The runner ends rather than wait for ever for an app XCTest cannot open, and takes the reason with it.
   if (e instanceof DriverActionError) {
     if (!isDriverGone(e.cause)) return e;
     const ids = await recovery.installedApps().catch((): readonly string[] => []);
-    return ids.length > 0 && !ids.includes(appId) ? new DriverActionError('launchApp', `${appId} is not installed on this device`, { cause: e }) : e;
+    if (ids.length > 0) return ids.includes(appId) ? e : new DriverActionError('launchApp', `${appId} is not installed on this device`, { cause: e });
+    // A real device lists none of Apple's own apps, so a missing one cannot be told for sure.
+    return appId.startsWith('com.apple.') ? new DriverActionError('launchApp', `${appId} could not be launched; it may not be installed (the driver connection was lost)`, { cause: e }) : e;
   }
   // An app that hangs as it starts keeps XCTest inside the launch: the runner answers nothing until replaced.
   if ((e as { code?: unknown } | null)?.code !== DEADLINE_EXCEEDED) return e;

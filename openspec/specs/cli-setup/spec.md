@@ -652,3 +652,14 @@ SIGHUP SHALL do to `apollo-run run` what the first Ctrl-C does: cancel the run, 
 #### Scenario: A dry run with no other device
 - **WHEN** the same server holds the only devices and `run --dry-run` runs
 - **THEN** no test has a usable device, the reason names the computer and says what to do, and the exit code is 3
+
+### Requirement: A lost pipe does not cut a stop short
+When a signal stops `apollo-run run`, a write to stdout or stderr that fails because the pipe's reader is gone SHALL NOT end the run: the devices SHALL still be released and the reports written. Without such a signal the failure SHALL end the command as before.
+
+#### Scenario: Ctrl-C with piped output
+- **WHEN** Ctrl-C reaches `apollo-run run 2>&1 | tee log`, ending `tee` too
+- **THEN** the drivers' processes are stopped and the run exits 4
+
+#### Scenario: The reader goes without a signal
+- **WHEN** a write fails with EPIPE and no signal stops the run
+- **THEN** the command ends as before

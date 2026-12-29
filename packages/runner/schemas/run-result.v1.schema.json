@@ -38,7 +38,7 @@
     },
     "cancelled": {
       "type": "boolean",
-      "description": "Whether the run was cancelled (Ctrl-C or SIGTERM)."
+      "description": "Whether the run was cancelled (Ctrl-C, SIGTERM or SIGHUP)."
     },
     "totals": {
       "type": "object",

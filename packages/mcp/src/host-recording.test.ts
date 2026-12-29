@@ -202,6 +202,20 @@ test('record_screen: a recorder whose stop throws, or hangs past the stop timeou
   await call(w, 'release_device', { session });
 });
 
+test('record_screen: a stop that takes 52 s, the most a driver takes, is waited for', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-slow-stop-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'video.mp4');
+  await writeFile(file, 'mp4');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const recordings = new HostRecordings({ driver: { stopRecording: () => new Promise<void>((r) => setTimeout(r, 52_000)) } } as never);
+  recordings.current = { rel: 'video.mp4', file, startedMs: Date.now(), secretSeen: false } as never;
+  const stopped = recordings.stopRunning('stop');
+  await new Promise((r) => setImmediate(r)); // the driver's stop has begun
+  t.mock.timers.tick(52_000);
+  assert.equal((await stopped)!.problem, null);
+});
+
 test('record_screen: release while the driver start is still pending stops and keeps the recording', async (t) => {
   const starts: string[] = [];
   let stops = 0;

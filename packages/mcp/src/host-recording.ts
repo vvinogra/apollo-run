@@ -13,6 +13,7 @@
  */
 import { lstat, mkdir, open, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { DEFAULT_RECORDING_STOP_TIMEOUT_MS } from '@apollo-run/runner';
 import { assertRealWithin } from '@apollo-run/spec';
 import { HostRefusal, trackPending, type HostCallContext, type HostSession, type HostSessions } from './host.js';
 
@@ -20,8 +21,11 @@ import { HostRefusal, trackPending, type HostCallContext, type HostSession, type
 export const MAX_RECORDING_S = 600;
 /** The length cap when `maxS` is not given (3 min). */
 export const DEFAULT_RECORDING_S = 180;
-/** How long stopRecording may take before the recording is listed with a problem (HostRecordings.stopTimeoutMs). */
-export const RECORDING_STOP_TIMEOUT_MS = 15_000;
+/**
+ * How long stopRecording may take before the recording is listed with a problem
+ * (HostRecordings.stopTimeoutMs): as a test run waits, which is over the longest a driver takes.
+ */
+export const RECORDING_STOP_TIMEOUT_MS = DEFAULT_RECORDING_STOP_TIMEOUT_MS;
 /** The recordings directory, under the workspace's `.apollo/`. */
 export const RECORDINGS_DIR = 'recordings';
 /** What every record result says about the video's content. */

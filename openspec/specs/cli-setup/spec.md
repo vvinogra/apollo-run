@@ -626,3 +626,18 @@ When `ANDROID_ADB_SERVER_PORT` is not a port number, `doctor` SHALL still make i
 #### Scenario: A bad port
 - **WHEN** `ANDROID_ADB_SERVER_PORT` is `abc`
 - **THEN** the report holds every other check and the `adb` check fails, naming the variable and `abc`
+
+### Requirement: A closed terminal stops a run
+SIGHUP SHALL do to `apollo-run run` what the first Ctrl-C does: cancel the run, release the devices and write the reports. A further SIGHUP SHALL change nothing. A write that fails because of the hang-up, to the terminal or to a pipe that lost its reader, SHALL NOT end the run.
+
+#### Scenario: SIGHUP
+- **WHEN** the run gets SIGHUP while a test is running
+- **THEN** its drivers' processes are stopped, the devices are released and the run exits 4
+
+#### Scenario: SIGHUP twice
+- **WHEN** a closing terminal sends SIGHUP twice
+- **THEN** the run does not exit 130
+
+#### Scenario: The terminal is gone
+- **WHEN** after SIGHUP a write to stderr or stdout fails with EIO or EPIPE
+- **THEN** the run goes on

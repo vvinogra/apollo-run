@@ -537,12 +537,10 @@ export abstract class GrpcDriverBase implements Driver {
         // and so does iOS, which takes seconds for each read of a very deep screen.
         const limit = (this.device.platform === 'ios' ? 60_000 : 30_000) + action.text.length * 50;
         const typed = await this.write('enterText', { value: action.text, shouldEraseText: action.clear ?? false }, signal, limit);
-        // iOS says here when nothing arrived; what an Android driver answers with is not for the caller.
-        return this.device.platform === 'ios' && typed.message ? { note: typed.message } : undefined;
+        return this.iosNote(typed);
       }
       case 'erase_text':
-        await this.write('eraseText', action.count !== undefined ? { count: action.count } : {}, signal);
-        return;
+        return this.iosNote(await this.write('eraseText', action.count !== undefined ? { count: action.count } : {}, signal));
       case 'swipe':
         assertFinite('swipe', action.from.x, action.from.y, action.to.x, action.to.y);
         await this.write('swipe', { startX: Math.round(action.from.x), startY: Math.round(action.from.y), endX: Math.round(action.to.x), endY: Math.round(action.to.y), durationMs: action.durationMs ?? 400 }, signal);
@@ -559,7 +557,7 @@ export abstract class GrpcDriverBase implements Driver {
       case 'back': await this.write('back', {}, signal); return;
       case 'home': await this.write('home', {}, signal); return;
       case 'hide_keyboard': await this.write('hideKeyboard', {}, signal); return;
-      case 'press_key': await this.write('pressKey', { key: action.key }, signal); return;
+      case 'press_key': return this.iosNote(await this.write('pressKey', { key: action.key }, signal));
       case 'rotate':
         await this.write('setOrientation', { orientation: action.orientation === 'landscape' ? 'ORIENTATION_LANDSCAPE' : 'ORIENTATION_PORTRAIT' }, signal);
         return;
@@ -741,6 +739,14 @@ export abstract class GrpcDriverBase implements Driver {
       throw new DriverNotReadyError('identity_mismatch', `the driver on this port serves device ${JSON.stringify(info.deviceId ?? '')}, expected ${JSON.stringify(this.device.id)}`);
     }
     this.capabilities = new Set(info.capabilities ?? []);
+  }
+
+  /**
+   * iOS says on a success what the caller should know: that nothing arrived, or that nothing was
+   * seen to take it. What an Android driver answers with is not for the caller.
+   */
+  private iosNote(res: { message?: string }): PerformResult | undefined {
+    return this.device.platform === 'ios' && res.message ? { note: res.message } : undefined;
   }
 
   /**

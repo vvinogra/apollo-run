@@ -218,7 +218,7 @@ test('timeoutMs must be finite and > 0, pollMs and finalReadingMs finite and >= 
 });
 
 /** Fake clock with timers that fire as time advances; `observe` takes `observeMs` and honours its signal. */
-function slowDevice(screen: Observation, observeMs: number) {
+function slowDevice(screen: Observation, observeMs: number | ((read: number) => number)) {
   let t = 0;
   let id = 0;
   const pending = new Map<number, { at: number; fn: () => void }>();
@@ -240,7 +240,7 @@ function slowDevice(screen: Observation, observeMs: number) {
     observe: async (signal, budgetMs) => {
       observed.push(t);
       budgets.push(budgetMs!);
-      advance(observeMs);
+      advance(typeof observeMs === 'number' ? observeMs : observeMs(observed.length - 1));
       signal?.throwIfAborted();
       return screen;
     },
@@ -262,12 +262,40 @@ test('final reading: an observe that takes 300 ms still reads at the deadline, s
     { timeoutMs: 1000, pollMs: 300, finalReadingMs: 0, now: d0.now, sleep: d0.sleep, timers: d0.timers });
   assert.deepEqual([r0.passed, r0.lastWasReading], [false, false]);
   assert.match(r0.reason, /^observe timed out after/);
-  // An observe slower than the floor is still abandoned (at start + finalReadingMs).
-  const d2 = slowDevice(obs([node({ text: 'Loading' })]), 300);
+  // An observe slower than the floor, and than the earlier ones, is still abandoned (at start + floor).
+  const d2 = slowDevice(obs([node({ text: 'Loading' })]), (read) => (read < 2 ? 100 : 300));
   const r2 = await waitForAssertion(d2.driver, { visible: 'Home' },
     { timeoutMs: 1000, pollMs: 300, finalReadingMs: 200, now: d2.now, sleep: d2.sleep, timers: d2.timers });
   assert.equal(r2.lastWasReading, false);
   assert.match(r2.reason, /^observe timed out after/);
+});
+
+test('final reading: a screen that takes longer than the floor every time still ends failed, not error', async () => {
+  const d = slowDevice(obs([node({ text: 'Loading' })]), 1800);
+  const r = await waitForAssertion(d.driver, { visible: 'Home' }, { now: d.now, sleep: d.sleep, timers: d.timers });
+  // The last read starts 800 ms before the deadline and gets 1.5 times the slowest before it.
+  assert.deepEqual([r.passed, r.lastWasReading, r.readings, r.elapsedMs], [false, true, 3, 6000]);
+  assert.match(r.reason, /^"Home" is not visible after/);
+});
+
+test('final reading: the floor follows slow reads up to 15 s only', async () => {
+  // A 12 s read, then one that starts 700 ms before the deadline: 1.5 times 12 s is over the cap.
+  for (const [last, read] of [[14_000, true], [16_000, false]] as const) {
+    const d = slowDevice(obs([node({ text: 'Loading' })]), (n) => (n === 0 ? 12_000 : last));
+    const r = await waitForAssertion(d.driver, { visible: 'Home' }, { timeoutMs: 13_000, now: d.now, sleep: d.sleep, timers: d.timers });
+    assert.deepEqual([r.passed, r.lastWasReading, r.readings], [false, read, read ? 2 : 1], `${last} ms`);
+  }
+});
+
+test('a screen read only in part is not said to lack an element', () => {
+  const part = { ...obs([node({ text: 'Loading' })]), hierarchyTruncated: true };
+  const cases = [{ visible: 'Home' }, { text_equals: { target: 'Home', value: 'x' } }, { checked: 'Home' }, { unchecked: 'Home' }, { enabled: 'Home' }, { disabled: 'Home' }] as const;
+  for (const assertion of cases) {
+    const r = evaluateAssertion(assertion, part);
+    assert.deepEqual([r.passed, r.noReading, r.reason], [false, undefined, '"Home" was not found in the part of the screen that was read'], JSON.stringify(assertion));
+  }
+  // What was read and matches is judged as on any screen.
+  assert.equal(evaluateAssertion({ visible: 'Loading' }, part).passed, true);
 });
 
 test('checked and text_equals fail on an ambiguous selector, listing up to 3 matches', () => {

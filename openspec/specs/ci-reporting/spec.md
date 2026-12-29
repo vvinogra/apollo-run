@@ -625,7 +625,7 @@ With `apollo-run run --fail-on-no-device`, a run that skips a test because no us
 - **THEN** `summary.md`, and so the CI step summary, names the test and the warning
 
 ### Requirement: The reports hold what a run's platform refuses
-A step a run warns about because its platform refuses it SHALL be a `load_warning` of a test that has it in `summary.json`, `junit.xml` and `summary.md`, once a run, whether the platform is the one of `--platform` or `--device` or that of the leased device.
+A step a run warns about because its platform refuses it SHALL be a `load_warning` of each test that has it in `summary.json`, `junit.xml` and `summary.md`, once a test, whether the platform is the one of `--platform` or `--device` or that of the leased device. The line on stderr SHALL be printed once a run.
 
 #### Scenario: A run without --platform
 - **WHEN** a test that can run on both platforms turns Wi-Fi off and is leased an iOS device
@@ -634,3 +634,7 @@ A step a run warns about because its platform refuses it SHALL be a `load_warnin
 #### Scenario: A run with --platform
 - **WHEN** the same test runs with `--platform ios`
 - **THEN** the reports hold the same warning
+
+#### Scenario: A flow that two tests share
+- **WHEN** two tests call a flow with a refused step
+- **THEN** the reports hold the warning under each, and stderr says it once

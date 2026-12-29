@@ -425,3 +425,18 @@ test('Android set_location fails when the driver may not mock locations: Android
   assert.equal(sent(), 1);
   await a.driver.dispose();
 });
+
+test('Android: a text no field was seen to hold is noted, and does not mark the action unseen', async () => {
+  const { driver, rpc } = makeAndroid();
+  await driver.start();
+  const message = 'no field was seen to hold the text as typed: check that the input had an effect';
+  rpc.on('enterText', () => ({ success: true, message }));
+  // Not `unseen`: a game or a terminal takes text this way, and a replay must not miss each time.
+  assert.deepEqual(await driver.perform({ type: 'input_text', text: 'abc' }), { note: message });
+  rpc.on('enterText', () => ({ success: true, message: '' }));
+  assert.equal(await driver.perform({ type: 'input_text', text: 'abc' }), undefined);
+  // What the driver says about another action is still not for the caller.
+  rpc.on('eraseText', () => ({ success: true, message }));
+  assert.equal(await driver.perform({ type: 'erase_text', count: 1 }), undefined);
+  await driver.dispose();
+});

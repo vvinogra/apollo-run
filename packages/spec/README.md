@@ -47,7 +47,7 @@ platforms: [android, ios]                # omit for both; non-matching devices s
 timeout_s: 180                           # wall-clock limit for one attempt
 max_cost_usd: 0.30                       # LLM budget for one attempt
 max_actions: 60                          # actions for the whole test (clamped by the runner's cap; tapping a field and typing into it is one); a one-step test's step may use them all (else 25 per step)
-stay_in_app: true                        # optional, default false: the agent may not leave the app (no permission dialogs, Settings or home screen; only relaunching the app)
+stay_in_app: true                        # optional, default false: the agent may not leave the app (no permission dialogs, Settings or home screen; only relaunching the app, which restarts it)
 max_actions_per_step: 40                 # actions one step may use (default as above; clamped by the runner's cap)
 assert_timeout_s: 20                     # how long an assert: or a remember: waits (default 5, at most 600)
 teardown_timeout_s: 90                   # time for the whole teardown (default 30, at most 600, and at most --timeout-s)

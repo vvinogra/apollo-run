@@ -68,9 +68,9 @@ GRADLE_USER_HOME=$(mktemp -d) ./gradlew --no-daemon --rerun-tasks --continue --w
   app:assembleDebug app:assembleDebugAndroidTest sample:assembleDebug build app:fetchHostTools
 ```
 
-The command ends with one lint error from the sample app, which is expected: `build` is there for
-what release builds and lint download, and `--continue` runs the other tasks anyway. A task it does
-not run, such as a connected test, can still ask for a file the list lacks.
+`build` is there for what release builds and lint download, and `--continue` runs the other tasks
+even if lint fails. A task the command does not run, such as a connected test, can still ask for a
+file the list lacks.
 
 `app:fetchHostTools` adds protoc, its gRPC plugin and aapt2 for Linux, macOS and Windows: a build
 on one of them fetches only its own. A new Android plugin version also needs the new aapt2 version

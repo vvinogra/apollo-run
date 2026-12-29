@@ -1024,6 +1024,11 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   let lastAct: ActionScreens | undefined = input.observeOnly ? input.ended : input.acted;
   /** A check after a step that only waited has no device action before it either: its first wait is still to come. */
   let ownWait = input.observeOnly === true && input.ended?.waited === true;
+  // An earlier look's own first wait is not this one's: `ended` may carry it.
+  if (lastAct?.first) {
+    const { first: _earlier, ...screens } = lastAct;
+    lastAct = screens;
+  }
   /**
    * `lastAct` as a look at `now` needs it: of the screens seen while waiting, those that say what neither
    * end nor `now` does. A step that only checks looks back only when that or the action's screen says more.

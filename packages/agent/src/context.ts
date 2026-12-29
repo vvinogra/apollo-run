@@ -471,7 +471,7 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
           tokens,
           budget,
           ...(c.limits?.maxElements !== undefined && c.limits !== input.limits ? { maxElements: c.limits.maxElements } : {}),
-          ...(c.shot && c.waitShot !== false && c.drawn !== false ? {} : { droppedScreenshot: true }),
+          ...(c.shot && c.waitShot !== false && c.firstShot !== false && c.drawn !== false ? {} : { droppedScreenshot: true }),
           ...(c.waits !== undefined ? { droppedWaitScreens: waits - c.waits } : {}),
           ...(c.earlierSteps === 0 ? { droppedEarlierSteps: true } : {}),
           ...(c.earlierKept === 0 ? { droppedEarlierKept: true } : c.earlierKept !== undefined ? { earlierKeptCutTo: c.earlierKept } : {}),

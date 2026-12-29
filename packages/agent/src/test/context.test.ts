@@ -704,3 +704,21 @@ test('over the budget the screenshots go in the order compared, after the first 
     return fit.ok ? verifierMessage({ ...checked, ...fit.value }) : undefined;
   }), ['7,8,4,3', '7,4,3', '7,3', '3']);
 });
+
+test('a check does not take the first-wait screen of an earlier look for its own', async () => {
+  const { llm, calls } = fakeLlm({ planner: [done()] });
+  const ended = { before: screen(7), after: screen(8), first: screen(9), changed: true, waited: true };
+  const res = await runFlashStep({ goal: 'g', driver: new StepDriver(), llm, signal: new AbortController().signal, maxActions: 5, platform: 'android', observeOnly: true, ended });
+  assert.equal(res.status, 'passed', res.reason);
+  assert.doesNotMatch(JSON.stringify(calls[0]!.options.prompt), /this check's first wait/);
+});
+
+test('a verifier prompt that only drops the first-wait screenshot says so', () => {
+  const input = { goal: 'g', observation: screen(3, 150), before: screen(1), first: screen(8), platform: 'android' as const, limits: { maxElements: MIN_ELEMENTS } };
+  const all = fitVerifierPrompt(input);
+  assert.ok(all.ok && !all.reduced);
+  const without = fitVerifierPrompt(input, cap(all.tokens - 500));
+  assert.ok(without.ok);
+  assert.equal(without.value.firstScreenshot, false);
+  assert.equal(without.reduced?.droppedScreenshot, true);
+});

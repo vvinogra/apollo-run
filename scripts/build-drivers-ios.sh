@@ -273,6 +273,10 @@ done
 # background on an iPad ("Failed to background test runner"), so it never starts. Its signature, if
 # any, does not cover Info.plist.
 plutil -replace UILaunchScreen -xml '<dict/>' "$RUNNER_PATH/Info.plist"
+# iPadOS also remembers, per bundle id, the window a runner first had: a simulator that ran one without
+# the launch screen keeps failing until erased. An id of its own starts fresh there.
+# (IOS_SIMULATOR_RUNNER_BUNDLE_ID in IosSimulatorDriver.ts.)
+plutil -replace CFBundleIdentifier -string app.apollo.iosUITests.simrunner.xctrunner "$RUNNER_PATH/Info.plist"
 
 mkdir -p "$OUTPUT_ROOT"
 rm -rf "$OUTPUT_ROOT/apollo-ios-test-Runner.app"

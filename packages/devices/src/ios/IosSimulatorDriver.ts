@@ -29,11 +29,26 @@ import { GrpcDriverClient } from '../grpc/client.js';
 import { apnsPayload, assertPushContent } from '../core/push.js';
 import { ImageStage } from '../core/image.js';
 import { Simctl, SIMCTL_PRIVACY } from './simctl.js';
-import { AppMetadataError, validateIosApp } from './app-metadata.js';
+import { AppMetadataError, readIosAppMetadata, validateIosApp } from './app-metadata.js';
 import { foregroundLookupOrder } from './springboard.js';
-import { launchFailure } from './launch-failure.js';
+import { launchFailure, xctestOpenFailure } from './launch-failure.js';
 
 export const IOS_DRIVER_RUNNER_BUNDLE_ID = 'app.apollo.iosUITests.xctrunner';
+/**
+ * The simulator runner's own id (build-drivers-ios.sh gives it): iPadOS remembers the window a bundle
+ * id first had, and one that ran a runner without a launch screen keeps failing to start it until the
+ * simulator is erased. A real device keeps `IOS_DRIVER_RUNNER_BUNDLE_ID`, which teams sign.
+ */
+export const IOS_SIMULATOR_RUNNER_BUNDLE_ID = 'app.apollo.iosUITests.simrunner.xctrunner';
+
+/** The id the runner bundle carries: one built before the simulator had its own keeps the old one. */
+function simulatorRunnerId(runnerApp: string): string {
+  try {
+    return readIosAppMetadata(runnerApp).bundleId === IOS_DRIVER_RUNNER_BUNDLE_ID ? IOS_DRIVER_RUNNER_BUNDLE_ID : IOS_SIMULATOR_RUNNER_BUNDLE_ID;
+  } catch {
+    return IOS_SIMULATOR_RUNNER_BUNDLE_ID;
+  }
+}
 
 /** A DriverNotReadyError's own words, to say more after. */
 const detailOf = (e: DriverNotReadyError): string => e.message.replace(/^driver not ready \([^)]*\): /, '');
@@ -103,6 +118,8 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   private readonly helperInstall: Required<HelperInstallOptions>;
   private runner: ChildHandle | null = null;
   private runnerLog = new LineRing(20);
+  /** What XCTest last printed it could not open. Kept apart from the log, which a new runner replaces. */
+  private openFailure: { appId: string; said: string } | undefined;
   /** When the current runner was launched, and when it was first seen running. */
   private launch: { startedAt: number; upAt: number | null } = { startedAt: 0, upAt: null };
   private readonly launchTimeoutMs: number;
@@ -126,14 +143,16 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   }
 
   private get udid(): string { return this.device.id; }
+  private runnerId = IOS_SIMULATOR_RUNNER_BUNDLE_ID;
 
   protected async setup(signal: AbortSignal): Promise<void> {
     if (!existsSync(this.artifacts.runnerApp)) {
       throw new DriverNotReadyError('install_failed', `iOS runner app not found: ${this.artifacts.runnerApp} (run scripts/build-drivers-ios.sh or set APOLLO_IOS_RUNNER_APP)`);
     }
     try {
-      const installs = new InstallPolicy({ ownPackages: [IOS_DRIVER_RUNNER_BUNDLE_ID] });
-      await installHelper(installs, { packageId: IOS_DRIVER_RUNNER_BUNDLE_ID, file: this.artifacts.runnerApp, sha256: this.artifacts.runnerSha256 },
+      this.runnerId = simulatorRunnerId(this.artifacts.runnerApp);
+      const installs = new InstallPolicy({ ownPackages: [this.runnerId] });
+      await installHelper(installs, { packageId: this.runnerId, file: this.artifacts.runnerApp, sha256: this.artifacts.runnerSha256 },
         this.helperInstall.allowUnverified, async (f) => { await this.simctl.install(this.udid, f, signal); }, signal);
     } catch (e) {
       if (signal.aborted) throw e;
@@ -142,6 +161,8 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     this.cleanup.add('port', () => this.ports.release(this.udid));
     this.cleanup.add('runner', () => this.stopRunner({ strict: true }));
     this.cleanup.add('rpc', () => this.rpc.close());
+    // A runner an older version left running is under the older id, which no launch here replaces.
+    if (this.runnerId !== IOS_DRIVER_RUNNER_BUNDLE_ID) await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID, signal).catch(() => undefined);
     // Simulators share the host's loopback, so another runner process may have
     // probed the same free port at the same moment. Its runner then answers on
     // that port and rejects our token: move to the next port.
@@ -174,7 +195,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   private async startAndAwaitReady(signal: AbortSignal): Promise<void> {
     const started = this.clock.now();
     let attempts = 1;
-    await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID, signal).catch(() => undefined);
+    await this.simctl.terminate(this.udid, this.runnerId, signal).catch(() => undefined);
     signal.throwIfAborted();
     this.spawnRunner();
     try {
@@ -247,6 +268,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
 
   protected override launchError(e: unknown, appId: string, signal: AbortSignal | undefined): Promise<unknown> {
     return launchFailure(e, appId, {
+      said: () => (this.openFailure?.appId === appId ? this.openFailure.said : undefined),
       installedApps: () => this.simctl.listAppIds(this.udid, signal),
       endApp: () => this.simctl.terminate(this.udid, appId),
       restartRunner: () => this.restartOnce(signal),
@@ -255,6 +277,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   }
 
   override async perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void> {
+    if (action.type === 'launch_app') this.openFailure = undefined; // only what this launch prints
     const result = await super.perform(action, signal);
     // A launch can install or reveal apps the runner has not been told about.
     if (action.type === 'launch_app') await this.syncAppIds(signal);
@@ -285,20 +308,21 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   }
 
   /**
-   * iPadOS remembers the window a runner first had, over a reinstall and a restart. One built without
-   * a launch screen got one that Home does not close, so XCTest cannot put it in the background.
+   * XCTest could not put the runner in the background. A restart of the simulator closes what is left
+   * open on it, a system dialog for one, and keeps its apps and data, so it comes first.
    */
   private runnerExitHint(): string {
     if (!this.runnerLog.recent(20).some((line) => line.includes('Failed to background test runner'))) return '';
-    return `. Hint: if an older runner ran on this iPad simulator, shut it down and erase it (xcrun simctl erase ${this.udid}, which deletes its apps and data), or use a new one`;
+    return `. Hint: shut the simulator down and boot it again (xcrun simctl shutdown ${this.udid}, then boot), as a system dialog left open can cause this; `
+      + `if that does not help, erase it (xcrun simctl erase ${this.udid}, which deletes its apps and data) or use a new one`;
   }
 
   private spawnRunner(): void {
     this.assertAlive(); // never start a process once dispose began
-    this.runnerLog = new LineRing(20);
+    this.runnerLog = new LineRing(20, undefined, (line) => { this.openFailure = xctestOpenFailure(line) ?? this.openFailure; });
     // SIMCTL_CHILD_* reaches the runner without the prefix. The token is in the
     // environment, not the command line, so other users cannot read it from ps.
-    const child = this.spawn('xcrun', ['simctl', 'launch', '--console', '--terminate-running-process', this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID], {
+    const child = this.spawn('xcrun', ['simctl', 'launch', '--console', '--terminate-running-process', this.udid, this.runnerId], {
       env: { ...process.env, SIMCTL_CHILD_port: String(this.port), SIMCTL_CHILD_apolloToken: this.sessionToken },
     });
     // `simctl launch --console` prints nothing of its own until the runner exits, so the runner's
@@ -322,7 +346,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     this.runner = null;
     if (child) await this.endOwnProcess(child, 2_000);
     try {
-      await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID);
+      await this.simctl.terminate(this.udid, this.runnerId);
     } catch (e) {
       if (opts.strict) throw new DriverStopError(this.udid, `the XCTest runner did not stop: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
     }

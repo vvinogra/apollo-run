@@ -72,7 +72,8 @@ export const defaultHost: HostProcess = { run: defaultRunner, spawn: defaultSpaw
 export class LineRing {
   private readonly lines: string[] = [];
   private partial = '';
-  constructor(private readonly max = 50, private readonly maxLineLength = 2000) {}
+  /** `onLine` is told of each line as it is kept, for what must outlast the ring. */
+  constructor(private readonly max = 50, private readonly maxLineLength = 2000, private readonly onLine?: (line: string) => void) {}
 
   push(chunk: Buffer | string): void {
     const text = this.partial + chunk.toString();
@@ -82,6 +83,7 @@ export class LineRing {
       const line = raw.trim();
       if (!line) continue;
       this.lines.push(line.slice(0, this.maxLineLength));
+      this.onLine?.(line.slice(0, this.maxLineLength));
       if (this.lines.length > this.max) this.lines.shift();
     }
   }

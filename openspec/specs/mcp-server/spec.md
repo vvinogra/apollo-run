@@ -1097,3 +1097,14 @@ On a first SIGINT or SIGTERM, `apollo-run mcp serve` SHALL stop its drivers' pro
 #### Scenario: A call that ends after its driver is released
 - **WHEN** SIGTERM comes while a call takes longer to end than its driver takes to be released
 - **THEN** the call ends before the server exits
+
+### Requirement: Giving a device back and stopping a recording report progress
+While `release_device`, or `record_screen` with `stop`, runs for a request that carries a progress token, the server SHALL send progress notifications for that request, the first at once and then at least every 10 seconds, each saying what the call is doing.
+
+#### Scenario: A release that starts a driver again
+- **WHEN** a client asks for progress and giving the device back takes 90 s
+- **THEN** it receives notifications with increasing progress while the call runs
+
+#### Scenario: A recorder that does not stop
+- **WHEN** a client asks for progress and the recorder takes 55 s to stop
+- **THEN** it receives notifications with increasing progress while the call runs

@@ -29,12 +29,14 @@ import { GrpcDriverClient } from '../grpc/client.js';
 import { Devicectl, assertUdid } from './devicectl.js';
 import { AppMetadataError, validateIosApp } from './app-metadata.js';
 import { testTargets, writeSessionXctestrun, XctestrunError } from './xctestrun.js';
-import { launchFailure } from './launch-failure.js';
+import { launchFailure, xctestOpenFailure } from './launch-failure.js';
 import { parsePlist, type PlistValue } from '../core/plist.js';
 import { IOS_DRIVER_RUNNER_BUNDLE_ID } from './IosSimulatorDriver.js';
 
 /** An installed app's bundle url from devicectl: `file:///…/Bundle/Application/<id>/<name>.app/`. */
 const APP_BUNDLE_URL = /^file:\/\/\/.+\/Bundle\/Application\/[^/]+\/[^/]+\.app\/?$/;
+/** Where the apps that are part of iOS are, one bundle each. */
+const SYSTEM_APP_URL = /^file:\/\/\/Applications\/[^/]+\.app\/?$/;
 
 export const DEFAULT_DEVICE_READINESS_TIMEOUT_MS = 120_000;
 /** Device-side ports the runner may listen on; one is picked at random per start. */
@@ -175,6 +177,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
   private xcodebuild: ChildHandle | null = null;
   private iproxy: ChildHandle | null = null;
   private xcodebuildLog = new LineRing(40);
+  private openFailure: { appId: string; said: string } | undefined;
   private iproxyLog = new LineRing(10);
   private hostPort = 0;
   private devicePort = 0;
@@ -306,7 +309,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
       if (e instanceof XctestrunError) throw new DriverNotReadyError('install_failed', e.message, { cause: e });
       throw e;
     }
-    this.xcodebuildLog = new LineRing(40);
+    this.xcodebuildLog = new LineRing(40, undefined, (line) => { this.openFailure = xctestOpenFailure(line) ?? this.openFailure; });
     const xb = this.spawn(this.tools.xcodebuild, [
       'test-without-building', '-xctestrun', session, '-destination', `id=${this.udid}`,
       '-resultBundlePath', join(dir, `result-${n}.xcresult`),
@@ -384,14 +387,19 @@ export class IosDeviceDriver extends GrpcDriverBase {
     await this.endProcessesOf(apps, signal);
   }
 
-  /** Returns the apps devicectl lists no bundle of: their processes cannot be told, so none was ended. */
-  private async endProcessesOf(apps: readonly string[], signal: AbortSignal | undefined): Promise<readonly string[]> {
+  /**
+   * Returns the apps devicectl lists no bundle of: their processes cannot be told, so none was ended.
+   * `system` looks for Apple's own too, to end one that hangs as it starts.
+   */
+  private async endProcessesOf(apps: readonly string[], signal: AbortSignal | undefined, opts: { system?: boolean } = {}): Promise<readonly string[]> {
     const unlisted: string[] = [];
-    const installed = await this.devicectl.listApps(this.udid, signal);
+    const all = !!opts.system && apps.some((app) => app.startsWith('com.apple.'));
+    const installed = await this.devicectl.listApps(this.udid, signal, { all });
     const procs = await this.devicectl.listProcesses(this.udid, signal);
     for (const app of apps) {
       const url = installed.find((a) => a.bundleId === app)?.url;
-      if (!url || !APP_BUNDLE_URL.test(url)) { unlisted.push(app); continue; } // not installed, or Apple's own
+      const bundle = url && (APP_BUNDLE_URL.test(url) || (all && app.startsWith('com.apple.') && SYSTEM_APP_URL.test(url)));
+      if (!url || !bundle) { unlisted.push(app); continue; } // not installed, or Apple's own and not asked for
       const prefix = url.endsWith('/') ? url : `${url}/`;
       for (const p of procs) if (p.executable.startsWith(prefix)) await this.devicectl.terminate(this.udid, p.pid, signal);
     }
@@ -503,18 +511,25 @@ export class IosDeviceDriver extends GrpcDriverBase {
   }
 
   protected override launchError(e: unknown, appId: string, signal: AbortSignal | undefined): Promise<unknown> {
+    // devicectl lists Apple's own apps only when asked to list all of them.
+    const apple = appId.startsWith('com.apple.');
     return launchFailure(e, appId, {
-      // devicectl leaves Apple's own apps out of the list, so nothing is said about them.
-      installedApps: async () => (appId.startsWith('com.apple.') ? [] : (await this.devicectl.listApps(this.udid, signal)).map((a) => a.bundleId)),
+      said: () => (this.openFailure?.appId === appId ? this.openFailure.said : undefined),
+      installedApps: async () => {
+        const ids = (await this.devicectl.listApps(this.udid, signal, { all: apple })).map((a) => a.bundleId);
+        // It may still leave one of Apple's out: of those, only one it names says anything.
+        return apple && !ids.includes(appId) ? [] : ids;
+      },
       endApp: async () => {
-        if ((await this.endProcessesOf([appId], signal)).length > 0) throw new Error(`devicectl does not list ${appId}`);
+        if ((await this.endProcessesOf([appId], signal, { system: true })).length > 0) throw new Error(`devicectl does not list ${appId}`);
       },
       restartRunner: () => this.restartOnce(signal),
-      abandoned: () => this.mendAfterAbandonedLaunch(async (own) => { await this.endProcessesOf([appId], own); }),
+      abandoned: () => this.mendAfterAbandonedLaunch(async (own) => { await this.endProcessesOf([appId], own, { system: true }); }),
     }, signal);
   }
 
   override async perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void> {
+    if (action.type === 'launch_app') this.openFailure = undefined; // only what this launch prints
     const result = await super.perform(action, signal);
     if (action.type === 'set_location') this.location = { latitude: action.lat, longitude: action.lon };
     if (action.type === 'launch_app') {

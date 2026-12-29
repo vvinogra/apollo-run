@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { launchFailure, type LaunchRecovery } from '../ios/launch-failure.js';
+import { launchFailure, xctestOpenFailure, type LaunchRecovery } from '../ios/launch-failure.js';
 import { DriverActionError } from '../types.js';
 import { makeXmlPlist } from './fixtures-zip-plist.js';
 import { makeIos, testTempDir } from './helpers.js';
@@ -196,4 +196,34 @@ test('iOS: an app of Apple\'s that no list can name is said to be perhaps not in
   assert.equal((said as Error).message, 'launchApp failed: com.apple.Missing could not be launched; it may not be installed (the driver connection was lost)');
   // Where the list does name Apple's apps, one that is in it keeps the message that says what happened.
   assert.equal(await launchFailure(lost, 'com.apple.Preferences', { ...recovery, installedApps: async () => ['com.apple.Preferences'] }, undefined), lost);
+});
+
+// As the runner prints it, seen on an iOS 26.1 simulator with an app whose library is missing.
+const XCTEST_SAID = '<unknown>:0: error: -[apollo_ios_test.ApolloDriverTest testDriver] : Failed to launch com.example.app: '
+  + 'The request to open "com.example.app" failed. The process did launch, but has since exited or crashed.';
+
+test('iOS: what XCTest said of an app it could not open is read from the runner\'s output', () => {
+  assert.deepEqual(xctestOpenFailure(XCTEST_SAID), {
+    appId: 'com.example.app',
+    said: 'The request to open "com.example.app" failed. The process did launch, but has since exited or crashed.',
+  });
+  assert.equal(xctestOpenFailure('t =     2.40s Open com.example.app'), undefined);
+});
+
+test('iOS: a failed launch of an installed app says why XCTest said it failed', async () => {
+  const { driver, rpc, host } = makeIos();
+  await driver.start();
+  rpc.on('launchApp', () => {
+    // The runner prints the reason and ends; the call only sees the connection drop.
+    host.spawned.filter((c) => c.args.includes('--console')).at(-1)!.stderr.write(`${XCTEST_SAID}\n`);
+    throw gone();
+  });
+  await assert.rejects(driver.perform(launch('com.example.app')), {
+    message: 'launchApp failed: com.example.app could not be launched: The request to open "com.example.app" failed. '
+      + 'The process did launch, but has since exited or crashed. (the driver connection was lost)',
+  });
+  // What an earlier launch printed is not said of a later one.
+  rpc.on('launchApp', () => { throw gone(); });
+  await assert.rejects(driver.perform(launch('com.example.app')), { message: /driver connection lost during the action/ });
+  await driver.dispose();
 });

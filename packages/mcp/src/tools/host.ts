@@ -217,7 +217,7 @@ export const releaseDeviceTool = defineTool({
   }),
   hints: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async run(input, ctx) {
-    const { deviceId, alreadyEnded, reminder } = await ctx.runs.host.release(input.session);
+    const { deviceId, alreadyEnded, reminder } = await ctx.runs.host.release(input.session, undefined, ctx.progress);
     return { session: input.session, device: deviceId, alreadyEnded, ...(reminder ? { reminder } : {}) };
   },
 });

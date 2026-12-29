@@ -129,7 +129,7 @@ function optInFor(intent: ActionIntent, policy: ActionPolicy, violation: string)
 export const HOST_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 /** Longest acquire_device waits for a device; a driver's start gets as long where hostStartTimeoutMs adds nothing. */
 export const HOST_ACQUIRE_TIMEOUT_MS = 180_000;
-/** How often acquire_device and install_app say what they are doing, for a client that asked for progress. */
+/** How often a slow host call says what it is doing, for a client that asked for progress. */
 export const HOST_PROGRESS_MS = 10_000;
 /** The longest delay a timer holds; a longer one fires at once. */
 const MAX_TIMER_MS = 2_147_483_647;
@@ -151,7 +151,7 @@ function hostStartTimeoutMs(device: Pick<DeviceInfo, 'platform' | 'kind'>, env: 
  * when `doing` changes what it says, and one every `everyMs` until `stop`, so a client that starts
  * its own limit again at each one does not cancel the call. The seconds are the current step's.
  */
-function progressTicker(send: HostCallContext['progress'], everyMs: number, first: string): { doing(what: string): void; stop(): void } {
+export function progressTicker(send: HostCallContext['progress'], everyMs: number, first: string): { doing(what: string): void; stop(): void } {
   if (!send) return { doing: () => undefined, stop: () => undefined };
   let since = Date.now();
   let what = first;
@@ -583,6 +583,11 @@ export class HostSessions {
     this.#deps = deps;
   }
 
+  /** How often a slow call tells a client that asked for progress. */
+  get progressMs(): number {
+    return this.#deps.progressMs ?? HOST_PROGRESS_MS;
+  }
+
   get idleMs(): number {
     return this.#deps.idleMs ?? HOST_IDLE_TIMEOUT_MS;
   }
@@ -606,7 +611,7 @@ export class HostSessions {
     }
     if (this.#acquiring) throw new HostRefusal('another acquire_device call is leasing a device; wait for it', 'busy');
     this.#acquiring = true;
-    const progress = progressTicker(ctx.progress, this.#deps.progressMs ?? HOST_PROGRESS_MS, 'waiting for a device');
+    const progress = progressTicker(ctx.progress, this.progressMs, 'waiting for a device');
     try {
       return await this.#acquire(req, ctx, progress.doing);
     } finally {
@@ -850,20 +855,33 @@ export class HostSessions {
     throw new HostRefusal(`no host session ${id}; call acquire_device first`, 'not_found');
   }
 
-  /** Release the session's device. Resolves once the device is given back; idempotent for a known session. */
-  async release(id: string, reason = 'released by release_device'): Promise<{ deviceId: string | null; alreadyEnded: string | null; reminder?: string }> {
+  /**
+   * Release the session's device. Resolves once the device is given back; idempotent for a known session.
+   * Giving back can take as long as a driver's start (one that died is started again to put the device's
+   * settings back), so `progress` is told while it goes on.
+   */
+  async release(id: string, reason = 'released by release_device', progress?: HostCallContext['progress']): Promise<{ deviceId: string | null; alreadyEnded: string | null; reminder?: string }> {
+    const telling = async (given: Promise<unknown> | undefined): Promise<void> => {
+      if (!given) return;
+      const ticker = progressTicker(progress, this.progressMs, 'giving the device back');
+      try {
+        await given;
+      } finally {
+        ticker.stop();
+      }
+    };
     const session = this.#session;
     if (!session || session.id !== id) {
       const ended = this.#ended.get(id);
       if (ended !== undefined) {
         // Ended a moment ago (idle, shutdown) and still being given back: resolve once it is.
-        await this.#ending.get(id);
+        await telling(this.#ending.get(id));
         const reminder = this.#reminders.get(id);
         return { deviceId: null, alreadyEnded: ended, ...(reminder ? { reminder } : {}) };
       }
       throw new HostRefusal(`no host session ${id}`, 'not_found');
     }
-    await this.#end(session, reason);
+    await telling(this.#end(session, reason));
     const reminder = this.#reminders.get(id);
     return { deviceId: session.device.id, alreadyEnded: null, ...(reminder ? { reminder } : {}) };
   }
@@ -1357,7 +1375,7 @@ export class HostSessions {
     req: { file?: string; symbols?: string; launch: boolean; clearState: boolean },
     ctx: HostCallContext,
   ): Promise<{ appId: string; version: string | null; file: string; symbols: string | null; launched: boolean; observation: HostObservation }> {
-    const progress = progressTicker(ctx.progress, this.#deps.progressMs ?? HOST_PROGRESS_MS, 'preparing the install');
+    const progress = progressTicker(ctx.progress, this.progressMs, 'preparing the install');
     return this.#call(
       session,
       ctx,

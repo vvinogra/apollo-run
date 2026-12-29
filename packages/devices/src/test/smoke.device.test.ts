@@ -1,9 +1,10 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { readFileSync, statSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { resolveAdbPath } from '../android/adb.js';
 import { AndroidDriver } from '../android/AndroidDriver.js';
@@ -11,6 +12,7 @@ import { IosSimulatorDriver } from '../ios/IosSimulatorDriver.js';
 import { Simctl } from '../ios/simctl.js';
 import type { DriverRpc } from '../grpc/messages.js';
 import type { Driver } from '../types.js';
+import { makeXmlPlist } from './fixtures-zip-plist.js';
 import { testTempDir } from './helpers.js';
 import { IOS_SCREENSHOT_MAX_LONG_EDGE, imageSize, iosScreenshotSize, type ImageSize } from './image-size.js';
 
@@ -66,6 +68,24 @@ async function nativeSize(udid: string): Promise<ImageSize> {
 }
 
 const run = promisify(execFile);
+
+/** The app in drivers/ios/smoke-app, built for a simulator on this machine: its path. */
+async function smokeApp(): Promise<string> {
+  const app = join(testTempDir('apollo-smoke-app-'), 'SmokeApp.app');
+  mkdirSync(app);
+  const source = fileURLToPath(new URL('../../../../drivers/ios/smoke-app/App.swift', import.meta.url));
+  const target = `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-ios17.0-simulator`;
+  await run('xcrun', ['-sdk', 'iphonesimulator', 'swiftc', '-parse-as-library', '-target', target, '-o', join(app, 'SmokeApp'), source], { timeout: 600_000 });
+  const plist = join(app, 'Info.plist');
+  writeFileSync(plist, makeXmlPlist({
+    CFBundleIdentifier: 'app.apollo.smokeapp', CFBundleExecutable: 'SmokeApp', CFBundleName: 'SmokeApp', CFBundlePackageType: 'APPL',
+    CFBundleShortVersionString: '1.0', CFBundleVersion: '1', CFBundleSupportedPlatforms: ['iPhoneSimulator'],
+    DTPlatformName: 'iphonesimulator', MinimumOSVersion: '17.0',
+  }));
+  // Without a launch screen the app runs in a smaller window.
+  await run('plutil', ['-replace', 'UILaunchScreen', '-xml', '<dict/>', plist]);
+  return app;
+}
 const adbShell = (serial: string, ...args: string[]) => run(resolveAdbPath(), ['-s', serial, 'shell', ...args], { timeout: 60_000 });
 
 const android = process.env['APOLLO_SMOKE_ANDROID'];
@@ -196,6 +216,25 @@ test('smoke: iOS simulator', { skip: !ios && 'set APOLLO_SMOKE_IOS=<udid>' }, as
       // The mark a replay goes by: the runner's words are the ones the adapter knows.
       assert.equal(said?.unseen, true, action.type);
     }
+
+    // A form of the repo's own (drivers/ios/smoke-app): a Done over the keyboard, and a Return that
+    // moves on to a field that takes five characters.
+    await driver.installApp(await smokeApp());
+    await driver.perform({ type: 'launch_app', appId: 'app.apollo.smokeapp' });
+    const user = (await driver.waitForStable({ capMs: 5_000 })).hierarchy.find((n) => n.id === 'user');
+    assert.ok(user, 'the form shows its first field');
+    await driver.perform({ type: 'tap', target: { x: user.bounds.x + user.bounds.width / 2, y: user.bounds.y + user.bounds.height / 2 } });
+    const typing = (await driver.waitForStable({ capMs: 5_000 })).hierarchy;
+    assert.equal(typing.filter((n) => n.role === 'button' && n.label === 'Done').length, 1, 'the keyboard bar\'s button');
+    await assert.rejects(driver.perform({ type: 'input_text', text: 'ada\n1234567' }),
+      /kept only the first 5 of the 7 characters typed \(of what followed a Return, a tab or a delete\)/);
+    const seen = (await driver.waitForStable({ capMs: 5_000 })).hierarchy.find((n) => n.id === 'seen');
+    assert.equal(seen?.label, 'user=ada pass=12345');
+
+    // On the home screen nothing is there to take a key, straight after Home too: it returns once
+    // the app, whose field has the keyboard, has left.
+    await driver.perform({ type: 'home' });
+    assert.equal((await driver.perform({ type: 'press_key', key: 'enter' }))?.unseen, true);
   } finally {
     await driver.dispose();
   }

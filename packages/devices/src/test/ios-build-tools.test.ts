@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { sha256Artifact } from '../core/integrity.js';
 import { serializeXmlPlist } from '../core/plist.js';
 import { runnerBundleIdFromXctestrun } from '../ios/IosDeviceDriver.js';
+import { IOS_SIMULATOR_RUNNER_BUNDLE_ID } from '../ios/IosSimulatorDriver.js';
 import { testTempDir } from './helpers.js';
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -241,12 +242,17 @@ mkdir -p "$p/apollo-ios.app" "$p/apollo-ios-test-Runner.app/Frameworks/XCTest.fr
 printf '%s' '<plist version="1.0"><dict><key>CFBundleName</key><string>runner</string></dict></plist>' > "$p/apollo-ios-test-Runner.app/Info.plist"`);
   tool('node', `exec '${process.execPath}' "$@"`);
   // plutil is macOS only: the stand-in makes the one edit the script may ask for.
-  tool('plutil', `[ "$1 $2 $3 $4" = '-replace UILaunchScreen -xml <dict/>' ] || exit 9
-sed 's#<dict>#<dict><key>UILaunchScreen</key><dict/>#' "$5" > "$5.new" && mv "$5.new" "$5"`);
+  tool('plutil', `case "$1 $2 $3" in
+  '-replace UILaunchScreen -xml') sed 's#<dict>#<dict><key>UILaunchScreen</key><dict/>#' "$5" > "$5.new" && mv "$5.new" "$5" ;;
+  '-replace CFBundleIdentifier -string') sed "s#<dict>#<dict><key>CFBundleIdentifier</key><string>$4</string>#" "$5" > "$5.new" && mv "$5.new" "$5" ;;
+  *) exit 9 ;;
+esac`);
   const r = spawnSync(join(dir, 'scripts', 'build-drivers-ios.sh'), [], { env: { PATH: `${bin}:/usr/bin:/bin`, APOLLO_IOS_ANY_CODEGEN: '1' }, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   const staged = join(dir, 'resources', 'ios', 'apollo-ios-test-Runner.app');
   assert.match(readFileSync(join(staged, 'Info.plist'), 'utf8'), /<key>UILaunchScreen<\/key>/);
+  // The id the driver starts it by.
+  assert.ok(readFileSync(join(staged, 'Info.plist'), 'utf8').includes(`<key>CFBundleIdentifier</key><string>${IOS_SIMULATOR_RUNNER_BUNDLE_ID}</string>`));
   const pinned = JSON.parse(readFileSync(join(dir, 'resources', 'ios', 'apollo-checksums.json'), 'utf8')) as Record<string, string>;
   assert.equal(pinned['apollo-ios-test-Runner.app'], await sha256Artifact(staged));
 });

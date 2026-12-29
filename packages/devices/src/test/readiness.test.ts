@@ -1,9 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { awaitDriverReady } from '../core/readiness.js';
 import { DriverNotReadyError } from '../types.js';
+import { IOS_DRIVER_RUNNER_BUNDLE_ID, IOS_SIMULATOR_RUNNER_BUNDLE_ID } from '../ios/IosSimulatorDriver.js';
 import { ANDROID_HIERARCHY, FakeClock, FakeRpc, type FakeChild } from '../testing/fakes.js';
-import { makeAndroid, makeIos } from './helpers.js';
+import { artifactsDir, makeAndroid, makeIos } from './helpers.js';
 
 test('ready only after a real hierarchy read, not after a ping or screenshot', async () => {
   const rpc = new FakeRpc(ANDROID_HIERARCHY);
@@ -155,7 +158,7 @@ test('iOS runner that XCTest cannot put in the background says how to get the si
     }
     throw Object.assign(new Error('UNAVAILABLE'), { code: 14 });
   });
-  await assert.rejects(driver.start(), { reason: 'process_exited', message: /Hint: .*xcrun simctl erase AAAA-BBBB, which deletes its apps and data/ });
+  await assert.rejects(driver.start(), { reason: 'process_exited', message: /Hint: .*xcrun simctl shutdown AAAA-BBBB, then boot.*if that does not help, erase it \(xcrun simctl erase AAAA-BBBB, which deletes its apps and data\)/ });
 });
 
 test('the default budget still hears XCTest give up on a runner it cannot put in the background', async () => {
@@ -179,9 +182,29 @@ test('the default budget still hears XCTest give up on a runner it cannot put in
   });
   const began = clock.now();
   // The restart is cut off before XCTest gives up on it too: what the first one heard is kept.
-  await assert.rejects(driver.start(), { reason: 'grpc_unreachable', message: /Hint: .*xcrun simctl erase AAAA-BBBB/ });
+  await assert.rejects(driver.start(), { reason: 'grpc_unreachable', message: /Hint: .*xcrun simctl shutdown AAAA-BBBB.*xcrun simctl erase AAAA-BBBB/ });
   assert.equal(since.size, 2, 'the runner is still restarted once');
   assert.ok(clock.now() - began <= 61_000, `took ${clock.now() - began} ms`);
+});
+
+test('the simulator runner is started by an id of its own, and an older build by the one it carries', async () => {
+  // An iPad simulator that ran a runner without a launch screen keeps failing to start that id.
+  assert.notEqual(IOS_SIMULATOR_RUNNER_BUNDLE_ID, IOS_DRIVER_RUNNER_BUNDLE_ID);
+  const older = artifactsDir();
+  writeFileSync(join(older.runnerApp, 'Info.plist'),
+    `<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>${IOS_DRIVER_RUNNER_BUNDLE_ID}</string></dict></plist>`);
+  for (const [artifacts, id] of [[undefined, IOS_SIMULATOR_RUNNER_BUNDLE_ID], [{ runnerApp: older.runnerApp }, IOS_DRIVER_RUNNER_BUNDLE_ID]] as const) {
+    const { driver, host } = makeIos(artifacts ? { artifacts } : {});
+    await driver.start();
+    await driver.dispose();
+    // The launch is spawned, the rest are one-shot calls.
+    const commands = [...host.simctlCommands(), ...host.spawned.map((c) => c.args.join(' '))].filter((c) => c.includes('.xctrunner'));
+    assert.ok(commands.some((c) => c.startsWith('simctl launch ') && c.endsWith(` ${id}`)), commands.join('; '));
+    assert.ok(commands.includes(`simctl terminate AAAA-BBBB ${id}`), commands.join('; '));
+    // One an older version left running is stopped too; nothing else is done under its id.
+    const others = commands.filter((c) => !c.endsWith(` ${id}`));
+    assert.deepEqual(others, id === IOS_DRIVER_RUNNER_BUNDLE_ID ? [] : [`simctl terminate AAAA-BBBB ${IOS_DRIVER_RUNNER_BUNDLE_ID}`]);
+  }
 });
 
 test('a started driver records how long it took to answer, and on which launch', async () => {

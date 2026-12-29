@@ -46,7 +46,7 @@ function deviceArtifacts(xctestrun: PlistValue = XCTESTRUN_V2 as PlistValue): { 
   return { xctestrun: file, runnerApp, products };
 }
 
-interface DevState { apps: { bundleIdentifier: string; url?: string }[]; processes: { processIdentifier: number; executable: string }[]; calls: string[][]; fail?: (args: string[]) => string | undefined }
+interface DevState { apps: { bundleIdentifier: string; url?: string }[]; systemApps?: { bundleIdentifier: string; url?: string }[]; processes: { processIdentifier: number; executable: string }[]; calls: string[][]; fail?: (args: string[]) => string | undefined }
 
 function fakeDevicectl(state: DevState): Devicectl {
   const run = async (_f: string, args: readonly string[], _o?: RunOptions): Promise<RunResult> => {
@@ -61,7 +61,7 @@ function fakeDevicectl(state: DevState): Devicectl {
       return { code: 1, stdout: '', stderr: '' };
     }
     let result: unknown = {};
-    if (cmd.includes('apps')) result = { apps: state.apps };
+    if (cmd.includes('apps')) result = { apps: [...state.apps, ...(cmd.includes('--include-all-apps') ? state.systemApps ?? [] : [])] };
     else if (cmd.includes('processes')) result = { runningProcesses: state.processes };
     else if (cmd.includes('terminate')) {
       const pid = Number(cmd[cmd.indexOf('--pid') + 1]);
@@ -606,6 +606,25 @@ test('reset on a real device ends the processes of the apps the session launched
   ];
   await driver.dispose({ reset: true });
   assert.deepEqual(state.processes.map((p) => p.processIdentifier), [42], 'only the launched app was ended');
+});
+
+test('an app of Apple\'s on a real device is looked for among all apps: a hung one is stopped, a missing one not called installed', async () => {
+  const lost = Object.assign(new Error('14 UNAVAILABLE: Connection dropped'), { code: 14 });
+  const { driver, rpc, state } = makeDevice({
+    state: { systemApps: [{ bundleIdentifier: 'com.apple.mobilesafari', url: 'file:///Applications/MobileSafari.app/' }] },
+  });
+  await driver.start();
+  state.processes = [
+    { processIdentifier: 51, executable: 'file:///Applications/MobileSafari.app/MobileSafari' },
+    { processIdentifier: 52, executable: 'file:///Applications/Preferences.app/Preferences' },
+  ];
+  rpc.on('launchApp', () => { throw Object.assign(new Error('4 DEADLINE_EXCEEDED'), { code: 4 }); });
+  await assert.rejects(driver.perform({ type: 'launch_app', appId: 'com.apple.mobilesafari' }), { message: /it was stopped and the driver restarted$/ });
+  assert.deepEqual(state.processes.map((p) => p.processIdentifier), [52]);
+  rpc.on('launchApp', () => { throw lost; });
+  await assert.rejects(driver.perform({ type: 'launch_app', appId: 'com.apple.mobilesafari' }), { message: /driver connection lost during the action/ });
+  await assert.rejects(driver.perform({ type: 'launch_app', appId: 'com.apple.Missing' }), { message: /com\.apple\.Missing could not be launched; it may not be installed/ });
+  await driver.dispose();
 });
 
 test('a real device takes APOLLO_READINESS_TIMEOUT_MS as its budget, and names it when the runner is not ready', async () => {

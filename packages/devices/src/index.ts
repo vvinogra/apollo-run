@@ -8,7 +8,7 @@ export { AndroidDriver, ANDROID_DRIVER_PACKAGE, ANDROID_TEST_PACKAGE, resolveAnd
 export type { AndroidDriverOptions, AndroidDriverArtifacts } from './android/AndroidDriver.js';
 export { Adb, parseAdbDevices, resolveAdbPath, ANDROID_HELPER_PACKAGES } from './android/adb.js';
 export type { AdbOptions, AdbDevice } from './android/adb.js';
-export { IosSimulatorDriver, IOS_DRIVER_RUNNER_BUNDLE_ID, IOS_LAUNCH_TIMEOUT_MS, IOS_RECORDING_STOP_MAX_MS, resolveIosArtifacts } from './ios/IosSimulatorDriver.js';
+export { IosSimulatorDriver, IOS_DRIVER_RUNNER_BUNDLE_ID, IOS_SIMULATOR_RUNNER_BUNDLE_ID, IOS_LAUNCH_TIMEOUT_MS, IOS_RECORDING_STOP_MAX_MS, resolveIosArtifacts } from './ios/IosSimulatorDriver.js';
 export type { IosSimulatorDriverOptions, IosDriverArtifacts } from './ios/IosSimulatorDriver.js';
 export { IOS_SYSTEM_ALERT_ROLE, SPRINGBOARD, frontApp, iosSystemAlerts } from './ios/springboard.js';
 export { Simctl, parseSimctlList } from './ios/simctl.js';

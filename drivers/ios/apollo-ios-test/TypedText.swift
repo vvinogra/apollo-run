@@ -113,6 +113,12 @@ extension TypedText {
         return TypedComparison(outcome: .missing, arrived: after)
     }
 
+    /// Whether what the field holds cannot be read back after this key: a tab moves on, a delete takes
+    /// away and, in a one-line field, a line break submits.
+    static func endsCheck(_ key: Character, multiline: Bool) -> Bool {
+        "\t\u{8}\u{7F}".contains(key) || (!multiline && key.isNewline)
+    }
+
     /// Whether a field that was told to delete all it holds is empty. A web editor
     /// (contenteditable) keeps one line break as its empty line, which nothing deletes.
     static func isCleared(_ left: String, multiline: Bool) -> Bool {

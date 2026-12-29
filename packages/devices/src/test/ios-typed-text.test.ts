@@ -119,3 +119,22 @@ test('iOS typed text: what counts as an emptied field', (t) => {
   const got = run(binary, ['--cleared', ...CLEARED.flatMap(([, kind, left]) => [kind, left])]);
   CLEARED.forEach(([what, , , want], i) => assert.equal(got[i], String(want), what));
 });
+
+/** [what ends a stretch, the kind of field, the text, how many characters are checked before it] */
+const CHECKED: readonly (readonly [string, 'one-line' | 'multiline', string, number])[] = [
+  ['nothing does', 'one-line', 'user@example.com', 16],
+  ['a tab', 'one-line', 'user\tpassword', 4],
+  ['a tab in a multiline field too', 'multiline', 'a\tb', 1],
+  ['a line break submits a one-line field', 'one-line', 'user\npassword', 4],
+  ['and is text in a multiline one', 'multiline', 'see you\nat noon', 15],
+  ['a delete', 'one-line', 'abc\bde', 3],
+  ['a forward delete', 'multiline', 'abc\u007f', 3],
+  ['a key at the start', 'one-line', '\tpassword', 0],
+];
+
+test('iOS typed text: how far a text can be checked in one field', (t) => {
+  const binary = build(t);
+  if (!binary) return;
+  const got = run(binary, ['--checked', ...CHECKED.flatMap(([, kind, text]) => [kind, text])]);
+  CHECKED.forEach(([what, , , want], i) => assert.equal(got[i], String(want), what));
+});

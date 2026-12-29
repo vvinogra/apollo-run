@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import type { TestContext } from 'node:test';
+import { promisify } from 'node:util';
 
 /**
  * A freshly booted CI emulator can change its configuration well after boot, which relaunches the app
@@ -10,6 +12,12 @@ import type { TestContext } from 'node:test';
 
 /** Runs adb on the device under test and returns what it prints. */
 export type DeviceAdb = (...args: string[]) => Promise<string>;
+
+/** adb for the device with this serial, with room for a whole event log. */
+export function deviceAdb(serial: string): DeviceAdb {
+  const run = promisify(execFile);
+  return async (...args) => (await run('adb', ['-s', serial, ...args], { maxBuffer: 32 * 1024 * 1024, timeout: 30_000 })).stdout;
+}
 
 /**
  * The line of the event log (`logcat -b events -v epoch`) where the system's configuration changed and

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rerunAfterSystemRelaunch, systemRelaunch } from './relaunch.js';
+import { rerunAfterSystemRelaunch, systemRelaunch } from '../testing/relaunch.js';
 
 const APP = 'app.apollo.sample';
 /** Lines of an API 34 emulator's event log, `-v epoch`: a font scale change with the app in front. */

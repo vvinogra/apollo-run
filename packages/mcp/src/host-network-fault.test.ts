@@ -264,3 +264,22 @@ test('set_network_faults: on Android a rule for a server seen only over HTTPS is
   assert.equal(await send(proxy(), 'GET', `${up.base}/checkout`), 500);
   await call(w, 'release_device', { session });
 });
+
+test('acquire with captureNetwork through an adb server on another computer: the result and get_network_requests warn', async (t) => {
+  const networkCapture = { command: process.execPath, commandArgs: [FAKE_MITMDUMP], env: { ...process.env } };
+  const acquiring = async (remoteAdbServer: boolean): Promise<{ next: string; warnings: string[] }> => {
+    const w = await world(t, {}, {
+      driver: (app: FakeApp) => Object.assign(app, { attachProxy: async () => undefined, detachProxy: async () => undefined, ...(remoteAdbServer ? { remoteAdbServer } : {}) }),
+      runs: { host: { networkCapture } },
+    });
+    const acquired = await call<{ session: string; next: string }>(w, 'acquire_device', { app: SHOP_APP, captureNetwork: true });
+    const listed = await call<{ warnings: string[] }>(w, 'get_network_requests', { session: acquired.out.session });
+    await call(w, 'release_device', { session: acquired.out.session });
+    return { next: acquired.out.next, warnings: listed.out.warnings };
+  };
+  const remote = await acquiring(true);
+  assert.match(remote.next, /^Warning: adb's server is on another computer, .*localhost.*Call observe_device/);
+  assert.ok(remote.warnings.some((x) => x.startsWith('adb\'s server is on another computer')), remote.warnings.join('\n'));
+  const local = await acquiring(false);
+  assert.doesNotMatch(`${local.next} ${local.warnings.join(' ')}`, /another computer/);
+});

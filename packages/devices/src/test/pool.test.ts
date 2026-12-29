@@ -104,6 +104,29 @@ test('driver creation failure releases the lease', async () => {
   await pool.release(d);
 });
 
+test('startSignal bounds the creation of the driver instead of the signal of the wait', async () => {
+  const lockDir = testTempDir('apollo-locks-');
+  const waiting = new AbortController();
+  let created: AbortSignal | undefined;
+  let whileCreating = (): void => waiting.abort(new Error('waited too long'));
+  const pool = new LocalDevicePool({
+    lockDir, pollMs: 10,
+    discover: async () => devices,
+    createDriver: async (d, signal) => { created = signal; whileCreating(); signal!.throwIfAborted(); return fakeDriver(d, []); },
+  });
+  const held: string[] = [];
+  const starting = new AbortController();
+  const startSignal = (d: DeviceInfo): AbortSignal => { held.push(d.id); return starting.signal; };
+  const driver = await pool.acquire({ id: 'SIM-1' }, waiting.signal, { startSignal });
+  assert.deepEqual(held, ['SIM-1']);
+  assert.equal(created!.aborted, false, 'the wait was over when the device was held');
+  await pool.release(driver);
+  whileCreating = () => starting.abort(new Error('the driver took too long'));
+  await assert.rejects(pool.acquire({ id: 'SIM-1' }, new AbortController().signal, { startSignal }), /the driver took too long/);
+  assert.deepEqual(pool.leased(), []);
+  assert.ok(new DeviceLock('SIM-1', lockDir).tryAcquire(), 'the lock is released');
+});
+
 test('lock files: live owner blocks, dead owner is taken over, release only removes our own lock', () => {
   const lockDir = testTempDir('apollo-locks-');
   const l1 = new DeviceLock('emulator-5554', lockDir);

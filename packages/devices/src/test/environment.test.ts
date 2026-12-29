@@ -695,6 +695,8 @@ test('android capture proxy: no forwards to the device with an adb server on ano
   const host = new FakeHost();
   const { driver } = makeAndroid({ host, adb: new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_HOST: '10.0.0.2' } }) });
   assert.equal(driver.forwardToDevice, undefined);
+  assert.equal(driver.remoteAdbServer, true, 'so a capture can say the device\'s own localhost is out of reach');
+  assert.equal(makeAndroid({ host: new FakeHost() }).driver.remoteAdbServer, undefined);
 });
 
 test('android capture proxy: dispose resets it; detaching while offline keeps the device unproxied when it comes back', async () => {

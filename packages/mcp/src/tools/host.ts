@@ -23,6 +23,7 @@ const DeviceIdArg = z
 
 const hostContext = (ctx: ToolContext): HostCallContext => ({
   signal: ctx.signal,
+  progress: ctx.progress,
   redact: ctx.redact,
   addSecret: ctx.addSecret,
   attachImage: (image) => ctx.attachImage(image),
@@ -184,6 +185,7 @@ export const acquireDeviceTool = defineTool({
       networkCapture: s.network !== undefined,
       networkSetup: s.network?.setup ?? null,
       next:
+        (s.network?.routeNotes().map((note) => `Warning: ${note}. `).join('') ?? '') +
         (s.network?.setup?.mode === 'wifi-proxy'
           ? 'Ask the user to set the iPhone\'s Wi-Fi proxy and trust the certificate (networkSetup.steps) before the app\'s requests can be listed; after the session, to turn the proxy off (networkSetup.undo). '
           : '') +

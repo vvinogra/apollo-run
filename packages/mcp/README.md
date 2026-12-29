@@ -501,10 +501,12 @@ an Android device attached with `adb connect` or wireless debugging, `biometric`
   that holds a device). The device comes from the pool the runs use, so a run and the host session
   never hold one device at once: a device a run of this server leases is refused (`list_devices`
   marks it `inUse: run`), and acquire picks another matching device when one is free. A device
-  locked by another process is waited for. `acquire_device` gives up after 180 s, or after 480 s when
-  it may lease an iOS simulator, whose driver waits up to 300 s for its runner to launch; what
-  `APOLLO_READINESS_TIMEOUT_MS` raises the driver's readiness budget above 60 s is added to both. It
-  sends no progress: a client with a shorter request timeout cancels it first. A session ends on `release_device`,
+  locked by another process is waited for, at most 180 s. From when `acquire_device` holds a device,
+  its driver has 180 s to start, or 480 s on an iOS simulator, where it waits up to 300 s for its
+  runner to launch; what `APOLLO_READINESS_TIMEOUT_MS` raises the driver's readiness budget above
+  60 s is added to both. A client that asks for progress is told every 10 s what the call is doing:
+  one with a shorter request timeout keeps the call only if it starts that timeout again at each
+  notification. A session ends on `release_device`,
   after 10 minutes without a host tool call on the session (`save_as_test` alone does not count), or at shutdown (before the pool's release,
   which also waits for a session that was already being given back); a call on an ended session
   says why it ended, and `release_device` on one still being given back resolves once it is. One `observe_device` or `act_on_device` runs at a time per session,
@@ -583,7 +585,8 @@ an Android device attached with `adb connect` or wireless debugging, `biometric`
   mitmdump or touching the device proxy, and keeps them (at most 2,000 per session). It returns
   method, URL (also through the token patterns), status (0: no response), time, sizes and response
   type, since the last `act_on_device` call (default), the previous `get_network_requests` call (`last_read`) or the session
-  began; capture problems are in `warnings`, and so is what a result left out (requests over
+  began; capture problems are in `warnings` (with adb's server on another computer, also that the app's
+  `localhost` leads to the computer running apollo-run, which `acquire_device`'s `next` says first), and so is what a result left out (requests over
   `limit`, requests the session no longer keeps). mitmdump is spawned with a stdin pipe
   the server holds: if the server dies, even by SIGKILL, mitmdump exits. `release_device` stops
   the capture, resets the proxy and deletes the CA (Android) and every capture file. Without

@@ -27,6 +27,7 @@ import {
   hostAddonArgs,
   LiveFlowReader,
   NETWORK_HAR_FILE,
+  REMOTE_ADB_CAPTURE_WARNING,
   RunNetworkCapture,
   writeFaultRules,
   writeProxyAuthFile,
@@ -173,6 +174,8 @@ export class HostNetworkCapture {
   #faults: FaultRule[] = [];
   /** iOS: how the traffic reaches mitmdump, and its fixed port. */
   readonly #ios: IosCapturePlan | undefined;
+  /** The device is reached through an adb server on another computer. */
+  readonly #remoteAdbServer: boolean;
   readonly #flows: LiveFlowReader;
 
   private constructor(
@@ -184,6 +187,7 @@ export class HostNetworkCapture {
   ) {
     this.#faultsFile = faultsFile;
     this.#ios = ios;
+    this.#remoteAdbServer = driver.remoteAdbServer ?? false;
     this.#flows = new LiveFlowReader(path.join(dir, FLOWS_FILE));
     if (ios) this.#port = ios.port;
     const attach = driver.attachProxy?.bind(driver);
@@ -317,6 +321,11 @@ export class HostNetworkCapture {
   /** The servers (`host:port`) whose TLS connections passed through undecrypted. */
   httpsServers(): string[] {
     return Object.keys(this.#segment ? this.#segment.httpsNotCaptured((t) => t) : this.#passed);
+  }
+
+  /** What the capture cannot reach as the app meant it, for as long as it lasts: nothing as a rule. */
+  routeNotes(): string[] {
+    return this.#remoteAdbServer ? [REMOTE_ADB_CAPTURE_WARNING] : [];
   }
 
   /**

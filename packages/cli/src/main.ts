@@ -21,10 +21,10 @@ import { RUN_FLAGS } from './run-flags.js';
 export { EXIT_USAGE, UsageError, type Output };
 export { USAGE };
 
-/** Where SIGINT/SIGTERM come from (process by default). */
+/** Where SIGINT/SIGTERM/SIGHUP come from (process by default). */
 export interface SignalSource {
-  on(signal: 'SIGINT' | 'SIGTERM', listener: (signal: NodeJS.Signals) => void): unknown;
-  off(signal: 'SIGINT' | 'SIGTERM', listener: (signal: NodeJS.Signals) => void): unknown;
+  on(signal: 'SIGINT' | 'SIGTERM' | 'SIGHUP', listener: (signal: NodeJS.Signals) => void): unknown;
+  off(signal: 'SIGINT' | 'SIGTERM' | 'SIGHUP', listener: (signal: NodeJS.Signals) => void): unknown;
 }
 
 /** A device pool; `releaseAll` (LocalDevicePool) is called when the run ends. */

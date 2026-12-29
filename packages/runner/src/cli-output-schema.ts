@@ -118,7 +118,7 @@ export const RunResult = z
         'The exit code of the command: 0 every test passed, 1 a test failed, 2 a usage or configuration error, 3 an infrastructure error (a device, driver, install or provider), '
         + '4 the run was stopped (its cost limit, or a cancel). When several apply, the first of 2, 4, 3, 1 wins.',
       ),
-    cancelled: z.boolean().describe('Whether the run was cancelled (Ctrl-C or SIGTERM).'),
+    cancelled: z.boolean().describe('Whether the run was cancelled (Ctrl-C, SIGTERM or SIGHUP).'),
     totals: z
       .strictObject({
         tests: count().describe('Every test of the run: `passed` + `failed` + `errors` + `skipped`.'),

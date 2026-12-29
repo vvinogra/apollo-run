@@ -457,6 +457,46 @@ test('device reset: a test cancelled by Ctrl-C resets its device', async (t) => 
   assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
 });
 
+test('SIGHUP cancels the run as Ctrl-C does, and a terminal that sends it again does not force the exit', async (t) => {
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
+  const log: string[] = [];
+  let cleaned = false;
+  w.deps.createPool = ({ signals }) => loggingPool(log, (app) => {
+    const stack = new CleanupStack();
+    stack.add('runner', () => { cleaned = true; });
+    signals.register(stack);
+    const perform = app.perform.bind(app);
+    // A closing terminal can send it twice: from the shell, then from the kernel.
+    app.perform = async (a, s) => { w.signals.emit('SIGHUP', 'SIGHUP'); w.signals.emit('SIGHUP', 'SIGHUP'); await perform(a, s); };
+  });
+  assert.equal(await main(['run'], w.deps), 4, w.stderr.text + w.stdout.text);
+  assert.ok(cleaned, 'the drivers cleaned up at the signal');
+  assert.deepEqual(w.exits, []);
+  assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
+});
+
+test('a run goes on when its terminal hung up and writing to it fails', async (t) => {
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
+  let hungUp = false;
+  // As Node's stream of a terminal that is gone: the write returns, and the stream errs afterwards.
+  const terminal = (): EventEmitter & { write(text: string): void } => Object.assign(new EventEmitter(), {
+    write(this: EventEmitter): void {
+      if (hungUp) process.nextTick(() => this.emit('error', Object.assign(new Error('write EIO'), { code: 'EIO' })));
+    },
+  });
+  const [stdout, stderr] = [terminal(), terminal()];
+  Object.assign(w.deps, { stdout, stderr });
+  const log: string[] = [];
+  w.deps.createPool = () => loggingPool(log, (app) => {
+    const perform = app.perform.bind(app);
+    app.perform = async (a, s) => { hungUp = true; w.signals.emit('SIGHUP', 'SIGHUP'); await perform(a, s); };
+  });
+  assert.equal(await main(['run'], w.deps), 4);
+  assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
+  // Any other failure to write still ends the command as before.
+  assert.throws(() => stderr.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })), /EPIPE/);
+});
+
 test('device reset: a timed-out attempt is reset before the retry leases a device', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': 'name: A\ntimeout_s: 0.2\nsteps:\n  - Tap Next\n' });
   const log: string[] = [];

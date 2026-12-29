@@ -86,7 +86,7 @@ One of three tests failed, after a retry:
 | `message` | string | The run in one sentence, for a log line: `3 tests: 2 passed, 1 failed`. For a person: its wording may change. |
 | `outcome` | one of `passed`, `failed`, `config_error`, `infra_error`, `stopped` | The run's outcome, the name of `exitCode`: `passed` (0), `failed` (1), `config_error` (2), `infra_error` (3), `stopped` (4). |
 | `exitCode` | number | The exit code of the command: 0 every test passed, 1 a test failed, 2 a usage or configuration error, 3 an infrastructure error (a device, driver, install or provider), 4 the run was stopped (its cost limit, or a cancel). When several apply, the first of 2, 4, 3, 1 wins. |
-| `cancelled` | boolean | Whether the run was cancelled (Ctrl-C or SIGTERM). |
+| `cancelled` | boolean | Whether the run was cancelled (Ctrl-C, SIGTERM or SIGHUP). |
 | `totals` | object | How many tests ended how. The same numbers as `totals` in `summary.json`. |
 | `totals.tests` | integer | Every test of the run: `passed` + `failed` + `errors` + `skipped`. |
 | `totals.passed` | integer | Tests that passed, the flaky ones included. |
@@ -452,7 +452,7 @@ plan, with three more fields:
 | `push_not_delivered` | A warning: a push step without android_action passed on Android, but only the shell posted a notification; the app never received the push. | none (a warning) | no |
 | `load_warning` | A warning: a test file loaded, but a step of it does less than it reads like, such as a flow call that checks nothing on a platform, or the run's platform refuses it. | none (a warning) | no |
 | `teardown_failed` | A warning: a test's teardown did not pass; the test's own result stands. | none (a warning) | no |
-| `cancelled_by_signal` | The run was cancelled (Ctrl-C or SIGTERM) before it finished. | 4 | yes |
+| `cancelled_by_signal` | The run was cancelled (Ctrl-C, SIGTERM or SIGHUP) before it finished. | 4 | yes |
 | `cost_limit_reached` | The run reached its cost limit before it finished. | 4 | no |
 
 Notes:

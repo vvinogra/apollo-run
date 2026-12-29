@@ -22,12 +22,15 @@ class SettledReadTest {
         val cancelAt: Long = Long.MAX_VALUE,
         val captures: Boolean = true,
         val treeWaitsForQuiet: Boolean = false,
+        val treeMs: Long = 60,
     ) : SettledScreen<FakeScreen.Frame, String, String> {
         class Frame(val shows: String, var released: Boolean = false)
 
         var clock = 0L
         val frames = mutableListOf<Frame>()
         val treeLimits = mutableListOf<Long>()
+        /** When each quiet check was asked, and how long it was given to answer. */
+        val quietLimits = mutableListOf<Pair<Long, Long>>()
 
         private fun lastEvent() = events.filter { it <= clock }.maxOrNull() ?: -1_000_000L
         override fun now() = clock
@@ -41,7 +44,17 @@ class SettledReadTest {
             }
             return true
         }
-        override fun quietSince(since: Long) = lastEvent() < since
+        /**
+         * As StableObserver asks UiAutomation: the answer comes at once when nothing came since, and
+         * else after sleeping for as long as the last event came after [since], cut at the limit.
+         */
+        override fun quietSince(since: Long, limitMs: Long): Boolean {
+            quietLimits += clock to limitMs
+            val last = lastEvent()
+            if (last < since) return true
+            clock += minOf(last - since + 10, limitMs)
+            return false
+        }
         override fun capture(): Frame? {
             if (!captures) return null
             val frame = Frame(pixels(clock))
@@ -60,7 +73,7 @@ class SettledReadTest {
         override fun readTree(maxWaitMs: Long): String {
             treeLimits += maxWaitMs
             if (treeWaitsForQuiet) waitForIdle(500, minOf(maxWaitMs, 10_000))
-            return tree(clock).also { clock += 60 }
+            return tree(clock).also { clock += treeMs }
         }
         override fun encode(frame: Frame): String {
             check(!frame.released) { "encoded a released frame" }
@@ -154,7 +167,7 @@ class SettledReadTest {
         for (pixels in listOf<(Long) -> String>({ "home" }, { "frame $it" })) {
             val screen = FakeScreen(pixels, events = (0L..120_000L step 100).toList(), treeWaitsForQuiet = true)
             observe(screen, capMs = 5_000)
-            // Each of the two reads waits its half second.
+            // The read between the frames waits its half second; a last read does not wait.
             assertTrue("took ${screen.clock} ms", screen.clock < 6_500)
         }
     }
@@ -167,6 +180,62 @@ class SettledReadTest {
             val screen = FakeScreen(switchAt(last + 400), switchAt(last), (0L..last step 100).toList(), treeWaitsForQuiet = true)
             val r = observe(screen, capMs = cap)
             assertTrue("cap $cap: stable with screenshot ${r.screenshot} and tree ${r.tree}", !r.stable || r.screenshot == r.tree)
+        }
+    }
+
+    @Test
+    fun aScreenDrawnAfterABurstOfEventsIsNotSettledWithTheOldPictureAndTheNewElements() {
+        // A tap's events end at 170 ms, the new screen's elements are there from the first one, and it
+        // is drawn at 740 ms: later than the half second that is promised. Asking whether anything came
+        // since the first frame takes as long as the last event came after it, and in that time it is
+        // drawn.
+        val events = listOf(50L, 80, 110, 140, 170)
+        val r = observe(FakeScreen(switchAt(740), switchAt(50), events, treeWaitsForQuiet = true))
+        assertTrue(r.stable)
+        assertEquals("new", r.screenshot)
+        assertEquals("new", r.tree)
+    }
+
+    @Test
+    fun aSingleReadingOfAChangingScreenTakesLessThanASecond() {
+        // The last look of a failing assertion: no time to settle, and it is given one second in all.
+        val screen = FakeScreen({ "frame $it" }, events = (0L..60_000L step 100).toList(), treeWaitsForQuiet = true)
+        assertFalse(observe(screen, capMs = 1).stable)
+        assertTrue("took ${screen.clock} ms", screen.clock < 1_000)
+    }
+
+    @Test
+    fun onlyTheFirstMatchingPairIsAskedAboutForLonger() {
+        // A tap's burst: the first pair matches and events came since it. With a second to spare in
+        // the cap that pair is asked about for longer; every other question gets its 100 ms.
+        for ((cap, patient) in listOf(5_000L to true, 1_000L to false)) {
+            val events = listOf(50L, 80, 110, 140, 170)
+            val screen = FakeScreen(switchAt(740), switchAt(50), events, treeWaitsForQuiet = true)
+            observe(screen, capMs = cap)
+            val asked = screen.quietLimits
+            assertEquals("cap $cap: $asked", patient, asked.first().second > 100)
+            for ((at, limit) in asked) assertTrue("asked at $at of $cap: $limit", limit == 100L || limit == cap - at - 1_000)
+            assertEquals("cap $cap: $asked", 100L, asked.last().second)
+        }
+    }
+
+    @Test
+    fun aScreenThatRepaintsAndThenStopsStillSettles() {
+        // Eleven repaints, the last one about 2.6 s in, as a screen that loads in steps draws.
+        for (phase in 0L until 245L step 5) {
+            val repaints = (0 until 11).map { phase + it * 245L }
+            val shows: (Long) -> String = { t -> "paint ${repaints.count { it <= t }}" }
+            val screen = FakeScreen(shows, events = repaints, treeWaitsForQuiet = true, treeMs = 150)
+            assertTrue("first repaint at $phase", observe(screen).stable)
+        }
+    }
+
+    @Test
+    fun updatesMoreThanHalfASecondApartDoNotKeepAStillScreenUnsettled() {
+        for (period in 510L..1_000L step 10) for (phase in 0L until period step 50) {
+            val events = (phase..12_000L step period).toList()
+            val screen = FakeScreen({ "still" }, events = events, treeWaitsForQuiet = true, treeMs = 250)
+            assertTrue("every $period ms from $phase", observe(screen).stable)
         }
     }
 

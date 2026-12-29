@@ -162,7 +162,7 @@ fun typeIntoClearedField(field: TypedField, value: String, log: (String) -> Unit
  *
  * Nothing is judged while the field still changes, so keys that are late are not typed again. A field
  * that holds keys of the text before or after the whole text got them twice, and is set to the text; so is, after a second typing, one that
- * holds a start of the text and then all of it but one key.
+ * holds a start of the text and then all of it but one or two keys.
  *
  * A text with a line break is never typed again, as the break may have sent what came before it. It goes
  * in in one go (pasted or set), so no key is lost, and what the field made of it is left so. A field that
@@ -477,14 +477,27 @@ private class Typing(
             val there = rest == value || (part.length == limit && rest.length >= at && value.startsWith(rest))
             there && isSubsequence(part.take(at), value)
         } || (part.startsWith(value) && isSubsequence(part.substring(value.length), value)) ||
-            (typedAgain && startThenAllButOne(part))
+            (typedAgain && (startThenAllBut(part, lost = 1, least = 1) || startThenAllButTwo(part)))
     }
 
-    /** The start of a first try that arrived ahead of a second one, which lost a key. */
-    private fun startThenAllButOne(part: String): Boolean {
-        val at = part.length - (value.length - 1)
-        return at in 1..value.length && value.startsWith(part.take(at)) && isSubsequence(part.substring(at), value)
+    /**
+     * The start of a first try, at least [least] keys of it, that arrived ahead of a second one, which
+     * lost [lost] keys.
+     */
+    private fun startThenAllBut(part: String, lost: Int, least: Int): Boolean {
+        val at = part.length - (value.length - lost)
+        return at in least..value.length && value.startsWith(part.take(at)) && isSubsequence(part.substring(at), value)
     }
+
+    /**
+     * A field can hold as much for reasons of its own, so more is asked with two keys lost: two keys of
+     * the first try, and letters or digits that differ from the text's, not only marks. Nor may the rest
+     * be a start of the text: a field that adds a country code, a year or a label of its own and cuts the
+     * end reads the same as a second try that lost its last two keys.
+     */
+    private fun startThenAllButTwo(part: String) = value.length >= 5 && startThenAllBut(part, lost = 2, least = 2) &&
+        !value.startsWith(part.takeLast(value.length - 2)) &&
+        part.filter(Char::isLetterOrDigit) != value.filter(Char::isLetterOrDigit)
 
     /** Sets the text over one that has keys of it twice; the field reads [full] by now. */
     private fun setOnce(part: String, full: String) {

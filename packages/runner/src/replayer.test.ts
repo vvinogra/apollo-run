@@ -1621,7 +1621,10 @@ test('typing that nothing was seen to take is not a replay hit: the live agent j
       const asked = JSON.stringify(r.requests[0]).replaceAll('\\', '');
       assert.match(asked, /this step already did it, replayed from an earlier run/);
       assert.match(asked, /no field that takes input, is to be seen/);
-      assert.equal(r.res.cache!.healQueued, 0, 'what the keys did is in doubt: the entry is not healed');
+      // What the keys did is in doubt, so the path is not stored as it went: a passing run drops the entry
+      // (the next one records it), a failing one leaves it.
+      assert.equal(r.res.cache!.healQueued, 0);
+      assert.equal(cachedSteps(store).length, status === 'passed' ? 0 : 1, type);
     }
   }
 });

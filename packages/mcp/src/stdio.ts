@@ -46,6 +46,11 @@ export interface StdioDeps extends Omit<ServerBaseDeps, 'inflight' | 'closeTimeo
    * of the drivers the server's own device pool creates.
    */
   hurryDrivers?: () => void;
+  /**
+   * What the device releases have not put back or stopped, said before an exit that does not wait for
+   * them. Default: `sharedSignalCleanup().whatIsLeft()`.
+   */
+  whatIsLeft?: () => string[];
 }
 
 export interface StdioOptions extends CreateServerOptions {
@@ -166,6 +171,9 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
         finish(exitCode);
       })();
     };
+    const sayWhatIsLeft = (): void => {
+      for (const line of (deps.whatIsLeft ?? (() => sharedSignalCleanup().whatIsLeft()))()) log(`warning: ${line}`);
+    };
     const onSignal = (code: number, name: ShutdownSignal): void => {
       // A closing terminal sends SIGHUP twice (the shell, then the kernel): one request.
       if (name === 'SIGHUP') {
@@ -175,6 +183,7 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
       if (!stopping) return stop(code, name);
       if (hurry.signal.aborted) {
         log(`${name} again; exiting now`);
+        sayWhatIsLeft();
         finish(code);
         return;
       }
@@ -186,6 +195,7 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
       hurry.abort(new Error('a signal during the shutdown'));
       hurryTimer = setTimeout(() => {
         log(`the releases did not finish within ${RELEASE_ON_EXIT_MS} ms; exiting anyway`);
+        sayWhatIsLeft();
         finish(code);
       }, RELEASE_ON_EXIT_MS);
     };

@@ -7,15 +7,36 @@ import { rerunningSignalled } from '@apollo-run/security';
  */
 export type Disposer = () => Promise<void> | void;
 
+export interface LeftOver { name: string; why: string }
+
 export class CleanupStack {
   private entries: { name: string; fn: Disposer }[] = [];
   private running: Promise<Error[]> | null = null;
+  private readonly underWay: string[] = [];
+  private readonly failed: LeftOver[] = [];
 
   /** `abortOnRun` is aborted before any disposer runs, so in-flight setup stops creating resources. */
   constructor(private readonly abortOnRun?: AbortController) {}
 
   get size(): number { return this.entries.length; }
   names(): string[] { return this.entries.map((e) => e.name); }
+
+  /** For a process about to exit: the disposers that failed, then those that have not finished. */
+  leftOver(): LeftOver[] {
+    return [...this.failed, ...[...this.underWay, ...this.names().reverse()].map((name) => ({ name, why: 'not finished' }))];
+  }
+
+  private async dispose(name: string, fn: Disposer): Promise<void> {
+    this.underWay.push(name);
+    try {
+      await rerunningSignalled(() => fn());
+    } catch (e) {
+      this.failed.push({ name, why: e instanceof Error ? e.message : String(e) });
+      throw e;
+    } finally {
+      this.underWay.splice(this.underWay.indexOf(name), 1);
+    }
+  }
 
   /** Register a disposer; returns a function that unregisters it without running it. */
   add(name: string, fn: Disposer): () => void {
@@ -29,7 +50,7 @@ export class CleanupStack {
     const idx = this.entries.map((e) => e.name).lastIndexOf(name);
     if (idx < 0) return;
     const [entry] = this.entries.splice(idx, 1);
-    await rerunningSignalled(() => entry?.fn());
+    if (entry) await this.dispose(entry.name, entry.fn);
   }
 
   /** Run all disposers in reverse order. Never throws; returns the errors. Concurrent calls share one run. */
@@ -41,7 +62,7 @@ export class CleanupStack {
       while (this.entries.length > 0) {
         const entry = this.entries.pop()!;
         try {
-          await rerunningSignalled(() => entry.fn());
+          await this.dispose(entry.name, entry.fn);
         } catch (e) {
           errors.push(new Error(`cleanup ${entry.name}: ${e instanceof Error ? e.message : String(e)}`, { cause: e }));
         }
@@ -67,6 +88,7 @@ export class SignalCleanup {
   private readonly stacks = new Set<CleanupStack>();
   private installed = false;
   private readonly kills = new Set<() => void>();
+  private readonly tellers = new Set<() => string[]>();
   private handling: Promise<void> | null = null;
   private readonly listener = (signal: NodeJS.Signals): void => { void this.handle(signal); };
 
@@ -110,6 +132,17 @@ export class SignalCleanup {
   atExit(kill: () => void): () => void {
     this.kills.add(kill);
     return () => { this.kills.delete(kill); };
+  }
+
+  /** `tell` lists what a release of its owner has not put back or stopped. Returns its removal. */
+  tellsWhatIsLeft(tell: () => string[]): () => void {
+    this.tellers.add(tell);
+    return () => { this.tellers.delete(tell); };
+  }
+
+  /** For a process about to exit: what the releases under way have not put back or stopped. */
+  whatIsLeft(): string[] {
+    return [...this.tellers].flatMap((tell) => tell());
   }
 
   /** Right before the process exits: kills what a cleanup has not ended yet. It waits for nothing. */

@@ -52,9 +52,9 @@ test('android: rotation settings are put back, and one that was never set is del
   await driver.perform({ type: 'rotate', orientation: 'landscape' });
   assert.equal(rpc.methods().filter((m) => m === 'setOrientation').length, 1);
   await driver.dispose();
-  assert.deepEqual(changes(host.adbCommands(), /^shell settings (put|delete)/), [
-    'shell settings delete system user_rotation', 'shell settings put system accelerometer_rotation 1',
-  ]);
+  // Once through the living driver's session, and again once the driver is stopped.
+  const put = ['shell settings delete system user_rotation', 'shell settings put system accelerometer_rotation 1'];
+  assert.deepEqual(changes(host.adbCommands(), /^shell settings (put|delete)/), [...put, ...put]);
 });
 
 /** An Android driver whose stored locale list follows what `setLocale` last wrote. */
@@ -239,6 +239,22 @@ test('ios simulator: a runner that died before release is replaced, so the orien
   rpc.on('setOrientation', () => { gone(); return { success: true, orientation: 'Portrait' }; });
   await driver.dispose();
   assert.equal(host.spawned.filter((c) => c.args.includes('--console')).length, 2);
+});
+
+test('ios simulator: a port another session took before release does not keep the orientation from being put back (appolo-n2y.85)', async () => {
+  const { driver, rpc, host } = makeIos();
+  await driver.start();
+  await driver.perform({ type: 'rotate', orientation: 'landscape' });
+  // Refused until a new one is connected: another session's driver answers on the port.
+  const connects = rpc.connects;
+  const refused = (): void => { if (rpc.connects === connects) throw Object.assign(new Error('UNAUTHENTICATED'), { code: 16 }); };
+  rpc.on('getDriverInfo', () => { refused(); return { success: true, protocolVersion: 'apollo.driver/1', platform: '', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: rpc.deviceId ?? UDID }; });
+  rpc.on('setOrientation', () => { refused(); return { success: true, orientation: 'Portrait' }; });
+  const orientations = (): number => rpc.calls.filter((c) => c.method === 'setOrientation').length;
+  const before = orientations();
+  await driver.dispose();
+  assert.equal(host.spawned.filter((c) => c.args.includes('--console')).length, 2);
+  assert.equal(orientations() - before, 1, 'the driver is replaced before the restore, not after it is refused');
 });
 
 test('ios simulator: release starts no driver when it has nothing to put back through one', async () => {

@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -165,8 +165,15 @@ test('Android: ObserveWhenStable settles on the device with a tolerant frame com
   assert.match(observer, /uiAutomation\.waitForIdle\(idleMs, timeoutMs\)/);
   assert.match(observer, /SettledRead\(DeviceScreen\(/, 'the tree is read between two matching frames (SettledReadTest.kt)');
   assert.match(observer, /abs\(a\[i\] - b\[i\]\) > CELL_THRESHOLD/);
-  assert.match(observer, /waitForIdle = false/, 'the hierarchy read skips the second idle wait');
+  assert.match(observer, /maxQuietWaitMs = min\(maxWaitMs, /, 'a read waits for a quiet screen no longer than the cap leaves');
   assert.match(read(android, 'grpc/DriverState.kt'), /"observe_when_stable"/);
+});
+
+test("Android: no source sets UiAutomator's idle timeout, one for the whole process", () => {
+  // Two settle waits at once each set it around their own reads, and could get each other's limit.
+  const sources = readdirSync(android, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.kt'));
+  assert.ok(sources.includes(join('action', 'StableObserver.kt')), 'found the driver sources');
+  assert.deepEqual(sources.filter((f) => /setWaitForIdleTimeout|waitForIdleTimeout\s*=[^=]/.test(read(android, f))), []);
 });
 
 test('iOS: ObserveWhenStable settles on the device (tolerant thumbnails) and is advertised; overlays probed in one query', () => {

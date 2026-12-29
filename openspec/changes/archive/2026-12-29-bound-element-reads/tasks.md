@@ -5,5 +5,5 @@
 
 ## 2. Tests
 
-- [x] 2.1 A JVM check that nothing in the driver sets the process-wide limit
+- [x] 2.1 A source check that nothing in the driver sets the process-wide limit
 - [x] 2.2 A smoke check that times an observation and `GetHierarchy` on a screen that is never idle

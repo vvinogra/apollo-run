@@ -108,7 +108,8 @@ function installSignalHandlers(): void {
   for (const sig of FORWARDED_SIGNALS) {
     const h = (): void => onSignal(sig);
     signalHandlers.set(sig, h);
-    process.on(sig, h);
+    // First in line: a `once` listener of the application's is off the list by the time it runs.
+    process.prependListener(sig, h);
   }
 }
 

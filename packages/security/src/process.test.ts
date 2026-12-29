@@ -224,11 +224,11 @@ test('an app that handles SIGINT itself keeps control of exiting; children still
  * own and exits 7 once that ends. A command is in flight when the signal arrives. With `again` the
  * signal comes a second time while the cleanup command runs.
  */
-async function cleanUpOnSignal(sig: NodeJS.Signals, again: boolean): Promise<{ code: number | null; out: string }> {
+async function cleanUpOnSignal(sig: NodeJS.Signals, again: boolean, listen: 'on' | 'once' = 'on'): Promise<{ code: number | null; out: string }> {
   const code = `
     import { run } from ${JSON.stringify(PROCESS_URL)};
     let cleaning = false;
-    process.on(${JSON.stringify(sig)}, () => {
+    process.${listen}(${JSON.stringify(sig)}, () => {
       if (cleaning) return;
       cleaning = true;
       run(process.execPath, ['-e', 'setTimeout(() => {}, 1000)']).then((r) => {
@@ -269,3 +269,10 @@ for (const [sig, again] of [['SIGINT', false], ['SIGTERM', false], ['SIGHUP', fa
     assert.equal(r.code, 7);
   });
 }
+
+// A `once` listener is off the list by the time it runs.
+test('a once listener also counts as the app handling the signal', posix, async () => {
+  const r = await cleanUpOnSignal('SIGINT', false, 'once');
+  assert.match(r.out, /CLEANUP 0/);
+  assert.equal(r.code, 7);
+});

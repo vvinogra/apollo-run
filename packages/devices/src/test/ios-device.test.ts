@@ -741,3 +741,46 @@ test('a screen the driver read only in part is marked so', async () => {
   assert.equal('hierarchyTruncated' in await driver.observe(), false);
   await driver.dispose();
 });
+
+test('a runner that dies while release stops the apps launched in a changed language is replaced', async () => {
+  const { driver, rpc, host } = makeDevice();
+  await driver.start();
+  await driver.perform({ type: 'set_locale', locale: 'de_DE' });
+  await driver.perform({ type: 'launch_app', appId: 'com.example.app' });
+  const before = spawned(host, 'xcodebuild').length;
+  const connects = rpc.connects;
+  let broken = false;
+  const check = (): void => { if (broken && rpc.connects === connects) throw lostDriver(); };
+  rpc.on('getDriverInfo', () => { check(); return { success: true, protocolVersion: 'apollo.driver/1', platform: 'ios', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: UDID }; });
+  const killed: string[] = [];
+  rpc.on('killApp', (req) => {
+    broken = true;
+    check();
+    killed.push((req as { packageName: string }).packageName);
+    return { success: true };
+  });
+  await driver.dispose();
+  assert.deepEqual(killed, ['com.example.app']);
+  assert.equal(spawned(host, 'xcodebuild').length - before, 1);
+});
+
+test('a runner that cannot be replaced at release is tried once, however many restores need it', async () => {
+  const started: number[] = [];
+  for (const actions of [['rotate'], ['rotate', 'appearance']] as const) {
+    const { driver, rpc, host } = makeDevice();
+    rpc.on('setOrientation', () => ({ success: true, orientation: 'Landscape' }));
+    await driver.start();
+    for (const action of actions) await driver.perform(action === 'rotate' ? { type: 'rotate', orientation: 'landscape' } : { type: 'set_appearance', mode: 'dark' });
+    const before = spawned(host, 'xcodebuild').length;
+    let broken = false;
+    const lose = (): never => { broken = true; throw lostDriver(); };
+    // Every runner started from then on is lost too.
+    rpc.on('getDriverInfo', () => (broken ? lose() : { success: true, protocolVersion: 'apollo.driver/1', platform: 'ios', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: UDID }));
+    rpc.on('setOrientation', lose);
+    rpc.on('setAppearance', lose);
+    await assert.rejects(driver.dispose(), /restore orientation: /);
+    started.push(spawned(host, 'xcodebuild').length - before);
+  }
+  assert.ok(started[0]! > 0, 'it was tried');
+  assert.equal(started[1], started[0]);
+});

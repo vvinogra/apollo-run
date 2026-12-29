@@ -158,6 +158,32 @@ test('iOS runner that XCTest cannot put in the background says how to get the si
   await assert.rejects(driver.start(), { reason: 'process_exited', message: /Hint: .*xcrun simctl erase AAAA-BBBB, which deletes its apps and data/ });
 });
 
+test('the default budget still hears XCTest give up on a runner it cannot put in the background', async () => {
+  // As on an iPad simulator: the runner prints at once, XCTest gives up 30.6 s later and it exits.
+  const clock = new FakeClock();
+  const { driver, rpc, host } = makeIos({ clock, readinessTimeoutMs: 60_000, readinessPollMs: 500 });
+  const since = new Map<object, { at: number; said: boolean }>();
+  rpc.on('getHierarchy', () => {
+    const runner = host.spawned.at(-1)!;
+    let seen = since.get(runner);
+    if (!seen) {
+      since.set(runner, seen = { at: clock.now(), said: false });
+      runner.stderr.write('t =      nans Interface orientation changed to Portrait\n');
+    }
+    if (!seen.said && clock.now() - seen.at >= 30_600) {
+      seen.said = true;
+      runner.stderr.write('Failed to initialize for UI testing: Error Domain=com.apple.dt.xctest.ui-testing.error Code=10300 "Failed to background test runner within 30.0s."\n');
+    }
+    if (clock.now() - seen.at >= 31_400) runner.exit(0);
+    throw Object.assign(new Error('UNAVAILABLE'), { code: 14 });
+  });
+  const began = clock.now();
+  // The restart is cut off before XCTest gives up on it too: what the first one heard is kept.
+  await assert.rejects(driver.start(), { reason: 'grpc_unreachable', message: /Hint: .*xcrun simctl erase AAAA-BBBB/ });
+  assert.equal(since.size, 2, 'the runner is still restarted once');
+  assert.ok(clock.now() - began <= 61_000, `took ${clock.now() - began} ms`);
+});
+
 test('a started driver records how long it took to answer, and on which launch', async () => {
   for (const make of [makeAndroid, makeIos]) {
     const quick = make({ clock: new FakeClock() });
@@ -220,7 +246,7 @@ test('iOS: the time simctl takes to launch the runner does not count against the
 test('iOS: a launched runner that never answers is restarted once and fails within the budget', async () => {
   const sim = slowIos({ launchMs: 100_000, answerMs: Number.POSITIVE_INFINITY });
   const began = sim.clock.now();
-  await assert.rejects(sim.driver.start(), { reason: 'grpc_unreachable', message: /within 30s of the driver starting/ });
+  await assert.rejects(sim.driver.start(), { reason: 'grpc_unreachable', message: /within 25s of the driver starting/ });
   assert.equal(sim.runners(), 2);
   const answering = sim.clock.now() - began - 2 * 100_000;
   assert.ok(answering <= 62_000, `the launched runners had ${answering} ms of a 60000 ms budget`);

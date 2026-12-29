@@ -82,7 +82,8 @@ verifier judges them together with the last step when that is a plain-language o
 look-only step. From the waits, screens whose elements differ are kept, and of those that differ only
 in pixels (a toast drawn outside the element tree) the two newest, sent as screenshots with the one
 from before the action. The screen the action ended on is sent the same way when only its pixels
-differ. The prompt budget drops those screenshots before anything else.
+differ. The prompt budget drops those compared screenshots before anything else; the screen the action
+ended on and the newest one seen while waiting keep theirs for longer.
 The `assert:` entries are checked deterministically after that.
 
 References: `${variables.x}` and `${params.x}` are filled in when the file loads. `${secrets.x}` is
@@ -160,9 +161,10 @@ Android uses the `adb` under `ANDROID_HOME`, else under `ANDROID_SDK_ROOT`, else
 `PATH`, and `scrcpy` runs that same one. An adb server on another computer (`ADB_SERVER_HOST`,
 `ANDROID_ADB_SERVER_ADDRESS` or `ADB_SERVER_SOCKET` naming one) does not work yet: the ports
 `adb forward` and `adb reverse` open are on that computer, while the driver is reached and `scrcpy`
-listens on this one. The errors of a driver that does not answer and of a failed recording say so;
-run apollo-run on the computer the devices are on. Forwarding the driver's port here with `ssh -L`
-does not help, since apollo-run takes a port nothing listens on.
+listens on this one. `doctor` and the errors of a driver that does not answer and of a failed
+recording say so; run apollo-run on the computer the devices are on. Forwarding the driver's port
+here with `ssh -L` does not help, since apollo-run takes a port nothing listens on. Any way of
+writing this computer (`localhost`, `127.1`, `[::1]`) counts as this computer.
 
 How a device is chosen:
 

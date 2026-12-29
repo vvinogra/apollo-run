@@ -91,6 +91,12 @@ export interface VerifyInput {
    * `before` is then sent with its screenshot too, so a message drawn on both is known to be old.
    */
   drawn?: readonly Observation[];
+  /** Whether `before` is sent with its screenshot when `drawn` is given (default true). */
+  beforeScreenshot?: boolean;
+  /** The screen after a check's own first wait, when an earlier step's waits came before it (ActionScreens.first). */
+  first?: Observation;
+  /** Whether `first` is shown with its screenshot (default true). */
+  firstScreenshot?: boolean;
   /** What was done in this step, oldest first. Structured: never planner-written text. */
   history?: readonly VerifierAction[];
   platform?: Platform;
@@ -153,6 +159,7 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
   const now = format(input.observation);
   const before = input.before ? format(input.before) : undefined;
   const drawn = input.drawn ?? [];
+  const compare = drawn.length > 0 && input.beforeScreenshot !== false;
   const earlier = earlierSections(input.earlier, scrub).map((section) => `\n\n${section}`).join('');
   const head = `Goal:\n${scrub(input.goal)}\n\nExpected outcome:\n${expected}${earlier}\n\nActions taken:\n${history}`;
   const parts: MessagePart[] = [];
@@ -160,22 +167,37 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
   const paragraph = (p: string): void => { text = text ? `${text}\n\n${p}` : p; };
   const picture = (image: MessagePart): void => { parts.push({ type: 'text', text }, image); text = ''; };
   if (before) {
-    paragraph(`Screen before the last action (element list only${drawn.length ? '' : ', no screenshot'}):\n${before.text}`);
-    if (drawn.length) {
+    paragraph(`Screen before the last action (element list only${compare ? '' : ', no screenshot'}):\n${before.text}`);
+    if (compare) {
       paragraph('Screenshot before the last action:');
       picture(before.image);
     }
   }
   const earlierScreen = (obs: Observation, when: string, shot: boolean): void => {
     const shown = format(obs);
-    if (!shot) return paragraph(`Screen ${when} (element list only, no screenshot):\n${shown.text}`);
-    paragraph(`Screen ${when}:\n${shown.text}\n\nScreenshot ${when}:`);
+    // As in the planner's message: a list that is the one from before is not said again.
+    const list = shown.text === before?.text ? '(the same element list as the screen before the last action)' : shown.text;
+    if (!shot) return paragraph(`Screen ${when} (element list only, no screenshot):\n${list}`);
+    paragraph(`Screen ${when}:\n${list}\n\nScreenshot ${when}:`);
     picture(shown.image);
   };
   if (input.finished) earlierScreen(input.finished, 'when the agent finished', input.finishedScreenshot !== false);
+  if (input.first) {
+    const seen = format(input.first);
+    const shot = input.firstScreenshot !== false;
+    // Not said twice, as in the planner's message.
+    const listsNew = ![input.before, input.finished, ...(input.waits ?? []), input.observation].some((o) => o && format(o).text === seen.text);
+    if (listsNew) earlierScreen(input.first, 'after the first wait of this check', shot);
+    else if (shot) {
+      paragraph('Screenshot after the first wait of this check, which lists no new element:');
+      picture(seen.image);
+    }
+  }
   const waits = input.waits ?? [];
   waits.forEach((obs, i) => earlierScreen(obs, 'seen while waiting', input.waitScreenshot !== false && i === waits.length - 1));
   for (const obs of drawn) {
+    // Shown above with its element list.
+    if (obs === input.finished || obs === input.first) continue;
     paragraph('Screenshot from after the last action, which lists no new element:');
     picture(format(obs).image);
   }

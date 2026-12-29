@@ -334,6 +334,11 @@ export interface ActionScreens {
   drawn?: readonly Observation[];
   /** No action came first: `before` and `after` are those of a check's first wait. */
   waited?: boolean;
+  /**
+   * With `waited`, when an earlier step made those waits: the screen after the check's own first wait,
+   * which keeps its screenshot as `after` does.
+   */
+  first?: Observation;
 }
 
 export interface PlanInput {
@@ -360,12 +365,14 @@ export interface PlanInput {
   /** The turn only checks the screen (FlashStepInput.observeOnly); the planner is told so. */
   observeOnly?: boolean;
   /** With observeOnly: the screens around the last action of the step before (FlashStepInput.ended). */
-  ended?: Pick<ActionScreens, 'before' | 'after' | 'waits' | 'drawn' | 'waited'>;
+  ended?: Pick<ActionScreens, 'before' | 'after' | 'waits' | 'drawn' | 'waited' | 'first'>;
   /**
    * Whether `ended.after` is shown with its screenshot (default true). False: its element list only,
    * which the context budget falls back to when the prompt would not fit otherwise.
    */
   endedScreenshot?: boolean;
+  /** Whether `ended.first` is shown with its screenshot (default true), as `endedScreenshot` for `ended.after`. */
+  firstScreenshot?: boolean;
   signal: AbortSignal;
   /** Replaces secret values with their placeholders before anything reaches the prompt. */
   scrub?: Scrub;
@@ -482,9 +489,22 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
       : [ENDED_RULE, 'before that action', 'that action ended on'];
     const before = listed(input.ended.before);
     const after = listed(input.ended.after);
-    const head = `${rule}\n\nScreen ${was} (element list only):\n${before.text}\n\nScreen ${end}:\n${after.text}`;
+    // A change that is only drawn leaves the list as it was: said once, the screenshots get the room.
+    const ended = after.text === before.text ? `(the same element list as the screen ${was})` : after.text;
+    const head = `${rule}\n\nScreen ${was} (element list only):\n${before.text}\n\nScreen ${end}:\n${ended}`;
     if (input.endedScreenshot === false) parts.push({ type: 'text', text: head });
     else parts.push({ type: 'text', text: `${head}\n\nScreenshot ${end}:` }, after.image);
+    const { first } = input.ended;
+    if (first) {
+      const seen = listed(first);
+      // On a dense screen a list said twice costs more than the screenshot.
+      const said = [before, after, ...[...(input.ended.waits ?? []), input.observation].map(listed)].some((o) => o.text === seen.text);
+      const list = said ? undefined : seen.text;
+      if (input.endedScreenshot === false || input.firstScreenshot === false) {
+        if (list) parts.push({ type: 'text', text: `Screen after this check's first wait (element list only):\n${list}` });
+      } else if (list) parts.push({ type: 'text', text: `Screen after this check's first wait:\n${list}\n\nScreenshot after this check's first wait:` }, seen.image);
+      else parts.push({ type: 'text', text: 'Screenshot after this check\'s first wait, which lists no new element:' }, seen.image);
+    }
     const waits = input.ended.waits ?? [];
     for (const [i, obs] of waits.entries()) {
       const seen = listed(obs);
@@ -494,7 +514,7 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
     }
     if (drawn.length) {
       parts.push({ type: 'text', text: `${DRAWN_RULE}\n\nScreenshot ${was}:` }, before.image);
-      for (const seen of drawn) if (seen !== input.ended.after) parts.push({ type: 'text', text: 'Screenshot seen while waiting since:' }, listed(seen).image);
+      for (const seen of drawn) if (seen !== input.ended.after && seen !== first) parts.push({ type: 'text', text: 'Screenshot seen while waiting since:' }, listed(seen).image);
     }
   }
   if (input.previousObservation) {

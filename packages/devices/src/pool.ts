@@ -426,6 +426,8 @@ export class LocalDevicePool implements DevicePool {
   private closing = false;
   /** Aborted by releaseAll: cancels drivers still being created. */
   private readonly shutdown = new AbortController();
+  /** Releases under way; releaseAll waits for them too. */
+  private readonly releases = new Set<Promise<void>>();
   /** Driver creations in flight; releaseAll waits for them (bounded by closeTimeoutMs). */
   private readonly creating = new Set<Promise<unknown>>();
   private discovering: { promise: Promise<DeviceInfo[]>; controller: AbortController; users: number } | undefined;
@@ -576,6 +578,16 @@ export class LocalDevicePool implements DevicePool {
     const id = this.byDriver.get(driver);
     if (id === undefined) return;
     this.byDriver.delete(driver);
+    const released = this.disposeLeased(driver, id, opts);
+    this.releases.add(released);
+    try {
+      await released;
+    } finally {
+      this.releases.delete(released);
+    }
+  }
+
+  private async disposeLeased(driver: Driver, id: string, opts: ReleaseOptions): Promise<void> {
     try {
       await driver.dispose(opts.reset ? { reset: true } : undefined);
     } catch (e) {
@@ -656,7 +668,8 @@ export class LocalDevicePool implements DevicePool {
   }
 
   /**
-   * Shut the pool down: release every lease. From then on, waiting and new acquires fail with
+   * Shut the pool down: release every lease, and wait for the releases already under way. From then
+   * on, waiting and new acquires fail with
    * `PoolClosedError`, and freed devices are not handed to anyone. Drivers still being created
    * are cancelled (their signal aborts) and awaited, up to `closeTimeoutMs`, so they give their
    * device and lock back before this returns. The pool cannot be reopened.
@@ -670,6 +683,7 @@ export class LocalDevicePool implements DevicePool {
     const cap = new Promise<void>((r) => { timer = setTimeout(r, this.opts.closeTimeoutMs ?? 5_000); });
     try {
       await Promise.all([
+        Promise.allSettled([...this.releases]), // taken before the releases below add to it
         Promise.allSettled([...this.byDriver.keys()].map((d) => this.release(d))),
         Promise.race([inFlight, cap]),
       ]);

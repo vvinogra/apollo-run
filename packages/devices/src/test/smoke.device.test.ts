@@ -72,7 +72,7 @@ test('smoke: Android emulator', { skip: !android && 'set APOLLO_SMOKE_ANDROID=<s
       // In the CI log: how much of the call was waiting for the screen, and what came after it.
       quiet.diagnostic(`waited ${waitedMs} ms of ${totalMs} ms, stable=${stable}, ${polls} screenshots`);
       // The whole call, not `waitedMs`: that leaves out the tree read when the screen settles.
-      assert.ok(totalMs >= 35_000, `answered after ${totalMs} ms`);
+      assert.ok((totalMs ?? 0) >= 35_000, `answered after ${totalMs} ms`);
       // Waited on the device, in one call: a driver that says it cannot is polled by the host instead.
       assert.ok((driver as unknown as { hasCapability(name: string): boolean }).hasCapability('observe_when_stable'));
     });

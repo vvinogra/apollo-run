@@ -846,8 +846,10 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
 
   for (const note of buildNotes) stderr.write(`warning: ${scrub(note)}\n`);
   // Before anything runs, and in a dry run: steps that will pass but do less than they read like.
-  // Each is said once: without a run platform, the refused steps are known only test by test.
-  const warned = new Set<string>();
+  // Each line is printed once, and reported for every test it is true of, once: without a run
+  // platform, the refused steps are known only test by test.
+  const printed = new Set<string>();
+  const reported = new Set<string>();
   const warnSteps = (tests: readonly CompiledTest[], on: Parameters<typeof stepWarnings>[2]): { testId: string; message: string }[] => {
     const added: { testId: string; message: string }[] = [];
     if (!workspace) return added;
@@ -858,10 +860,14 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
       for (const w of stepWarnings([t], workspace.root, on)) {
         const message = `${w.file}: ${w.message}`;
         const line = `warning: ${scrub(printable(message))}\n`;
-        if (warned.has(line)) continue;
-        warned.add(line);
-        stderr.write(line);
-        if (!onAny.has(message)) added.push({ testId: t.id, message });
+        if (!printed.has(line)) {
+          printed.add(line);
+          stderr.write(line);
+        }
+        const key = JSON.stringify([t.id, message]);
+        if (onAny.has(message) || reported.has(key)) continue;
+        reported.add(key);
+        added.push({ testId: t.id, message });
       }
     }
     return added;

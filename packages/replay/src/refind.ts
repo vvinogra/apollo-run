@@ -14,7 +14,8 @@ export type Screen = { width: number; height: number };
  * `point`: where an action aimed at the node's centre (tap, long press, drag source, pinch) lands:
  * the centre of the node's bounds clipped to the screen, as the live grounder taps (`visibleCentre`).
  */
-export type RefindResult = { ok: true; node: UiNode; point: Point } | { ok: false; reason: string };
+/** `absent`: no element matched at all, so a later look at the screen may find one. */
+export type RefindResult = { ok: true; node: UiNode; point: Point } | { ok: false; reason: string; absent?: true };
 
 export interface RefindOptions {
   /**
@@ -82,7 +83,7 @@ export function refind(selector: CachedSelector, hierarchy: readonly UiNode[], o
       && (selector.label === undefined || n.label === selector.label)
       && (selector.hint === undefined || n.hint === selector.hint)
       && (selector.role === undefined || n.role === selector.role));
-    if (matches.length === 0) return { ok: false, reason: `no visible element matches ${describe(selector)}` };
+    if (matches.length === 0) return { ok: false, reason: `no visible element matches ${describe(selector)}`, absent: true };
     if (matches.length === 1) found = matches[0];
     else if (hintOnly) {
       // Indices are unique in a hierarchy: at most one node is at the stored index and holds the point.
@@ -108,7 +109,7 @@ export function refind(selector: CachedSelector, hierarchy: readonly UiNode[], o
   } else {
     if (!options.sameScreen) return { ok: false, reason: 'the selector has no id, text, label or hint and the screen differs' };
     const at = live.find((n) => n.index === selector.index && (selector.role === undefined || n.role === selector.role));
-    if (!at || !options.point || !inside(options.point, at.bounds)) return { ok: false, reason: `no visible element matches ${describe(selector)} at the recorded point` };
+    if (!at || !options.point || !inside(options.point, at.bounds)) return { ok: false, reason: `no visible element matches ${describe(selector)} at the recorded point`, absent: true };
     found = at;
   }
   if (!found) return { ok: false, reason: `no visible element matches ${describe(selector)}` };

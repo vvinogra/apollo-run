@@ -8,7 +8,7 @@ import type { CostMeter } from '@apollo-run/providers';
 import { FakeApp, SHOP_APP, fakeLlm, loginApp, reply, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
 import { CACHE_SCHEMA_VERSION, MemoryReplayCache, parseCacheFile, refind, stepKeys, type CacheScope, type CachedStep, type PutResult, type ReplayCache } from '@apollo-run/replay';
 import { SecretVault, type CompiledTest, type ResolvedStep } from '@apollo-run/spec';
-import type { StepAction } from '@apollo-run/agent';
+import type { FlashEvent, StepAction } from '@apollo-run/agent';
 import type { Driver, DriverAction, StableObservation, UiNode } from '@apollo-run/devices';
 import { RunBudget, type Clock, type RunBudgetConfig } from './budget.js';
 import { formatBudgetSummary, runBudgetReport, testBudgetReport } from './budget-report.js';
@@ -85,11 +85,10 @@ interface Run { res: TestResult; calls: number; requests: unknown[]; events: Tes
 async function run(
   t: CompiledTest,
   planner: FakeStep[],
-  input: Partial<RunTestInput> & { budgetConfig?: RunBudgetConfig; runSignal?: AbortSignal; verifier?: FakeStep[]; /** Gets `finish` when the sink's finish is called. */ trace?: string[] } = {},
+  input: Partial<RunTestInput> & { /** The clock of a `budget` passed in: the one driven. */ clock?: FakeClock; budgetConfig?: RunBudgetConfig; runSignal?: AbortSignal; verifier?: FakeStep[]; /** Gets `finish` when the sink's finish is called. */ trace?: string[] } = {},
   app: FakeApp = new FakeApp(counterApp()),
 ): Promise<Run> {
-  const clock = new FakeClock();
-  const { budgetConfig, runSignal, verifier, trace, ...rest } = input;
+  const { clock = new FakeClock(), budgetConfig, runSignal, verifier, trace, ...rest } = input;
   const budget = new RunBudget({ clock, ...(budgetConfig ? { config: budgetConfig } : {}), ...(runSignal ? { signal: runSignal } : {}) }).startTest(t);
   let calls = 0;
   const requests: unknown[] = [];
@@ -772,6 +771,36 @@ test('replay never taps a hidden or off-screen duplicate: with the visible targe
   assert.deepEqual(performed, [{ type: 'tap', target: { x: 540, y: 670 } }]);
 });
 
+test('a target that draws after the screen was judged settled is looked for again', async () => {
+  const spinner: UiNode = { index: 9, role: 'progress', bounds: { x: 500, y: 100, width: 80, height: 80 }, enabled: true, children: [] };
+  // The first two looks hold no button.
+  const late = stubDriver((call) => (call < 2 ? [spinner] : [button(NEXT, {})]));
+  const seen: FlashEvent[] = [];
+  const hit = await replayStep({ entry: entryOf([nextTapAction()]), driver: late.driver, signal: new AbortController().signal, maxActions: 10, appIds: [SHOP_APP], onEvent: (e) => seen.push(e) });
+  assert.equal(hit.kind, 'hit', hit.kind === 'miss' ? hit.reason : '');
+  assert.deepEqual(late.performed, [{ type: 'tap', target: probe.centre('next') }]);
+  // The first look, the one the target was found on, and the one after the tap.
+  assert.equal(seen.filter((e) => e.type === 'observe').length, 3);
+
+  const never = stubDriver([spinner]);
+  const started = Date.now();
+  const miss = await replayOn(never.driver, [nextTapAction()]);
+  assert.match(miss.kind === 'miss' ? miss.reason : '', /no visible element matches id "next"/);
+  assert.ok(Date.now() - started >= 2_000, `looked for ${Date.now() - started} ms`);
+  assert.deepEqual(never.performed, []);
+
+  // A later look that shows another app is judged as the first would be: this step may not leave.
+  const left = stubDriver([spinner]);
+  let looks = 0;
+  const app: Driver = {
+    ...left.driver,
+    waitForStable: async () => ({ ...await left.driver.waitForStable(), ...(looks++ ? { foregroundApp: 'com.other' } : {}) }),
+  };
+  const out = await replayOn(app, [nextTapAction()]);
+  assert.match(out.kind === 'miss' ? out.reason : '', /is not a test app/);
+  assert.equal(looks, 2);
+});
+
 test('an id-only cached selector whose single match is elsewhere is a miss', async () => {
   const tap = { action: { type: 'tap' as const, target: { x: 900, y: 350 } }, selector: { id: 'delete', role: 'button', index: 7 }, before: 'a', after: 'b' };
   const { driver, performed } = stubDriver([button(7, { id: 'delete', text: undefined, bounds: { x: 800, y: 1200, width: 200, height: 100 } })]);
@@ -1393,11 +1422,12 @@ test('self-heal: nothing is written when sink.finish throws', async () => {
 test('self-heal: nothing is written when budget.dispose() throws', async () => {
   const { store, before } = await greenCounter(HEAL_TEXTS);
   const tc = compiled(HEAL_TEXTS.map(step));
-  const budget = new RunBudget({ clock: new FakeClock() }).startTest(tc);
+  const clock = new FakeClock();
+  const budget = new RunBudget({ clock }).startTest(tc);
   const dispose = budget.dispose.bind(budget);
   budget.dispose = () => { dispose(); throw new Error('dispose failed'); };
   const trace: string[] = [];
-  await assert.rejects(run(tc, [tapTen(), done(), failStep()], { budget, cache: { store, appVersion: '1' }, trace }, bothRenamed()), /dispose failed/);
+  await assert.rejects(run(tc, [tapTen(), done(), failStep()], { budget, clock, cache: { store, appVersion: '1' }, trace }, bothRenamed()), /dispose failed/);
   assert.deepEqual(trace, ['finish'], 'the result was still reported');
   assert.deepEqual([...store.raw.values()], before, 'the queued heal is not written');
 });

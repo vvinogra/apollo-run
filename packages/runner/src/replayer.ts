@@ -21,6 +21,7 @@ import {
 import { frontApp, type Driver, type DriverAction, type Observation, type Point, type StableObservation, type UiNode } from '@apollo-run/devices';
 import { refind, sameScreen, scalePoint, type CachedAction, type CachedStep, type Screen } from '@apollo-run/replay';
 import { containsSecretPlaceholder } from '@apollo-run/spec';
+import { systemClock, type Clock } from './budget.js';
 
 /**
  * The replayer (openspec/specs/replay-cache, "Replay without LLM"; task 1.3 of the archived change
@@ -87,6 +88,8 @@ export interface ReplayStepInput {
   onActionScreens?: (screens: ActionScreens) => void;
   /** Passed to every `driver.waitForStable` (the step's own settings, as the live loop gets them). */
   stable?: { pollMs?: number; capMs?: number };
+  /** Times the looks for a target that is not on the screen. Default the real clock. */
+  clock?: Clock;
 }
 
 export type ReplayStepOutcome =
@@ -177,6 +180,10 @@ const POINTED = new Set<StepAction['type']>(['tap', 'long_press', 'swipe', 'drag
 const unsettled = (obs: Observation): boolean => (obs as Partial<StableObservation>).stable === false;
 const sameRect = (a: UiNode['bounds'], b: UiNode['bounds']): boolean => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 
+/** How long a cached target that is on no element is looked for again: a dialog can draw just after the screen settled. */
+const ABSENT_TARGET_MS = 2_500;
+const ABSENT_POLL_MS = 500;
+
 const textOf = (a: StepAction): string | undefined => (a.type === 'input_text' ? a.text : a.type === 'deep_link' ? a.url : undefined);
 
 class Miss extends Error {
@@ -185,9 +192,24 @@ class Miss extends Error {
   }
 }
 
+/** The miss a later look may not repeat: nothing on the screen matched the selector. */
+class AbsentTarget extends Miss {}
+
+/** `ms` on `clock`, ended by the signal with its reason. */
+function pause(clock: Clock, ms: number, signal: AbortSignal): Promise<void> {
+  // A real clock's timers are unref'd: without this the process could exit mid-wait.
+  const keepAlive = clock.real ? setInterval(() => {}, 2 ** 31 - 1) : undefined;
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const onAbort = (): void => { clock.clearTimeout(timer); reject(signal.reason); };
+    const timer = clock.setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  }).finally(() => clearInterval(keepAlive));
+}
+
 /** Replay `input.entry` on the device. Resolves to a hit, a miss (with what was performed) or an abort; never rejects. */
 export async function replayStep(input: ReplayStepInput): Promise<ReplayStepOutcome> {
-  const { entry, driver, signal } = input;
+  const { entry, driver, signal, clock = systemClock } = input;
   const policy = flashPolicy({ ...(input.appIds ? { appIds: input.appIds } : {}), ...(input.leaveApp ? { allow: { allowLeaveApp: true } } : {}) });
   const allowed = policy.appIds ?? [];
   const actions: ResolvedAction[] = [];
@@ -214,14 +236,41 @@ export async function replayStep(input: ReplayStepInput): Promise<ReplayStepOutc
     for (const [i, cached] of entry.actions.entries()) {
       signal.throwIfAborted();
       const what = `action ${i + 1} (${cached.action.type})`;
-      if (outside(obs) && !(cached.action.type === 'launch_app' && allowed.includes(cached.action.appId))) {
-        const app = `the foreground app ${JSON.stringify(frontApp(obs))} is not a test app`;
-        if (!input.leaveApp) throw new Miss(`${what}: ${app}`);
-        if (POINTED.has(cached.action.type) && !cached.selector) throw new Miss(`${what}: ${app} and the action has no selector`);
+      /** The action as `seen` takes it: a miss when the screen is not one it may be sent on. */
+      const aim = (seen: Observation): ReturnType<typeof rebuild> => {
+        if (outside(seen) && !(cached.action.type === 'launch_app' && allowed.includes(cached.action.appId))) {
+          const app = `the foreground app ${JSON.stringify(frontApp(seen))} is not a test app`;
+          if (!input.leaveApp) throw new Miss(`${what}: ${app}`);
+          if (POINTED.has(cached.action.type) && !cached.selector) throw new Miss(`${what}: ${app} and the action has no selector`);
+        }
+        const problem = cachedActionProblem(cached.action, policy);
+        if (problem) throw new Miss(`${what}: ${problem}`);
+        return rebuild(cached, entry, seen, what);
+      };
+      let rebuilt: ReturnType<typeof rebuild>;
+      try {
+        rebuilt = aim(obs);
+      } catch (err) {
+        if (!(err instanceof AbsentTarget)) throw err;
+        // Looked for again for a short while; the miss of the last look if it never shows.
+        let miss = err;
+        let found: ReturnType<typeof rebuild> | undefined;
+        const until = clock.now() + ABSENT_TARGET_MS;
+        while (!found && clock.now() < until) {
+          await pause(clock, ABSENT_POLL_MS, signal);
+          const seen = await stable();
+          try {
+            found = aim(seen);
+            obs = seen;
+          } catch (again) {
+            if (!(again instanceof AbsentTarget)) throw again;
+            miss = again;
+          }
+        }
+        if (!found) throw miss;
+        input.onEvent({ type: 'observe', observation: obs, hash: screenshotHash(obs) });
+        rebuilt = found;
       }
-      const problem = cachedActionProblem(cached.action, policy);
-      if (problem) throw new Miss(`${what}: ${problem}`);
-      let rebuilt = rebuild(cached, entry, obs, what);
       if (POINTED.has(cached.action.type) && unsettled(obs)) {
         // Not settled: look again; the target must hold still between the two observations.
         const again = await stable();
@@ -336,7 +385,7 @@ function rebuildPoints(cached: CachedAction, entry: CachedStep, obs: Observation
   /** The re-found node and where an action aimed at it lands (its bounds' centre clipped to the screen). */
   const find = (point?: Point): { node: UiNode; at: Point } => {
     const found = refind(cached.selector!, obs.hierarchy, { screen: size, ...(point ? { point } : {}), sameScreen: same });
-    if (!found.ok) throw new Miss(`${what}: ${found.reason}`);
+    if (!found.ok) throw new (found.absent ? AbsentTarget : Miss)(`${what}: ${found.reason}`);
     return { node: found.node, at: found.point };
   };
   const rawOnly = (): void => {

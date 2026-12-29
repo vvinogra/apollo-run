@@ -885,9 +885,10 @@ test('the warnings about steps a platform refuses are in the reports, from --pla
     const w = await world(t, files);
     const result = await w.run({ paths: ['one.yaml', 'two.yaml'], ...(platform ? { platform } : {}) }, { pool: iosPool().pool });
     const warnings = result.problems.filter((p) => p.warning);
-    assert.deepEqual(warnings.map((p) => [p.code, p.testId]), [['load_warning', 'one']], `--platform ${platform}`);
+    // Both tests share the flow: each has the warning, once.
+    assert.deepEqual(warnings.map((p) => [p.code, p.testId]).sort(), [['load_warning', 'one'], ['load_warning', 'two']], `--platform ${platform}`);
     assert.match(warnings[0]!.message, /^\.apollo\/flows\/offline\.yaml: line 2: this step fails on iOS /);
-    assert.match(await readFile(path.join(w.root, 'artifacts', 'summary.md'), 'utf8'), /### Warnings\n\n- one: .*this step fails on iOS/);
+    assert.match(await readFile(path.join(w.root, 'artifacts', 'summary.md'), 'utf8'), /### Warnings\n\n- (one|two): .*this step fails on iOS.*\n- (one|two): .*this step fails on iOS/);
     assert.match(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8'), /this step fails on iOS/);
   }
 });

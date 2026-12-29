@@ -88,6 +88,10 @@ test('Android: session token interceptor, device id echoed, keyboard check sees 
   assert.doesNotMatch(actions, /if \(state == "allow"\) "grant" else "revoke", packageName, perm\)\s*\n\s*if \(out\.contains\("Exception"\) && !out\.contains\("has not requested permission"\)\) errors\.add\("\$perm: \$\{out\.trim\(\)\}"\)\s*\n\s*\}/);
 });
 
+test('Android: hiding the keyboard does not go through UiDevice.pressBack and its 10 s wait', () => {
+  assert.doesNotMatch(read(android, 'action/ApolloActions.kt'), /uiDevice\.pressBack\(/);
+});
+
 test('iOS: loopback only, session token interceptor, udid reported', () => {
   const server = read(ios, 'GrpcDriverServer.swift');
   assert.doesNotMatch(server, /host: "0\.0\.0\.0"/);

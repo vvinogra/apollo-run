@@ -68,9 +68,9 @@ GRADLE_USER_HOME=$(mktemp -d) ./gradlew --no-daemon --rerun-tasks --continue --w
   app:assembleDebug app:assembleDebugAndroidTest sample:assembleDebug build app:fetchHostTools
 ```
 
-The command ends with one lint error from the sample app, which is expected: `build` is there for
-what release builds and lint download, and `--continue` runs the other tasks anyway. A task it does
-not run, such as a connected test, can still ask for a file the list lacks.
+`build` is there for what release builds and lint download, and `--continue` runs the other tasks
+even if lint fails. A task the command does not run, such as a connected test, can still ask for a
+file the list lacks.
 
 `app:fetchHostTools` adds protoc, its gRPC plugin and aapt2 for Linux, macOS and Windows: a build
 on one of them fetches only its own. A new Android plugin version also needs the new aapt2 version
@@ -186,7 +186,7 @@ Android:
   `UiDevice.getWindowRoots` waits up to 10 s first, on a setting for the whole process. A plain
   read gives the wait 2 s; a settle wait gives what its cap leaves, at least 500 ms between two
   frames, and nothing to the last read of a screen that did not settle.
-- Toasts are not listed as elements, and `ApAccessibilityListener` is not started: Android
+- Toasts are not listed as elements, and the driver does not listen for them: Android
   sends the toast event even for a toast it then fails to draw, with no bounds and no word of
   when it goes.
 - `SetLocale` borrows the shell's `WRITE_SETTINGS` as well as
@@ -198,6 +198,12 @@ Android:
   delivered (`UiDevice.pressHome`/`pressBack` returned false when no window event
   followed, e.g. Home on the home screen); Home then waits up to 3 s for the
   launcher to be in front when the launcher is known.
+- On a screen that is never idle `Back` and `launch_app` take 10 s or more, in `UiDevice`'s wait
+  for a quiet screen. It stays: with a wait of 5 s, an app that ignores Back while it loads lost
+  the key and the driver reported success, and an app that crashed 7 s after its first window
+  passed `launch_app`. `Home`, which no app sees, and the Back that hides the keyboard, whose
+  effect the driver checks, wait 5 s at most. `press_key` does not come here: the host sends it
+  with `adb shell input keyevent`.
 - Hierarchy nodes carry `is_checked` only when the node is checkable (the original
   sent `false` on every node), plus `is_checkable`, `is_editable` and
   `hint_text` (API 26+); an empty field that shows its hint reports no text.

@@ -76,6 +76,7 @@ export async function discoverAndroid(adb: Adb, signal?: AbortSignal, opts: { ti
       return '';
     });
   const out: DeviceInfo[] = [];
+  const far = adb.remoteHost !== undefined ? { remoteAdbHost: adb.remoteHost } : {};
   for (const d of list) {
     const state: DeviceInfo['state'] = d.state === 'device' ? 'ready' : d.state === 'unauthorized' ? 'unauthorized' : 'offline';
     let osVersion = '';
@@ -88,10 +89,10 @@ export async function discoverAndroid(adb: Adb, signal?: AbortSignal, opts: { ti
       let kind = kindOf(d.serial);
       if (kind === 'physical' && ((await prop(d.serial, 'ro.boot.qemu')) === '1' || (await prop(d.serial, 'ro.kernel.qemu')) === '1')) kind = 'emulator';
       const booted = await prop(d.serial, 'sys.boot_completed');
-      out.push({ id: d.serial, platform: 'android', kind, name, osVersion, state: booted === '1' ? state : 'booting' });
+      out.push({ id: d.serial, platform: 'android', kind, name, osVersion, state: booted === '1' ? state : 'booting', ...far });
       continue;
     }
-    out.push({ id: d.serial, platform: 'android', kind: kindOf(d.serial), name, osVersion, state });
+    out.push({ id: d.serial, platform: 'android', kind: kindOf(d.serial), name, osVersion, state, ...far });
   }
   return out;
 }

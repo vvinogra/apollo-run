@@ -39,6 +39,10 @@ const Device = z.object({
   osVersion: z.string(),
 });
 
+const remoteAdbReason = (host: string): string =>
+  `adb's server counts as on another computer (${host}): if it is one, Android tests cannot drive or record this device, since \`adb forward\` opens ` +
+  'the driver\'s port there. Run apollo-run on that computer; if the server is on this one, name it `localhost`.';
+
 export const listDevicesTool = defineTool({
   name: 'list_devices',
   title: 'List devices',
@@ -69,16 +73,22 @@ export const listDevicesTool = defineTool({
     return {
       devices: devices
         .filter((d) => !input.platform || d.platform === input.platform)
-        .map((d) => ({
-          id: d.id,
-          platform: d.platform,
-          kind: d.kind,
-          name: d.name,
-          osVersion: d.osVersion,
-          state: d.state ?? 'ready',
-          stateReason: d.stateReason ?? null,
-          inUse: host?.device.id === d.id ? ('host' as const) : leased.has(d.id) ? ('run' as const) : null,
-        })),
+        .map((d) => {
+          // Not shown as ready: its driver's port is opened on the adb server's computer. A device
+          // that is not ready anyway keeps its own state and reason, and one the host session
+          // drives was reached after all.
+          const far = (d.state ?? 'ready') === 'ready' && host?.device.id !== d.id ? d.remoteAdbHost : undefined;
+          return {
+            id: d.id,
+            platform: d.platform,
+            kind: d.kind,
+            name: d.name,
+            osVersion: d.osVersion,
+            state: far !== undefined ? 'needs_action' : (d.state ?? 'ready'),
+            stateReason: far !== undefined ? remoteAdbReason(far) : (d.stateReason ?? null),
+            inUse: host?.device.id === d.id ? ('host' as const) : leased.has(d.id) ? ('run' as const) : null,
+          };
+        }),
       hostSession: host ? { session: host.id, device: host.device.id } : null,
     };
   },

@@ -2016,3 +2016,28 @@ test('host-agent: a driver that takes 230 s to start is leased on an iOS simulat
   await call(w, 'release_device', { session });
   await refused(w, 'acquire_device', { app: SHOP_APP, device: 'emulator-5554' }, /the driver of emulator-5554 did not start within 180 s/);
 });
+
+test('host-agent: a device behind an adb server on another computer is not listed as ready, and a reachable one is preferred', async (t) => {
+  const far = { id: 'emulator-5554', platform: 'android' as const, kind: 'emulator' as const, name: 'Pixel', osVersion: '14', state: 'ready' as const, remoteAdbHost: '10.0.0.2' };
+  const near = { id: 'SIM-1', platform: 'ios' as const, kind: 'simulator' as const, name: 'iPhone', osVersion: '18', state: 'ready' as const };
+  const w = await world(t, { '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n' }, { devices: [far, near] });
+  const listed = await call<{ devices: { id: string; state: string; stateReason: string | null }[] }>(w, 'list_devices', {});
+  assert.deepEqual(listed.out.devices.map((d) => [d.id, d.state]), [['emulator-5554', 'needs_action'], ['SIM-1', 'ready']]);
+  assert.match(listed.out.devices[0]!.stateReason ?? '', /another computer \(10\.0\.0\.2\).*cannot drive.*`adb forward`.*localhost/s);
+  assert.equal(listed.out.devices[1]!.stateReason, null);
+  const picked = await call<{ device: { id: string } }>(w, 'acquire_device', {});
+  assert.equal(picked.out.device.id, 'SIM-1');
+});
+
+test('host-agent: acquire_device still tries a device behind a server that counts as remote, as its name may reach this computer', async (t) => {
+  const far = { id: 'emulator-5554', platform: 'android' as const, kind: 'emulator' as const, name: 'Pixel', osVersion: '14', state: 'ready' as const, remoteAdbHost: 'my-mac.local' };
+  const w = await world(t, {}, { devices: [far] });
+  for (const args of [{}, { device: 'emulator-5554' }]) {
+    const got = await call<{ session: string; device: { id: string } }>(w, 'acquire_device', args);
+    assert.equal(got.out.device.id, 'emulator-5554');
+    // Its session drives it, so it was reached: not called undrivable meanwhile.
+    const listed = await call<{ devices: { state: string; stateReason: string | null; inUse: string | null }[] }>(w, 'list_devices', {});
+    assert.deepEqual(listed.out.devices.map((d) => [d.state, d.stateReason, d.inUse]), [['ready', null, 'host']]);
+    await call(w, 'release_device', { session: got.out.session });
+  }
+});

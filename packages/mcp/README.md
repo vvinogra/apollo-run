@@ -183,7 +183,7 @@ The order is the one `tools/list` uses: the two always-on tools, then the `tests
 | `answer_run` | tests | Answer the question a run waits on when the calling agent is its model; returns the next question or the end | destructive, open-world |
 | `stop_run` | tests | Cancel a run gracefully (current step is cut short, reports are written) | not destructive, idempotent, closed-world |
 | `inspect_trace` | tests | One test attempt of a run, step by step: verdicts and their source, actions, cache use, cost, the screen a step saw, its screenshot (optionally inline) | read-only, idempotent, closed-world |
-| `list_devices` | device | Android devices and emulators, iOS simulators and devices: state, why not ready, and whether a run or the host session uses them | read-only, idempotent, closed-world |
+| `list_devices` | device | Android devices and emulators, iOS simulators and devices: state, why not ready, and whether a run or the host session uses them. A device of an adb server on another computer is `needs_action`, not ready; `acquire_device` prefers any other, and still tries it when there is none | read-only, idempotent, closed-world |
 | `acquire_device` | device | Host-agent mode: lease a device for `observe_device` / `act_on_device` (from the runs' pool); returns a session id | destructive (the device log buffer, the device proxy), closed-world |
 | `observe_device` | device | The session's screen: the agent's compact element list, and the screenshot as an image when asked for or when it tells more than the list (with its pixel size and the scale to screen units); `changes: true` returns only the elements added, re-indexed (`moved`, with their new index) and removed since the previous observation (the whole list on a new screen) | read-only, closed-world |
 | `act_on_device` | device | One action of the planner's schema (`action`), or up to 10 run in order (`actions`), each one flat object (`type` and its fields; an element by `[index]` or a point), under the planner's policy; returns a fresh observation | destructive, open-world |
@@ -855,7 +855,7 @@ shell (`--json` prints the report as JSON), with `user-config` in place of `mcp-
 | `node` | Node.js older than 22.12 (fail) |
 | `workspace`, `env-files` | No workspace (warn), `apollo.config.yaml` does not parse (fail), an env file does not load (fail), a secret's variable is unset (warn: the secret and variable names) |
 | `models` | No model configured (warn: `apollo-run run` needs one, this server does not), a role's provider key is unset (fail: the variable's name), the models config does not load (fail) |
-| `adb`, `android-sdk` | adb missing, failing or timing out (platform-tools install or `adb kill-server`); `ANDROID_HOME` unset or without an emulator (warn) |
+| `adb`, `android-sdk` | adb missing, failing or timing out (platform-tools install, or `adb kill-server` for a server on this computer); `ANDROID_HOME` unset or without an emulator (warn) |
 | `android-devices` | None connected, or none ready: unauthorized (accept the prompt), offline, booting; listed per device |
 | `android-driver` | The driver APKs are not built (`scripts/build-drivers-android.sh`), or no checksum is pinned |
 | `scrcpy` | Missing or failing (warn: no video) |

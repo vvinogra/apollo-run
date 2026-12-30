@@ -274,7 +274,7 @@ export interface DriverReadiness {
   ms: number;
   /** How much of `ms` the system took to bring up the process that answered. Absent: not measured. */
   launchMs?: number | undefined;
-  /** Launches it took: 1, or 2 after a restart. */
+  /** Launches it took: 1, or 2 after a restart (3 on an iOS simulator whose SpringBoard was restarted and refused the second). */
   attempts: number;
 }
 

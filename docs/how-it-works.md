@@ -207,6 +207,11 @@ can grant it in a plain-language step, with `--allow set-permissions`); a simula
 not set to an earlier one; images added to the iOS gallery stay, as do the app's own data and the
 capture's root certificate on a simulator; and a process that is killed outright restores nothing.
 
+A system dialog left open on an iOS simulator, such as a permission prompt a killed run never answered,
+blocks the driver there. The next run closes it by restarting the simulator's home screen, which adds
+about 40 s to its start, and resets the permission so the app asks again; one that cannot be reset is a
+warning. On a real iPhone or iPad, answer the dialog yourself.
+
 Permission names (the `set_permissions` action) mean the same on both platforms where the platform has
 the permission. A name it lacks fails the action and lists the names it takes. Real iPhones cannot set
 permissions.

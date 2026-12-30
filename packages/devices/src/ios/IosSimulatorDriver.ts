@@ -30,6 +30,7 @@ import { apnsPayload, assertPushContent } from '../core/push.js';
 import { ImageStage } from '../core/image.js';
 import { Simctl, SIMCTL_PRIVACY } from './simctl.js';
 import { AppMetadataError, readIosAppMetadata, validateIosApp } from './app-metadata.js';
+import { blockedByDialog, clearLeftoverDialog, refusedByOldSpringBoard } from './leftover-dialog.js';
 import { foregroundLookupOrder } from './springboard.js';
 import { launchFailure, xctestOpenFailure } from './launch-failure.js';
 
@@ -195,8 +196,10 @@ export class IosSimulatorDriver extends GrpcDriverBase {
    * Launch the runner and wait for a real hierarchy read, with one restart on
    * failure. Both attempts share one readiness budget, which counts the time a
    * launched runner has had to answer, not the launches (`launchTimeoutMs` bounds
-   * those), so this fails with a named cause. Then the runner's identity is
-   * checked and it is told the installed app ids.
+   * those), so this fails with a named cause. A system dialog that kept the
+   * runner from starting is closed before the restart, and a launch that still
+   * reached the old SpringBoard is made once more. Then the runner's
+   * identity is checked and it is told the installed app ids.
    */
   private async startAndAwaitReady(signal: AbortSignal): Promise<void> {
     const started = this.clock.now();
@@ -215,17 +218,33 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       if (upAt === null && e.reason !== 'process_exited') throw e;
       const remaining = this.readinessTimeoutMs - (upAt === null ? 0 : this.clock.now() - upAt);
       if (remaining <= 0) throw e;
+      const blocked = blockedByDialog(this.runnerLog.recent(20));
       // Said by this runner: the restart may be cut off before XCTest says it again.
       const hint = this.runnerExitHint();
       await this.stopRunner();
       signal.throwIfAborted();
+      // If it cannot be closed, the restart is still worth a try: XCTest gets past some dialogs then.
+      const restorePermissions = blocked
+        ? await clearLeftoverDialog(this.simctl, this.udid, { signal, clock: this.clock }).catch(() => undefined) : undefined;
       attempts = 2;
-      this.spawnRunner();
       try {
-        await this.awaitReady(signal, remaining);
+        signal.throwIfAborted();
+        const relaunched = this.clock.now();
+        this.spawnRunner();
+        await this.awaitReady(signal, remaining).catch(async (err: unknown) => {
+          const left = remaining - (this.clock.now() - relaunched);
+          if (!restorePermissions || left <= 0 || signal.aborted || !refusedByOldSpringBoard(this.runnerLog.recent(20))) throw err;
+          await this.stopRunner();
+          signal.throwIfAborted();
+          attempts = 3;
+          this.spawnRunner();
+          await this.awaitReady(signal, left);
+        });
       } catch (again) {
         if (!hint || !(again instanceof DriverNotReadyError) || again.reason === 'aborted' || again.message.includes(hint)) throw again;
         throw new DriverNotReadyError(again.reason, `${detailOf(again)}${hint}`, { cause: again });
+      } finally {
+        await restorePermissions?.();
       }
     }
     const { startedAt, upAt } = this.launch;
@@ -318,7 +337,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
    * open on it, a system dialog for one, and keeps its apps and data, so it comes first.
    */
   private runnerExitHint(): string {
-    if (!this.runnerLog.recent(20).some((line) => line.includes('Failed to background test runner'))) return '';
+    if (!blockedByDialog(this.runnerLog.recent(20))) return '';
     return `. Hint: shut the simulator down and boot it again (xcrun simctl shutdown ${this.udid}, then boot), as a system dialog left open can cause this; `
       + `if that does not help, erase it (xcrun simctl erase ${this.udid}, which deletes its apps and data) or use a new one`;
   }

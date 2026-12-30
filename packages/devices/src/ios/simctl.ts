@@ -82,6 +82,13 @@ export class Simctl {
     return Object.keys(JSON.parse(r.stdout) as Record<string, unknown>);
   }
 
+  /** The pid of the simulator's SpringBoard, or null while none runs. */
+  async springboardPid(udid: string, signal?: AbortSignal): Promise<number | null> {
+    const list = await this.checked(['spawn', udid, 'launchctl', 'list'], { signal, timeoutMs: 15_000 });
+    const m = /^\s*(\d+)\s+\S+\s+com\.apple\.SpringBoard\s*$/m.exec(list);
+    return m ? Number(m[1]) : null;
+  }
+
   /**
    * Resident memory (KB) of `bundleId`'s running app on simulator `udid`, or null when it is not
    * running: its pid from `simctl spawn <udid> launchctl list`, then the host's `ps -o rss= -p <pid>`
@@ -100,6 +107,26 @@ export class Simctl {
   async footprintKb(pid: number, signal?: AbortSignal): Promise<number | null> {
     const r = await this.runFn('vmmap', ['--summary', String(pid)], { signal, timeoutMs: 20_000 });
     return r.code === 0 ? parseVmmapFootprintKb(r.stdout) : null;
+  }
+
+  /**
+   * The answers apps got to their permission dialogs: `<TCC service>|<app id>` -> auth value (0:
+   * denied); a permission no one answered yet is not in it. Null when it cannot be read. simctl has
+   * no command for this, so it comes from the simulator's TCC database, a file on this Mac.
+   */
+  async permissionAnswers(udid: string, signal?: AbortSignal): Promise<Map<string, string> | null> {
+    const env = await this.run(['getenv', udid, 'SIMULATOR_SHARED_RESOURCES_DIRECTORY'], { signal, timeoutMs: 15_000 });
+    const data = env.stdout.trim();
+    if (env.code !== 0 || !data.startsWith('/')) return null;
+    const r = await this.runFn('sqlite3', ['-readonly', '-separator', '|', join(data, 'Library/TCC/TCC.db'),
+      'select service, client, auth_value from access where client_type = 0'], { signal, timeoutMs: 10_000 });
+    if (r.code !== 0) return null;
+    const answers = new Map<string, string>();
+    for (const line of r.stdout.split('\n')) {
+      const [service, app, value] = line.trim().split('|');
+      if (service && app && value) answers.set(`${service}|${app}`, value);
+    }
+    return answers;
   }
 
   async appDataContainer(udid: string, bundleId: string, signal?: AbortSignal): Promise<string> {

@@ -11,9 +11,9 @@ import { FakeHost } from '../testing/fakes.js';
 
 test('custom adb server host/port and serial are passed on every call', async () => {
   const host = new FakeHost();
-  const adb = new Adb({ adbPath: '/sdk/adb', run: host.run, env: { ANDROID_ADB_SERVER_PORT: '5099', ADB_SERVER_HOST: '10.0.0.2' } });
+  const adb = new Adb({ adbPath: '/sdk/adb', run: host.run, env: { ANDROID_ADB_SERVER_PORT: '5099', ADB_SERVER_HOST: '192.0.2.2' } });
   await adb.forceStop('R58M', 'com.example.app');
-  assert.deepEqual(host.calls[0]!.args, ['-H', '10.0.0.2', '-P', '5099', '-s', 'R58M', 'shell', 'am', 'force-stop', 'com.example.app']);
+  assert.deepEqual(host.calls[0]!.args, ['-H', '192.0.2.2', '-P', '5099', '-s', 'R58M', 'shell', 'am', 'force-stop', 'com.example.app']);
   assert.equal(host.calls[0]!.file, '/sdk/adb');
   assert.throws(() => new Adb({ serverPort: 70000 }), /invalid adb server port/);
 });
@@ -125,6 +125,12 @@ test('media push and reverse forwards use fixed argument shapes', async () => {
   }
   await adb.reverse('S', 8080);
   assert.deepEqual(host.calls.at(-1)!.args, ['-s', 'S', 'reverse', 'tcp:8080', 'tcp:8080']);
+  let printed = '41000\n';
+  host.hooks.unshift((c) => (c.args.includes('tcp:0') ? { code: 0, stdout: printed, stderr: '' } : undefined));
+  assert.equal(await adb.forwardAnyPort('S', 3000), 41000);
+  assert.deepEqual(host.calls.at(-1)!.args, ['-s', 'S', 'forward', 'tcp:0', 'tcp:3000']);
+  for (printed of ['', '0\n', '70000\n', 'error\n']) await assert.rejects(adb.forwardAnyPort('S', 3000), /did not print the port/);
+  await assert.rejects(adb.forwardAnyPort('S', 0), /invalid port/);
   // The second reverse names the same host port while the first goes, or the adb server can abort.
   const before = host.calls.length;
   await adb.removeReverse('S', 8080);
@@ -149,8 +155,28 @@ test('media push and reverse forwards use fixed argument shapes', async () => {
   host.hooks.push((c) => (c.args.includes('emu') ? { code: 1, stdout: '', stderr: 'error: no emulator' } : undefined));
   await assert.rejects(adb.emu('emulator-5554', ['network', 'status']), /no emulator/);
   assert.equal(adb.remoteServer, false);
-  assert.equal(new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_HOST: '10.0.0.2' } }).remoteServer, true);
+  assert.equal(new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_HOST: '192.0.2.2' } }).remoteServer, true);
   assert.equal(new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_HOST: '127.0.0.1' } }).remoteServer, false);
   assert.equal(new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_SOCKET: 'tcp:10.0.0.2:5037' } }).remoteServer, true);
   assert.equal(new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_SOCKET: 'tcp:localhost:5037' } }).remoteServer, false);
+  // adb's own variable for the host, as adb picks it: -H and ADB_SERVER_SOCKET win over it, -P does
+  // not, and -P makes adb pass the socket over.
+  const elsewhere = (env: NodeJS.ProcessEnv): boolean => new Adb({ adbPath: 'adb', run: host.run, env }).remoteServer;
+  const address = { ANDROID_ADB_SERVER_ADDRESS: '192.0.2.2' };
+  assert.equal(elsewhere(address), true);
+  assert.equal(elsewhere({ ANDROID_ADB_SERVER_ADDRESS: '127.0.0.1' }), false);
+  assert.equal(elsewhere({ ANDROID_ADB_SERVER_ADDRESS: 'localhost' }), false);
+  assert.equal(elsewhere({ ANDROID_ADB_SERVER_ADDRESS: '0.0.0.0' }), false, 'what a server listening on every interface is told reaches this computer');
+  assert.equal(elsewhere({ ...address, ANDROID_ADB_SERVER_PORT: '5038' }), true);
+  assert.equal(elsewhere({ ...address, ADB_SERVER_SOCKET: 'tcp:localhost:5037' }), false);
+  assert.equal(elsewhere({ ...address, ADB_SERVER_SOCKET: 'tcp:localhost:5037', ANDROID_ADB_SERVER_PORT: '5038' }), true);
+  assert.equal(elsewhere({ ...address, ADB_SERVER_HOST: '127.0.0.1' }), false);
+  // -H or -P make adb pass ADB_SERVER_SOCKET over, so the socket says nothing about where it goes.
+  const socket = { ADB_SERVER_SOCKET: 'tcp:10.0.0.2:5037' };
+  assert.equal(elsewhere({ ...socket, ANDROID_ADB_SERVER_PORT: '5038' }), false);
+  assert.equal(elsewhere({ ADB_SERVER_SOCKET: 'localfilesystem:/tmp/adb.sock', ANDROID_ADB_SERVER_PORT: '5038' }), false);
+  assert.equal(elsewhere({ ...socket, ADB_SERVER_HOST: '127.0.0.1' }), false);
+  assert.equal(elsewhere({ ...socket, ADB_SERVER_HOST: '192.0.2.3' }), true);
+  assert.equal(elsewhere({ ...socket, ...address, ANDROID_ADB_SERVER_PORT: '5038' }), true);
+  assert.equal(elsewhere({ ADB_SERVER_SOCKET: 'tcp:0.0.0.0:5037' }), false, '0.0.0.0 reaches this computer, as a socket too');
 });

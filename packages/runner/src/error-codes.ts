@@ -227,7 +227,7 @@ export const ERROR_CODES = {
   },
 
   load_warning: {
-    meaning: 'A warning: a test file loaded, but a step of it does less than it reads like, such as a flow call that checks nothing on a platform.',
+    meaning: 'A warning: a test file loaded, but a step of it does less than it reads like, such as a flow call that checks nothing on a platform, or the run\'s platform refuses it.',
     exitCode: null,
     retryable: false,
     hint: 'Fix the step the message names; "apollo-run list" shows these without running anything.',
@@ -243,7 +243,7 @@ export const ERROR_CODES = {
 
   // A stopped run.
   cancelled_by_signal: {
-    meaning: 'The run was cancelled (Ctrl-C or SIGTERM) before it finished.',
+    meaning: 'The run was cancelled (Ctrl-C, SIGTERM, SIGHUP, or the reader of its output left) before it finished.',
     exitCode: 4,
     retryable: true,
     hint: 'Run the command again; with --last-failed it runs only what did not pass or did not finish.',

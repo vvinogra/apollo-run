@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -30,7 +30,7 @@ test('Android: no java.time (API 26+) in a driver with minSdk 23', () => {
 test('Android: clearing a field without a count uses ACTION_SET_TEXT, not 100 key events', () => {
   const impl = read(android, 'grpc/DriverServiceImpl.kt');
   assert.doesNotMatch(impl, /request\.eraseCount else 100/);
-  assert.match(impl, /ApolloActions\.clearFocusedField\(\)\s*\n\s*typeChecked\(request\.value, cleared = true\)/);
+  assert.match(impl, /ApolloActions\.clearFocusedField\(\)\s*\n\s*note = typeChecked\(request\.value, cleared = true\)/);
   assert.match(impl, /\} else \{\s*\n\s*DeviceActions\.enterText\(text, false, 0\)/);
 });
 
@@ -54,7 +54,7 @@ test('Android: long text goes in whole, and a cut-off text is put right or repor
   assert.match(impl, /val field = ApolloActions\.focusedField\(\)/);
   assert.match(impl, /ApolloActions\.typeChecked\(field, value, cleared\) \{ text, replacesAll ->\s*if \(replacesAll && text\.length > DeviceActions\.INPUT_TEXT_MAX_CHARS\)/);
   // With no field focused the keys are typed, then what took focus is checked.
-  assert.match(impl, /DeviceActions\.enterText\(value, false, 0\)\s*ApolloActions\.checkWhatTookFocus\(value\)/);
+  assert.match(impl, /ApolloActions\.typeBlind\(value\) \{ DeviceActions\.enterText\(value, false, 0\) \}/);
   assert.doesNotMatch(impl, /debugLog\([^)]*request\.value\}/, 'the typed text is not logged');
   const actions = read(android, 'action/ApolloActions.kt');
   assert.match(actions, /focusedTextField\(\)\?\.takeIf \{ it == field \} \?: return null/, 'focus moved: not checked');
@@ -86,6 +86,10 @@ test('Android: session token interceptor, device id echoed, keyboard check sees 
   assert.match(actions, /shell\("dumpsys", "package", packageName\)/);
   assert.match(actions, /still not granted after pm grant/);
   assert.doesNotMatch(actions, /if \(state == "allow"\) "grant" else "revoke", packageName, perm\)\s*\n\s*if \(out\.contains\("Exception"\) && !out\.contains\("has not requested permission"\)\) errors\.add\("\$perm: \$\{out\.trim\(\)\}"\)\s*\n\s*\}/);
+});
+
+test('Android: hiding the keyboard does not go through UiDevice.pressBack and its 10 s wait', () => {
+  assert.doesNotMatch(read(android, 'action/ApolloActions.kt'), /uiDevice\.pressBack\(/);
 });
 
 test('iOS: loopback only, session token interceptor, udid reported', () => {
@@ -165,8 +169,16 @@ test('Android: ObserveWhenStable settles on the device with a tolerant frame com
   assert.match(observer, /uiAutomation\.waitForIdle\(idleMs, timeoutMs\)/);
   assert.match(observer, /SettledRead\(DeviceScreen\(/, 'the tree is read between two matching frames (SettledReadTest.kt)');
   assert.match(observer, /abs\(a\[i\] - b\[i\]\) > CELL_THRESHOLD/);
-  assert.match(observer, /waitForIdle = false/, 'the hierarchy read skips the second idle wait');
+  assert.match(observer, /maxQuietWaitMs = min\(maxWaitMs, /, 'a read waits for a quiet screen no longer than the cap leaves');
   assert.match(read(android, 'grpc/DriverState.kt'), /"observe_when_stable"/);
+});
+
+test("Android: no source sets UiAutomator's idle timeout, one for the whole process", () => {
+  // Two settle waits at once each set it around their own reads, and could get each other's limit.
+  const src = join(root, 'drivers/android/app/src');
+  const sources = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.kt'));
+  assert.ok(sources.some((f) => f.endsWith('StableObserver.kt')), 'found the driver sources');
+  assert.deepEqual(sources.filter((f) => /setWaitForIdleTimeout|waitForIdleTimeout\s*=[^=]/.test(read(src, f))), []);
 });
 
 test('iOS: ObserveWhenStable settles on the device (tolerant thumbnails) and is advertised; overlays probed in one query', () => {
@@ -201,7 +213,7 @@ test('both drivers make the taps of a repeat themselves, a short gap apart, and 
 test('iOS: input_text clear removes the old text before typing, and erase_text without a count clears the field', () => {
   const server = read(ios, 'GrpcDriverServer.swift');
   assert.match(server, /if request\.shouldEraseText \{[\s\S]{0,200}clearFocusedField\(\)[\s\S]{0,100}if !erased\.0 \{ return erased \}/);
-  assert.match(server, /request\.hasCount && request\.count > 0 \? performDeleteSync\(count: Int\(request\.count\)\) : clearFocusedField\(\)/);
+  assert.match(server, /guard request\.hasCount && request\.count > 0 else \{ return clearFocusedField\(\) \}/);
   assert.doesNotMatch(server, /Int\(request\.count\) : 100/);
   // Select all then delete, so the cursor position does not matter; an empty field is checked for.
   assert.match(server, /performShortcutSync\("a", modifiers: \.command\)/);
@@ -209,12 +221,12 @@ test('iOS: input_text clear removes the old text before typing, and erase_text w
   // Only a value of "" is taken as empty without deleting: typed text can equal the placeholder.
   assert.match(server, /if before\.value == "" \{ return \(true, ""\) \}/);
   // The field is waited for, and one that went away fails instead of reading as empty.
-  assert.match(server, /field\.waitForExistence\(timeout: 2\)/);
-  assert.match(server, /guard let snapshot = try\? field\.snapshot\(\) else \{ return nil \}/);
+  assert.match(server, /element\.waitForExistence\(timeout: 2\)/);
+  assert.match(server, /guard let snapshot = field\(\) else \{ return nil \}/);
 });
 
 test('iOS: input_text is typed through the check, and what the keyboard covers is marked', () => {
-  assert.match(read(ios, 'GrpcDriverServer.swift'), /return typeCheckedSync\(request\.value\)/);
+  assert.match(read(ios, 'GrpcDriverServer.swift'), /return noted\(typeCheckedSync\(request\.value\), taker\)/);
   assert.match(read(ios, 'Managers/XCViewHierarchyManager.swift'), /markCoveredByKeyboard\(&flattenedHierarchy, screenSize: screenSize\)/);
 });
 
@@ -235,7 +247,7 @@ test('iOS: a screen too deep for one snapshot is read in pieces and acted on, an
   assert.equal(record.match(/super\.record/g)?.length, 1);
   assert.match(record, /if ApolloActions\.opening \{ super\.record\(issue\) \}/, 'recorded failures are logged, passed on only from a launch or switch');
   const manager = read(ios, 'Managers/XCViewHierarchyManager.swift');
-  assert.match(manager, /catch let error \{\s*guard let hierarchy = DeepSnapshot\.read\(app\) else \{ throw error \}/);
+  assert.match(manager, /catch let error \{\s*if let reading = DeepSnapshot\.read\(app\) \{/);
   assert.match(read(ios, 'XCView Models/XCViewElement.swift'), /below\[index\]\.parentUUID = id/, 'a piece keeps its parent');
   // Gestures need no element (XCTest never stops looking for one it cannot find), nor does the screen size.
   const server = read(ios, 'GrpcDriverServer.swift');
@@ -247,8 +259,15 @@ test('iOS: a screen too deep for one snapshot is read in pieces and acted on, an
   assert.match(server, /settleMs: 0, intoScreen: true\)/, 'a swipe to the edge of the screen is still made');
   assert.doesNotMatch(server, /(screenSize = app|springboardApplication\))\.frame\.size/);
   // What still goes through an element says why it cannot, before touching one.
-  assert.match(server, /canFindElements\(in: app\) else \{[\s\S]{0,200}Back not available: the screen is too deep/);
-  assert.match(read(ios, 'ApolloActions.swift'), /canFindElements\(in: app\) else \{[\s\S]{0,200}cannot dismiss the keyboard/);
+  assert.match(server, /canFindElements\(in: app\) else \{ return ApolloActions\.backByTouch\(in: app\) \}/);
+  assert.match(read(ios, 'ApolloActions.swift'), /canFindElements\(in: app\) else \{ return dismissKeyboardByTouch\(in: app\) \}/);
+});
+
+test('iOS: the screen size needs no element where the private snapshot request is missing', () => {
+  // A frame of zero would filter every element out, so a screen too deep for one snapshot read empty.
+  const manager = read(ios, 'Managers/XCViewHierarchyManager.swift');
+  assert.match(manager, /DeepSnapshot\.frame\(of: app\)\?\.size \?\? wholeScreenSize\(\)/);
+  assert.match(manager, /func wholeScreenSize\(\) -> CGSize \{\s*let size: CGSize = XCUIScreen\.main\.screenshot\(\)\.image\.size\s*return CGSize\(width: size\.width\.rounded\(\), height: size\.height\.rounded\(\)\)/);
 });
 
 test('iOS: a call XCTest fails without throwing is answered as a failure', () => {
@@ -270,8 +289,60 @@ test('iOS: a call XCTest fails without throwing is answered as a failure', () =>
   assert.match(server, /failure\(of: \{ device\.orientation = target \}\)/, 'rotate');
   // A keyboard XCTest could not be asked about is not "no keyboard".
   assert.match(actions, /failure\(of: \{ up = keyboard\.exists \}\)\s*if !up && unanswered == nil/);
-  assert.match(actions, /return \(false, "cannot pinch: the screen is too deep/);
+  assert.match(actions, /return pinchByTouches\(around: center/, 'no element to pinch on a screen too deep');
   assert.match(server, /actionResponse\(result\.0, "Pinch"\)\s*if !result\.1\.isEmpty \{ response\.message = result\.1 \}/);
+});
+
+test('iOS: Return and Delete are typed as text is, which waits and can fail', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  assert.match(server, /case "enter", "return":\s*success = performEnterTextSync\(text: "\\n"\)\s*if !success \{ message = /);
+  assert.match(server, /case "delete", "backspace":\s*\(success, message\) = performDeleteSync\(count: 1\)/);
+});
+
+test('iOS: keys are refused only where there is a field to tap, and nothing is seen to take them', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  assert.match(server, /\["enter", "return", "delete", "backspace"\]\.contains\(key\) \? keyTaker\(\) : \.possible\s*if taker == \.untapped \{ return \(false, noFieldHasTheKeyboard\) \}/);
+  assert.match(server, /let noFieldHasTheKeyboard = "no field has the keyboard/);
+  // Text and a counted erase go the same way; clearing the whole field already says there is none.
+  assert.match(server, /let taker: KeyTaker = !clearsAll && sendsKeys \? keyTaker\(\) : \.possible\s*if taker == \.untapped \{ return \(false, noFieldHasTheKeyboard\) \}/);
+  assert.match(server, /return noted\(typeCheckedSync\(request\.value\), taker\)/);
+  assert.match(server, /if taker == \.untapped \{ return \(false, noFieldHasTheKeyboard\) \}\s*return noted\(performDeleteSync\(count: Int\(request\.count\)\), taker\)/);
+  // Success said of keys nothing was seen to take says so, in the words the adapter knows it by.
+  const said = /let nothingSeenToTakeKeys = "([^"]+)"/.exec(server)?.[1];
+  assert.ok(said);
+  assert.equal(said, /const IOS_UNSEEN_NOTE = '([^']+)';/.exec(read(root, 'packages/devices/src/core/base-driver.ts'))?.[1]);
+  assert.match(server, /taker == \.unseen && result\.0 && result\.1\.isEmpty \? \(true, nothingSeenToTakeKeys\) : result/);
+  const rule = /func keyTaker\(\) -> KeyTaker \{([\s\S]*?)\n\}/.exec(server)?.[1] ?? '';
+  // On a screen read in pieces nothing is certain, and asking XCTest costs seconds a query.
+  assert.match(rule, /func say\([\s\S]*?\n {4}\}\s*(?:\/\/[^\n]*\n\s*)*if XCViewHierarchyManager\.readInPieces \{ return say\(\.possible,/);
+  // With no app seen in front it is judged as the home screen, not passed as taken.
+  assert.match(rule, /let front: \(id: String, app: XCUIApplication\) = XCViewHierarchyManager\.foreground\(XCViewHierarchyManager\.availableAppIds\)\s*\?\? \(XCViewHierarchyManager\.springboardBundleId, XCViewHierarchyManager\.springboardApplication\)/);
+  // SpringBoard in front: nothing is refused there, and keys nothing is seen to take say so, but not on
+  // the home screen's search, an app of its own with the keyboard.
+  assert.match(rule, /waitForExistence[\s\S]*if springboard \{ return homeSearchHasKeyboard\(\) \? say\(\.possible, [^)]*\) : say\(\.unseen, [^)]*\) \}[\s\S]*app\.textFields/);
+  assert.match(server, /XCUIApplication\(bundleIdentifier: "com\.apple\.Spotlight"\)/);
+  assert.match(rule, /hasKeyboardFocus == true/);
+  assert.match(rule, /guard \(try\? app\.snapshot\(\)\) != nil else \{ return say\(\.possible,/);
+  assert.match(rule, /field\.waitForExistence\(timeout: 2\) \|\| keyboard\.exists \{ return say\(\.possible,[\s\S]*?springboardApplication\.keyboards\.firstMatch\.exists \{ return say\(\.possible,/);
+  // A hidden input is not in the tree: without a field to tap, nothing is certain.
+  assert.match(rule, /\[app\.textFields, app\.secureTextFields, app\.searchFields\]/);
+  assert.match(rule, /return say\(toTap \? \.untapped : \.unseen,/);
+});
+
+test('iOS: Home returns once the app that was in front has left', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  const home = server.slice(server.indexOf('private func pressHome()'), server.indexOf('private func homeSearchHasKeyboard()'));
+  assert.match(home, /press\(\.home\)[\s\S]*while front\.app\.state == \.runningForeground && Date\(\) < deadline/);
+  // Both ways to press it, and no other press that answers at once.
+  assert.equal(server.match(/pressHome\(\)/g)?.length, 3);
+  assert.equal(server.match(/press\(\.home\)/g)?.length, 1);
+});
+
+test('iOS: what a restart of the runner must not lose is kept for its session', () => {
+  const actions = read(ios, 'ApolloActions.swift');
+  for (const name of ['locale', 'appearance', 'orientation']) assert.match(actions, new RegExp(`set \\{ session\\["${name}"\\] = `), name);
+  assert.match(read(ios, 'ApolloDriverTest.swift'), /ApolloActions\.session = SessionState\(token: token, stored: UserDefaults/);
+  assert.match(read(root, 'drivers/ios/apollo-ios.xcodeproj/project.pbxproj'), /SessionState\.swift in Sources/);
 });
 
 test("iOS: the runner accepts the host's keepalive pings, or a quiet call loses its connection", () => {
@@ -283,7 +354,7 @@ test("iOS: the runner accepts the host's keepalive pings, or a quiet call loses 
 test('iOS: back taps a navigation back button, never whichever button is first', () => {
   const server = read(ios, 'GrpcDriverServer.swift');
   assert.doesNotMatch(server, /navigationBars\.buttons\.element\(boundBy: 0\)/);
-  assert.match(server, /button\.identifier == "BackButton" \|\| button\.label == "Back" \|\| flush/);
+  assert.match(server, /DeepControls\.isBackButton\(identifier: button\.identifier, label: button\.label, frame: frame, bar: edge\)/);
 });
 
 test('iOS: UNSPECIFIED puts back the orientation and appearance from before the first change', () => {
@@ -318,4 +389,48 @@ test('the protocol declares no clipboard call: no driver implements one', () => 
     [read(android, 'data/ActionRequest.kt'), /CopyText|PasteText|COPY_TEXT|PASTE_TEXT/],
     [read(ios, 'XCTest Models/ActionRequest.swift'), /CopyText|PasteText/i],
   ] as const) assert.doesNotMatch(file, pattern);
+});
+
+test('iOS: a screen too deep for queries is acted on and typed into from the tree read in pieces', () => {
+  assert.match(read(root, 'drivers/ios/apollo-ios.xcodeproj/project.pbxproj'), /DeepControls\.swift in Sources/);
+  const server = read(ios, 'GrpcDriverServer.swift');
+  // The focused field: by a query, else as the tree read in pieces has it.
+  assert.match(server, /DeepSnapshot\.focused\(inPiece: piece\) \?\? DeepSnapshot\.read\(app\)\?\.focused/, 'the piece that held it, else the whole screen');
+  assert.match(server, /guard let current = focusedElement\(in: app, nothingSeen: &nothingSeen\), let snapshot = current\(\)/);
+  // Nothing focused there and no keyboard, seen in a whole read: the keys sent say so.
+  assert.match(server, /reading\.complete \{\s*nothingSeen = !XCViewHierarchyManager\.holds\(reading\.tree, \.keyboard\)/);
+  assert.match(server, /return \(true, said\.isEmpty && nothingSeen && !left\.isEmpty \? nothingSeenToTakeKeys : said\)/);
+  const actions = read(ios, 'ApolloActions.swift');
+  // A keyboard not in a tree that holds only part of the screen is not "no keyboard".
+  assert.match(actions, /guard DeepControls\.hasKeyboard\(tree\) else \{ return reading\.complete \? \(true, ""\) : \(false, cannotTell\) \}/);
+  assert.match(actions, /static func backByTouch[\s\S]{0,200}springboardHasOverlay\(\)/, 'a system alert would take the touch');
+  assert.match(actions, /func pinchByTouches[\s\S]{0,200}springboardHasOverlay\(\)/, 'or both fingers');
+  // A read that holds part of the screen cannot say the keyboard is still up, nor that it is gone.
+  assert.match(actions, /return now\.complete \? \(true, ""\) : \(false, "cannot tell whether the keyboard was dismissed/);
+});
+
+test('iOS: what can be checked of a text with a tab or a line break is, and a field left as it was is said so', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  // Where a stretch ends is TypedText.endsCheck, which the Swift unit tests cover (ios-typed-text.test.ts).
+  assert.match(server, /let end = left\.firstIndex \{ TypedText\.endsCheck\(\$0, multiline: multiline\) \} \?\? left\.endIndex/);
+  assert.match(server, /let typed = typeChecked\(String\(left\[\.\.<end\]\), into: field\)/);
+  // The keys that move on go by themselves, and the keyboard is given time to move before the next stretch.
+  assert.match(server, /performEnterTextSync\(text: String\(left\[\.\.<next\]\)\)[\s\S]{0,200}if !left\.isEmpty \{ waitForFocusToSettle\(in: app\) \}/);
+  assert.match(server, /return \(true, unchanged \? "the field reads as it did before typing" : ""\)/);
+});
+
+test('iOS: a toolbar button inside a wrapper of no size is listed, and a hidden input is not told to be tapped', () => {
+  const manager = read(ios, 'Managers/XCViewHierarchyManager.swift');
+  assert.match(manager, /let bar = inBar \|\| hierarchy\.elementType == Int\(XCUIElement\.ElementType\.toolbar\.rawValue\)\s*if filtered && !bar \{\s*return \[\]/);
+  assert.match(manager, /return filtered && below\.isEmpty \? \[\] : \[hierarchy\] \+ below/);
+  assert.match(read(ios, 'GrpcDriverServer.swift'), /"cannot clear: no field has the keyboard that can be read; tap a field first, or, for an input the app hides, use erase_text with a count"/);
+});
+
+test('iOS: a screen read only in part says so, and what queries still reach is read when pieces cannot be', () => {
+  assert.match(read(root, 'proto/apollo/driver.proto'), /optional bool hierarchy_truncated = 10;/);
+  const server = read(ios, 'GrpcDriverServer.swift');
+  assert.equal(server.match(/\.hierarchyTruncated = /g)?.length, 3, 'every reply that carries a hierarchy');
+  const manager = read(ios, 'Managers/XCViewHierarchyManager.swift');
+  assert.match(manager, /partialRead = !reading\.complete/);
+  assert.match(manager, /let parts = reachableParts\(app\)\s*guard !parts\.isEmpty else \{ throw error \}\s*partialRead = true/);
 });

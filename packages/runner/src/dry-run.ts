@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { usableDevices, type Platform } from '@apollo-run/devices';
+import { shownDevice, usableDevices, type Platform } from '@apollo-run/devices';
 import { ROLES, resolveRoleModel } from '@apollo-run/providers';
 import { MAX_RETRIES, toPosix, type CompiledTest } from '@apollo-run/spec';
 import { DEFAULT_BUDGETS } from './budget.js';
@@ -80,6 +80,9 @@ export async function dryRunFromOptions(opts: RunFromOptions, deps: RunFromOptio
   const { cwd, env } = deps;
   const r = await resolveRun(opts, deps, { dryRun: true });
   const { scrub, workspace, plan, platform } = r;
+  // As a user is told of the devices: one behind an adb server that counts as remote is not usable,
+  // though a run still tries it (`shownDevice`).
+  const listed = r.listed && { ...r.listed, devices: r.listed.devices.map(shownDevice) };
   const problems: RunProblem[] = [...r.problems];
   let tests: readonly CompiledTest[] = r.tests;
 
@@ -94,8 +97,8 @@ export async function dryRunFromOptions(opts: RunFromOptions, deps: RunFromOptio
   // For each test the run would start: can it get its devices now?
   const checks = new Map<CompiledTest, DeviceCheck>();
   if (tests.length && !cancelled) {
-    if (r.listed) {
-      for (const test of tests) checks.set(test, deviceCheck(test, platform, opts.devices, r.listed));
+    if (listed) {
+      for (const test of tests) checks.set(test, deviceCheck(test, platform, opts.devices, listed));
       const first = [...checks.values()].find((c) => !c.usable);
       if (first && [...checks.values()].every((c) => !c.usable)) {
         problems.push({
@@ -113,7 +116,7 @@ export async function dryRunFromOptions(opts: RunFromOptions, deps: RunFromOptio
 
   if (tests.length && !cancelled) {
     if (opts.install && plan) {
-      for (const on of installPlatforms(tests, platform, opts.devices, r.listed)) {
+      for (const on of installPlatforms(tests, platform, opts.devices, listed)) {
         const file = plan.env.appFile?.[on];
         const why = file ? buildProblem(on, file, plan.env.app[on]) : undefined;
         if (why) problems.push({ kind: 'device', code: 'app_file_invalid', message: scrub(`app_file.${on} cannot be installed: ${why}`) });
@@ -165,7 +168,7 @@ export async function dryRunFromOptions(opts: RunFromOptions, deps: RunFromOptio
     }
   }
 
-  const usable = r.listed ? new Set(usableDevices(r.listed.devices, { quarantinedDevices: () => r.listed!.quarantined }).map((d) => d.id)) : undefined;
+  const usable = listed ? new Set(usableDevices(listed.devices, { quarantinedDevices: () => listed.quarantined }).map((d) => d.id)) : undefined;
   const e = plan?.env;
   const coded = problems.map((p) => resultProblem(p, scrub));
   if (cancelled) coded.push({ ...codedError('cancelled_by_signal', 'the dry run was cancelled'), testId: null, warning: false });
@@ -227,8 +230,8 @@ export async function dryRunFromOptions(opts: RunFromOptions, deps: RunFromOptio
         lastFailed: opts.lastFailed !== undefined,
       },
       artifactsDir: shownPath(r.artifactsDir, cwd),
-      devices: r.listed
-        ? r.listed.devices.map((d) => ({ id: d.id, platform: d.platform, kind: d.kind, name: d.name, state: d.state ?? 'ready', usable: usable!.has(d.id) }))
+      devices: listed
+        ? listed.devices.map((d) => ({ id: d.id, platform: d.platform, kind: d.kind, name: d.name, state: d.state ?? 'ready', usable: usable!.has(d.id) }))
         : null,
       problems: coded,
     },

@@ -130,6 +130,8 @@ export class FakeChild implements ChildHandle {
    * finalises its file and exits 0), or null for one the signal itself kills.
    */
   sigintExitCode: number | null = 0;
+  /** A process too slow to exit on SIGTERM: only SIGKILL ends it. */
+  ignoresSigterm = false;
   private code: number | null | undefined = null;
   private done = false;
   private resolveExit!: (v: { code: number | null; signal: NodeJS.Signals | null }) => void;
@@ -143,6 +145,7 @@ export class FakeChild implements ChildHandle {
   kill(signal: NodeJS.Signals = 'SIGTERM'): boolean {
     if (this.done) return false;
     this.signals.push(signal);
+    if (signal === 'SIGTERM' && this.ignoresSigterm) return true;
     if (signal === 'SIGINT' && this.sigintExitCode !== null) this.exit(this.sigintExitCode);
     else this.exit(null, signal);
     return true;
@@ -234,7 +237,7 @@ export function fakeSignals(): { signals: SignalCleanup; emitter: EventEmitter; 
 }
 
 export function testPorts(): PortAllocator {
-  return new PortAllocator({ start: 50_000, end: 50_010, isBindable: async () => true });
+  return new PortAllocator({ start: 50_000, end: 50_010, isBindable: async () => true, isListening: async () => true });
 }
 
 /** A pending wake-up on a `FakeClock` timeline: a sleep, or the signal of a `timeout()`. */

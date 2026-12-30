@@ -1,5 +1,6 @@
 import { Console } from 'node:console';
 import type { Readable, Writable } from 'node:stream';
+import { sharedSignalCleanup } from '@apollo-run/devices';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { PACKAGE_INFO } from './package-info.js';
 import { secretRedactor } from './redaction.js';
@@ -16,6 +17,9 @@ export const EXIT_SIGTERM = 143;
 
 export { DEFAULT_CLOSE_TIMEOUT_MS };
 
+/** After a signal that comes during the shutdown, how long the releases under way still get. */
+export const RELEASE_ON_EXIT_MS = 2_000;
+
 /** The signals that shut the server down. SIGHUP is the host's terminal or session going away. */
 export type ShutdownSignal = 'SIGHUP' | 'SIGINT' | 'SIGTERM';
 
@@ -25,7 +29,7 @@ export interface SignalSource {
   off(signal: ShutdownSignal, listener: () => void): unknown;
 }
 
-export interface StdioDeps extends Omit<ServerBaseDeps, 'inflight' | 'closeTimeoutMs'> {
+export interface StdioDeps extends Omit<ServerBaseDeps, 'inflight' | 'closeTimeoutMs' | 'hurry'> {
   stdin: Readable;
   /** Protocol messages only. */
   stdout: Writable;
@@ -36,6 +40,17 @@ export interface StdioDeps extends Omit<ServerBaseDeps, 'inflight' | 'closeTimeo
    * aborts it when the process crashes, just before it exits.
    */
   abort?: AbortSignal;
+  /**
+   * For a signal that comes during the shutdown: the drivers stop waiting for a hung on-device
+   * driver, so the rest is released in time. Default: `sharedSignalCleanup().hurry()`, the registry
+   * of the drivers the server's own device pool creates.
+   */
+  hurryDrivers?: () => void;
+  /**
+   * What the device releases have not put back or stopped, said before an exit that does not wait for
+   * them. Default: `sharedSignalCleanup().whatIsLeft()`.
+   */
+  whatIsLeft?: () => string[];
 }
 
 export interface StdioOptions extends CreateServerOptions {
@@ -76,7 +91,9 @@ class ObservedStdioTransport extends StdioServerTransport {
  * `EXIT_OK`. A signal resolves 128 + its number. Both protocol eras are served (2025 `initialize`
  * and 2026-07-28). Shutdown aborts every tool's signal, waits for the running tool calls to settle,
  * closes the server and resolves with the exit code; the wait and the close together are bounded
- * by `closeTimeoutMs`. A second signal resolves at once. The tools are those of `options.toolGroups`
+ * by `closeTimeoutMs`. A signal during the shutdown hurries it (the devices are released at once,
+ * within RELEASE_ON_EXIT_MS), and the one after that resolves at once; a repeated SIGHUP, which a
+ * closing terminal sends, counts as neither. The tools are those of `options.toolGroups`
  * (every group by default), the same for every connection until the process ends; a selection that
  * cannot work throws ToolGroupsError before anything is served.
  */
@@ -92,6 +109,7 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
   };
   const closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
   const shutdown = new AbortController();
+  const hurry = new AbortController();
   const inflight = new InflightCalls();
   // One for the process: runs outlive the calls that start them, and serveStdio may build two servers.
   const runs = new RunService({
@@ -100,6 +118,7 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
     home: deps.home,
     env: deps.env ?? process.env,
     shutdown: shutdown.signal,
+    hurry: hurry.signal,
     inflight,
     closeTimeoutMs,
     log,
@@ -108,11 +127,16 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
   return new Promise<number>((resolve) => {
     let stopping = false;
     let finished = false;
+    let hungUp = false;
+    // A signal during the shutdown makes the code its own.
+    let exitCode = EXIT_OK;
     let timer: NodeJS.Timeout | undefined;
+    let hurryTimer: NodeJS.Timeout | undefined;
     const finish = (code: number): void => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+      clearTimeout(hurryTimer);
       deps.stdin.off('end', onStdinClosed);
       deps.stdin.off('close', onStdinClosed);
       deps.stdin.off('error', onStdinError);
@@ -127,13 +151,14 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
     const stop = (code: number, reason: string): void => {
       if (stopping) return;
       stopping = true;
+      exitCode = code;
       log(`shutting down: ${reason}`);
       shutdown.abort(new Error(`apollo-mcp is shutting down: ${reason}`));
       // Not unref'd: it is what ends a shutdown whose tool never settles and holds no handle.
       timer = setTimeout(() => {
         const running = inflight.size > 0 ? `${inflight.size} tool call(s) still running; ` : '';
         log(`${running}shutdown did not finish within ${closeTimeoutMs} ms; exiting anyway`);
-        finish(code);
+        finish(exitCode);
       }, closeTimeoutMs);
       void (async () => {
         if (inflight.size > 0) log(`waiting up to ${closeTimeoutMs} ms for ${inflight.size} tool call(s) to finish`);
@@ -143,13 +168,36 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
         await new Promise((resolve) => setImmediate(resolve));
         // Read one macrotask after stop() at the earliest, so always after `handle` below is set.
         await handle.close().catch((err: unknown) => log(`close failed: ${describe(err)}`));
-        finish(code);
+        finish(exitCode);
       })();
     };
-    const onSignal = (code: number, name: string): void => {
+    const sayWhatIsLeft = (): void => {
+      for (const line of (deps.whatIsLeft ?? (() => sharedSignalCleanup().whatIsLeft()))()) log(`warning: ${line}`);
+    };
+    const onSignal = (code: number, name: ShutdownSignal): void => {
+      // A closing terminal sends SIGHUP twice (the shell, then the kernel): one request.
+      if (name === 'SIGHUP') {
+        if (hungUp) return;
+        hungUp = true;
+      }
       if (!stopping) return stop(code, name);
-      log(`${name} again; exiting now`);
-      finish(code);
+      if (hurry.signal.aborted) {
+        log(`${name} again; exiting now`);
+        sayWhatIsLeft();
+        finish(code);
+        return;
+      }
+      // Exiting here would leave settings changed, port forwards and the on-device driver behind.
+      // A host that closes stdin and then signals, or sends SIGINT and then SIGTERM, ends up here.
+      log(`${name} while shutting down: releasing the devices, then exiting within ${RELEASE_ON_EXIT_MS} ms`);
+      exitCode = code;
+      (deps.hurryDrivers ?? (() => sharedSignalCleanup().hurry()))();
+      hurry.abort(new Error('a signal during the shutdown'));
+      hurryTimer = setTimeout(() => {
+        log(`the releases did not finish within ${RELEASE_ON_EXIT_MS} ms; exiting anyway`);
+        sayWhatIsLeft();
+        finish(code);
+      }, RELEASE_ON_EXIT_MS);
     };
     const onStdinClosed = (): void => stop(EXIT_OK, 'stdin closed');
     const onStdinError = (err: unknown): void => stop(EXIT_OK, `stdin failed: ${describe(err)}`);

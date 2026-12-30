@@ -74,13 +74,17 @@ only ([platform-limited steps](../packages/spec/README.md#platform-limited-steps
 `expected_state` text entries are judged after every step of `steps` has run. In `flash` the planner
 judges them, in a step of their own that only looks: it may wait for the screen (at most five
 times), and any other action it asks for fails the test. When the last step is a plain-language one,
-that look is also shown the screens around the step's last action (a wait that changed nothing does
-not count as one), so a toast or snackbar that action produced still counts after it is gone. With
-`--verify-expected` the verifier judges them too. In `pro` the independent verifier judges them
-together with the last step when that is a plain-language one, else in such a look-only step. A
-verifier that judges a look-only step is also shown the screen the look's last wait changed to, so a
-message that appeared during the wait counts. The `assert:` entries are checked deterministically
-after that.
+that look is also shown the screens around the step's last action other than a wait, so a toast or
+snackbar that action produced still counts after it is gone. The screens seen while waiting since,
+in that step and in the look itself, are kept beside them, so a message that was up only during a
+wait counts too. With `--verify-expected` the verifier judges them as well. In `pro` the independent
+verifier judges them together with the last step when that is a plain-language one, else in such a
+look-only step. From the waits, screens whose elements differ are kept, and of those that differ only
+in pixels (a toast drawn outside the element tree) the two newest, sent as screenshots with the one
+from before the action. The screen the action ended on is sent the same way when only its pixels
+differ. The prompt budget drops those compared screenshots before anything else; the screen the action
+ended on and the newest one seen while waiting keep theirs for longer.
+The `assert:` entries are checked deterministically after that.
 
 References: `${variables.x}` and `${params.x}` are filled in when the file loads. `${secrets.x}` is
 never filled in at load time: prompts, logs and reports only ever hold the placeholder, and the
@@ -153,13 +157,35 @@ small gRPC server that runs on the device and speaks `proto/apollo/driver.proto`
 | iOS simulator | Swift XCUITest runner (`drivers/ios`) | `simctl launch` | Video with `simctl io recordVideo`. |
 | iPhone or iPad on USB, iOS 18+ | the same XCUITest runner, signed with your Apple team | `xcodebuild`, `iproxy`, `devicectl` | No video, permissions, biometrics, network, push or image steps. Setup: [ios-real-devices.md](ios-real-devices.md). |
 
+Android uses the `adb` under `ANDROID_HOME`, else under `ANDROID_SDK_ROOT`, else the one on
+`PATH`, and `scrcpy` runs that same one. An adb server on another computer (`ADB_SERVER_HOST`,
+`ANDROID_ADB_SERVER_ADDRESS` or `ADB_SERVER_SOCKET` naming one) does not work yet: the ports
+`adb forward` and `adb reverse` open are on that computer, while the driver is reached and `scrcpy`
+listens on this one. `doctor`, `apollo-run devices`, `run --dry-run`, the MCP server's `list_devices`
+and the errors of a driver that does not answer and of a failed recording say so; run apollo-run on
+the computer the devices are on. Forwarding the driver's port here with `ssh -L` does not help, since
+apollo-run takes a port nothing listens on. Any way of writing this computer (`localhost`, `127.1`,
+`[::1]`), one of its addresses and its host name exactly as `hostname` prints it count as this
+computer, and so does a socket file (`ADB_SERVER_SOCKET=localfilesystem:...`). A test that runs on
+either platform takes a device of a remote server only when there is no other it could lease, and
+the MCP server's `acquire_device` chooses the same way.
+
+So a server reached through a tunnel (`ssh -L` of its port or socket) counts as this computer and
+does not work either. `doctor`, `apollo-run devices`, `run --dry-run` and `list_devices` find that
+out: on one ready device they have adb forward a port of its choice, try it on this computer and
+remove the forward. When nothing listens here although the server still lists the forward, its
+devices are `needs_action`; a server on this computer is not taken for a tunneled one. A run does
+not look, so a test with no platform may still take such a device: it shows when its driver does
+not answer, and the error says first to run apollo-run where the server runs.
+
 How a device is chosen:
 
 - `--platform android|ios` uses only devices of that platform. Tests for the other platform are
   skipped, with the reason in every report.
 - `--device <serial or udid>` uses that device. An emulator attached with `adb connect` (an `ip:port`
   serial) works like any other, but the `biometric` step, camera images, `network: offline` (it would
-  cut the connection) and the network `speed` and `delay` presets need the emulator's own
+  cut the connection; the agent is not offered `set_network` there and is told not to go offline
+  through the Settings app either) and the network `speed` and `delay` presets need the emulator's own
   `emulator-NNNN` serial.
 - With neither, a test that runs on one platform only leases a device of that platform. If none is
   connected it is skipped, with a reason that says what to connect or boot. The run can still exit 0;
@@ -315,9 +341,13 @@ that chains the step texts with the test, platform, screen size and the sha256 o
 looked at, below):
 
 - Every cached target must be found again on the live screen (visible, with the same ids, text,
-  label and hint), and every action must pass the same action policy as a live one.
+  label and hint), and every action must pass the same action policy as a live one. A target that is
+  not on the screen yet is looked for again for about 2.5 s.
 - When a target is gone or renamed, that step runs live from the current screen. If it passes, only
   that step's entry is rewritten. This is the self-heal.
+- On iOS, typing or a key that nothing on the screen is seen to take is sent, and the step then runs
+  live too, so that a model judges the screen. An input the app hides looks like this, so such a step
+  calls the model on every run.
 - A step that also asks to check something (`Verify ...`, `Tap Next and check ...`) is looked at
   again after its replayed actions, with one model call that may only look. When part of the check
   could only be seen between two of its actions, the step is not cached and runs live every time.
@@ -341,7 +371,7 @@ Details: [packages/replay/README.md](../packages/replay/README.md).
 | --- | --- |
 | `junit.xml` | One testcase per test, with skips, failures, flaky reruns and warnings. |
 | `summary.json` | Totals, each test's status, verdict source, reason, cost and artifacts, and run problems. Its fields, JSON Schema and compatibility rule: [summary-json.md](summary-json.md). |
-| `summary.md` | The same as a Markdown table, for a CI job summary. |
+| `summary.md` | The same as a Markdown table, with the run's warnings, for a CI job summary. |
 | `tests/<id>/events.jsonl` | Every step, action, grounding, verdict and model call of an attempt, plus its screenshots. A retried test's attempts are in `attempts/<n>/<id>/`. |
 | `video.mp4` | With `--record-video`, next to the attempt's `events.jsonl`: its screen, in step with the events (`video-<role>.mp4` per role of a multi-device test). |
 | `network.har` | With `--capture-network` (Android), next to the attempt's `events.jsonl`: its plain HTTP traffic through mitmdump, redacted (see [Network capture](#network-capture)). |
@@ -406,12 +436,23 @@ not captured, and a test with no Android device ends as an error. When the devic
 proxy's port, the capture takes another one (three tries).
 
 **A dev server on your computer.** An emulator app reaches it at `10.0.2.2` (or a name that resolves
-to it) during capture as without it, and the requests are recorded under the address the app used. The app's `localhost` goes through the proxy
-too. The capture reads `adb reverse --list` when it starts (for each test attempt of a run, and at
-`acquire_device`), so after `adb reverse tcp:3000 tcp:8081` the app's `localhost:3000` reaches port
-8081 on your computer and is recorded as the app asked. Set the forward up before that. A port with
-no forward leads to the same port on your computer, so a server running on the device itself cannot
-be reached while capture is on.
+to it) during capture as without it, and the requests are recorded under the address the app used.
+
+**The app's `localhost`** goes through the proxy too, and means what it means without capture. A port
+`adb reverse` forwards leads to your computer: after `adb reverse tcp:3000 tcp:8081` the app's
+`localhost:3000` reaches port 8081 there. Any other port is the device's own, so a server running on
+the device answers (the capture reaches it over an `adb forward`, which it removes with the proxy).
+Both are recorded as the app asked. To reach a server on your computer through `localhost`, set the
+`adb reverse` up, as you would without capture; the same goes for a name that only your computer
+resolves to loopback (a hosts-file entry). The list is read when the capture starts (for each
+test attempt of a run, and at `acquire_device`); a forward added later works too, but a forward
+removed or changed later is not noticed. With an adb server on another computer, both lead to the
+computer that runs apollo-run (a port with no forward to the same port, a forwarded one to the
+forward's port); a run and a host session with capture warn of this. The server is on another
+computer when the host `adb` goes by (`ADB_SERVER_HOST`, else `ANDROID_ADB_SERVER_ADDRESS`) is not
+loopback. With neither `ADB_SERVER_HOST` nor `ANDROID_ADB_SERVER_PORT` set, `adb` goes by
+`ADB_SERVER_SOCKET` instead, if set: any socket but a loopback (or `0.0.0.0`) `tcp:` address
+counts as remote.
 
 Details: [packages/report-web/README.md](../packages/report-web/README.md),
 [packages/network/README.md](../packages/network/README.md),
@@ -538,8 +579,16 @@ run's secret scrubber. `doctor --debug` logs each host command it runs with its 
 prints its stack trace (without it: the message, and how to get the trace).
 
 Ctrl-C (or SIGTERM) cancels the run: the devices stop at once, so the step in progress is cut
-short, the reports are still written and the run exits 4. A second one, or one while the devices
-are released at the end, exits 130.
+short, the reports are still written and the run exits 4. A driver that died is replaced where
+a setting needs it, while the rest is released; what could not be put back or cleaned up is said
+once. A second one, or one while the devices are released at the end, exits 130. It replaces no
+driver, waits at most 1 second for one that hangs, says what stayed changed (and whether the driver
+on the device may still be running), and kills the runners, screen recorders and log streams still
+running before it exits. Those never receive the signal a terminal sends: they are started outside
+its process group, so the first Ctrl-C can put the settings back through them. SIGHUP, as when
+the terminal closes, does what the first one does; a repeat changes nothing. A reader of the
+output that leaves without a signal (`apollo-run run | head -1`) cancels the run too, and a signal
+after it still counts as the first.
 
 Exit codes: 0 passed, 1 a test failed, 2 usage or config error, 3 a test errored outside its
 verdict (no device, a device, driver or install failure, a refused action), 4 stopped (the run cost
@@ -555,7 +604,7 @@ may change without notice.
 | `APOLLO_SPEED` | `fast` or `default`, over the models config's `speed` |
 | `APOLLO_BATCH_ACTIONS` | Experimental: most actions per planner turn (1 to 4), over the models config's `batch_actions` |
 | `APOLLO_LLM_TIMEOUT_MS` | The default timeout of one model request |
-| `APOLLO_READINESS_TIMEOUT_MS` | How long the driver on the device has to get ready, in milliseconds (60000; on a real iPhone or iPad 120000). An iOS simulator's time to launch it is not counted. MCP `acquire_device` waits longer by what this adds to 60000 |
+| `APOLLO_READINESS_TIMEOUT_MS` | How long the driver on the device has to get ready, in milliseconds (60000; on a real iPhone or iPad 120000). An iOS simulator's time to launch it is not counted. MCP `acquire_device` gives a driver longer to start by what this adds to 60000 |
 | `APOLLO_TRUSTED_CREDENTIAL_ENVS` | Env var names the workspace config may name as credentials (comma-separated) |
 | `APOLLO_ANDROID_DRIVER_APK`, `APOLLO_ANDROID_TEST_APK`, `APOLLO_ANDROID_DRIVER_SHA256`, `APOLLO_ANDROID_TEST_SHA256` | Your own Android driver build and its checksums |
 | `APOLLO_IOS_RUNNER_APP`, `APOLLO_IOS_RUNNER_SHA256` | Your own iOS simulator runner build and its checksum |
@@ -612,7 +661,7 @@ apollo model, provider key or budget:
 | `observe_device` | The screen as the agent's element list plus a screenshot; `changes: true` returns only what was added, moved or removed since the last observation. |
 | `act_on_device` | One action from the planner's schema (`action`), or up to 10 run in order (`actions`), on an element `[index]` or a point. Each is judged under the same action policy as a run, except that here leaving the app needs the `leave-app` opt-in and tapping a permission prompt needs `set-permissions`. The call returns a new observation. |
 | `release_device` | End the session and give the device back. |
-| `wait_for_condition` | Wait up to 60 s for a log line, a request, or an element to appear or go, instead of observing again and again. |
+| `wait_for_condition` | Wait up to 60 s for a log line, a request, or an element to appear or go, instead of observing again and again. An element counts as gone once two readings in a row lack it, and a screen read only in part, or with no element, never counts. |
 | `get_app_logs` | The device log since the last action (or the session), only the app's lines, with crashes pulled out and secrets masked. Crashes are mapped back to source when the build's symbols are known (Android `mapping.txt`, iOS dSYM: the env's `symbols:` or `install_app`'s `symbols`). |
 | `save_as_test` | What the session did, as a YAML test in the tests directory, to keep a reproduced bug fixed. |
 | `get_ui_tree` | Every node on screen with its id, to find the code that renders it. |

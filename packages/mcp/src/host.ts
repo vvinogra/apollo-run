@@ -63,7 +63,7 @@ import {
   type StepAction,
   type TargetGrounding,
 } from '@apollo-run/agent';
-import { DEFAULT_READINESS_TIMEOUT_MS, IOS_LAUNCH_TIMEOUT_MS, SPRINGBOARD, iosSystemAlerts, readinessTimeoutFromEnv, usableDevices, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type Platform, type Point, type UiNode } from '@apollo-run/devices';
+import { DEFAULT_READINESS_TIMEOUT_MS, IOS_LAUNCH_TIMEOUT_MS, SPRINGBOARD, iosSystemAlerts, readinessTimeoutFromEnv, preferNear, usableDevices, isWirelessAdbSerial, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type Platform, type Point, type UiNode } from '@apollo-run/devices';
 import type { Env } from '@apollo-run/providers';
 import { ALLOW_NAMES, withBuildAppIds } from '@apollo-run/runner';
 import { createRedactor, REDACTED, secretForms } from '@apollo-run/security';
@@ -127,21 +127,39 @@ function optInFor(intent: ActionIntent, policy: ActionPolicy, violation: string)
 
 /** A session ends after this long without an observe_device or act_on_device call (10 min). */
 export const HOST_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
-/** Longest acquire_device waits for a device and its driver to start, where hostAcquireTimeoutMs adds nothing. */
+/** Longest acquire_device waits for a device; a driver's start gets as long where hostStartTimeoutMs adds nothing. */
 export const HOST_ACQUIRE_TIMEOUT_MS = 180_000;
+/** How often a slow host call says what it is doing, for a client that asked for progress. */
+export const HOST_PROGRESS_MS = 10_000;
 /** The longest delay a timer holds; a longer one fires at once. */
 const MAX_TIMER_MS = 2_147_483_647;
 
 /**
- * Longest acquire_device waits when it may lease one of `devices`: HOST_ACQUIRE_TIMEOUT_MS, plus
- * what `APOLLO_READINESS_TIMEOUT_MS` raises the driver's readiness budget by, plus, for an iOS
+ * Longest the driver of the device acquire_device holds may take to start: HOST_ACQUIRE_TIMEOUT_MS,
+ * plus what `APOLLO_READINESS_TIMEOUT_MS` raises the driver's readiness budget by, plus, for an iOS
  * simulator, the wait for its runner to launch, which that budget does not count. One launch: a
  * restart that is as slow again does not fit.
  */
-function hostAcquireTimeoutMs(devices: readonly Pick<DeviceInfo, 'platform' | 'kind'>[], env: Env): number {
+function hostStartTimeoutMs(device: Pick<DeviceInfo, 'platform' | 'kind'>, env: Env): number {
   const readiness = readinessTimeoutFromEnv(env);
-  const launch = devices.some((d) => d.platform === 'ios' && d.kind === 'simulator') ? Math.max(IOS_LAUNCH_TIMEOUT_MS, readiness) : 0;
+  const launch = device.platform === 'ios' && device.kind === 'simulator' ? Math.max(IOS_LAUNCH_TIMEOUT_MS, readiness) : 0;
   return Math.min(MAX_TIMER_MS, HOST_ACQUIRE_TIMEOUT_MS + Math.max(0, readiness - DEFAULT_READINESS_TIMEOUT_MS) + launch);
+}
+
+/**
+ * Progress notifications for a slow call (none when the client asked for none): one at once, one
+ * when `doing` changes what it says, and one every `everyMs` until `stop`, so a client that starts
+ * its own limit again at each one does not cancel the call. The seconds are the current step's.
+ */
+export function progressTicker(send: HostCallContext['progress'], everyMs: number, first: string): { doing(what: string): void; stop(): void } {
+  if (!send) return { doing: () => undefined, stop: () => undefined };
+  let since = Date.now();
+  let what = first;
+  let sent = 0;
+  const tell = (): void => send({ progress: ++sent, message: `${what} (${Math.round((Date.now() - since) / 1000)} s)` });
+  tell();
+  const timer = setInterval(tell, everyMs);
+  return { doing: (next) => { what = next; since = Date.now(); tell(); }, stop: () => clearInterval(timer) };
 }
 /** Largest screenshot sent inline (1.5 MiB, as inspect_trace); a bigger one is taken once more at HOST_SMALLER_SCREENSHOT_QUALITY, and not sent when still bigger. */
 export const MAX_HOST_SCREENSHOT_BYTES = 1.5 * 1024 * 1024;
@@ -168,6 +186,8 @@ export const HOST_CALL_TIMEOUT_MS = 60_000;
 export const MAX_ACT_BATCH = 10;
 /** Time added to an `act_on_device` call's limit for each action of a batch after the first. */
 const ACT_BATCH_EXTRA_MS = 20_000;
+/** Time added to the limit of a call that launches an app: a driver gives a launch 60 s of its own, then has to recover. */
+const ACT_LAUNCH_EXTRA_MS = 60_000;
 
 /** What `act_on_device` returns. `completed` (a batch only): how many of its actions ran through without an error. */
 export interface HostActResult {
@@ -360,6 +380,8 @@ export type HostScreenshot = z.input<typeof HostScreenshot>;
 /** What a tool call gives the session manager. */
 export interface HostCallContext {
   signal: AbortSignal;
+  /** `ToolContext.progress`: acquire_device and install_app say what they are doing. */
+  progress?: ((update: { progress: number; message?: string }) => void) | undefined;
   /** The server's redactor (`ctx.redact`). */
   redact(text: string): string;
   addSecret(value: string): void;
@@ -388,8 +410,12 @@ export interface HostSessionsDeps {
   log(line: string): void;
   /** Default HOST_IDLE_TIMEOUT_MS. */
   idleMs?: number;
-  /** Default: what the device's driver may take (HOST_ACQUIRE_TIMEOUT_MS, more for an iOS simulator). */
+  /** How long acquire_device waits for a device. Default HOST_ACQUIRE_TIMEOUT_MS. */
   acquireTimeoutMs?: number;
+  /** How long its driver may then take to start. Default: by the device (HOST_ACQUIRE_TIMEOUT_MS, more for an iOS simulator). */
+  startTimeoutMs?: number;
+  /** How often acquire_device and install_app say what they are doing. Default HOST_PROGRESS_MS. */
+  progressMs?: number;
   /** `driver.waitForStable` settings for every observation (tests shorten them). */
   stable?: { pollMs?: number; capMs?: number };
   /** Default HOST_CALL_TIMEOUT_MS. */
@@ -442,6 +468,13 @@ interface LastObservation {
   /** The listed elements by index: what an `index` target may name. */
   listed: ReadonlyMap<number, UiNode>;
 }
+
+/**
+ * Why an observation cannot show that an element is absent, or undefined: it may be in the part not
+ * read, and a screen with no element is one not drawn yet or a driver hiccup, as `not_visible` has it.
+ */
+const notAReading = (obs: Observation): string | undefined =>
+  obs.hierarchyTruncated ? 'the screen was read only in part' : obs.hierarchy.length === 0 ? 'no element was read from the screen' : undefined;
 
 /** One leased device driven by the host. */
 export class HostSession {
@@ -550,6 +583,11 @@ export class HostSessions {
     this.#deps = deps;
   }
 
+  /** How often a slow call tells a client that asked for progress. */
+  get progressMs(): number {
+    return this.#deps.progressMs ?? HOST_PROGRESS_MS;
+  }
+
   get idleMs(): number {
     return this.#deps.idleMs ?? HOST_IDLE_TIMEOUT_MS;
   }
@@ -573,14 +611,16 @@ export class HostSessions {
     }
     if (this.#acquiring) throw new HostRefusal('another acquire_device call is leasing a device; wait for it', 'busy');
     this.#acquiring = true;
+    const progress = progressTicker(ctx.progress, this.progressMs, 'waiting for a device');
     try {
-      return await this.#acquire(req, ctx);
+      return await this.#acquire(req, ctx, progress.doing);
     } finally {
+      progress.stop();
       this.#acquiring = false;
     }
   }
 
-  async #acquire(req: AcquireRequest, ctx: HostCallContext): Promise<HostSession> {
+  async #acquire(req: AcquireRequest, ctx: HostCallContext, doing: (what: string) => void): Promise<HostSession> {
     if (req.app !== undefined && !APP_ID.test(req.app)) throw new HostRefusal(`app "${req.app}" is not a package name or bundle id`, 'invalid');
     let workspace: Workspace | undefined;
     try {
@@ -611,17 +651,30 @@ export class HostSessions {
       appPlatforms = envAppPlatforms(env, req.platform);
     }
     const pool = this.#deps.pool();
-    const { filter, candidates } = await this.#pick(pool, req, ctx.signal, appPlatforms);
-    const limitMs = this.#deps.acquireTimeoutMs ?? hostAcquireTimeoutMs(candidates, this.#deps.env);
-    const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(limitMs)]);
+    const filter = await this.#pick(pool, req, ctx.signal, appPlatforms);
+    // The wait for a device and the start of its driver each have their own limit: a device locked
+    // by another process is not waited for as long as a slow driver may take.
+    const waitMs = this.#deps.acquireTimeoutMs ?? HOST_ACQUIRE_TIMEOUT_MS;
+    const waiting = AbortSignal.timeout(waitMs);
+    // Set once the pool holds a device.
+    let start: { id: string; limitMs: number; timeout: AbortSignal; signal: AbortSignal } | undefined;
+    const startSignal = (device: DeviceInfo): AbortSignal => {
+      doing(`starting the driver of ${device.id}`);
+      const limitMs = this.#deps.startTimeoutMs ?? hostStartTimeoutMs(device, this.#deps.env);
+      const timeout = AbortSignal.timeout(limitMs);
+      start = { id: device.id, limitMs, timeout, signal: AbortSignal.any([ctx.signal, timeout]) };
+      return start.signal;
+    };
     let driver: Driver;
     try {
-      driver = await pool.acquire(filter, signal);
+      driver = await pool.acquire(filter, AbortSignal.any([ctx.signal, waiting]), { startSignal });
     } catch (err) {
       if (ctx.signal.aborted) throw err;
-      if (signal.aborted) throw new Error(`no device was leased within ${Math.round(limitMs / 1000)} s: ${messageOf(err)}`);
+      if (start?.timeout.aborted) throw new Error(`the driver of ${start.id} did not start within ${Math.round(start.limitMs / 1000)} s: ${messageOf(err)}`);
+      if (!start && waiting.aborted) throw new Error(`no device was leased within ${Math.round(waitMs / 1000)} s: ${messageOf(err)}`);
       throw err;
     }
+    doing(`setting up the session on ${driver.device.id}`);
     // The device is leased: whatever goes wrong from here (the call was cancelled meanwhile, the
     // server is closing, a secret value cannot be added to the redactor), it is given back.
     let logs: HostLogCapture | undefined;
@@ -649,7 +702,7 @@ export class HostSessions {
       session.installable = appIds[0] !== undefined && !isSystemApp(appIds[0]) && envAppIds([env, ...envs])[device.platform].has(appIds[0]);
       session.mask = secretMask(secrets);
       // A real iPhone sees only the apps it is told about: a store or TestFlight app may be in no list it reads.
-      if (appIds.length > 0) await driver.expectApps?.(appIds, signal);
+      if (appIds.length > 0) await driver.expectApps?.(appIds, start?.signal ?? ctx.signal);
       ctx.signal.throwIfAborted();
       if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back', 'unavailable');
       // The device log, for `get_app_logs`: a driver that cannot capture it leaves a capture saying why.
@@ -671,6 +724,7 @@ export class HostSessions {
           throw new HostRefusal(`captureNetwork: ${messageOf(err).split('\n')[0]}; the device was given back (acquire without captureNetwork to go on without it)`);
         }
         session.network = network;
+        for (const note of network.routeNotes()) this.#deps.log(`host session ${id}: WARNING: ${note}`);
         // The LAN proxy's password: shown once (acquire's networkSetup), masked in every other result.
         const password = network.setup?.proxyPassword;
         if (password) session.mask = secretMask([...secrets, password]);
@@ -750,9 +804,8 @@ export class HostSessions {
    * pool quarantined after a failed reset) is leased by a run. Devices locked by another process
    * are not visible here: the acquire then waits for them, bounded by its time limit. With
    * `appPlatforms`, only devices of those platforms match (the platforms the session's app is for).
-   * `candidates` are the devices the acquire may lease.
    */
-  async #pick(pool: McpPool, req: AcquireRequest, signal: AbortSignal, appPlatforms?: readonly Platform[]): Promise<{ filter: DeviceFilter; candidates: readonly DeviceInfo[] }> {
+  async #pick(pool: McpPool, req: AcquireRequest, signal: AbortSignal, appPlatforms?: readonly Platform[]): Promise<DeviceFilter> {
     const platform = req.platform ?? (appPlatforms?.length === 1 ? appPlatforms[0] : undefined);
     const filter: DeviceFilter = { ...(platform ? { platform } : {}), ...(req.deviceId ? { id: req.deviceId } : {}) };
     const devices = await untilAborted(pool.list(signal), signal);
@@ -777,17 +830,21 @@ export class HostSessions {
     }
     const leased = new Set(pool.leased?.() ?? []);
     // A device the pool never waits for (shut down, unauthorized) or never leases again (quarantined
-    // after its reset failed) is no alternative to a busy one, nor a device to pin.
-    const busy = matching.filter((d) => leased.has(d.id));
-    const free = usableDevices(matching, pool).filter((d) => !leased.has(d.id));
+    // after its reset failed) is no alternative to a busy one, nor a device to pin. As the pool
+    // chooses, one behind an adb server that counts as remote is none while there is a nearer one.
+    const usable = new Set(usableDevices(matching, pool));
+    const choice = preferNear(matching.filter((d) => leased.has(d.id) || usable.has(d)));
+    const busy = choice.filter((d) => leased.has(d.id));
+    const free = choice.filter((d) => !leased.has(d.id));
     if (free.length === 0 && busy.length > 0) {
-      const every = busy.length === matching.length ? 'every matching device' : 'every usable matching device';
+      const away = [...usable].some((d) => !choice.includes(d)) ? ' not behind a remote adb server' : '';
+      const every = busy.length === matching.length ? 'every matching device' : `every usable matching device${away}`;
       const which = busy.length === 1 ? `device ${busy[0]!.id} is` : `${every} (${busy.map((d) => d.id).join(', ')}) is`;
       throw new HostRefusal(`${which} in use by a run of this server; wait for the run to end (get_run) or stop it (stop_run), then acquire again`, 'busy');
     }
     const ready = free.find((d) => (d.state ?? 'ready') === 'ready');
     // None ready: the pool waits for a booting one, or says why none can be used.
-    return ready ? { filter: { ...filter, id: ready.id }, candidates: [ready] } : { filter, candidates: free };
+    return ready ? { ...filter, id: ready.id } : filter;
   }
 
   /** The session `id`, or a refusal saying it ended and why. */
@@ -799,20 +856,33 @@ export class HostSessions {
     throw new HostRefusal(`no host session ${id}; call acquire_device first`, 'not_found');
   }
 
-  /** Release the session's device. Resolves once the device is given back; idempotent for a known session. */
-  async release(id: string, reason = 'released by release_device'): Promise<{ deviceId: string | null; alreadyEnded: string | null; reminder?: string }> {
+  /**
+   * Release the session's device. Resolves once the device is given back; idempotent for a known session.
+   * Giving back can take as long as a driver's start (one that died is started again to put the device's
+   * settings back), so `progress` is told while it goes on.
+   */
+  async release(id: string, reason = 'released by release_device', progress?: HostCallContext['progress']): Promise<{ deviceId: string | null; alreadyEnded: string | null; reminder?: string }> {
+    const telling = async (given: Promise<unknown> | undefined): Promise<void> => {
+      if (!given) return;
+      const ticker = progressTicker(progress, this.progressMs, 'giving the device back');
+      try {
+        await given;
+      } finally {
+        ticker.stop();
+      }
+    };
     const session = this.#session;
     if (!session || session.id !== id) {
       const ended = this.#ended.get(id);
       if (ended !== undefined) {
         // Ended a moment ago (idle, shutdown) and still being given back: resolve once it is.
-        await this.#ending.get(id);
+        await telling(this.#ending.get(id));
         const reminder = this.#reminders.get(id);
         return { deviceId: null, alreadyEnded: ended, ...(reminder ? { reminder } : {}) };
       }
       throw new HostRefusal(`no host session ${id}`, 'not_found');
     }
-    await this.#end(session, reason);
+    await telling(this.#end(session, reason));
     const reminder = this.#reminders.get(id);
     return { deviceId: session.device.id, alreadyEnded: null, ...(reminder ? { reminder } : {}) };
   }
@@ -883,13 +953,16 @@ export class HostSessions {
       `wait_for_condition ${condition.kind}`,
       async (signal, scrub) => {
         const check = await this.#waitCheck(session, condition, signal, scrub.text);
-        const { hit, elapsedMs } = await pollUntil(check, { timeoutMs, pollMs: WAIT_POLL_MS, signal });
+        // One reading without an element is not yet gone: a list reloading has one like it.
+        const { hit, elapsedMs } = await pollUntil(check, { timeoutMs, pollMs: WAIT_POLL_MS, signal, confirm: condition.kind === 'gone' });
         const obs = hit?.obs ?? (await this.#stable(session, signal));
         const { observation, masked, listed } = this.#record(session, obs, scrub.text);
+        // Why a 'gone' missed, when the screen does not show the element and yet cannot say it is gone.
+        const unread = !hit && condition.kind === 'gone' && !findElement(obs, condition.text, scrub.text) ? notAReading(obs) : undefined;
         return {
           matched: hit !== undefined,
           condition: describeCondition(condition, scrub.text),
-          detail: hit?.detail ?? null,
+          detail: hit?.detail ?? (unread === undefined ? null : `cannot tell whether it is gone: ${unread}`),
           elapsedMs,
           observation,
           screenshot: includeScreenshot ? await this.#screenshot(session, obs, { masked, listed }, 'asked', ctx, signal, scrub) : null,
@@ -915,7 +988,7 @@ export class HostSessions {
         // Gone: no shown element holds it, listed or not; the detail carries no index.
         const node = findElement(obs, text, scrub);
         if (node) seen = elementDetail(node, scrub).replace(/^\[\d+\] /, '');
-        return node ? undefined : { detail: seen === undefined ? null : `gone: ${seen}`, obs };
+        return node || notAReading(obs) !== undefined ? undefined : { detail: seen === undefined ? null : `gone: ${seen}`, obs };
       };
     }
     if (condition.kind === 'log') {
@@ -1011,8 +1084,9 @@ export class HostSessions {
     const batch = Array.isArray(action) ? (action as readonly HostAction[]) : [action as HostAction];
     if (batch.length === 0 || batch.length > MAX_ACT_BATCH) throw new HostRefusal(`actions must hold 1 to ${MAX_ACT_BATCH} actions`, 'invalid');
     const label = batch.map((a) => a.type).join(', ');
-    // A batch gets time for each action after the first, on top of one call's limit.
-    const longMs = batch.length > 1 ? HOST_CALL_TIMEOUT_MS + (batch.length - 1) * ACT_BATCH_EXTRA_MS : undefined;
+    // A batch gets time for each action after the first, on top of one call's limit, and a launch more.
+    const extraMs = (batch.length - 1) * ACT_BATCH_EXTRA_MS + (batch.some((a) => a.type === 'launch_app') ? ACT_LAUNCH_EXTRA_MS : 0);
+    const longMs = extraMs > 0 ? HOST_CALL_TIMEOUT_MS + extraMs : undefined;
     return this.#call(session, ctx, `act_on_device ${label}`, async (signal, scrub) => {
       // Checked for every action before anything is performed: the whole call is refused.
       const intents = batch.map((a) => {
@@ -1021,10 +1095,13 @@ export class HostSessions {
         const { intent, targets } = toIntent(a);
         // Before the policy: no opt-in lifts what the device cannot do.
         if ((session.driver.unsupportedActions as readonly string[] | undefined)?.includes(intent.type)) {
-          // An Android emulator lacks fingerprints only through its serial: say which one has them.
-          const why = intent.type === 'biometric' && session.device.platform === 'android' && session.device.kind === 'emulator'
-            ? ' (fingerprint simulation needs the emulator\'s own emulator-NNNN serial)'
-            : '';
+          // What an Android device lacks only through its serial: say so.
+          const android = session.device.platform === 'android';
+          let why = '';
+          if (intent.type === 'biometric' && android && session.device.kind === 'emulator') why = ' (fingerprint simulation needs the emulator\'s own emulator-NNNN serial)';
+          if (intent.type === 'set_network' && android && isWirelessAdbSerial(session.device.id)) {
+            why = ' (it is reached over the network with adb connect or wireless debugging, so turning its network off would disconnect it)';
+          }
           throw new HostRefusal(
             `this device cannot do ${intent.type}${batch.length > 1 ? ` (action ${batch.indexOf(a) + 1})` : ''}: ` +
               `${session.device.platform} ${session.device.kind} ${session.device.id}${why}; nothing was performed (see unsupportedActions of acquire_device)`,
@@ -1254,7 +1331,7 @@ export class HostSessions {
         capture: capture.running ? null : 'stopped: see warnings',
         requests,
         matched,
-        problems: [...capture.problems],
+        problems: [...capture.routeNotes(), ...capture.problems],
         https: [...capture.httpsNotes(scrub.text), ...capture.silentNotes()],
         cut: networkCutNotes({ left: matched - requests.length, limit: query.max, dropped }),
         faults: faultsOf(capture.faults, scrub.text),
@@ -1299,6 +1376,7 @@ export class HostSessions {
     req: { file?: string; symbols?: string; launch: boolean; clearState: boolean },
     ctx: HostCallContext,
   ): Promise<{ appId: string; version: string | null; file: string; symbols: string | null; launched: boolean; observation: HostObservation }> {
+    const progress = progressTicker(ctx.progress, this.progressMs, 'preparing the install');
     return this.#call(
       session,
       ctx,
@@ -1350,6 +1428,7 @@ export class HostSessions {
           const root = await ctx.workspace().then((w) => w.root, () => undefined);
           shown = root !== undefined && isWithin(root, envFile) ? path.relative(root, envFile) : `app_file.${session.device.platform} of env ${session.env!.name}`;
         }
+        progress.doing(`installing the app on ${session.device.id}`);
         const installed = await this.#device(session, (s) => install(file, { expectedAppId: app, signal: s }), signal).catch((err: unknown) => {
           if (signal.aborted) throw err;
           throw new Error(messageOf(err).split(file).join(shown));
@@ -1358,10 +1437,12 @@ export class HostSessions {
         await rememberInstall(session, file, symbols, await session.logs?.size());
         let launched = false;
         if (req.launch) {
+          progress.doing('launching the app');
           await this.#device(session, (s) => session.driver.perform({ type: 'launch_app', appId: app, ...(req.clearState ? { clearState: true } : {}) }, s), signal);
           launched = true;
         }
         this.#deps.log(`host session ${session.id}: installed ${installed.appId} from ${scrub.text(shown)}${launched ? ' and launched it' : ''}`);
+        progress.doing('reading the screen');
         const obs = await this.#stable(session, signal);
         const { observation } = this.#record(session, obs, scrub.text);
         const version = [installed.version, installed.build && `(${installed.build})`].filter(Boolean).join(' ');
@@ -1369,7 +1450,7 @@ export class HostSessions {
         return { appId: installed.appId, version: version || null, file: scrub.text(shown), symbols: symbols ? scrub.text(symbols.shown) : null, launched, observation };
       },
       HOST_INSTALL_TIMEOUT_MS,
-    );
+    ).finally(progress.stop);
   }
 
   /** Read the session app's own data, read-only and masked (host-appstate.ts). */

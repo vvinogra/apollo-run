@@ -22,18 +22,21 @@ import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
 import { CaptureProcess } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
-import { attachRing, defaultSpawner, LineRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
+import { attachRing, defaultSpawner, LineRing, type ChildHandle, type Spawner } from '../core/process.js';
 import { assertAppId, assertCoordinates, isAppId } from '../core/quote.js';
 import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { Devicectl, assertUdid } from './devicectl.js';
 import { AppMetadataError, validateIosApp } from './app-metadata.js';
 import { testTargets, writeSessionXctestrun, XctestrunError } from './xctestrun.js';
+import { launchFailure, xctestOpenFailure } from './launch-failure.js';
 import { parsePlist, type PlistValue } from '../core/plist.js';
 import { IOS_DRIVER_RUNNER_BUNDLE_ID } from './IosSimulatorDriver.js';
 
 /** An installed app's bundle url from devicectl: `file:///…/Bundle/Application/<id>/<name>.app/`. */
 const APP_BUNDLE_URL = /^file:\/\/\/.+\/Bundle\/Application\/[^/]+\/[^/]+\.app\/?$/;
+/** Where the apps that are part of iOS are, one bundle each. */
+const SYSTEM_APP_URL = /^file:\/\/\/Applications\/[^/]+\.app\/?$/;
 
 export const DEFAULT_DEVICE_READINESS_TIMEOUT_MS = 120_000;
 /** Device-side ports the runner may listen on; one is picked at random per start. */
@@ -176,6 +179,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
   private xcodebuild: ChildHandle | null = null;
   private iproxy: ChildHandle | null = null;
   private xcodebuildLog = new LineRing(40);
+  private openFailure: { appId: string; said: string } | undefined;
   private iproxyLog = new LineRing(10);
   private hostPort = 0;
   private devicePort = 0;
@@ -187,13 +191,15 @@ export class IosDeviceDriver extends GrpcDriverBase {
   private expected: readonly string[] = [];
   /** The app ids of devicectl's last list. */
   private listed: readonly string[] = [];
+  /** The simulated location of this session: it ends with the runner, so a new one is sent it again. */
+  private location: { latitude: number; longitude: number } | undefined;
 
   constructor(opts: IosDeviceDriverOptions) {
     if (opts.device.platform !== 'ios' || opts.device.kind !== 'physical') throw new TypeError('IosDeviceDriver needs a physical iOS device');
     assertUdid(opts.device.id);
     super({ ...opts, rpc: opts.rpc ?? new GrpcDriverClient() });
     this.devicectl = opts.devicectl ?? new Devicectl();
-    this.spawn = opts.spawn ?? defaultSpawner;
+    this.spawn = this.ownSpawner(opts.spawn ?? defaultSpawner);
     this.ports = opts.ports ?? sharedPortAllocator();
     this.artifacts = opts.artifacts ?? resolveIosDeviceArtifacts();
     const ownId = this.artifacts.runnerBundleId;
@@ -231,9 +237,15 @@ export class IosDeviceDriver extends GrpcDriverBase {
     this.cleanup.add('rpc', () => this.rpc.close());
     // Runs first on cleanup (LIFO): the session files hold the token.
     this.cleanup.add('session-files', () => this.removeSessionFiles());
-    // The host port was only probed; another process can bind it before iproxy
-    // does. Then iproxy fails to bind, or our client reaches that process's
-    // forward and our token is rejected: move to another port.
+    await this.startOnFreePort(signal);
+  }
+
+  /**
+   * The host port is only probed; another process can bind it before iproxy does. Then iproxy
+   * fails to bind, or our client reaches that process's forward and our token is rejected:
+   * move to another port.
+   */
+  private async startOnFreePort(signal: AbortSignal): Promise<void> {
     const tried = new Set<number>();
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
@@ -305,7 +317,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
       if (e instanceof XctestrunError) throw new DriverNotReadyError('install_failed', e.message, { cause: e });
       throw e;
     }
-    this.xcodebuildLog = new LineRing(40);
+    this.xcodebuildLog = new LineRing(40, undefined, (line) => { this.openFailure = xctestOpenFailure(line) ?? this.openFailure; });
     const xb = this.spawn(this.tools.xcodebuild, [
       'test-without-building', '-xctestrun', session, '-destination', `id=${this.udid}`,
       '-resultBundlePath', join(dir, `result-${n}.xcresult`),
@@ -380,14 +392,26 @@ export class IosDeviceDriver extends GrpcDriverBase {
   protected async resetDevice(apps: readonly string[], signal: AbortSignal): Promise<void> {
     if (apps.length === 0) return;
     for (const app of apps) assertAppId(app);
-    const installed = await this.devicectl.listApps(this.udid, signal);
+    await this.endProcessesOf(apps, signal);
+  }
+
+  /**
+   * Returns the apps devicectl lists no bundle of: their processes cannot be told, so none was ended.
+   * `system` looks for Apple's own too, to end one that hangs as it starts.
+   */
+  private async endProcessesOf(apps: readonly string[], signal: AbortSignal | undefined, opts: { system?: boolean } = {}): Promise<readonly string[]> {
+    const unlisted: string[] = [];
+    const all = !!opts.system && apps.some((app) => app.startsWith('com.apple.'));
+    const installed = await this.devicectl.listApps(this.udid, signal, { all });
     const procs = await this.devicectl.listProcesses(this.udid, signal);
     for (const app of apps) {
       const url = installed.find((a) => a.bundleId === app)?.url;
-      if (!url || !APP_BUNDLE_URL.test(url)) continue; // not installed: nothing runs
+      const bundle = url && (APP_BUNDLE_URL.test(url) || (all && app.startsWith('com.apple.') && SYSTEM_APP_URL.test(url)));
+      if (!url || !bundle) { unlisted.push(app); continue; } // not installed, or Apple's own and not asked for
       const prefix = url.endsWith('/') ? url : `${url}/`;
       for (const p of procs) if (p.executable.startsWith(prefix)) await this.devicectl.terminate(this.udid, p.pid, signal);
     }
+    return unlisted;
   }
 
   private async stopRunner(): Promise<void> {
@@ -395,7 +419,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
     const ip = this.iproxy;
     this.xcodebuild = null;
     this.iproxy = null;
-    await Promise.all([xb ? stopChild(xb, { graceMs: 5_000 }) : undefined, ip ? stopChild(ip, { graceMs: 1_000 }) : undefined]);
+    await Promise.all([xb ? this.endOwnProcess(xb, 5_000) : undefined, ip ? this.endOwnProcess(ip, 1_000) : undefined]);
     // Ending xcodebuild does not always end the runner on the device. After the
     // lease is lost another process may own the device and its runner: leave it.
     if (this.leaseLost()) return;
@@ -413,8 +437,23 @@ export class IosDeviceDriver extends GrpcDriverBase {
 
   protected async restartDriver(signal: AbortSignal): Promise<void> {
     await this.stopRunner();
-    this.assertAlive();
-    await this.startAndAwaitReady(signal);
+    // The port is picked again: another process may have taken ours once iproxy had gone.
+    await this.ports.release(this.udid);
+    await this.startOnFreePort(signal);
+    await this.sendLocationAgain(signal);
+  }
+
+  private async sendLocationAgain(signal: AbortSignal): Promise<void> {
+    if (!this.location || this.releasing) return;
+    try {
+      const res = await this.rpc.call('setLocation', this.location, { signal, timeoutMs: 30_000 });
+      if (!res.success) throw new Error(res.message ?? 'driver reported failure');
+    } catch (e) {
+      // Left running, the new runner would serve the next steps from the real location: without it
+      // they start another, which is sent the location again.
+      await this.stopRunner();
+      throw new DriverActionError('set_location', `the simulated location could not be set again on the restarted driver: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+    }
   }
 
   private async syncAppIds(signal?: AbortSignal): Promise<void> {
@@ -445,6 +484,9 @@ export class IosDeviceDriver extends GrpcDriverBase {
       throw e;
     }
     const file = resolve(path);
+    // A mend still ending an app or replacing the runner would hold up what follows.
+    await this.mended(signal);
+    this.assertAlive(); // released while waiting: nothing is installed then
     await this.deviceInstall(file, signal);
     this.installed.set(meta.bundleId, file);
     await this.syncAppIds(signal);
@@ -469,6 +511,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
   async expectApps(appIds: readonly string[], signal?: AbortSignal): Promise<void> {
     // A hint, not an action: an id no app can have is left out rather than failing the run that named it.
     this.remember(appIds.filter(isAppId));
+    await this.mended(signal);
     await this.sendAppIds(this.withLease(signal));
   }
 
@@ -476,8 +519,28 @@ export class IosDeviceDriver extends GrpcDriverBase {
     this.expected = [...new Set([...appIds, ...this.expected])];
   }
 
+  protected override launchError(e: unknown, appId: string, signal: AbortSignal | undefined): Promise<unknown> {
+    // devicectl lists Apple's own apps only when asked to list all of them.
+    const apple = appId.startsWith('com.apple.');
+    return launchFailure(e, appId, {
+      said: () => (this.openFailure?.appId === appId ? this.openFailure.said : undefined),
+      installedApps: async () => {
+        const ids = (await this.devicectl.listApps(this.udid, signal, { all: apple })).map((a) => a.bundleId);
+        // It may still leave one of Apple's out: of those, only one it names says anything.
+        return apple && !ids.includes(appId) ? [] : ids;
+      },
+      endApp: async () => {
+        if ((await this.endProcessesOf([appId], signal, { system: true })).length > 0) throw new Error(`devicectl does not list ${appId}`);
+      },
+      restartRunner: () => this.restartOnce(signal),
+      abandoned: () => this.mendAfterAbandonedLaunch(async (own) => { await this.endProcessesOf([appId], own, { system: true }); }),
+    }, signal);
+  }
+
   override async perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void> {
+    if (action.type === 'launch_app') this.openFailure = undefined; // only what this launch prints
     const result = await super.perform(action, signal);
+    if (action.type === 'set_location') this.location = { latitude: action.lat, longitude: action.lon };
     if (action.type === 'launch_app') {
       this.remember([action.appId]);
       await this.syncAppIds(this.withLease(signal));
@@ -505,6 +568,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
         // The runner sets XCUIDevice.location; bad coordinates never reach it. It ends with the runner.
         assertCoordinates(action.lat, action.lon);
         return false;
+      // The runner keeps the values from before, over a restart too (SessionState.swift): it is always asked.
       case 'set_appearance':
         await this.restoreByDriver('appearance', async (s) => { await this.write('setAppearance', { appearance: 'APPEARANCE_UNSPECIFIED' }, s); });
         return false;
@@ -513,6 +577,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
         return false;
       case 'set_locale':
         // Only the runner's launch arguments change, and they end with it; the apps keep them.
+        this.driverStopsApps = true; // those launched from now on: it is the runner that stops them
         await this.restoreLanguageOfApps(async (app, s) => { await this.write('killApp', { packageName: app }, s); });
         return false;
       case 'launch_app': {

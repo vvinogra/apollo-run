@@ -22,9 +22,15 @@ name: release
 # it. The package gets a provenance statement linking it to this run.
 #
 # The workflow's parts: `version` reads the version and decides whether this
-# push is a release; `ios-runner` (macOS) and `build` have no secrets and no
-# OIDC token: they build the drivers, test and pack, and on a manual run
-# (workflow_dispatch) `build` stops there with `npm publish --dry-run`.
+# push is a release. `ios-runner` (macOS) and `android-driver` build the drivers,
+# `tests`, `report-viewer` and `capture-tests` test, and `build`, which runs no
+# tests, packs what gets published; on a manual run (workflow_dispatch) it stops
+# there with `npm publish --dry-run`. None of them has secrets or an OIDC token.
+# No job here restores the Actions cache: every workflow of the repository shares
+# it, also the jobs that run third-party code, so what a release restored from it
+# could be theirs. That is why `setup-gradle` has `cache-disabled` and every
+# `setup-node` has `package-manager-cache: false`, which keeps its automatic cache
+# off even if package.json comes to name a package manager.
 # `publish` runs in the `npm` environment (allow `main` in its deployment
 # rules) with `id-token: write` and only uploads the tarball `build` made;
 # `github-release` then tags the commit and creates the GitHub release, and
@@ -94,6 +100,8 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    outputs:
+      sha256: ${{ steps.archive.outputs.sha256 }}
     env:
       # Versions of the Swift code generators; they must match the swift-protobuf and
       # grpc-swift-protobuf pins in drivers/ios/.../Package.resolved (as in devices.yml).
@@ -108,6 +116,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+          package-manager-cache: false
       - name: Select Xcode 16
         run: |
           sudo xcode-select -s "$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
@@ -153,9 +162,11 @@ jobs:
       # A tarball keeps the bundle's file modes, which the artifact upload would drop. No extended
       # attributes: macOS tar would store them as ._* files, which npm pack leaves out.
       - name: Archive the runner
+        id: archive
         run: |
           xattr -cr resources/ios/apollo-ios-test-Runner.app
           COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs -czf "$RUNNER_TEMP/ios-runner.tgz" -C resources/ios apollo-ios-test-Runner.app apollo-checksums.json
+          echo "sha256=$(shasum -a 256 "$RUNNER_TEMP/ios-runner.tgz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ios-runner
@@ -163,12 +174,17 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  build:
-    needs: [version, ios-runner]
+  # The Android driver APKs, built where no npm package runs. `tests` and `build` both take them from
+  # here, so what is tested is what is packed.
+  android-driver:
+    needs: version
+    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     permissions:
       contents: read
+    outputs:
+      sha256: ${{ steps.archive.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -178,28 +194,129 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-disabled: true
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+          package-manager-cache: false
+      # ubuntu-latest ships the Android SDK in ANDROID_HOME.
+      - name: Build the Android driver APKs
+        run: scripts/build-drivers-android.sh
+      - name: Archive the APKs
+        id: archive
+        run: |
+          tar -czf "$RUNNER_TEMP/android-driver.tgz" -C resources/android app-debug.apk app-debug-androidTest.apk apollo-checksums.json
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/android-driver.tgz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-driver
+          path: ${{ runner.temp }}/android-driver.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  # The report viewer's browser tests, which `tests` skips: they need Chromium and ffmpeg.
+  report-viewer:
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    # Named, not `-latest`, as in ci.yml: it fixes the ffmpeg release the video test records with.
+    runs-on: ubuntu-24.04
+    # The job takes about 2 minutes. The rest is room for a slow Ubuntu mirror (the ffmpeg install).
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
       - run: npm ci
-      # The full suite runs on a clean checkout, as in CI, before any driver is built or unpacked
-      # into the tree.
+      # The Chromium of the Playwright version in package-lock.json, and ffmpeg with libx264 for the
+      # recording the tests play. No `--with-deps`, as in ci.yml.
+      - name: Install Chromium and ffmpeg for the report viewer tests
+        run: |
+          npx playwright install --only-shell chromium
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends 'ffmpeg=7:6.1.*'
+      - run: npm run build
+      - name: Report viewer browser tests
+        env:
+          APOLLO_E2E_REQUIRE_BROWSER: '1'
+        run: npm run test:e2e-report
+
+  # The suite again with mitmproxy, so the network capture and addon tests run instead of skipping as
+  # they do in `tests`.
+  capture-tests:
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    # Named, not `-latest`, as in ci.yml: every pull request runs mitmproxy on this image's Python.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm ci
+      # mitmproxy, pinned as in ci.yml.
+      - name: Install mitmproxy
+        run: |
+          python3 -m venv "$RUNNER_TEMP/mitm"
+          "$RUNNER_TEMP/mitm/bin/pip" install --quiet mitmproxy==12.3.1
+          "$RUNNER_TEMP/mitm/bin/mitmdump" --version
+          "$RUNNER_TEMP/mitm/bin/python" -c 'import mitmproxy.test.taddons'
+          echo "$RUNNER_TEMP/mitm/bin" >> "$GITHUB_PATH"
+          echo "APOLLO_MITM_PYTHON=$RUNNER_TEMP/mitm/bin/python" >> "$GITHUB_ENV"
+      # The whole suite, so that a test that needs mitmproxy runs whichever package it is in.
+      - name: npm test
+        run: |
+          export TMPDIR="$RUNNER_TEMP/apollo-tests"
+          mkdir -p "$TMPDIR"
+          npm test
+
+  # The suite, apart from `build`: what a test runs never shares a runner with the packing.
+  tests:
+    needs: [version, ios-runner, android-driver]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm ci
+      # The full suite runs on a clean checkout, as in CI, before any driver is unpacked into the tree.
       - name: npm test
         run: |
           npm run build
           export TMPDIR="$RUNNER_TEMP/apollo-tests"
           mkdir -p "$TMPDIR"
           npm test
-      # ubuntu-latest ships the Android SDK in ANDROID_HOME.
-      - name: Build the Android driver APKs
-        run: scripts/build-drivers-android.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-driver
+          path: ${{ runner.temp }}/android
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ios-runner
           path: ${{ runner.temp }}/ios
-      - name: Unpack the iOS runner
+      - name: Unpack the drivers
         run: |
-          mkdir -p resources/ios
+          mkdir -p resources/android resources/ios
+          tar -xzf "$RUNNER_TEMP/android/android-driver.tgz" -C resources/android
           tar -xzf "$RUNNER_TEMP/ios/ios-runner.tgz" -C resources/ios
       - name: Pin the driver checksums into the build
         run: |
@@ -213,6 +330,51 @@ jobs:
         run: |
           export TMPDIR="$RUNNER_TEMP/apollo-tests"
           npm test --workspace packages/devices
+
+  # What gets published is packed here, where no test runs.
+  build:
+    needs: [version, ios-runner, android-driver, tests, report-viewer, capture-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-driver
+          path: ${{ runner.temp }}/android
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ios-runner
+          path: ${{ runner.temp }}/ios
+      # A job of this run can replace an artifact, also one that runs tests, but not another job's
+      # outputs: these must be the archives the driver jobs made.
+      - name: Check and unpack the drivers
+        env:
+          ANDROID_SHA256: ${{ needs.android-driver.outputs.sha256 }}
+          IOS_SHA256: ${{ needs.ios-runner.outputs.sha256 }}
+        run: |
+          echo "$ANDROID_SHA256  $RUNNER_TEMP/android/android-driver.tgz" | sha256sum -c -
+          echo "$IOS_SHA256  $RUNNER_TEMP/ios/ios-runner.tgz" | sha256sum -c -
+          mkdir -p resources/android resources/ios
+          tar -xzf "$RUNNER_TEMP/android/android-driver.tgz" -C resources/android
+          tar -xzf "$RUNNER_TEMP/ios/ios-runner.tgz" -C resources/ios
+      - name: Build, with the driver checksums pinned
+        run: |
+          npm run build
+          node scripts/pin-helper-checksums.mjs \
+            --android-driver resources/android/app-debug.apk \
+            --android-test resources/android/app-debug-androidTest.apk \
+            --ios-runner resources/ios/apollo-ios-test-Runner.app
+          npm run build
       - name: Assemble and pack
         env:
           VERSION: ${{ needs.version.outputs.version }}
@@ -259,6 +421,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          package-manager-cache: false
           registry-url: https://registry.npmjs.org
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

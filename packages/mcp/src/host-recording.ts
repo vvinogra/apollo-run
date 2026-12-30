@@ -13,15 +13,19 @@
  */
 import { lstat, mkdir, open, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { DEFAULT_RECORDING_STOP_TIMEOUT_MS } from '@apollo-run/runner';
 import { assertRealWithin } from '@apollo-run/spec';
-import { HostRefusal, trackPending, type HostCallContext, type HostSession, type HostSessions } from './host.js';
+import { HostRefusal, progressTicker, trackPending, type HostCallContext, type HostSession, type HostSessions } from './host.js';
 
 /** The longest recording, in seconds (10 min). */
 export const MAX_RECORDING_S = 600;
 /** The length cap when `maxS` is not given (3 min). */
 export const DEFAULT_RECORDING_S = 180;
-/** How long stopRecording may take before the recording is listed with a problem (HostRecordings.stopTimeoutMs). */
-export const RECORDING_STOP_TIMEOUT_MS = 15_000;
+/**
+ * How long stopRecording may take before the recording is listed with a problem
+ * (HostRecordings.stopTimeoutMs): as a test run waits, which is over the longest a driver takes.
+ */
+export const RECORDING_STOP_TIMEOUT_MS = DEFAULT_RECORDING_STOP_TIMEOUT_MS;
 /** The recordings directory, under the workspace's `.apollo/`. */
 export const RECORDINGS_DIR = 'recordings';
 /** What every record result says about the video's content. */
@@ -240,7 +244,17 @@ export function startRecording(host: HostSessions, session: HostSession, maxS: n
  * none running, the last recording the length cap stopped and no stop returned yet is returned;
  * else refused. Warns when a secret value was on screen during it.
  */
-export function stopRecording(host: HostSessions, session: HostSession, ctx: HostCallContext): Promise<RecordResult> {
+export async function stopRecording(host: HostSessions, session: HostSession, ctx: HostCallContext): Promise<RecordResult> {
+  // A recorder that hangs is waited for almost as long as a client waits for a call (60 s): say that it goes on.
+  const progress = progressTicker(ctx.progress, host.progressMs, 'stopping the recording');
+  try {
+    return await stopAndReport(host, session, ctx);
+  } finally {
+    progress.stop();
+  }
+}
+
+function stopAndReport(host: HostSessions, session: HostSession, ctx: HostCallContext): Promise<RecordResult> {
   return host.run(session, ctx, 'record_screen stop', async ({ scrub }) => {
     const recs = session.recordings;
     let done = recs?.current ? await recs.stopRunning('stop') : undefined;

@@ -92,8 +92,8 @@ that does nothing on its platform, say) is a `warning:` line on stderr and, with
 `--platform`, every suite file (it must load and name tests), flow and env file is checked too.
 In a folder that holds more than one kind of file (the workspace root, or one folder for two of
 tests, flows, env and suites), only a file with a `tests:` key is listed as a suite, env files are
-not checked on their own, and flows are not either, except the files with a `steps:` key in the
-subfolders of a folder shared only with suites or env files.
+not checked on their own, and flows are not either, except the files with a `steps:` key in a
+folder shared only with suites or env files.
 `--json` prints the MCP `list_tests` shape plus `suiteDetails`, with `schemaVersion` (1) as its
 first key. A path or suite that names no test, a suite that does not load, or no workspace, is an
 error (with `--json`, the error document).
@@ -214,10 +214,16 @@ Ctrl-C (or SIGTERM):
   reports)`). The device drivers stop at once on that signal (their on-device driver processes,
   port forwards and recorders), so the step in progress is cut short instead of finishing. No
   more tests start, each started test's artifacts and the reports are written, and the run exits
-  4 (stopped).
+  4 (stopped). A driver that died is replaced where a setting it changed needs it, while the rest
+  is released.
 - A second one exits 130 without waiting for the run, once the device pool has released its
-  devices (at most 2 s). So does one that comes while the devices are released at the end of the
-  run.
+  devices (at most 2 s), no driver is replaced any more, and one that hangs is waited for at most
+  1 s. A runner, screen recorder or log stream still running then is killed before the exit
+  (SIGKILL). So does one that comes while the devices are released at the end of the run.
+
+A reader of stdout or stderr that leaves without a signal (`apollo-run run | head -1`) cancels the
+run the same way: the devices are released, the reports written, exit 4. A signal that comes after
+it still counts as the first.
 
 Models config (one source, never merged; see SECURITY.md, "LLM credentials"):
 

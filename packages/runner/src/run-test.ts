@@ -12,7 +12,7 @@ import { appBinaryHashFor, cacheStepText, healEntry, writeTestCache, type Record
 import { replayStep } from './replayer.js';
 import { describeDeviceStep, runDeviceStep } from './device-step.js';
 import type { InboxConfig, InboxProvider } from '@apollo-run/otp';
-import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_VIDEO, startRecordings, usesSecrets, type RecordingEvent, type RecordingTarget, type Recordings, type VideoEvent } from './video.js';
+import { DEFAULT_RECORDING_STOP_TIMEOUT_MS, DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_VIDEO, startRecordings, usesSecrets, type RecordingEvent, type RecordingTarget, type Recordings, type VideoEvent } from './video.js';
 
 /**
  * A minimal test executor: runs a compiled test's setup and steps through the Flash loop under its
@@ -126,7 +126,8 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * left) stops the replay and the step runs live from the current screen with what is left of its
  * action cap; its result holds the replayed actions, then the live ones. Caveat: after a partial
  * replay the planner starts from a screen part-way through the step (it sees the step's goal and
- * that screen, not the replayed actions). A driver failure during replay marks the step detoured.
+ * that screen, not the replayed actions). A driver failure during replay marks the step detoured,
+ * and so do keys that nothing was seen to take (a miss too: the planner is also told that).
  * Replayed actions count toward the step's and the test's action budgets and cost nothing; the
  * signal is checked before each action. Each looked-up step gets one `replay` result event (`hit`
  * or `miss`) and `StepRecord.replay`, preceded, when an entry was found, by a `replay` `attempt`
@@ -204,7 +205,7 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * not declare `handlesVideo` (a warning too). Each recording is written under a
  * dot-name (`.video.mp4.part`) that a sink renames when it keeps the video (see video.ts); one that
  * gets no `video` event has its file deleted. Each start and stop call is bounded by
- * `recordingTimeoutMs` (default 10 s) and made on the raw driver, so a recorder never counts as a
+ * `recordingTimeoutMs` (default 10 s for a start, 55 s for a stop) and made on the raw driver, so a recorder never counts as a
  * step's driver call still running; a start also gives up when the test's signal fires (a run
  * cancel). Recording never changes the result: a device that cannot record (a real iOS device), a
  * recorder that fails or does not answer, or no `artifactsDir` is a `recording` warning event. A
@@ -649,7 +650,7 @@ export interface RunTestInput {
   recordVideo?: boolean;
   /** The attempt's artifacts dir, next to its events.jsonl (runSuite sets it); videos go there. */
   artifactsDir?: string;
-  /** How long one startRecording or stopRecording call may take. Default 10000 ms. */
+  /** How long one startRecording or stopRecording call may take. Default 10000 ms, and 55000 ms for a stop. */
   recordingTimeoutMs?: number;
   /**
    * The attempt's shared memory: empty, one per attempt. Default a new one. runSuite passes its
@@ -1093,7 +1094,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     stepSignal: AbortSignal,
     maxActions: number,
     record: StepRecord,
-    live: (maxActions: number, check?: string, performed?: readonly ResolvedAction[]) => Promise<StepResult>,
+    live: (maxActions: number, check?: string, performed?: readonly ResolvedAction[], performedNote?: string) => Promise<StepResult>,
     text: string,
   ): Promise<StepResult> => {
     const note = (status: 'hit' | 'miss', actions: number, reason?: string): void => {
@@ -1156,6 +1157,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       ...(input.stable ? { stable: input.stable } : {}),
       onEvent: input.vault ? scrubEvents(onEvent, scrub)! : onEvent,
       onActionScreens,
+      clock: budget.clock,
     });
     const used = outcome.used;
     if (outcome.kind === 'aborted') {
@@ -1181,15 +1183,19 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     note('miss', outcome.actions.length, outcome.reason);
     if (outcome.detoured) detoured.add(index);
     if (used === 0) return live(maxActions);
-    if (maxActions - used < 1) {
-      return {
-        status: 'failed', cause: 'max-actions', reason: scrub(`max actions (${maxActions}) reached while replaying: ${outcome.reason}`),
-        actions: outcome.actions, actionsUsed: used, usage: zero(),
-      };
+    const left = maxActions - used;
+    const capped = scrub(`max actions (${maxActions}) reached while replaying: ${outcome.reason}`);
+    // Keys nothing was seen to take were sent, and only a look tells whether they had an effect: the
+    // planner gets that look also with no action left, as after the last action of a live step.
+    if (left < 1 && !outcome.unseen) {
+      return { status: 'failed', cause: 'max-actions', reason: capped, actions: outcome.actions, actionsUsed: used, usage: zero() };
     }
     // Told what the replay did, the planner does not do it again (a second tap can dismiss a permission dialog).
-    const rest = await live(maxActions - used, undefined, outcome.actions);
-    return { ...rest, actions: [...outcome.actions, ...rest.actions], actionsUsed: used + (rest.actionsUsed ?? rest.actions.length) };
+    const rest = await live(left, undefined, outcome.actions, outcome.note);
+    return {
+      ...rest, ...(left < 1 && rest.cause === 'max-actions' ? { reason: capped } : {}),
+      actions: [...outcome.actions, ...rest.actions], actionsUsed: used + (rest.actionsUsed ?? rest.actions.length),
+    };
   };
 
   /**
@@ -1324,7 +1330,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       const replayed = (): EarlierSteps['steps'][number] => (
         { number: index + 1, ...(record.device ? { device: record.device } : {}), text: step.kind === 'action' ? memory.fill(step.text) : goal });
       /** The step's own turn or, with `check`, the goal of a look at the screen after its replayed actions. */
-      const live = (maxActions: number, check?: string, performed?: readonly ResolvedAction[]): Promise<StepResult> => {
+      const live = (maxActions: number, check?: string, performed?: readonly ResolvedAction[], performedNote?: string): Promise<StepResult> => {
         // Only the expected state is judged with the step among the earlier ones: a check of the step's
         // own text would read as a new step to carry out again.
         const behind = check !== undefined && filled.expected !== undefined ? [...earlier.steps, replayed()] : [...earlier.steps];
@@ -1334,15 +1340,19 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         // The look after this step's replayed actions, and the check right after the last step, are
         // shown what that step's last action produced; no other look follows its action step.
         ...((check !== undefined || planned.sees) && ended ? { ended } : {}),
+        // What a replay performed before this turn took over: a wait in it adds to those screens.
+        ...(performed?.length && check === undefined && ended ? { acted: ended } : {}),
         onActionScreens,
         ...(filled.expected !== undefined ? { expected: filled.expected } : {}),
         ...(behind.length || earlier.kept.length ? { earlier: { steps: behind, kept: [...earlier.kept] } } : {}),
         driver: dev.driver,
         llm: llm!,
         signal: stepSignal,
-        // An observe-only step takes no action, so a test with none left still has its check.
-        maxActions: Math.max(1, maxActions),
+        // An observe-only step takes no action, so a test with none left still has its check. A turn after
+        // a replay that used every action is given none: it judges, and can act no more.
+        maxActions: performed?.length ? maxActions : Math.max(1, maxActions),
         ...(performed?.length ? { performed } : {}),
+        ...(performedNote !== undefined ? { performedNote } : {}),
         ...(planned.unattended && check === undefined ? { needsApp: (obs) => planned.unattended!.some((s) => !holdsOn(s, obs, dev.platform)) } : {}),
         testId: ctx.testId,
         step: String(index),
@@ -1500,6 +1510,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       dir: input.artifactsDir,
       clock: budget.clock,
       timeoutMs: input.recordingTimeoutMs ?? DEFAULT_RECORDING_TIMEOUT_MS,
+      stopTimeoutMs: input.recordingTimeoutMs ?? DEFAULT_RECORDING_STOP_TIMEOUT_MS,
       signal,
       ...(budget.pauseTimeout ? { pauseTimeout: () => budget.pauseTimeout!() } : {}),
       emit,

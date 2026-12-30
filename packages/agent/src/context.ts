@@ -2,6 +2,7 @@
 // sent and, when it would exceed the budget, made smaller in a fixed order. Older planner turns are summarised
 // deterministically, never by a model.
 import type { z } from 'zod';
+import type { Observation } from '@apollo-run/devices';
 import { estimateTokens, jsonInstruction, toProviderJsonSchema, CHARS_PER_TOKEN, IMAGE_TOKENS, REPAIR_MAX_CHARS, type MessagePart } from '@apollo-run/providers';
 import { GrounderReply, grounderMessage, grounderSystemPrompt, type GroundInput } from './grounder.js';
 import type { ObservationLimits, Scrub } from './observation.js';
@@ -205,6 +206,8 @@ export interface ContextReduction {
   droppedNotes?: boolean;
   /** Planner and verifier: the earlier steps' text was left out. */
   droppedEarlierSteps?: boolean;
+  /** Planner and verifier: how many screens seen while waiting were left out, the oldest first. */
+  droppedWaitScreens?: number;
   /** Planner and verifier: what earlier steps kept was left out. */
   droppedEarlierKept?: boolean;
   /** Planner and verifier: what earlier steps kept was cut to this many characters. */
@@ -220,7 +223,7 @@ const budgetOf = (ctx: ContextOptions | undefined): number => (ctx?.maxPromptTok
 const budgetNote = (budget: number): string => `budget ${budget} (maxPromptTokens less ${REPAIR_RESERVE} kept for a repair retry)`;
 
 export type PlannerPromptInput = Omit<PlanInput, 'llm' | 'signal' | 'history' | 'historyStart' | 'historySummary'>;
-export type PlannerFitted = Pick<PlanInput, 'history' | 'historyStart' | 'historySummary' | 'limits' | 'previousObservation' | 'lastPlan' | 'notes' | 'earlier' | 'ended' | 'endedScreenshot'>;
+export type PlannerFitted = Pick<PlanInput, 'history' | 'historyStart' | 'historySummary' | 'limits' | 'previousObservation' | 'lastPlan' | 'notes' | 'earlier' | 'ended' | 'endedScreenshot' | 'firstScreenshot' | 'stayed'>;
 
 /**
  * Fit a planner prompt to the budget (`maxPromptTokens` less REPAIR_RESERVE). Tries, in order,
@@ -253,7 +256,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
   }
   const smallest = keeps[keeps.length - 1]!;
   /** `notes`: the most characters of the notes shown, 0 when they are left out. */
-  type Candidate = { keep: number; limits: ObservationLimits | undefined; previous: boolean; cut?: boolean; plan: boolean; notes: number; earlierSteps?: number; earlierKept?: number; endedShot?: boolean; ended?: boolean };
+  type Candidate = { keep: number; limits: ObservationLimits | undefined; previous: boolean; cut?: boolean; plan: boolean; notes: number; earlierSteps?: number; earlierKept?: number; endedShot?: boolean; firstShot?: boolean; ended?: boolean; waits?: number; drawn?: boolean };
   const scrub = input.scrub ?? ((t: string) => t);
   const lastPlan = input.lastPlan ? cutText(scrub(input.lastPlan), PLAN_MAX_CHARS) : undefined;
   const notes = input.notes ? scrub(input.notes) : undefined;
@@ -271,7 +274,18 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
   /** The leanest prompt so far, which the candidates below narrow further. */
   const lean: Candidate = { keep: smallest, limits: leanest, previous: false, cut: true, plan: false, notes: whole };
   if (input.ended) {
+    // The screen after a check's own first wait, kept besides the end screen, loses its screenshot before both.
+    if (input.ended.first) {
+      lean.firstShot = false;
+      candidates.push({ ...lean });
+    }
     lean.endedShot = false;
+    candidates.push({ ...lean });
+  }
+  // Older screens seen while waiting go before what earlier steps were told or kept.
+  const waits = input.ended?.waits?.length ?? 0;
+  if (waits > 1) {
+    lean.waits = 1;
     candidates.push({ ...lean });
   }
   if (input.earlier?.steps.length) {
@@ -289,9 +303,15 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
     for (const max of NOTES_CUTS) if (earlierKept > max) candidates.push({ ...lean, earlierKept: max });
     candidates.push({ ...lean, earlierKept: 0 });
   }
-  // Last of all the earlier screens go: a check then judges the current one, as a step without them does.
+  // Then the newest of them; last of all the rest: a check then judges the current screen, as a step
+  // without them does.
+  if (waits) candidates.push({ ...candidates[candidates.length - 1]!, waits: 0 });
   if (input.ended) candidates.push({ ...candidates[candidates.length - 1]!, ended: false });
+  // Screenshots that may only show an animation (see ActionScreens.drawn) go before anything else does.
+  if (input.ended?.drawn?.length) candidates.splice(1, candidates.length, ...candidates.map((c) => ({ ...c, drawn: false })));
   let tokens = 0;
+  /** Screenshots in the first message tried, which has all there is to show. */
+  let full = 0;
   for (const [i, c] of candidates.entries()) {
     const h = compactHistory(c.cut ? shortTurns : turns, c.keep);
     const earlier: EarlierSteps | undefined = input.earlier
@@ -303,7 +323,11 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
       ...(h.summary ? { historySummary: h.summary } : {}),
       ...(c.limits ? { limits: c.limits } : {}),
       ...(c.previous && input.previousObservation ? { previousObservation: input.previousObservation } : {}),
-      ...(input.ended && c.ended !== false ? { ended: input.ended, ...(c.endedShot === false ? { endedScreenshot: false } : {}) } : {}),
+      ...(input.ended && c.ended !== false ? {
+        ended: { ...input.ended, ...(c.waits === undefined ? {} : { waits: newest(input.ended.waits, c.waits) }), ...(c.drawn === false ? { drawn: [] } : {}) },
+        ...(c.endedShot === false ? { endedScreenshot: false } : {}),
+        ...(c.firstShot === false ? { firstScreenshot: false } : {}),
+      } : {}),
       ...(c.plan && lastPlan ? { lastPlan } : {}),
       ...(notes && c.notes ? { notes: cutText(notes, c.notes) } : {}),
       ...(earlier && (earlier.steps.length || earlier.kept.length) ? { earlier } : {}),
@@ -314,8 +338,21 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
     if (!value.notes) delete message.notes;
     if (!value.earlier) delete message.earlier;
     if (!value.ended) delete message.ended;
-    tokens = estimatePrompt(system, plannerMessage(message), schema, ctx?.imageTokens);
+    delete message.stayed;
+    const parts = plannerMessage(message);
+    const shots = parts.filter((p) => p.type === 'image').length;
+    if (i === 0) full = shots;
+    tokens = estimatePrompt(system, parts, schema, ctx?.imageTokens);
     if (tokens <= budget) {
+      // The list of a screen still on display, which the current screenshot shows, takes only room that
+      // is left: nothing else goes for it.
+      if (input.stayed) {
+        const fuller = estimatePrompt(system, plannerMessage({ ...message, stayed: true }), schema, ctx?.imageTokens);
+        if (fuller <= budget) {
+          value.stayed = true;
+          tokens = fuller;
+        }
+      }
       if (i === 0) return { ok: true, value, tokens };
       const reduced: ContextReduction = {
         tokens,
@@ -323,12 +360,14 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
         summarised: turns.length - h.recent.length,
         kept: h.recent.length,
         ...(c.limits !== input.limits && c.limits?.maxElements !== undefined ? { maxElements: c.limits.maxElements } : {}),
-        ...((input.previousObservation && !c.previous) || (input.ended && c.endedShot === false) ? { droppedScreenshot: true } : {}),
+        // Counted, not told from what went: a previous screenshot said on another's heading takes none with it.
+        ...(shots < full ? { droppedScreenshot: true } : {}),
         ...(c.cut && shortened ? { shortened } : {}),
         ...(lastPlan && !c.plan ? { droppedPlan: true } : {}),
         ...(notes && !c.notes ? { droppedNotes: true } : notes && c.notes < whole && notes.length > c.notes ? { notesCutTo: c.notes } : {}),
         ...(c.earlierSteps === 0 ? { droppedEarlierSteps: true } : {}),
         ...(c.earlierKept === 0 ? { droppedEarlierKept: true } : c.earlierKept !== undefined ? { earlierKeptCutTo: c.earlierKept } : {}),
+        ...(c.ended === false && waits ? { droppedWaitScreens: waits } : c.waits !== undefined ? { droppedWaitScreens: waits - c.waits } : {}),
       };
       return { ok: true, value, tokens, reduced };
     }
@@ -374,8 +413,14 @@ export function fitGrounderPrompt(input: GrounderPromptInput, ctx?: ContextOptio
   return { ok: false, tokens, budget, reason: `grounder prompt is over the context budget: about ${tokens} tokens after trimming elements, ${budgetNote(budget)}` };
 }
 
-export type VerifierPromptInput = Omit<VerifyInput, 'llm' | 'signal' | 'finishedScreenshot' | 'lateScreenshot'>;
-export type VerifierFitted = Pick<VerifyInput, 'limits' | 'finishedScreenshot' | 'earlier' | 'late' | 'lateScreenshot'>;
+/** The newest `max` of the screens. */
+const newest = (screens: readonly Observation[] | undefined, max: number): Observation[] => (max ? (screens ?? []).slice(-max) : []);
+
+export type VerifierPromptInput = Omit<VerifyInput, 'llm' | 'signal' | 'finishedScreenshot' | 'firstScreenshot' | 'waitScreenshot' | 'beforeScreenshot'> & {
+  /** The one of `drawn` that is the screen the action ended on: it keeps its screenshot as `finished` does. */
+  drawnEnd?: Observation;
+};
+export type VerifierFitted = Pick<VerifyInput, 'limits' | 'finishedScreenshot' | 'firstScreenshot' | 'earlier' | 'waits' | 'waitScreenshot' | 'drawn' | 'beforeScreenshot'>;
 
 /**
  * Fit a verifier prompt to the budget. Its history is already capped (VERIFIER_HISTORY_LINES), so
@@ -388,14 +433,24 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
   const budget = budgetOf(ctx);
   const system = verifierSystemPrompt(input.platform);
   const trims = trimmedLimits(input.limits, VERIFIER_ELEMENTS);
-  type Candidate = { limits: ObservationLimits | undefined; shot: boolean; earlierSteps?: number; earlierKept?: number; late?: boolean; lateShot?: boolean };
+  type Candidate = { limits: ObservationLimits | undefined; shot: boolean; earlierSteps?: number; earlierKept?: number; waits?: number; waitShot?: boolean; firstShot?: boolean; drawn?: boolean };
   const candidates: Candidate[] = [{ limits: input.limits, shot: true }, ...trims.map((limits) => ({ limits, shot: true }))];
-  // The screen after the last wait loses its screenshot before `finished` does.
-  const tight: Candidate = { limits: trims[trims.length - 1] ?? input.limits, shot: true, ...(input.late ? { lateShot: false } : {}) };
-  if (input.late) candidates.push({ ...tight });
-  if (input.finished) candidates.push({ ...tight, shot: false });
+  // The screen after a check's own first wait loses its screenshot first, then the newest one seen while
+  // waiting, both before the screen the action ended on does.
+  const waits = input.waits?.length ?? 0;
+  const least: Candidate = { limits: trims[trims.length - 1] ?? input.limits, shot: true, ...(input.first ? { firstShot: false } : {}) };
+  if (input.first) candidates.push({ ...least });
+  const tight: Candidate = { ...least, ...(waits ? { waitShot: false } : {}) };
+  if (waits) candidates.push({ ...tight });
+  const end = input.drawnEnd && input.drawn?.includes(input.drawnEnd) ? input.drawnEnd : undefined;
+  if (input.finished || end) candidates.push({ ...tight, shot: false });
   const scrub = input.scrub ?? ((t: string) => t);
   const lean: Candidate = { ...candidates[candidates.length - 1]! };
+  // Older screens seen while waiting go before what earlier steps were told or kept.
+  if (waits > 1) {
+    lean.waits = 1;
+    candidates.push({ ...lean });
+  }
   if (input.earlier?.steps.length) {
     lean.earlierSteps = 0;
     candidates.push({ ...lean });
@@ -405,15 +460,20 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
     for (const max of NOTES_CUTS) if (earlierKept > max) candidates.push({ ...lean, earlierKept: max });
     candidates.push({ ...lean, earlierKept: 0 });
   }
-  // Last of all the screen after the last wait goes, rather than the check ending as an error.
-  if (input.late) candidates.push({ ...candidates[candidates.length - 1]!, late: false });
+  // Last of all the newest of them goes, rather than the check ending as an error.
+  if (waits) candidates.push({ ...candidates[candidates.length - 1]!, waits: 0 });
+  // Screenshots that may only show an animation (see VerifyInput.drawn) go before anything else does.
+  if (input.drawn?.length) candidates.splice(1, candidates.length, ...candidates.map((c) => ({ ...c, drawn: false })));
   let tokens = 0;
   for (const [i, c] of candidates.entries()) {
     const value: VerifierFitted = {
-      ...(c.late === false ? { late: undefined } : {}),
+      ...(c.waits !== undefined ? { waits: newest(input.waits, c.waits) } : {}),
       ...(c.limits ? { limits: c.limits } : {}),
       ...(c.shot ? {} : { finishedScreenshot: false }),
-      ...(c.lateShot === false ? { lateScreenshot: false } : {}),
+      ...(c.waitShot === false ? { waitScreenshot: false } : {}),
+      ...(c.firstShot === false ? { firstScreenshot: false } : {}),
+      // Of the drawn screenshots the end screen's stays; the one from before, only there to compare, goes too.
+      ...(c.drawn === false ? (end && c.shot ? { drawn: [end], beforeScreenshot: false } : { drawn: [] }) : {}),
       ...(input.earlier ? { earlier: trimEarlier(input.earlier, scrub, c.earlierSteps ?? EARLIER_STEPS_MAX_CHARS, c.earlierKept ?? EARLIER_KEPT_MAX_CHARS) } : {}),
     };
     tokens = estimatePrompt(system, verifierMessage({ ...input, ...value }), VerifierVerdict, ctx?.imageTokens);
@@ -427,7 +487,8 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
           tokens,
           budget,
           ...(c.limits?.maxElements !== undefined && c.limits !== input.limits ? { maxElements: c.limits.maxElements } : {}),
-          ...(c.shot && c.lateShot !== false ? {} : { droppedScreenshot: true }),
+          ...(c.shot && c.waitShot !== false && c.firstShot !== false && c.drawn !== false ? {} : { droppedScreenshot: true }),
+          ...(c.waits !== undefined ? { droppedWaitScreens: waits - c.waits } : {}),
           ...(c.earlierSteps === 0 ? { droppedEarlierSteps: true } : {}),
           ...(c.earlierKept === 0 ? { droppedEarlierKept: true } : c.earlierKept !== undefined ? { earlierKeptCutTo: c.earlierKept } : {}),
         },

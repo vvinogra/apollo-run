@@ -543,7 +543,7 @@ A dry run SHALL exit 3 with `reports_write_failed` when the artifacts directory 
 - **THEN** the dry run exits 3 with `reports_write_failed`
 
 ### Requirement: Debug lines hold no base URL credentials
-A provider's base URL in a debug line SHALL be written without its user, password, query and fragment. A model error SHALL hold no URL with a user or password.
+A provider's base URL in a debug line or a config error SHALL be written without its user, password, query and fragment, and with `***` for a path segment that reads like a key or token. A model error SHALL hold no URL with a user or password, nor such a segment of the base URL.
 
 #### Scenario: Credentials in a base URL
 - **WHEN** a provider's `base_url` holds a user, a password and a query token
@@ -552,6 +552,10 @@ A provider's base URL in a debug line SHALL be written without its user, passwor
 #### Scenario: Credentials in a failed request
 - **WHEN** a model request to such a base URL fails with an error that quotes the URL
 - **THEN** the error message holds the URL without the user and password
+
+#### Scenario: A key in the path of a base URL
+- **WHEN** a gateway's `base_url` holds its token as a path segment
+- **THEN** debug lines, config errors and model errors show `***` in its place and keep the rest of the path
 
 ### Requirement: Doctor checks that mitmdump starts
 When mitmdump is installed in a usable version, `doctor` SHALL start and stop it as a capture does, with a private temporary certificate directory it removes, and SHALL report a warning naming the reason when it does not start.
@@ -572,7 +576,7 @@ When mitmdump is installed in a usable version, `doctor` SHALL start and stop it
 - **THEN** it is reported once
 
 ### Requirement: A listing reads a shared folder by what a file can only be
-In a folder that holds more than one kind of file, `apollo-run list` SHALL name as suites only the files with a `tests:` key. When the flows folder is shared only with the suites or env folder, a listing without a selection SHALL still check the files in its subfolders that have a `steps:` key.
+In a folder that holds more than one kind of file, `apollo-run list` SHALL name as suites only the files with a `tests:` key. When the flows folder is shared only with the suites or env folder, a listing without a selection SHALL still check the files with a `steps:` key, at its top and in its subfolders.
 
 #### Scenario: Suite names
 - **WHEN** the suites folder is also the tests or flows folder, or the workspace root
@@ -586,9 +590,95 @@ In a folder that holds more than one kind of file, `apollo-run list` SHALL name 
 - **WHEN** such a subfolder holds a suite or an env file that a run takes by path
 - **THEN** `apollo-run list` reports nothing about it
 
+#### Scenario: A broken flow at the top
+- **WHEN** `paths.flows` is also `paths.suites` or `paths.env` and a file with a `steps:` key at its top does not load as a flow
+- **THEN** `apollo-run list` without a selection reports it and exits 2
+
+#### Scenario: A broken flow that only its text tells apart
+- **WHEN** a flow in a shared folder does not parse, and starts with a byte order mark or writes its key as `"steps":`
+- **THEN** `apollo-run list` reports it
+
 ### Requirement: A dry run that is not ready says so
 A dry run whose problems keep the run from starting SHALL NOT say its tests would run: a list of them is headed by the number selected. When the only error is the one `--fail-on-no-device` adds, the run does start, and the text SHALL say what would run and the exit code it would end with.
 
 #### Scenario: No device
 - **WHEN** `apollo-run run --dry-run --platform android` finds no usable device
 - **THEN** the list of tests is headed by the number selected
+
+### Requirement: Doctor and an adb server on another computer
+When the adb server counts as on another computer, the Android device check of `doctor` SHALL call no device ready: it SHALL say that Android tests cannot drive the devices and why, as a problem that keeps Android from running. For a server that counts as on another computer, no fix of `doctor` SHALL advise restarting it.
+
+#### Scenario: A server named on another computer
+- **WHEN** `ANDROID_ADB_SERVER_ADDRESS` is `10.0.0.2` and it lists a device
+- **THEN** the check names the computer and the device, says it cannot be driven, and calls none ready
+
+#### Scenario: A server on a socket file
+- **WHEN** `ADB_SERVER_SOCKET` is `localfilesystem:/tmp/adb.sock` and it lists a device
+- **THEN** the device is ready
+
+#### Scenario: A server on another computer that does not answer
+- **WHEN** `ANDROID_ADB_SERVER_ADDRESS` names another computer and listing its devices fails
+- **THEN** the check names the computer and its fix does not advise `adb kill-server`
+
+### Requirement: Doctor and an adb server port that is not a number
+When `ANDROID_ADB_SERVER_PORT` is not a port number, `doctor` SHALL still make its report, with a failed `adb` check that names the variable and its value.
+
+#### Scenario: A bad port
+- **WHEN** `ANDROID_ADB_SERVER_PORT` is `abc`
+- **THEN** the report holds every other check and the `adb` check fails, naming the variable and `abc`
+
+### Requirement: A closed terminal stops a run
+SIGHUP SHALL do to `apollo-run run` what the first Ctrl-C does: cancel the run, release the devices and write the reports. A further SIGHUP SHALL change nothing. A write that fails because of the hang-up, to the terminal or to a pipe that lost its reader, SHALL NOT end the run.
+
+#### Scenario: SIGHUP
+- **WHEN** the run gets SIGHUP while a test is running
+- **THEN** its drivers' processes are stopped, the devices are released and the run exits 4
+
+#### Scenario: SIGHUP twice
+- **WHEN** a closing terminal sends SIGHUP twice
+- **THEN** the run does not exit 130
+
+#### Scenario: The terminal is gone
+- **WHEN** after SIGHUP a write to stderr or stdout fails with EIO or EPIPE
+- **THEN** the run goes on
+
+### Requirement: Listings and an adb server on another computer
+`apollo-run devices` SHALL show an Android device that a run would lease or wait for as `needs_action`, with why, when its adb server counts as on another, named computer, and `run --dry-run` SHALL count it as not usable. A run SHALL still lease it, since the server's name may reach this computer.
+
+#### Scenario: Devices
+- **WHEN** `ANDROID_ADB_SERVER_ADDRESS` names another computer and `apollo-run devices` runs
+- **THEN** its devices are `needs_action`, with a reason naming the computer
+
+#### Scenario: A dry run with no other device
+- **WHEN** the same server holds the only devices and `run --dry-run` runs
+- **THEN** no test has a usable device, the reason names the computer and says what to do, and the exit code is 3
+
+### Requirement: A lost pipe does not cut a stop short
+When the reader of `apollo-run run`'s stdout or stderr is gone, the run SHALL NOT end abruptly. With no signal stopping it, it SHALL be cancelled as by a first Ctrl-C: devices released, reports written, exit 4. A signal that comes after SHALL count as the first. A reader that goes once the run is over SHALL change nothing.
+
+#### Scenario: Ctrl-C with piped output
+- **WHEN** Ctrl-C reaches `apollo-run run 2>&1 | tee log`, ending `tee` too
+- **THEN** the drivers' processes are stopped and the run exits 4
+
+#### Scenario: The reader goes without a signal
+- **WHEN** `head -1` leaves while `apollo-run run | head -1` is still writing
+- **THEN** the devices are released, the reports written and the run exits 4
+
+#### Scenario: The reader goes at the end
+- **WHEN** only the last write of a finished run fails
+- **THEN** the exit code is the run's own
+
+### Requirement: Listings and doctor with a tunneled adb server
+When a local adb server is found to be tunneled, `apollo-run devices` SHALL show an Android device that a run would lease or wait for as `needs_action`, with why, `run --dry-run` SHALL count it as not usable, and the Android device check of `doctor` SHALL fail, saying to run apollo-run where the server runs.
+
+#### Scenario: Devices
+- **WHEN** the adb server lists a forward while nothing listens on its port here
+- **THEN** `apollo-run devices` shows its devices as `needs_action`, naming a tunnel
+
+#### Scenario: A dry run with no other device
+- **WHEN** such a server holds the only devices and `run --dry-run` runs
+- **THEN** no test has a usable device and the exit code is 3
+
+#### Scenario: Doctor
+- **WHEN** `doctor` runs with such a server
+- **THEN** its Android device check fails and calls none ready

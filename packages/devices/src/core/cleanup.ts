@@ -1,3 +1,5 @@
+import { rerunningSignalled } from '@apollo-run/security';
+
 /**
  * Resource cleanup for drivers: port forwards, recordings, child processes,
  * temp files. Every resource is registered the moment it exists, so success,
@@ -5,15 +7,36 @@
  */
 export type Disposer = () => Promise<void> | void;
 
+export interface LeftOver { name: string; why: string }
+
 export class CleanupStack {
   private entries: { name: string; fn: Disposer }[] = [];
   private running: Promise<Error[]> | null = null;
+  private readonly underWay: string[] = [];
+  private readonly failed: LeftOver[] = [];
 
   /** `abortOnRun` is aborted before any disposer runs, so in-flight setup stops creating resources. */
   constructor(private readonly abortOnRun?: AbortController) {}
 
   get size(): number { return this.entries.length; }
   names(): string[] { return this.entries.map((e) => e.name); }
+
+  /** For a process about to exit: the disposers that failed, then those that have not finished. */
+  leftOver(): LeftOver[] {
+    return [...this.failed, ...[...this.underWay, ...this.names().reverse()].map((name) => ({ name, why: 'not finished' }))];
+  }
+
+  private async dispose(name: string, fn: Disposer): Promise<void> {
+    this.underWay.push(name);
+    try {
+      await rerunningSignalled(() => fn());
+    } catch (e) {
+      this.failed.push({ name, why: e instanceof Error ? e.message : String(e) });
+      throw e;
+    } finally {
+      this.underWay.splice(this.underWay.indexOf(name), 1);
+    }
+  }
 
   /** Register a disposer; returns a function that unregisters it without running it. */
   add(name: string, fn: Disposer): () => void {
@@ -27,7 +50,7 @@ export class CleanupStack {
     const idx = this.entries.map((e) => e.name).lastIndexOf(name);
     if (idx < 0) return;
     const [entry] = this.entries.splice(idx, 1);
-    await entry?.fn();
+    if (entry) await this.dispose(entry.name, entry.fn);
   }
 
   /** Run all disposers in reverse order. Never throws; returns the errors. Concurrent calls share one run. */
@@ -39,7 +62,7 @@ export class CleanupStack {
       while (this.entries.length > 0) {
         const entry = this.entries.pop()!;
         try {
-          await entry.fn();
+          await this.dispose(entry.name, entry.fn);
         } catch (e) {
           errors.push(new Error(`cleanup ${entry.name}: ${e instanceof Error ? e.message : String(e)}`, { cause: e }));
         }
@@ -64,14 +87,71 @@ interface SignalTarget {
 export class SignalCleanup {
   private readonly stacks = new Set<CleanupStack>();
   private installed = false;
+  private readonly kills = new Set<() => void>();
+  private readonly tellers = new Set<() => string[]>();
   private handling: Promise<void> | null = null;
   private readonly listener = (signal: NodeJS.Signals): void => { void this.handle(signal); };
 
+  private onSignal: (signal: NodeJS.Signals) => void;
+  private deadline: number | undefined;
+  private readonly again = new AbortController();
+  /** Aborted by `hurry`: no driver is replaced, and one that hangs is soon given up. */
+  readonly hurried: AbortSignal = this.again.signal;
+  /** How long a cleanup has before a signal ends the process; undefined where the signal ends nothing. */
+  get exitAfterMs(): number | undefined { return this.deadline; }
+
   constructor(
     private readonly target: SignalTarget = process,
-    private readonly onSignal: (signal: NodeJS.Signals) => void = (s) => process.exit(s === 'SIGINT' ? 130 : 143),
+    onSignal?: (signal: NodeJS.Signals) => void,
     private readonly timeoutMs = 10_000,
-  ) {}
+    /** Gets what a cleanup run by a signal could not do: nothing else would say it. */
+    private readonly report: (message: string) => void = (message) => { process.stderr.write(`apollo-run: ${message}\n`); },
+  ) {
+    this.onSignal = onSignal ?? ((s) => process.exit(s === 'SIGINT' ? 130 : 143));
+    this.deadline = onSignal ? undefined : timeoutMs;
+  }
+
+  /**
+   * For a process that ends itself once it has wound down, as the MCP server does: a signal still
+   * runs the cleanups, and the exit is the owner's.
+   */
+  leaveExitToOwner(): void {
+    this.onSignal = () => {};
+    this.deadline = undefined;
+  }
+
+  /** For a second signal: the process is about to end, so a cleanup stops waiting for a driver. */
+  hurry(): void {
+    this.again.abort(new Error('a signal asked to stop now'));
+  }
+
+  /**
+   * For a process this one started and that must not outlive it: `killNow` runs `kill`, which must
+   * be synchronous. Returns its removal, for once the process has exited.
+   */
+  atExit(kill: () => void): () => void {
+    this.kills.add(kill);
+    return () => { this.kills.delete(kill); };
+  }
+
+  /** `tell` lists what a release of its owner has not put back or stopped. Returns its removal. */
+  tellsWhatIsLeft(tell: () => string[]): () => void {
+    this.tellers.add(tell);
+    return () => { this.tellers.delete(tell); };
+  }
+
+  /** For a process about to exit: what the releases under way have not put back or stopped. */
+  whatIsLeft(): string[] {
+    return [...this.tellers].flatMap((tell) => tell());
+  }
+
+  /** Right before the process exits: kills what a cleanup has not ended yet. It waits for nothing. */
+  killNow(): void {
+    for (const kill of this.kills) {
+      try { kill(); } catch { /* the others must still be killed */ }
+    }
+    this.kills.clear();
+  }
 
   register(stack: CleanupStack): () => void {
     this.stacks.add(stack);
@@ -86,7 +166,9 @@ export class SignalCleanup {
   handle(signal: NodeJS.Signals): Promise<void> {
     if (this.handling) return this.handling;
     this.handling = (async () => {
-      const all = Promise.all([...this.stacks].map((s) => s.runAll()));
+      const all = Promise.all([...this.stacks].map(async (s) => {
+        for (const error of await s.runAll()) this.report(error.message);
+      }));
       let timer: NodeJS.Timeout | undefined;
       await Promise.race([all, new Promise((r) => { timer = setTimeout(r, this.timeoutMs); })]);
       clearTimeout(timer);
@@ -115,6 +197,12 @@ export class SignalCleanup {
 let shared: SignalCleanup | undefined;
 /** Process-wide registry used by drivers unless one is injected. */
 export function sharedSignalCleanup(): SignalCleanup {
-  shared ??= new SignalCleanup();
+  if (!shared) {
+    const cleanup = new SignalCleanup();
+    // However the process comes to exit (a cleanup out of time, or an owner with its own exit, as
+    // the MCP server), what its drivers still run must not outlive it.
+    process.on('exit', () => cleanup.killNow());
+    shared = cleanup;
+  }
   return shared;
 }

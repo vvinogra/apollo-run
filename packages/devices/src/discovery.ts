@@ -1,5 +1,6 @@
 import type { DeviceInfo } from './types.js';
 import { Adb } from './android/adb.js';
+import { forwardsElsewhere } from './android/tunnel.js';
 import { Simctl } from './ios/simctl.js';
 import { Devicectl, deviceStateOf, isDevicectlMissing, notReadyReason } from './ios/devicectl.js';
 
@@ -19,6 +20,8 @@ export interface DiscoveryOptions {
    */
   onIosDeviceError?: (e: unknown) => void;
   signal?: AbortSignal;
+  /** `discoverAndroid`'s `checkTunnel`. */
+  checkTunnel?: boolean;
 }
 
 /**
@@ -28,7 +31,7 @@ export interface DiscoveryOptions {
  */
 export async function discoverDevices(opts: DiscoveryOptions = {}): Promise<DeviceInfo[]> {
   const out: DeviceInfo[] = [];
-  if (opts.android !== false) out.push(...(await discoverAndroid(opts.adb ?? new Adb(), opts.signal)));
+  if (opts.android !== false) out.push(...(await discoverAndroid(opts.adb ?? new Adb(), opts.signal, { checkTunnel: opts.checkTunnel ?? false })));
   if (opts.ios ?? process.platform === 'darwin') {
     out.push(...(await discoverIos(opts.simctl ?? new Simctl(), opts.signal)));
     if (opts.iosDevices !== false) {
@@ -59,8 +62,16 @@ function isMissingTool(e: unknown): boolean {
  * Android devices from `adb devices -l`; each ready one's OS version, AVD name and boot state from
  * getprop. `signal` cancels every adb call (an abort rejects); `timeoutMs` bounds each of them
  * (default: 15 s for the listing, 10 s per getprop).
+ *
+ * `checkTunnel`, for telling a user of the devices, marks them `adbTunneled` when the server, which
+ * counts as local, opens its forwards elsewhere (`forwardsElsewhere`): a forward is made on the
+ * first ready device and removed again. A run's own listings leave it out.
  */
-export async function discoverAndroid(adb: Adb, signal?: AbortSignal, opts: { timeoutMs?: number } = {}): Promise<DeviceInfo[]> {
+export async function discoverAndroid(
+  adb: Adb,
+  signal?: AbortSignal,
+  opts: { timeoutMs?: number; checkTunnel?: boolean; isListening?: (port: number) => Promise<boolean> } = {},
+): Promise<DeviceInfo[]> {
   let list;
   try {
     list = await adb.devices({ signal, timeoutMs: opts.timeoutMs ?? 15_000 });
@@ -76,24 +87,38 @@ export async function discoverAndroid(adb: Adb, signal?: AbortSignal, opts: { ti
       return '';
     });
   const out: DeviceInfo[] = [];
-  for (const d of list) {
-    const state: DeviceInfo['state'] = d.state === 'device' ? 'ready' : d.state === 'unauthorized' ? 'unauthorized' : 'offline';
-    let osVersion = '';
-    let name = d.model ?? d.serial;
-    if (state === 'ready') {
-      osVersion = await prop(d.serial, 'ro.build.version.release');
-      const avd = await prop(d.serial, 'ro.boot.qemu.avd_name');
-      if (avd) name = avd;
-      // An emulator attached with `adb connect` has an ip:port serial: its own properties say what it is.
-      let kind = kindOf(d.serial);
-      if (kind === 'physical' && ((await prop(d.serial, 'ro.boot.qemu')) === '1' || (await prop(d.serial, 'ro.kernel.qemu')) === '1')) kind = 'emulator';
-      const booted = await prop(d.serial, 'sys.boot_completed');
-      out.push({ id: d.serial, platform: 'android', kind, name, osVersion, state: booted === '1' ? state : 'booting' });
-      continue;
+  const far = adb.remoteHost !== undefined ? { remoteAdbHost: adb.remoteHost } : {};
+  // A server that counts as remote is told of as one already. The check runs beside the getprops,
+  // so it adds next to nothing to the listing's time.
+  const probed = opts.checkTunnel && adb.remoteHost === undefined ? list.find((d) => d.state === 'device') : undefined;
+  const tunneled = probed
+    ? forwardsElsewhere(adb, probed.serial, {
+        ...(opts.isListening ? { isListening: opts.isListening } : {}),
+        ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+      })
+    : Promise.resolve(false);
+  try {
+    for (const d of list) {
+      const state: DeviceInfo['state'] = d.state === 'device' ? 'ready' : d.state === 'unauthorized' ? 'unauthorized' : 'offline';
+      let osVersion = '';
+      let name = d.model ?? d.serial;
+      if (state === 'ready') {
+        osVersion = await prop(d.serial, 'ro.build.version.release');
+        const avd = await prop(d.serial, 'ro.boot.qemu.avd_name');
+        if (avd) name = avd;
+        // An emulator attached with `adb connect` has an ip:port serial: its own properties say what it is.
+        let kind = kindOf(d.serial);
+        if (kind === 'physical' && ((await prop(d.serial, 'ro.boot.qemu')) === '1' || (await prop(d.serial, 'ro.kernel.qemu')) === '1')) kind = 'emulator';
+        const booted = await prop(d.serial, 'sys.boot_completed');
+        out.push({ id: d.serial, platform: 'android', kind, name, osVersion, state: booted === '1' ? state : 'booting', ...far });
+        continue;
+      }
+      out.push({ id: d.serial, platform: 'android', kind: kindOf(d.serial), name, osVersion, state, ...far });
     }
-    out.push({ id: d.serial, platform: 'android', kind: kindOf(d.serial), name, osVersion, state });
+  } finally {
+    await tunneled; // also when the listing is cancelled: the check removes its forward
   }
-  return out;
+  return (await tunneled) ? out.map((d) => ({ ...d, adbTunneled: true })) : out;
 }
 
 function kindOf(serial: string): DeviceInfo['kind'] {

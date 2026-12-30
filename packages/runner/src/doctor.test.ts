@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createServer, type AddressInfo } from 'node:net';
 import path from 'node:path';
 import type { Runner } from '@apollo-run/devices';
 import { MITMDUMP_INSTALL_HINT } from '@apollo-run/network';
@@ -414,4 +415,98 @@ test('doctor: a section of apollo.config.yaml that is not read is a warning', as
   const { byId } = await doctor(t, adb({ 'emulator-5554': 'device' }), { cwd: dir });
   assert.equal(byId.workspace!.status, 'warn');
   assert.match(byId.workspace!.summary, /workspace at .*unknown section path: is ignored \(did you mean paths:\?\)/);
+});
+
+test('doctor: devices of an adb server on another computer are not called ready, and it says why', async (t) => {
+  for (const devices of [{ 'emulator-5554': 'device' }, {}] as Record<string, string>[]) {
+    const { report, byId } = await doctor(t, adb(devices), { env: { ANDROID_ADB_SERVER_ADDRESS: '192.0.2.2' } });
+    const c = byId['android-devices']!;
+    assert.equal(c.status, 'fail');
+    assert.match(c.summary, /adb's server counts as on another computer \(192\.0\.2\.2\).*cannot drive or record (its 1 device|devices there).*`adb forward`/);
+    assert.doesNotMatch(c.summary, /ready/);
+    if ('emulator-5554' in devices) assert.match(c.summary, /emulator-5554/);
+    assert.match(c.fix ?? '', /Run apollo-run on that computer.*name it `localhost`/);
+    assert.equal(report.ok, false);
+  }
+});
+
+test('doctor: devices of a tunneled adb server are not called ready', async (t) => {
+  // A tunneled server lists the check's forward, yet nothing listens on its port here.
+  const closed = createServer();
+  await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
+  const { port } = closed.address() as AddressInfo;
+  await new Promise((resolve) => closed.close(resolve));
+  let held = '';
+  const table: Record<string, Answer> = {
+    ...adb({ 'emulator-5554': 'device' }),
+    'adb forward --list': () => ({ stdout: held }),
+    'adb -s': (args) => {
+      if (args[2] === 'forward' && args[3] === 'tcp:0') { held = `${args[1]} tcp:${port} ${args[4]}\n`; return { stdout: `${port}\n` }; }
+      if (args[2] === 'forward') { held = ''; return { stdout: '' }; }
+      return (adb({ 'emulator-5554': 'device' })['adb -s'] as (a: readonly string[]) => Partial<RunResult>)(args);
+    },
+  };
+  const { report, byId } = await doctor(t, table);
+  const c = byId['android-devices']!;
+  assert.equal(c.status, 'fail');
+  assert.match(c.summary, /adb's server seems to be reached through a tunnel.*cannot drive or record its 1 device \(emulator-5554\).*`adb forward`/);
+  assert.equal(c.fix, 'Run apollo-run where the adb server runs.');
+  assert.equal(report.ok, false);
+  assert.equal(held, '', 'the forward is removed');
+});
+
+test('doctor: a server on this computer, however it is named, keeps its devices ready', async (t) => {
+  // The last one counts as remote for paths and forwards, but names no other computer.
+  for (const env of [{ ANDROID_ADB_SERVER_ADDRESS: '127.1' }, { ADB_SERVER_SOCKET: 'tcp:LOCALHOST:5037' }, { ADB_SERVER_SOCKET: 'localfilesystem:/tmp/adb.sock' }] as Record<string, string>[]) {
+    const { byId } = await doctor(t, adb({ 'emulator-5554': 'device' }), { env });
+    assert.equal(byId['android-devices']!.status, 'ok', JSON.stringify(env));
+    assert.match(byId['android-devices']!.summary, /^1 device ready/);
+  }
+});
+
+test('doctor: for an adb server on another computer that does not answer, it advises no restart there', async (t) => {
+  const dead: Record<string, Answer> = { 'adb version': { stdout: ADB_VERSION }, 'adb devices -l': { code: 1, stderr: 'adb: failed to check server version: cannot connect to daemon\n' } };
+  for (const env of [{ ANDROID_ADB_SERVER_ADDRESS: '192.0.2.2' }, { ADB_SERVER_SOCKET: 'tcp:10.0.0.2:5037' }, { ADB_SERVER_SOCKET: 'vsock:2:5037' }] as Record<string, string>[]) {
+    for (const table of [dead, { 'adb version': 'timeout' } as Record<string, Answer>]) {
+      const { byId } = await doctor(t, table, { env });
+      for (const c of [byId.adb!, byId['android-devices']!]) assert.doesNotMatch(c.fix ?? '', /kill-server|start-server/, `${JSON.stringify(env)} ${c.summary}`);
+      assert.match(byId['android-devices']!.fix ?? '', table === dead ? /Run apollo-run on that computer/ : /`adb version`/);
+    }
+    // A server that does answer: its devices are not ready, and an unauthorized one brings no restart either.
+    const answered = (await doctor(t, adb({ 'emulator-5554': 'unauthorized' }), { env })).byId['android-devices']!;
+    assert.equal(answered.status, 'fail');
+    assert.match(answered.summary, /counts as on another computer \(.+\).*cannot drive/);
+    assert.doesNotMatch(answered.fix ?? '', /kill-server/);
+    const { byId } = await doctor(t, dead, { env });
+    assert.match(byId['android-devices']!.summary, /listing devices failed.*cannot connect to daemon.*another computer/s);
+  }
+  // A server here may be restarted.
+  const { byId } = await doctor(t, dead, { env: { ADB_SERVER_SOCKET: 'localfilesystem:/tmp/adb.sock' } });
+  assert.match(byId['android-devices']!.fix ?? '', /adb kill-server/);
+});
+
+test('doctor: a timed-out check of a server on another computer advises no restart there', async (t) => {
+  const run: Runner = async (file, args, opts) => {
+    if (path.basename(file) !== 'adb') throw Object.assign(new Error(`spawn ${file} ENOENT`), { code: 'ENOENT' });
+    if (args[0] === 'version') return { code: 0, stdout: ADB_VERSION, stderr: '' };
+    return new Promise((_resolve, reject) => opts?.signal?.addEventListener('abort', () => reject(opts.signal!.reason), { once: true }));
+  };
+  const dir = tempDir(t);
+  const report = await runDoctor({
+    cwd: dir, home: path.join(dir, 'home'), hostPlatform: 'linux', nodeVersion: '22.14.0', userConfigPath: path.join(dir, 'no-config.yaml'),
+    env: { ...builtDriver(dir), ANDROID_ADB_SERVER_ADDRESS: '192.0.2.2' }, run, timeoutMs: 3_000, deadlineMs: 200,
+  });
+  const timedOut = report.checks.find((c) => c.id === 'android-timed-out')!;
+  assert.doesNotMatch(timedOut.fix ?? '', /kill-server|start-server/);
+  assert.match(timedOut.fix ?? '', /another computer.*192\.0\.2\.2|Run apollo-run on that computer/);
+});
+
+test('doctor: an adb server port that is not a number is a failed check, and the report is made', async (t) => {
+  const { report, byId } = await doctor(t, adb({}), { env: { ANDROID_ADB_SERVER_PORT: 'abc' } });
+  assert.equal(byId.adb!.status, 'fail');
+  assert.match(byId.adb!.summary, /ANDROID_ADB_SERVER_PORT is "abc"/);
+  assert.match(byId.adb!.fix ?? '', /ANDROID_ADB_SERVER_PORT/);
+  assert.match(byId['android-devices']!.summary, /not checked/);
+  for (const id of ['node', 'android-sdk', 'android-driver', 'scrcpy', 'mitmdump']) assert.ok(byId[id], id);
+  assert.equal(report.ok, false);
 });

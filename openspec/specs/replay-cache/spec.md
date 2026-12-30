@@ -37,6 +37,17 @@ A step with a valid cache entry SHALL replay its actions with no model call when
 - **WHEN** the CLI runs with no `app_file` for the run's platform
 - **THEN** the cache is written but not read, and one warning says how to enable replay
 
+### Requirement: Keys nothing was seen to take
+Typing or a key that the driver says nothing was seen to take SHALL be a replay miss at that action, although it was sent: the live agent SHALL be told so and judge the screen, and the step's entry SHALL NOT be healed.
+
+#### Scenario: Keys nothing was seen to take
+- **WHEN** a replayed step types where nothing is seen to take the keys
+- **THEN** nothing more is replayed, and the step passes only if the live agent says so
+
+#### Scenario: Keys that used the last action
+- **WHEN** such typing used the last action the step or the test may take
+- **THEN** the live agent still gets a turn to judge the screen, and acts no more
+
 ### Requirement: Record on green
 When a test passes, the runner SHALL store each action step's resolved actions under the step's chained key; a test that does not pass SHALL store nothing except self-healed steps. `--cache off` SHALL neither read nor write the cache; `--cache update` SHALL not read it and, on a pass, SHALL drop entries past the test's last step. A failed cache write SHALL NOT change the test's result.
 
@@ -170,12 +181,27 @@ A step whose text asks to check, verify or wait to see something SHALL NOT pass 
 - **THEN** its replay makes no model call
 
 ### Requirement: The look at a replayed step
-The look SHALL be shown the screens around the last replayed action, as the check after the last step is, and what it writes down SHALL NOT count as a value the step kept.
+The look SHALL be shown the screens around the last replayed action other than a wait, with those seen around the waits after it, as the check after the last step is, and what it writes down SHALL NOT count as a value the step kept. A wait made live after a replay stopped SHALL add to those screens.
 
 #### Scenario: A toast from a replayed action
 - **WHEN** a replayed step shows a toast that is gone when the look is made
 - **THEN** the look is shown the screen with the toast
 
+#### Scenario: A wait after the replay stopped
+- **WHEN** a replayed tap shows a toast, the replay then misses, and the live turn waits until the toast is gone
+- **THEN** the check is still shown the toast as one from after that tap
+
 #### Scenario: The look writes a value down
 - **WHEN** the look at a replayed step answers with something to keep
 - **THEN** the later steps still replay
+
+### Requirement: An absent replay target is looked for again
+When no element of the screen matches a cached action's selector, replay SHALL observe again for about 2.5 s before it misses. It SHALL go on only when a later screen passes the same checks and the selector is re-found on it.
+
+#### Scenario: A dialog that draws late
+- **WHEN** the button of a permission dialog draws after the screen was judged settled
+- **THEN** the replay taps it once it is there
+
+#### Scenario: Gone for good
+- **WHEN** the target does not come back
+- **THEN** nothing is tapped and the step runs live

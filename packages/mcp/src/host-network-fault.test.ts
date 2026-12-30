@@ -176,18 +176,18 @@ test('set_network_faults: the host addon reads fault rules only with the opt-in;
   }
 });
 
-test('acquire with captureNetwork: the ports the device reverses to others reach mitmdump', async (t) => {
+test('acquire with captureNetwork: the device\'s reversed ports and forwarder reach mitmdump', async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'apollo-host-reverse-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const log = path.join(dir, 'args.log');
   const w = await world(t, {}, {
-    driver: (app: FakeApp) => Object.assign(app, { attachProxy: async () => undefined, detachProxy: async () => undefined, reversedPorts: async () => new Map([[3000, 8081]]) }),
+    driver: (app: FakeApp) => Object.assign(app, { attachProxy: async () => undefined, detachProxy: async () => undefined, reversedPorts: async () => new Map([[3000, 8081]]), forwardToDevice: async () => 41000 }),
     runs: { host: { networkCapture: { command: process.execPath, commandArgs: [FAKE_MITMDUMP], env: { ...process.env, FAKE_MITM_ARGS_LOG: log } } } },
   });
   await call(w, 'release_device', { session: await acquire(w, { app: SHOP_APP, captureNetwork: true }) });
   // The last start is the session's (the first is the warm-up, with no device).
   const args = JSON.parse(readFileSync(log, 'utf8').trim().split('\n').at(-1)!) as string[];
-  assert.ok(args.includes('apollo_reverse_ports=3000:8081'), args.join(' '));
+  assert.ok(args.includes('apollo_reverse_ports=3000:8081') && args.some((a) => a.startsWith('apollo_forwards=')), args.join(' '));
 });
 
 test('set_network_faults: a delay-only rule whose upstream then fails is listed as faulted with status 0; get_network_requests calls restart nothing', async (t) => {
@@ -263,4 +263,23 @@ test('set_network_faults: on Android a rule for a server seen only over HTTPS is
   await call(w, 'set_network_faults', { session, rules: [{ match: `${h}/checkout`, status: 500 }] });
   assert.equal(await send(proxy(), 'GET', `${up.base}/checkout`), 500);
   await call(w, 'release_device', { session });
+});
+
+test('acquire with captureNetwork through an adb server on another computer: the result and get_network_requests warn', async (t) => {
+  const networkCapture = { command: process.execPath, commandArgs: [FAKE_MITMDUMP], env: { ...process.env } };
+  const acquiring = async (remoteAdbServer: boolean): Promise<{ next: string; warnings: string[] }> => {
+    const w = await world(t, {}, {
+      driver: (app: FakeApp) => Object.assign(app, { attachProxy: async () => undefined, detachProxy: async () => undefined, ...(remoteAdbServer ? { remoteAdbServer } : {}) }),
+      runs: { host: { networkCapture } },
+    });
+    const acquired = await call<{ session: string; next: string }>(w, 'acquire_device', { app: SHOP_APP, captureNetwork: true });
+    const listed = await call<{ warnings: string[] }>(w, 'get_network_requests', { session: acquired.out.session });
+    await call(w, 'release_device', { session: acquired.out.session });
+    return { next: acquired.out.next, warnings: listed.out.warnings };
+  };
+  const remote = await acquiring(true);
+  assert.match(remote.next, /^Warning: adb's server is on another computer, .*localhost.*Call observe_device/);
+  assert.ok(remote.warnings.some((x) => x.startsWith('adb\'s server is on another computer')), remote.warnings.join('\n'));
+  const local = await acquiring(false);
+  assert.doesNotMatch(`${local.next} ${local.warnings.join(' ')}`, /another computer/);
 });

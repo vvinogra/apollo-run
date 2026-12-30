@@ -392,6 +392,7 @@ function mdCell(s: string): string {
 const MAX_MESSAGE = 200;
 const MAX_TEST_CELL = 160;
 const MAX_FLOW_LINES = 50;
+const MAX_WARNING_LINES = 50;
 const shorten = (s: string): string => truncate(s, MAX_MESSAGE);
 
 /** A duration cell; a missing or broken number is `—`, never `no limit`. */
@@ -435,10 +436,32 @@ function flowLines(flows: readonly ReportFlow[]): string[] {
 }
 
 /**
+ * The run's warnings, one line each, as summary.json and junit.xml list them. Over the limit, each
+ * message is listed once before any is listed again: a warning many tests share crowds no other out.
+ */
+function warningLines(problems: readonly RunProblem[]): string[] {
+  const warnings = problems.filter((p) => p.warning);
+  let ordered = warnings;
+  if (warnings.length > MAX_WARNING_LINES) {
+    const messages = new Set<string>();
+    const first: RunProblem[] = [];
+    const again: RunProblem[] = [];
+    for (const p of warnings) {
+      (messages.has(p.message) ? again : first).push(p);
+      messages.add(p.message);
+    }
+    ordered = [...first, ...again];
+  }
+  const lines = ordered.slice(0, MAX_WARNING_LINES).map((p) => `- ${p.testId === undefined ? '' : `${mdCell(truncate(p.testId, MAX_TEST_CELL))}: `}${mdCell(shorten(p.message))}`);
+  const hidden = warnings.length - lines.length;
+  return hidden ? [...lines, `- ${hidden} more not shown`] : lines;
+}
+
+/**
  * Markdown for `$GITHUB_STEP_SUMMARY`: a heading, a totals line, a table of tests (status, reason,
  * duration, cost; not-started tests and tests skipped for the platform as `skipped`, the latter
- * with reason `platform: <why>` and counted apart in the totals), and, when a budget report is given, its
- * formatBudgetSummary lines in a code block. Every cell is one line with `|`, Markdown and HTML
+ * with reason `platform: <why>` and counted apart in the totals), the run's warnings, and, when a
+ * budget report is given, its formatBudgetSummary lines in a code block. Every cell is one line with `|`, Markdown and HTML
  * escaped, and cut to a fixed length. The table lists failures and errors first and has at most
  * `maxRows` rows (default 200); a line counts the rest, so 5,000 tests stay well under GitHub's
  * 1 MiB step summary limit.
@@ -487,6 +510,8 @@ export function runSummaryMarkdown(run: ReportRun & { budget?: RunBudgetReport }
   }
   const flows = flowLines(run.flows ?? []);
   if (flows.length) lines.push('', '### Flows', '', ...flows);
+  const warnings = warningLines(run.problems ?? []);
+  if (warnings.length) lines.push('', '### Warnings', '', ...warnings);
   if (run.budget) lines.push('', '### Budget', '', fenced(formatBudgetSummary(run.budget)));
   const timings = mergeTimings(run.tests.map((t) => t.timings));
   if (timings) lines.push('', '### Time per action phase', '', fenced(formatTimings(timings).join('\n')));

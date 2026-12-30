@@ -8,8 +8,9 @@
 // stolen.
 //
 // Licensed under the Apache License, Version 2.0.
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { accessSync, constants, existsSync, statSync } from 'node:fs';
+import { hostname, networkInterfaces } from 'node:os';
+import { delimiter, join, resolve } from 'node:path';
 import { AdbShellPolicy, androidMediaPath, assertPackageName, emuConsoleArgs, type RunOptions, type RunResult } from '@apollo-run/security';
 import { defaultRunner, type Runner } from '../core/process.js';
 import { systemClock, type Clock } from '../core/clock.js';
@@ -23,9 +24,9 @@ export const ANDROID_TEST_PACKAGE = 'app.apollo.android.test';
 export const ANDROID_HELPER_PACKAGES: readonly string[] = [ANDROID_DRIVER_PACKAGE, ANDROID_TEST_PACKAGE];
 
 export interface AdbOptions {
-  /** Path to adb. Default: $ANDROID_HOME/platform-tools/adb, else `adb` on PATH. */
+  /** Path to adb. Default: see `resolveAdbPath`. */
   adbPath?: string;
-  /** adb server host (`-H`). Default: $ADB_SERVER_HOST, unset = local. */
+  /** adb server host (`-H`). Default: $ADB_SERVER_HOST; unset: adb's own choice (see the constructor). */
   serverHost?: string;
   /** adb server port (`-P`). Default: $ANDROID_ADB_SERVER_PORT, unset = 5037. */
   serverPort?: number;
@@ -37,13 +38,35 @@ export interface AdbOptions {
 
 export interface AdbDevice { serial: string; state: string; model?: string; product?: string; transportId?: string }
 
-export function resolveAdbPath(env: NodeJS.ProcessEnv = process.env): string {
+/**
+ * $ANDROID_HOME/platform-tools/adb, else $ANDROID_SDK_ROOT's, else the `adb` on PATH; always by
+ * its full path, so that every program told it (scrcpy) runs that same file. `adb` when none is
+ * found.
+ */
+export function resolveAdbPath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
+  const exe = platform === 'win32' ? 'adb.exe' : 'adb';
   for (const root of [env['ANDROID_HOME'], env['ANDROID_SDK_ROOT']]) {
     if (!root) continue;
-    const p = join(root, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb');
-    if (existsSync(p)) return p;
+    const p = join(root, 'platform-tools', exe);
+    if (existsSync(p)) return resolve(p);
   }
-  return 'adb';
+  return onPath(exe, env, platform) ?? 'adb';
+}
+
+/** The file of `name` on PATH. On Windows the current directory is looked in too, but last: a file there must not take the place of PATH's. */
+function onPath(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | undefined {
+  const path = env['PATH'] ?? env['Path'];
+  if (path === undefined) return undefined;
+  for (const dir of [...path.split(delimiter), ...(platform === 'win32' ? ['.'] : [])]) {
+    const file = resolve(dir || '.', name);
+    try {
+      accessSync(file, constants.X_OK);
+      if (statSync(file).isFile()) return file;
+    } catch {
+      // Not here, or not runnable.
+    }
+  }
+  return undefined;
 }
 
 /** An activity a task holds, from `dumpsys activity activities`. */
@@ -58,6 +81,8 @@ export class Adb {
   readonly policy: AdbShellPolicy;
   private readonly serverArgs: string[];
   private readonly runFn: Runner;
+  /** `childEnv()` without the adb path. */
+  private readonly serverEnv: NodeJS.ProcessEnv;
 
   constructor(private readonly opts: AdbOptions = {}) {
     this.policy = opts.policy ?? new AdbShellPolicy({ helperPackages: ANDROID_HELPER_PACKAGES });
@@ -65,21 +90,60 @@ export class Adb {
     this.path = opts.adbPath ?? resolveAdbPath(env);
     this.runFn = opts.run ?? defaultRunner;
     const host = opts.serverHost ?? env['ADB_SERVER_HOST'];
-    const portRaw = opts.serverPort ?? (env['ANDROID_ADB_SERVER_PORT'] ? Number(env['ANDROID_ADB_SERVER_PORT']) : undefined);
+    const portSaid = env['ANDROID_ADB_SERVER_PORT'];
+    const portRaw = opts.serverPort ?? (portSaid ? Number(portSaid) : undefined);
     if (portRaw !== undefined && (!Number.isInteger(portRaw) || portRaw <= 0 || portRaw > 65535)) {
-      throw new TypeError(`invalid adb server port: ${String(portRaw)}`);
+      const what = opts.serverPort === undefined ? `ANDROID_ADB_SERVER_PORT is ${JSON.stringify(portSaid)}` : String(portRaw);
+      throw new TypeError(`invalid adb server port: ${what}`);
     }
     this.serverArgs = [...(host ? ['-H', host] : []), ...(portRaw !== undefined ? ['-P', String(portRaw)] : [])];
+    // -H and -P said with adb's own variables, without the socket they make adb pass over.
+    const child: NodeJS.ProcessEnv = { ...env, ...(host ? { ANDROID_ADB_SERVER_ADDRESS: host } : {}), ...(portRaw !== undefined ? { ANDROID_ADB_SERVER_PORT: String(portRaw) } : {}) };
+    if (this.serverArgs.length > 0) delete child['ADB_SERVER_SOCKET'];
+    this.serverEnv = child;
     const socket = env['ADB_SERVER_SOCKET'];
-    this.remote = (host !== undefined && host !== '' && !isLoopbackHost(host))
-      || (socket !== undefined && socket !== '' && !/^tcp:((localhost|127\.0\.0\.1|\[::1\]):)?\d+$/.test(socket));
+    // As adb picks its server: ADB_SERVER_SOCKET names it unless -H or -P is given, which make adb
+    // pass the socket over; otherwise -H does, else ANDROID_ADB_SERVER_ADDRESS, else it is local.
+    if (socket && !host && portRaw === undefined) {
+      // `tcp:port`, `tcp:host:port`, `tcp:[v6]:port`, or a Unix socket, which is on this computer;
+      // any other shape (`vsock:`) counts as remote.
+      const tcp = /^tcp:(?:(\[[^\]]+\]|[^:[\]]+):)?\d+$/.exec(socket);
+      const unix = /^(localfilesystem|local|localabstract|localreserved):./.test(socket);
+      this.remote = !unix && (!tcp || (tcp[1] !== undefined && !isThisComputer(tcp[1])));
+      this.remoteHost = this.remote ? (tcp?.[1]?.replace(/^\[|\]$/g, '') ?? socket) : undefined;
+    } else {
+      const name = host || env['ANDROID_ADB_SERVER_ADDRESS'];
+      this.remote = !!name && !isThisComputer(name);
+      this.remoteHost = this.remote ? name : undefined;
+    }
   }
 
   private readonly remote: boolean;
+  /**
+   * The other computer the server is on (see `remoteServer`), where the ports `adb forward` opens
+   * are, or the socket where that names none (`vsock:`). Undefined for a server on this computer.
+   */
+  readonly remoteHost: string | undefined;
+
+  /**
+   * The environment given to adb itself, so that it goes by what `path` and `remoteServer` were
+   * judged by; undefined to inherit this process's.
+   */
+  get env(): NodeJS.ProcessEnv | undefined {
+    return this.opts.env;
+  }
 
   /** The same adb (path, server, runner) with another shell policy, e.g. one locked to the app under test. */
   withPolicy(policy: AdbShellPolicy): Adb {
     return new Adb({ ...this.opts, policy });
+  }
+
+  /**
+   * The environment for a program that runs adb itself (scrcpy): it runs this adb (`ADB`), and that
+   * adb asks the same server.
+   */
+  childEnv(): NodeJS.ProcessEnv {
+    return { ...this.serverEnv, ADB: this.path };
   }
 
   /** Arguments that prefix every command: server and, when given, the serial. */
@@ -87,8 +151,13 @@ export class Adb {
     return [...this.serverArgs, ...(serial ? ['-s', serial] : [])];
   }
 
-  run(serial: string | undefined, args: readonly string[], opts?: RunOptions): Promise<RunResult> {
-    return this.runFn(this.path, [...this.prefix(serial), ...args], { timeoutMs: 60_000, ...opts });
+  async run(serial: string | undefined, args: readonly string[], opts?: RunOptions): Promise<RunResult> {
+    const all: RunOptions = { timeoutMs: 60_000, ...(this.env ? { env: this.env } : {}), ...opts };
+    const r = await this.runFn(this.path, [...this.prefix(serial), ...args], all);
+    if (!r.timedOut) return r;
+    // Said first in stderr: every error of a command takes its reason from there.
+    const said = `timed out after ${(all.timeoutMs ?? 0) / 1000} s`;
+    return { ...r, stderr: r.stderr.trim() ? `${said}: ${r.stderr.trim()}` : said };
   }
 
   async checked(serial: string | undefined, args: readonly string[], opts?: RunOptions): Promise<string> {
@@ -126,8 +195,9 @@ export class Adb {
   }
 
   /**
-   * True when commands go to an adb server on another host (a non-loopback `-H`, or an inherited
-   * `ADB_SERVER_SOCKET` that is not a loopback `tcp:` address): host paths are not the server's.
+   * True when commands go to an adb server on another host (a non-loopback `-H` or
+   * `ANDROID_ADB_SERVER_ADDRESS`, or an inherited `ADB_SERVER_SOCKET` that is neither a loopback
+   * `tcp:` address nor a Unix socket, each where adb goes by it): host paths are not the server's.
    */
   get remoteServer(): boolean {
     return this.remote;
@@ -203,9 +273,23 @@ export class Adb {
     await this.checked(serial, ['forward', ...(opts.noRebind ? ['--no-rebind'] : []), `tcp:${localPort}`, `tcp:${remotePort}`], { signal, timeoutMs: 15_000 });
   }
 
+  /**
+   * Forward a free port, adb's choice (on the server's computer), to the device's TCP port or
+   * socket `to`, and return it: how network capture reaches a server on the device, and how a
+   * tunneled adb server is found out. Not cancellable, so that the port adb chose is always known
+   * and can be removed.
+   */
+  async forwardAnyPort(serial: string, to: number | `localabstract:${string}`, timeoutMs = 15_000): Promise<number> {
+    if (typeof to === 'number') assertPort(to);
+    const remote = typeof to === 'number' ? `tcp:${to}` : to;
+    const out = (await this.checked(serial, ['forward', 'tcp:0', remote], { timeoutMs })).trim();
+    if (!/^\d+$/.test(out) || Number(out) === 0 || Number(out) > 65535) throw new Error(`adb forward tcp:0 ${remote} did not print the port it chose: ${JSON.stringify(out.slice(0, 100))}`);
+    return Number(out);
+  }
+
   /** Remove one forward. Missing forwards are fine; other failures are reported. */
-  async removeForward(serial: string, localPort: number): Promise<void> {
-    const r = await this.run(serial, ['forward', '--remove', `tcp:${localPort}`], { timeoutMs: 15_000 });
+  async removeForward(serial: string, localPort: number, timeoutMs = 15_000): Promise<void> {
+    const r = await this.run(serial, ['forward', '--remove', `tcp:${localPort}`], { timeoutMs });
     if (r.code !== 0 && !/not found|no devices|offline/i.test(r.stderr + r.stdout)) {
       throw new Error(`adb forward --remove tcp:${localPort} failed: ${r.stderr.trim()}`);
     }
@@ -226,8 +310,8 @@ export class Adb {
     return (await this.reverses(serial, signal)).some((r) => r.device === port && r.host === port);
   }
 
-  async listForwards(serial?: string): Promise<{ serial: string; local: string; remote: string }[]> {
-    const out = await this.checked(serial, ['forward', '--list'], { timeoutMs: 15_000 });
+  async listForwards(serial?: string, signal?: AbortSignal): Promise<{ serial: string; local: string; remote: string }[]> {
+    const out = await this.checked(serial, ['forward', '--list'], { signal, timeoutMs: 15_000 });
     return out.split('\n').map((l) => l.trim().split(/\s+/)).filter((p) => p.length === 3)
       .map(([s, local, remote]) => ({ serial: s!, local: local!, remote: remote! }))
       .filter((f) => !serial || f.serial === serial);
@@ -425,6 +509,35 @@ export const ANDROID_KEYCODES: Record<string, string> = {
   play_pause: 'KEYCODE_MEDIA_PLAY_PAUSE', app_switch: 'KEYCODE_APP_SWITCH',
 };
 
-function isLoopbackHost(h: string): boolean {
-  return h === 'localhost' || h === '127.0.0.1' || h === '::1';
+/**
+ * Whether `h`, a host as adb is given it, is this computer: loopback however it is written, this
+ * computer's host name or one of its addresses. Only the exact host name, since a name made from it
+ * can be another computer's (in WSL, `<name>.local` is Windows); a name is not looked up.
+ */
+function isThisComputer(h: string): boolean {
+  const name = canonicalHost(h);
+  if (name === undefined) return false;
+  // Connecting to 0.0.0.0 reaches this computer.
+  if (name === 'localhost' || name === '[::1]' || name === '0.0.0.0' || /^127(\.\d+){3}$/.test(name)) return true;
+  return ownHosts().some((own) => canonicalHost(own) === name);
+}
+
+/** `h` written one way; undefined when it is no host, or more than one. */
+function canonicalHost(h: string): string | undefined {
+  if (/[\s/\\?#@]/.test(h)) return undefined;
+  try {
+    // The URL parser writes each address one way: 127.1 and 2130706433 as 127.0.0.1, and IPv6 short.
+    return new URL(`http://${h.includes(':') && !h.startsWith('[') ? `[${h}]` : h}`).hostname.replace(/\.$/, '');
+  } catch {
+    return undefined;
+  }
+}
+
+/** This computer's host name and addresses; none where the system does not tell them. */
+function ownHosts(): string[] {
+  try {
+    return [hostname(), ...Object.values(networkInterfaces()).flatMap((list) => list ?? []).map((a) => a.address)];
+  } catch {
+    return [];
+  }
 }

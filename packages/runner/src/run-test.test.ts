@@ -1032,14 +1032,18 @@ test('the check may wait five times, however many actions the test has left', as
 /** After a tap, shows a toast on the looks named (the first one after it is 1), on no other; `''` draws one the elements do not list. */
 class ToastDriver extends FakeDriver {
   private looks = 0;
+  private before = 0;
   constructor(private readonly toasts: Record<number, string> = { 1: 'Saved' }) { super(); }
+  /** Start over for another run of the same test. */
+  reset(): void { this.looks = 0; this.before = this.performed.length; }
   override async observe(): Promise<Observation> {
     const obs = await super.observe();
-    const text = this.performed.length ? this.toasts[++this.looks] : undefined;
+    // `text@n` sets the screenshot: `@n` alone is a screen whose elements are as they were.
+    const [text, n] = (this.performed.length > this.before ? this.toasts[++this.looks] : undefined)?.split('@') ?? [];
     if (text === undefined) return obs;
-    if (text === '') return { ...obs, screenshot: shot(102) };
+    if (text === '') return { ...obs, screenshot: shot(Number(n ?? 102)) };
     const toast: UiNode = { index: 2, role: 'android.widget.TextView', text, bounds: { x: 100, y: 2200, width: 400, height: 80 }, enabled: true, children: [] };
-    return { ...obs, screenshot: shot(text === 'Saved' ? 100 : 101), hierarchy: [button, toast] };
+    return { ...obs, screenshot: shot(Number(n ?? (text === 'Saved' ? 100 : 101))), hierarchy: [button, toast] };
   }
 }
 
@@ -1095,22 +1099,23 @@ test('the verifier of a waiting check gets the last step\'s message and one that
   };
   // Looks after the tap: the step's own, the check's first, the one after its wait, the verifier's.
   const both = await judged({ 1: 'Saved', 3: 'Synced' });
-  const [before, after] = both.split('Screen when the agent finished:') as [string, string];
-  const [finished, rest] = after.split('Screen after the last wait') as [string, string];
+  // The toast left and another came: each heading says when its screen was on.
+  const [before, after] = both.split(/Screen when the agent finished \(seen 2nd\):/) as [string, string];
+  const [finished, rest] = after.split('Screen seen while waiting') as [string, string];
   const [late, now] = rest.split('Screen now:') as [string, string];
   assert.match(finished, /TextView "Saved"/);
   assert.match(late, /TextView "Synced"/);
   for (const screen of [before, now]) assert.doesNotMatch(screen, /TextView "(Saved|Synced)"/);
 
-  assert.match(late, /Screenshot after the last wait:/);
+  assert.match(rest, /Screenshot seen while waiting:/);
 
   // A toast that is only in the pixels, drawn as the loading line goes.
   const drawn = await judged({ 1: 'Saved', 2: 'Loading', 3: '' });
-  assert.match(drawn, /Screenshot after the last wait:/);
+  assert.match(drawn, /Screenshot seen while waiting:/);
 
   const quiet = await judged({ 1: 'Saved' });
   assert.match(quiet, /Screen when the agent finished:\n[\s\S]*TextView "Saved"/);
-  assert.doesNotMatch(quiet, /Screen after the last wait/);
+  assert.doesNotMatch(quiet, /Screen seen while waiting/);
 });
 
 test('a wait that changed nothing leaves the check the message the last action showed', async () => {
@@ -1121,4 +1126,246 @@ test('a wait that changed nothing leaves the check the message the last action s
   const [earlier, now] = userText(s.calls[3]!).split('Current screen:') as [string, string];
   assert.match(earlier, /Screen that action ended on:\n[\s\S]*TextView "Saved"/);
   assert.doesNotMatch(now, /TextView "Saved"/);
+});
+
+/** The part of a check's or a verifier's prompt that holds the screens from after the last action. */
+const sinceAction = (text: string): string => {
+  const from = text.search(/Screen (that action ended on|after the first wait|when the agent finished|seen while waiting)/);
+  return from < 0 ? '' : text.slice(from).split(/Current screen:|Screen now:/)[0]!;
+};
+
+test('a message gone during the last step\'s own wait still reaches the check', async () => {
+  const t = compiled(['Tap Next'], { expected_state: [action('A "Saved" toast')] });
+  // On the screen the tap ended on, gone after the wait; or up between two waits only.
+  const cases: [string, Record<number, string>, number][] = [['before the wait', { 1: 'Saved' }, 1], ['between two waits', { 2: 'Saved' }, 2]];
+  for (const [name, toasts, waits] of cases) {
+    for (const [mode, verifyExpected, profile] of [['flash', false, 'flash'], ['verify-expected', true, 'flash'], ['pro', false, 'pro']] as const) {
+      const step = [tap(), ...Array.from({ length: waits }, wait), done()];
+      const s = setup([...step, ...(mode === 'pro' ? [verdictPass()] : [done()]), ...(mode === 'verify-expected' ? [verdictPass()] : [])], { test: t });
+      const res = await runTest({ test: t, driver: new ToastDriver(toasts), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected, profile });
+      assert.equal(res.status, 'passed', `${name}, ${mode}: ${res.message}`);
+      const judged = userText(s.calls.at(-1)!);
+      assert.match(sinceAction(judged), /TextView "Saved"/, `${name}, ${mode}`);
+      assert.doesNotMatch(judged.slice(0, judged.indexOf(sinceAction(judged))), /TextView "Saved"/, `${name}, ${mode}: not there before the tap`);
+    }
+  }
+});
+
+test('a message up only during an earlier wait of a check still reaches it', async () => {
+  const assertStep: ResolvedStep = { kind: 'assert', assert: { visible: 'Next' }, source };
+  const expected = { expected_state: [action('A "Saved" toast')] };
+  const cases: [string, CompiledTest][] = [
+    ['after an action step', compiled(['Tap Next'], expected)],
+    ['after an assert', compiled([], { steps: [action('Tap Next'), assertStep], ...expected })],
+  ];
+  for (const [name, t] of cases) {
+    for (const verifyExpected of [false, true]) {
+      // Looks after the tap: the step's own, the check's first, one after each wait.
+      const s = setup([tap(), done(), wait(), wait(), done(), ...(verifyExpected ? [verdictPass()] : [])], { test: t });
+      const res = await runTest({ test: t, driver: new ToastDriver({ 3: 'Saved' }), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected, assertions: async () => ({ passed: true, message: 'ok' }) });
+      assert.equal(res.status, 'passed', `${name}: ${res.message}`);
+      assert.match(sinceAction(userText(s.calls[4]!)), /TextView "Saved"/, `${name}: the planner`);
+      // With no action of an earlier step to show, the planner is not told of one.
+      if (name === 'after an assert') assert.doesNotMatch(userText(s.calls[4]!), /that action/, name);
+      if (verifyExpected) assert.match(sinceAction(userText(s.calls[5]!)), /TextView "Saved"/, `${name}: the verifier`);
+    }
+  }
+});
+
+test('a message an earlier step showed does not count as new, however long the waits', async () => {
+  const t = compiled(['Tap Next', 'Tap Next again'], { expected_state: [action('A "Saved" toast')] });
+  // The first tap's toast is still up when the second step starts, and gone after its tap.
+  const s = setup([tap(), done(), tap(), wait(), done(), wait(), wait(), done(), verdictPass()], { test: t });
+  const res = await runTest({ test: t, driver: new ToastDriver({ 1: 'Saved', 2: 'Saved' }), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected: true });
+  assert.equal(res.status, 'passed', res.message);
+  for (const call of s.calls.slice(5)) assert.doesNotMatch(sinceAction(userText(call)), /TextView "Saved"/);
+});
+
+/** The last byte of every image of a model call's user message: a `shot(n)` screenshot reads as n. */
+const shotsOf = (call: { options: { prompt: unknown } }): number[] => {
+  const bytesIn = (v: unknown): Uint8Array[] => {
+    if (v instanceof Uint8Array) return [v];
+    if (typeof v === 'string') return v.startsWith('iVBOR') ? [Buffer.from(v, 'base64')] : [];
+    return v && typeof v === 'object' ? Object.values(v).flatMap(bytesIn) : [];
+  };
+  return bytesIn(call.options.prompt).map((bytes) => bytes.at(-1)!);
+};
+
+test('a toast drawn only in pixels, seen during a wait, reaches the check', async () => {
+  const expected = { expected_state: [action('A "Saved" toast')] };
+  const assertStep: ResolvedStep = { kind: 'assert', assert: { visible: 'Next' }, source };
+  const afterTap = compiled(['Tap Next'], expected);
+  const afterAssert = compiled([], { steps: [action('Tap Next'), assertStep], ...expected });
+  const stepAndCheck = (checkWaits: number) => [tap(), done(), ...Array.from({ length: checkWaits }, wait), done()];
+  // [name, test, the planner's turns, the look (counted from the tap) the toast is on]
+  const cases: [string, CompiledTest, ReturnType<typeof tap>[], number][] = [
+    ['during the step\'s own wait', afterTap, [tap(), wait(), wait(), done(), done()], 2],
+    ['during the check\'s only wait', afterTap, stepAndCheck(1), 3],
+    ['during an earlier wait of the check', afterTap, stepAndCheck(2), 3],
+    ['during a wait of a check after an assert', afterAssert, stepAndCheck(2), 3],
+    ['during the first wait, which is all there was', afterAssert, stepAndCheck(1), 3],
+  ];
+  for (const [name, t, turns, look] of cases) {
+    for (const verifyExpected of [false, true]) {
+      const s = setup([...turns, ...(verifyExpected ? [verdictPass()] : [])], { test: t });
+      const res = await runTest({ test: t, driver: new ToastDriver({ [look]: '' }), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected, assertions: async () => ({ passed: true, message: 'ok' }) });
+      assert.equal(res.status, 'passed', `${name}: ${res.message}`);
+      const judged = s.calls.at(-1)!;
+      // Unless it is still on screen when the check is judged, only the wait's own screenshot has it.
+      assert.ok(shotsOf(judged).includes(102), `${name}, ${verifyExpected}: ${shotsOf(judged)}`);
+      if (userText(judged).includes('which lists no new element') || userText(judged).includes('list no new element')) {
+        assert.match(userText(judged), /Screenshot before (that action|the first wait|the last action):/, `${name}: the screen to compare with`);
+      }
+    }
+  }
+});
+
+test('a check is shown the screenshot of the newest screen seen while it waits', async () => {
+  // A toast outside the element tree can arrive with a change the list does show.
+  const t = compiled([], { steps: [action('Tap Next'), { kind: 'assert', assert: { visible: 'Next' }, source }], expected_state: [action('A "Saved" toast')] });
+  const s = setup([tap(), done(), wait(), wait(), wait(), done()], { test: t });
+  const res = await runTest({ test: t, driver: new ToastDriver({ 4: 'Loading' }), llm: s.factory, budget: s.budget, sink: s.sink, assertions: async () => ({ passed: true, message: 'ok' }) });
+  assert.equal(res.status, 'passed', res.message);
+  // The last wait drew nothing new, so this image is the previous screenshot too: sent once, and said so.
+  assert.match(userText(s.calls.at(-1)!), /Screenshot seen while waiting since \(your previous screenshot, /);
+  assert.equal(shotsOf(s.calls.at(-1)!).filter((n) => n === 101).length, 1, `${shotsOf(s.calls.at(-1)!)}`);
+});
+
+/** A toast on some looks, and a canvas over the screen as Flutter or a game draws one: the elements say nothing. */
+class CanvasToastDriver extends ToastDriver {
+  override async observe(): Promise<Observation> {
+    const obs = await super.observe();
+    const canvas: UiNode = { index: 3, role: 'android.view.SurfaceView', bounds: { x: 0, y: 300, width: 1080, height: 1800 }, enabled: true, children: [] };
+    return { ...obs, hierarchy: [...obs.hierarchy, canvas] };
+  }
+}
+
+test('a pixel toast stays with the check on the screens #213 dropped it from', async () => {
+  const expected = { expected_state: [action('A "Saved" toast')] };
+  const assertStep: ResolvedStep = { kind: 'assert', assert: { visible: 'Next' }, source };
+  const afterAssert = compiled([], { steps: [action('Tap Next'), assertStep], ...expected });
+  const lastStep = compiled(['Tap Next'], expected);
+  const stepAndCheck = (checkWaits: number) => [tap(), done(), ...Array.from({ length: checkWaits }, wait), done()];
+  // [name, test, the planner's turns, the driver, the screenshot with the toast]
+  const cases: [string, CompiledTest, ReturnType<typeof tap>[], FakeDriver, number][] = [
+    // Later screens with new elements took the only screenshot.
+    ['on the first wait of a check after an assert', afterAssert, stepAndCheck(3), new ToastDriver({ 3: 'Loading@103', 4: 'Syncing@104', 5: 'Done@105' }), 103],
+    // On a canvas screen every changed pixel counted as a new element list, of which one kept its screenshot.
+    ['on a canvas screen', afterAssert, stepAndCheck(4), new CanvasToastDriver({ 4: '@102', 5: '@103' }), 102],
+    // No element changed by the tap, so the screen it ended on was not looked back on.
+    ['on the screen the action ended on', lastStep, [tap(), done(), done()], new ToastDriver({ 1: '@102' }), 102],
+    ['on the screen the action ended on, then a wait', lastStep, [tap(), wait(), done(), done()], new ToastDriver({ 1: '@102' }), 102],
+  ];
+  for (const [name, t, turns, driver, toast] of cases) {
+    for (const verifyExpected of [false, true]) {
+      (driver as ToastDriver).reset();
+      const s = setup([...turns, ...(verifyExpected ? [verdictPass()] : [])], { test: t });
+      const res = await runTest({ test: t, driver, llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected, assertions: async () => ({ passed: true, message: 'ok' }) });
+      assert.equal(res.status, 'passed', `${name}: ${res.message}`);
+      assert.ok(shotsOf(s.calls.at(-1)!).includes(toast), `${name}, ${verifyExpected}: ${shotsOf(s.calls.at(-1)!)}`);
+    }
+  }
+});
+
+test('a check is shown the screen from before an action that changed no element on a canvas screen', async () => {
+  // There every changed pixel counts as a change, and only the screenshot tells what was drawn before.
+  const t = compiled(['Tap Next'], { expected_state: [action('A "Saved" toast')] });
+  for (const verifyExpected of [false, true]) {
+    const s = setup([tap(), done(), done(), ...(verifyExpected ? [verdictPass()] : [])], { test: t });
+    const res = await runTest({ test: t, driver: new CanvasToastDriver({ 1: '@102' }), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected });
+    assert.equal(res.status, 'passed', res.message);
+    const shots = shotsOf(s.calls.at(-1)!);
+    assert.ok(shots.includes(0) && shots.includes(102), `${verifyExpected}: ${shots}`);
+    assert.equal(shots.filter((n) => n === 102).length, 1, `${verifyExpected}: ${shots}`);
+  }
+});
+
+test('the screen after a check\'s own first wait is listed when it was seen, after the older waited screens', async () => {
+  const t = compiled([], { steps: [action('Tap Next'), action('Wait for the list')], expected_state: [action('A "Saved" toast')] });
+  // The step waits three times, the check three times: a waited screen is older and one newer than its first.
+  const turns = [tap(), done(), wait(), wait(), wait(), done(), wait(), wait(), wait(), done()];
+  // Look n, counted from the tap, lists "Screen n": each lists something new.
+  const looks = Object.fromEntries(Array.from({ length: 14 }, (_, i) => [i + 1, `Screen ${i + 1}@${101 + i}`]));
+  const s = setup([...turns, verdictPass()], { test: t });
+  const res = await runTest({ test: t, driver: new ToastDriver(looks), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected: true });
+  assert.equal(res.status, 'passed', res.message);
+  // The check's last planner turn and the verifier.
+  for (const call of s.calls.slice(-2)) {
+    const text = userText(call);
+    const listed = [...text.matchAll(/"Screen (\d+)"/g)].map((m) => Number(m[1]));
+    assert.match(text, /after (this check's first wait|the first wait of this check)/);
+    assert.deepEqual(listed, [...listed].sort((a, b) => a - b));
+    assert.match(text, /after (this check's first wait|the first wait of this check)[\s\S]*?"Screen 7"[\s\S]*Screen seen while waiting[\s\S]*"Screen 8"/);
+  }
+});
+
+/** A line of text that is no control, on screen once the model was asked that many times. */
+class MessageDriver extends FakeDriver {
+  constructor(private readonly asked: () => number, private readonly from: Record<number, string>) { super(); }
+  override async observe(): Promise<Observation> {
+    const obs = await super.observe();
+    const text = Object.entries(this.from).filter(([n]) => this.asked() >= Number(n)).at(-1)?.[1];
+    if (text === undefined) return obs;
+    const line: UiNode = { index: 2, role: 'android.widget.TextView', text, bounds: { x: 100, y: 2200, width: 400, height: 80 }, enabled: true, children: [] };
+    return { ...obs, screenshot: shot(text === 'Loading' ? 101 : 102), hierarchy: [button, line] };
+  }
+}
+
+test('a check is given the text of the screen its first wait ended on, though it stays on display', async () => {
+  const expected = { expected_state: [action('The upload succeeded')] };
+  const waiting = [action('Tap Next'), action('Wait for the list')];
+  const asserted = [action('Tap Next'), { kind: 'assert', assert: { visible: 'Next' }, source }] satisfies ResolvedStep[];
+  // [name, test, the planner's turns, what is on screen from which question on]
+  const cases: [string, CompiledTest, ReturnType<typeof tap>[], Record<number, string>][] = [
+    ['after an action', compiled(['Tap Next'], expected), [tap(), done(), wait(), done()], { 3: 'Upload failed' }],
+    ['after an assert', compiled([], { steps: asserted, ...expected }), [tap(), done(), wait(), done()], { 3: 'Upload failed' }],
+    ['after a step that only waited', compiled([], { steps: waiting, ...expected }), [tap(), done(), wait(), done(), wait(), done()], { 5: 'Upload failed' }],
+    ['after a step whose wait saw something else', compiled([], { steps: waiting, ...expected }), [tap(), done(), wait(), done(), wait(), done()], { 3: 'Loading', 5: 'Upload failed' }],
+  ];
+  for (const [name, t, turns, from] of cases) {
+    const s = setup(turns, { test: t });
+    const driver = new MessageDriver(() => s.calls.length, from);
+    const res = await runTest({ test: t, driver, llm: s.factory, budget: s.budget, sink: s.sink, assertions: async () => ({ passed: true, message: 'ok' }) });
+    assert.equal(res.status, 'passed', `${name}: ${res.message}`);
+    const text = userText(s.calls.at(-1)!);
+    assert.match(text, /"Upload failed"/, `${name}: ${text}`);
+    assert.equal(text.match(/"Upload failed"/g)!.length, 1, `${name}: ${text}`);
+  }
+});
+
+test('a check and the verifier are told the app came back to a screen listed before others', async () => {
+  const t = compiled(['Tap Next'], { expected_state: [action('A "Saved" toast')] });
+  // Looks after the tap: Alpha twice, Beta, Alpha again, then where the app ends up.
+  for (const [last, marked] of [['Gamma@104', 1], ['Alpha@101', 0]] as const) {
+    const looks = Object.fromEntries(['Alpha@101', 'Alpha@101', 'Beta@103', 'Alpha@101', ...Array.from({ length: 10 }, () => last)].map((screen, i) => [i + 1, screen]));
+    const s = setup([tap(), done(), wait(), wait(), wait(), done(), verdictPass()], { test: t });
+    const res = await runTest({ test: t, driver: new ToastDriver(looks), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected: true });
+    assert.equal(res.status, 'passed', res.message);
+    // The check's last planner turn and the verifier. The current screen is given last: it needs no mark.
+    for (const call of s.calls.slice(-2)) {
+      const text = userText(call);
+      assert.equal(text.match(/the app came back to it later/g)?.length ?? 0, marked, text);
+      if (marked) assert.match(text, /\(the app came back to it later\):\n(?:[^\n]*\n){4}[^\n]*"Alpha"/, text);
+    }
+  }
+});
+
+test('the check after a step that only waited keeps the screenshot of its own first wait', async () => {
+  const t = compiled([], { steps: [action('Tap Next'), action('Wait for the list')], expected_state: [action('A "Saved" toast')] });
+  const turns = [tap(), done(), wait(), done(), wait(), wait(), wait(), done()];
+  // [name, what each look (counted from the tap) shows]
+  const cases: [string, Record<number, string>][] = [
+    // Later screens with new elements took the only screenshot.
+    ['a screen that lists new elements', { 3: 'Loading@101', 5: 'Saved@103', 6: 'Syncing@104', 7: 'Done@105' }],
+    // Two later screens drawn differently took both.
+    ['a screen that differs only in what is drawn', { 3: 'Loading@101', 5: '@103', 6: '@104', 7: '@105' }],
+  ];
+  for (const [name, looks] of cases) {
+    for (const verifyExpected of [false, true]) {
+      const s = setup([...turns, ...(verifyExpected ? [verdictPass()] : [])], { test: t });
+      const res = await runTest({ test: t, driver: new ToastDriver(looks), llm: s.factory, budget: s.budget, sink: s.sink, verifyExpected });
+      assert.equal(res.status, 'passed', `${name}: ${res.message}`);
+      assert.ok(shotsOf(s.calls.at(-1)!).includes(103), `${name}, ${verifyExpected}: ${shotsOf(s.calls.at(-1)!)}`);
+    }
+  }
 });

@@ -104,6 +104,29 @@ test('driver creation failure releases the lease', async () => {
   await pool.release(d);
 });
 
+test('startSignal bounds the creation of the driver instead of the signal of the wait', async () => {
+  const lockDir = testTempDir('apollo-locks-');
+  const waiting = new AbortController();
+  let created: AbortSignal | undefined;
+  let whileCreating = (): void => waiting.abort(new Error('waited too long'));
+  const pool = new LocalDevicePool({
+    lockDir, pollMs: 10,
+    discover: async () => devices,
+    createDriver: async (d, signal) => { created = signal; whileCreating(); signal!.throwIfAborted(); return fakeDriver(d, []); },
+  });
+  const held: string[] = [];
+  const starting = new AbortController();
+  const startSignal = (d: DeviceInfo): AbortSignal => { held.push(d.id); return starting.signal; };
+  const driver = await pool.acquire({ id: 'SIM-1' }, waiting.signal, { startSignal });
+  assert.deepEqual(held, ['SIM-1']);
+  assert.equal(created!.aborted, false, 'the wait was over when the device was held');
+  await pool.release(driver);
+  whileCreating = () => starting.abort(new Error('the driver took too long'));
+  await assert.rejects(pool.acquire({ id: 'SIM-1' }, new AbortController().signal, { startSignal }), /the driver took too long/);
+  assert.deepEqual(pool.leased(), []);
+  assert.ok(new DeviceLock('SIM-1', lockDir).tryAcquire(), 'the lock is released');
+});
+
 test('lock files: live owner blocks, dead owner is taken over, release only removes our own lock', () => {
   const lockDir = testTempDir('apollo-locks-');
   const l1 = new DeviceLock('emulator-5554', lockDir);
@@ -503,6 +526,29 @@ test('releaseAll shuts the pool: waiting and new acquires fail and freed devices
   assert.deepEqual(pool.leased(), []);
 });
 
+test('releaseAll waits for a release already under way', async () => {
+  let finish = (): void => {};
+  const held = new Promise<void>((resolve) => { finish = resolve; });
+  const pool = new LocalDevicePool({
+    lockDir: testTempDir('apollo-locks-'), pollMs: 10,
+    discover: async () => devices,
+    createDriver: async (d) => {
+      const driver = fakeDriver(d, []);
+      const dispose = driver.dispose.bind(driver);
+      driver.dispose = async (opts) => { await held; await dispose(opts); };
+      return driver;
+    },
+  });
+  const releasing = pool.release(await pool.acquire({ platform: 'android' }));
+  let shut = false;
+  const closing = pool.releaseAll().then(() => { shut = true; });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(shut, false, 'the release is not done');
+  finish();
+  await Promise.all([releasing, closing]);
+  assert.deepEqual(pool.leased(), []);
+});
+
 test('releaseAll aborts a driver being created and waits for it to give the device back', async () => {
   const lockDir = testTempDir('apollo-locks-');
   const log: string[] = [];
@@ -586,4 +632,36 @@ test('a dispose error while giving back a driver created during shutdown does no
   await pool.releaseAll();
   await assert.rejects(w, PoolClosedError);
   assert.deepEqual(pool.leased(), []);
+});
+
+test('a device behind an adb server on another computer is leased only when no other matches', async () => {
+  const far: DeviceInfo = { ...devices[0]!, remoteAdbHost: '192.0.2.2' };
+  const sim = devices[2]!;
+  const pool = poolWith([far, sim]);
+  const first = await pool.acquire({});
+  assert.equal(first.device.id, sim.id);
+  // While the other is busy, it is waited for: the far one could not be driven.
+  const second = pool.acquire({});
+  await pool.release(first);
+  assert.equal((await second).device.id, sim.id);
+  // Asked for by platform or id, or with the other away, it is still leased: its name may reach this computer.
+  const android = await pool.acquire({ platform: 'android' });
+  assert.equal(android.device.id, far.id);
+  await pool.releaseAll();
+  for (const list of [[far], [far, { ...sim, state: 'shutdown' as const }]]) {
+    const only = poolWith(list);
+    assert.equal((await only.acquire({})).device.id, far.id);
+    await only.releaseAll();
+  }
+  // Two roles of one test each get a device.
+  const both = poolWith([far, sim]);
+  const roles = await both.acquireMany([{}, {}]);
+  assert.deepEqual(roles.map((d) => d.device.id).sort(), [sim.id, far.id].sort());
+  await both.releaseAll();
+  // The role with a platform is leased first, also when both are given the same --device list.
+  const ids = [far.id, sim.id];
+  const named = poolWith([far, sim]);
+  const paired = await named.acquireMany([{ ids }, { ids, platform: 'ios' }]);
+  assert.deepEqual(paired.map((d) => d.device.id), [far.id, sim.id]);
+  await named.releaseAll();
 });

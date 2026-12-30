@@ -97,13 +97,32 @@ extension TypedText {
         return TypedComparison(outcome: .changed)
     }
 
-    /// A password field reads one bullet a character, so only lengths can be compared. Fewer
-    /// characters than were typed means some are missing: a password field may drop its old text when
-    /// typing starts, so more than that cannot be told from the text having replaced it.
+    /// Whether the field reads as it did before typing: nothing arrived, or it took the text and
+    /// emptied itself again. A password field can only be judged by its length.
+    static func readsAsBefore(before: String, after: String, secure: Bool) -> Bool {
+        secure ? before.count == after.count : before == after
+    }
+
+    /// A password field reads one bullet a character, so only lengths can be compared. One as long as
+    /// before is said to read as before, even where it held as much as was typed. Fewer characters
+    /// than were typed means some are missing: a password field may drop its old text when typing
+    /// starts, so more than that cannot be told from the text having replaced it.
     static func compareSecure(before: Int, typed: Int, after: Int) -> TypedComparison {
-        if after >= typed { return TypedComparison(outcome: .whole) }
         if after == 0 || after == before { return TypedComparison(outcome: .changed) }
+        if after >= typed { return TypedComparison(outcome: .whole) }
         return TypedComparison(outcome: .missing, arrived: after)
+    }
+
+    /// Whether what the field holds cannot be read back after this key: a tab moves on, a delete takes
+    /// away and, in a one-line field, a line break submits.
+    static func endsCheck(_ key: Character, multiline: Bool) -> Bool {
+        "\t\u{8}\u{7F}".contains(key) || (!multiline && key.isNewline)
+    }
+
+    /// Whether a field that was told to delete all it holds is empty. A web editor
+    /// (contenteditable) keeps one line break as its empty line, which nothing deletes.
+    static func isCleared(_ left: String, multiline: Bool) -> Bool {
+        left.isEmpty || (multiline && left == "\n")
     }
 
     /// Whether all but line breaks arrived, as in a field that takes Return as "done" or drops blank

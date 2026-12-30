@@ -11,6 +11,8 @@ import org.junit.Test
 class TypedTextTest {
     private val email = "qa@example.com"
 
+    private val unchanged = " as far as it reads, although they were typed twice: it may hold them twice, so look at it before typing again"
+
     private fun read(actual: String, expected: String = email, maxLength: Int = -1) = typedText(actual, expected, maxLength)
 
     /**
@@ -44,7 +46,21 @@ class TypedTextTest {
         val late: Boolean = false,
         /** Whether a password field still shows its last character before anything is typed. */
         val showsLast: Boolean = false,
+        /** The first typing shows only this many characters at once; the rest once the app is idle. */
+        val slow: Int = 0,
+        /** The first typing shows nothing; this many of its characters arrive ahead of the next typing's. */
+        val stuck: Int = 0,
+        /** A typing shows only as the next one is typed; the last one during a later wait for another text. */
+        val behind: Boolean = false,
+        /** What the app makes of a second typing a moment after it showed. */
+        val afterwards: ((String) -> String)? = null,
+        /** What a second typing shows once the app is idle, where that is more than it showed at once. */
+        val onceIdle: String? = null,
     ) : TypedField {
+        private var changedSince = false
+        private var pending: String? = null
+        private var queued = ""
+        private var typed = 0
         private val left = ArrayDeque(typings.toList())
         private var coming: String? = null
         private var focused = true
@@ -59,7 +75,30 @@ class TypedTextTest {
             else -> text
         }
 
-        override fun read(expected: String): String? = now()
+        override fun read(expected: String): String? {
+            // As on a device, a wait ends at once when the field already reads what is expected.
+            if (behind && typed > 1 && !reads(expected)) arriveAll()
+            if (afterwards != null && !changedSince && typed > 1 && !reads(expected)) {
+                changedSince = true
+                text = afterwards.invoke(text)
+                from = text.length
+                to = from
+            }
+            return now()
+        }
+
+        private fun reads(expected: String) =
+            if (masked) now()?.length == expected.length else now() == expected
+
+        /** Puts what is still on its way into the field. */
+        fun arriveAll() {
+            pending?.let {
+                text += it
+                from = text.length
+                to = from
+            }
+            pending = null
+        }
 
         override fun selection() = from to to
 
@@ -92,6 +131,24 @@ class TypedTextTest {
                 else -> left.removeFirst()
             }
             if (maxLength >= 0) arrived = arrived.take(maxOf(0, maxLength - (this.text.length - (to - from))))
+            if (++typed == 1 && slow > 0) {
+                queued = arrived.drop(slow)
+                arrived = arrived.take(slow)
+            }
+            if (stuck > 0) {
+                if (typed == 1) {
+                    queued = arrived.take(stuck)
+                    return false
+                }
+                arrived = queued + arrived
+                queued = ""
+            }
+            if (behind) {
+                val shown = pending != null
+                arriveAll()
+                pending = arrived
+                return shown
+            }
             if (arrived.isEmpty() && from == to) return false
             val typed = onTyped(this.text.substring(0, from) + arrived + this.text.substring(to))
             if (late) {
@@ -106,8 +163,19 @@ class TypedTextTest {
         }
 
         override fun settle() {
+            if (typed > 1) onceIdle?.let {
+                text = it
+                from = text.length
+                to = from
+            }
             coming?.let { text = it }
             coming = null
+            if (slow > 0 && queued.isNotEmpty()) {
+                text += queued
+                queued = ""
+                from = text.length
+                to = from
+            }
         }
 
         fun typeIn(value: String) = typeIntoField(this, value) { logged.add(it) }
@@ -365,7 +433,7 @@ class TypedTextTest {
     @Test
     fun noKeyInAHintedFieldBeforeApi26Fails() {
         val field = FakeField("", tellsHint = false, hint = "Amount")
-        assertEquals("none of the 3 characters typed reached the field", failure { field.typeIn("123") })
+        assertEquals("none of the 3 characters typed reached the field$unchanged", failure { field.typeIn("123") })
         assertEquals(listOf("type 123", "type 123"), field.done)
     }
 
@@ -381,7 +449,7 @@ class TypedTextTest {
     fun noKeyArrivingTwiceFails() {
         // Not set: a field that refuses every character looks the same.
         val field = FakeField("")
-        assertEquals("none of the 14 characters typed reached the field", failure { field.typeIn(email) })
+        assertEquals("none of the 14 characters typed reached the field$unchanged", failure { field.typeIn(email) })
         assertEquals(listOf("type $email", "type $email"), field.done)
     }
 
@@ -391,6 +459,96 @@ class TypedTextTest {
         field.typeIn(email)
         assertEquals(listOf("type $email"), field.done)
         assertEquals(email, field.text)
+    }
+
+    @Test
+    fun keysOnlyPartlyArrivedAreWaitedForNotTypedAgain() {
+        val field = FakeField(slow = 3)
+        field.typeIn(email)
+        assertEquals(email, field.text)
+        assertEquals(listOf("type $email"), field.done)
+    }
+
+    @Test
+    fun theStartThatCameAheadOfASecondTryIsNotLeftInTheField() {
+        val field = FakeField(stuck = 3)
+        field.typeIn(email)
+        assertEquals(email, field.text)
+        assertEquals(listOf("type $email", "type $email", "set $email"), field.done)
+    }
+
+    @Test
+    fun aSecondTryThatFollowsTheFirstOneInIsNotLeftToArriveLater() {
+        val field = FakeField(behind = true)
+        field.typeIn(email)
+        field.arriveAll()
+        assertEquals(email, field.text)
+        assertEquals(listOf("type $email", "type $email", "set $email"), field.done)
+    }
+
+    @Test
+    fun aTextTheAppCutsAfterItShowedWholeIsNotTypedAThirdTime() {
+        for (first in listOf("", "q@example.com")) {
+            val field = FakeField(first, email, afterwards = { it.dropLast(4) })
+            field.typeIn(email)
+            assertEquals(email.dropLast(4), field.text)
+            assertEquals(2, field.done.count { it.startsWith("type") })
+            assertFalse(field.done.contains("set $email"))
+        }
+    }
+
+    @Test
+    fun keysThatArrivedAgainAfterTheTextAreSetRight() {
+        val field = FakeField(onTyped = { "${it}qa@" })
+        field.typeIn(email)
+        assertEquals(email, field.text)
+        assertEquals(listOf("type $email", "set $email"), field.done)
+    }
+
+    @Test
+    fun aStartThatArrivedTwiceIsSetRight() {
+        val field = FakeField(onTyped = { "qa@$it" })
+        field.typeIn(email)
+        assertEquals(email, field.text)
+        assertEquals(listOf("type $email", "set $email"), field.done)
+    }
+
+    @Test
+    fun aStartThatArrivedTwiceAfterTypingAgainIsSetRight() {
+        val field = FakeField("q@example.com", "qa@$email")
+        field.typeIn(email)
+        assertEquals(email, field.text)
+        assertEquals("set $email", field.done.last())
+    }
+
+    @Test
+    fun aStartThatArrivedTwiceUpToTheFieldsLimitIsSetRight() {
+        val field = FakeField(maxLength = 16, onTyped = { "qa@$it".take(16) })
+        field.typeIn(email)
+        assertEquals(email, field.text)
+    }
+
+    @Test
+    fun aStartThatArrivedTwiceFailsWhenItCannotBeSetRight() {
+        val field = FakeField(onTyped = { "qa@$it" }, refuses = { true })
+        assertEquals(
+            "17 characters arrived for the 14 typed, and the field refused to have the text set",
+            failure { field.typeIn(email) },
+        )
+    }
+
+    @Test
+    fun whatAFieldMakesOfATextWithALineBreakIsNotSetAgain() {
+        val field = FakeField(onTyped = { "h$it" })
+        field.typeIn("hi\n")
+        assertEquals(listOf("type hi\n"), field.done)
+    }
+
+    @Test
+    fun anAppThatAddsACharacterOfTheTextIsNotFailed() {
+        val field = FakeField(onTyped = { "1$it" }, onSet = { if (it.isEmpty()) it else "1$it" })
+        field.typeIn("5551234567")
+        assertEquals("15551234567", field.text)
     }
 
     @Test
@@ -435,7 +593,7 @@ class TypedTextTest {
     @Test
     fun noKeyInAFieldWithTextFails() {
         val field = FakeField("", text = "me@")
-        assertEquals("none of the 11 characters typed reached the field", failure { field.typeIn("example.com") })
+        assertEquals("none of the 11 characters typed reached the field$unchanged", failure { field.typeIn("example.com") })
         assertEquals("me@", field.text)
     }
 
@@ -461,6 +619,50 @@ class TypedTextTest {
         field.typeIn("s3cretpw")
         assertEquals(listOf("type s3cretpw", "set ", "type s3cretpw"), field.done)
         assertEquals("s3cretpw", field.text)
+    }
+
+    private fun typedTwice(shown: Int, typed: Int) = "$shown characters arrived for the $typed typed: " +
+        "they were typed twice, so look at the screen before emptying the field and typing again"
+
+    @Test
+    fun aPasswordThatArrivedTwiceFailsAndIsNotWrittenTo() {
+        // The first try arrives after all, ahead of the second or behind it: only the number of the
+        // characters tells. Not set: a field that sends itself may have sent, and would again.
+        for (field in listOf(FakeField(masked = true, stuck = 8), FakeField(masked = true, behind = true))) {
+            assertEquals(typedTwice(16, 8), failure { field.typeIn("s3cretpw") })
+            assertEquals(listOf("type s3cretpw", "type s3cretpw"), field.done)
+        }
+    }
+
+    @Test
+    fun aPasswordThatArrivesTwiceOnlyAfterAWaitFails() {
+        // The second try shows in part, and the rest of both once the field is waited for.
+        val slow = FakeField("", "s3cr", masked = true, onceIdle = "s3cretpws3cretpw")
+        assertEquals(typedTwice(16, 8), failure { slow.typeIn("s3cretpw") })
+        // The same when the text is typed again after a lost key.
+        val again = FakeField("s3cretw", "s3cretpw", masked = true, afterwards = { it + it })
+        assertEquals(typedTwice(16, 8), failure { again.typeIn("s3cretpw") })
+        assertEquals(listOf("type s3cretpw", "set ", "type s3cretpw"), again.done)
+    }
+
+    @Test
+    fun aPasswordThatArrivedTwiceBesideWhatTheFieldHeldFails() {
+        val field = FakeField(text = "ab", masked = true, stuck = 4)
+        assertEquals(typedTwice(8, 4), failure { field.typeIn("cdef") })
+    }
+
+    @Test
+    fun aPasswordThatShowsLessThanTwiceTheTextIsLeftAlone() {
+        // Once at the second try; formatted as a number is, which may also send itself; and a start of the
+        // first try with all of the second, which looks the same as that.
+        for ((field, value) in listOf(
+            FakeField("", "s3cretpw", masked = true) to "s3cretpw",
+            FakeField("", "123-45-6789", masked = true) to "123456789",
+            FakeField(masked = true, stuck = 3) to "s3cretpw",
+        )) {
+            field.typeIn(value)
+            assertEquals(listOf("type $value", "type $value"), field.done)
+        }
     }
 
     @Test
@@ -718,10 +920,22 @@ class TypedTextTest {
         for (rest in listOf("anana", "banna", "banan")) {
             val field = FakeField(rest, "banana")
             assertEquals(
-                "5 of the 12 characters arrived, and the field may have made a tag at a comma, so they are not typed again",
+                "5 of the 12 characters arrived, and the field may have made a tag at a comma or a space, so they are not typed again",
                 failure { field.typeIn("apple,banana") },
             )
             assertEquals(listOf("type apple,banana"), field.done)
+        }
+    }
+
+    @Test
+    fun aTagTakenAtASpaceIsNotSentAgainWhenAKeyAfterItIsLost() {
+        for (rest in listOf("br", "ar", "ba")) {
+            val field = FakeField(rest, "bar")
+            assertEquals(
+                "2 of the 7 characters arrived, and the field may have made a tag at a comma or a space, so they are not typed again",
+                failure { field.typeIn("foo bar") },
+            )
+            assertEquals(listOf("type foo bar"), field.done)
         }
     }
 
@@ -730,7 +944,7 @@ class TypedTextTest {
         // The comma was lost the first time; the second time it made the tag and a later key was lost.
         val field = FakeField("applebanana", "banna")
         assertEquals(
-            "5 of the 12 characters arrived, and the field may have made a tag at a comma, so they are not typed again",
+            "5 of the 12 characters arrived, and the field may have made a tag at a comma or a space, so they are not typed again",
             failure { field.typeIn("apple,banana") },
         )
         assertEquals(listOf("type apple,banana", "set ", "type apple,banana"), field.done)
@@ -772,12 +986,71 @@ class TypedTextTest {
     fun aLineBreakThatSubmitsIsNotMissedInAFullOrNewlyFocusedField() {
         FakeField("123456", maxLength = 6).typeIn("123456\n")
         val field = FakeField(text = "query")
-        checkBlindTyping(field, "query\n") { field.logged.add(it) }
+        blind(field, "query\n")
         assertTrue(field.done.isEmpty())
     }
 
-    /** Typing started with no field focused; [field] has focus by now. */
-    private fun blind(field: FakeField, value: String = email) = checkBlindTyping(field, value) { field.logged.add(it) }
+    /** A screen whose fields read [now] after the typing. */
+    private class FakeScreen(
+        var now: List<FieldText>,
+        private val changes: Boolean = false,
+        override val tellsHint: Boolean = true,
+        private val takes: Boolean = true,
+        /** A toast or an error that is gone after the first pause. */
+        private val flash: Boolean = false,
+        /** How many pauses a set text takes to show. */
+        private val slow: Int = 0,
+    ) : BlindScreen {
+        val set = mutableListOf<String>()
+        var pauses = 0
+            private set
+        var looks = 0
+            private set
+        private var pending: (() -> Unit)? = null
+        private var due = 0
+
+        override fun fields() = now
+
+        override fun changed(): Boolean {
+            looks++
+            return changes || (flash && pauses == 0)
+        }
+
+        override fun set(id: Any, text: String): Boolean {
+            set.add(text)
+            val apply = { now = now.map { if (it.id == id) it.copy(text = text) else it } }
+            if (takes) {
+                if (slow == 0) apply() else {
+                    pending = apply
+                    due = pauses + slow
+                }
+            }
+            return true
+        }
+
+        override fun pause() {
+            pauses++
+            if (pauses == due) pending?.invoke()
+        }
+    }
+
+    private fun field(text: String, id: Any = 0, focused: Boolean = true, masked: Boolean = false) =
+        FieldText(id, text, masked = masked, focused = focused)
+
+    private fun blindly(screen: FakeScreen, value: String = email, before: List<FieldText> = listOf(field("", focused = false))) =
+        checkBlindTyping(screen, before, value) {}
+
+    /** Typing started with no field focused; [field], empty until then, has focus by now. */
+    private fun blind(field: FakeField, value: String = email) {
+        val screen = object : BlindScreen {
+            override val tellsHint = field.tellsHint
+            override fun fields() = listOf(FieldText(0, field.now().orEmpty(), field.masked, field.maxLength, focused = true))
+            override fun changed() = true
+            override fun set(id: Any, text: String) = field.set(text)
+            override fun pause() {}
+        }
+        checkBlindTyping(screen, listOf(FieldText(0, "", field.masked, field.maxLength)), value) { field.logged.add(it) }
+    }
 
     @Test
     fun blindKeysOutOfOrderAreSet() {
@@ -788,8 +1061,34 @@ class TypedTextTest {
     }
 
     @Test
+    fun blindKeysOutOfOrderAreSetWhereTheyStandInTheFieldsOwnText() {
+        val screen = FakeScreen(listOf(field("Hi wolrd!")))
+        blindly(screen, "world", listOf(field("Hi !", focused = false)))
+        assertEquals(listOf("Hi world!"), screen.set)
+    }
+
+    @Test
+    fun blindKeysOutOfOrderAreSetInAFieldThatShowsItLate() {
+        val screen = FakeScreen(listOf(field("wolrd")), slow = 3)
+        blindly(screen, "world", listOf(field("", focused = false)))
+        assertEquals(listOf("world"), screen.set)
+    }
+
+    @Test
+    fun aStillScreenWithNoFieldIsNotLookedAtInEveryRound() {
+        val screen = FakeScreen(emptyList())
+        failure { blindly(screen, before = emptyList()) }
+        assertTrue("${screen.looks} looks in ${screen.pauses} rounds", screen.looks <= 6)
+    }
+
+    @Test
     fun blindKeysPartlyLostFail() {
-        for (field in listOf(FakeField(text = "@example.com"), FakeField(text = "q@example.com"), FakeField(text = "12345678", masked = true))) {
+        for (field in listOf(
+            FakeField(text = "@example.com"),
+            FakeField(text = "q@example.com"),
+            FakeField(text = "qa@"),
+            FakeField(text = "12345678", masked = true),
+        )) {
             val error = failure { blind(field) }!!
             assertTrue(error, error.endsWith("of the 14 characters arrived in a field that took focus while they were typed"))
             assertTrue(field.done.isEmpty())
@@ -797,10 +1096,51 @@ class TypedTextTest {
     }
 
     @Test
+    fun blindKeysPartlyLostInAFieldWithTextOfItsOwnFail() {
+        assertEquals(
+            "4 of the 5 characters arrived in a field that took focus while they were typed",
+            failure { blindly(FakeScreen(listOf(field("Hello wrld"))), "world", listOf(field("Hello ", focused = false))) },
+        )
+    }
+
+    @Test
+    fun blindTypingThatArrivedIsNotFailed() {
+        for ((old, shown, value) in listOf(
+            Triple("", email, email),
+            Triple("Hello ", "Hello world", "world"),
+            Triple("ac", "abcc", "bc"),
+            Triple("xq", "xqaq", "qa"),
+            // Typed over a selection that ended as the text does.
+            Triple("old@x.com", email, email),
+        )) {
+            blindly(FakeScreen(listOf(field(shown))), value, listOf(field(old, focused = false)))
+        }
+    }
+
+    @Test
+    fun blindTypingThatNoFieldWasSeenToHoldSaysSo() {
+        // A game or a terminal, a field that made something else of the text, one that was not there before
+        // and holds little of it, and, before API 26, keys that may be lost.
+        for (note in listOf(
+            blindly(FakeScreen(emptyList(), changes = true), before = emptyList()),
+            blindly(FakeScreen(listOf(field("QA@EXAMPLE.COM")))),
+            blindly(FakeScreen(listOf(field("qa@", id = 7)), changes = true)),
+            blindly(FakeScreen(listOf(field("qa@exampe.com")), tellsHint = false), before = listOf(field("Email"))),
+        )) {
+            assertEquals(TEXT_NOT_SEEN, note)
+        }
+        // Seen: whole, formatted as a number is, or set right. And a blank changes nothing to see.
+        assertEquals(null, blindly(FakeScreen(listOf(field(email)))))
+        assertEquals(null, blindly(FakeScreen(listOf(field("15551234567"))), "+1 (555) 123-4567"))
+        assertEquals(null, blindly(FakeScreen(listOf(field("(555) 123-4567"))), "5551234567"))
+        assertEquals(null, blindly(FakeScreen(listOf(field("q@aexample.com")))))
+        assertEquals(null, blindly(FakeScreen(emptyList()), "\n", emptyList()))
+    }
+
+    @Test
     fun blindTypingThatCannotBeJudgedIsLeftAlone() {
         for (field in listOf(
             FakeField(),
-            FakeField(text = email),
             FakeField(text = "QA@EXAMPLE.COM"),
             FakeField(text = "12345678901234", masked = true),
             FakeField(tellsHint = false, hint = "example"),
@@ -812,11 +1152,48 @@ class TypedTextTest {
     }
 
     @Test
-    fun blindTypingOfACodeSplitOverBoxesIsNotFailed() {
-        // The keys moved on box by box, and focus is in the last one.
-        for ((last, value) in listOf("6" to "123456", "2" to "12", "456" to "123456")) {
-            blind(FakeField(text = last), value)
-        }
+    fun blindTypingThatReachedNothingOnAScreenThatDidNotChangeFails() {
+        val nothing = "none of the 14 characters typed reached a field, and the screen did not change"
+        assertEquals(nothing, failure { blindly(FakeScreen(emptyList()), before = emptyList()) })
+        assertEquals(nothing, failure { blindly(FakeScreen(listOf(field("", focused = false)))) })
+        assertEquals(nothing, failure { blindly(FakeScreen(listOf(field("note"))), before = listOf(field("note", focused = false))) })
+        // A game or a terminal draws what it was given, and a space or a line break may show nothing.
+        blindly(FakeScreen(emptyList(), changes = true), before = emptyList())
+        blindly(FakeScreen(emptyList()), "\n", emptyList())
+    }
+
+    @Test
+    fun blindTypingOfACodeSplitOverBoxesIsJudgedAcrossThem() {
+        fun boxes(digits: String, focus: Int) = (0..5).map { field(digits.getOrNull(it)?.toString().orEmpty(), it, it == focus) }
+        val empty = boxes("", -1)
+        val whole = FakeScreen(boxes("123456", 5))
+        blindly(whole, "123456", empty)
+        assertEquals(0, whole.pauses)
+        assertEquals(
+            "5 of the 6 characters arrived in a field that took focus while they were typed",
+            failure { blindly(FakeScreen(boxes("12346", 4)), "123456", empty) },
+        )
+    }
+
+    @Test
+    fun blindTypingIsNotJudgedByAFieldThatAppearedWithoutFocus() {
+        // The keys opened another screen, whose field holds a text of its own.
+        blindly(FakeScreen(listOf(field("1", id = 7, focused = false)), changes = true), "123456")
+    }
+
+    @Test
+    fun blindTypingThatShowedSomethingForAMomentIsNotFailed() {
+        blindly(FakeScreen(listOf(field("", focused = false)), flash = true))
+    }
+
+    @Test
+    fun aFieldThatAppearedWithTextOfItsOwnIsJudgedOnlyWhereItHoldsMostOfTheText() {
+        // Another screen opened with "1" already in its focused field, or a search box lost most keys.
+        blindly(FakeScreen(listOf(field("1", id = 7)), changes = true), "123456")
+        assertEquals(
+            "5 of the 6 characters arrived in a field that took focus while they were typed",
+            failure { blindly(FakeScreen(listOf(field("12346", id = 7)), changes = true), "123456") },
+        )
     }
 
     @Test
@@ -842,5 +1219,186 @@ class TypedTextTest {
     fun blindKeysOutOfOrderThatCannotBeSetFail() {
         val field = FakeField(text = "q@aexample.com", ignores = { true })
         assertEquals("14 of the 14 characters arrived out of order, and the field did not take the text set", failure { blind(field) })
+    }
+
+    private fun dots(count: Int) = "•".repeat(count)
+
+    private val lostOnTheWay = "arrived in a field that took focus while they were typed"
+
+    @Test
+    fun anUntouchedPasswordIsNotTakenForTheText() {
+        val saved = field(dots(8), id = 1, focused = false, masked = true)
+        val before = listOf(field("", focused = false), saved)
+        assertEquals(
+            "7 of the 8 characters $lostOnTheWay",
+            failure { blindly(FakeScreen(listOf(field("ohn_doe"), saved), changes = true), "john_doe", before) },
+        )
+        val swapped = FakeScreen(listOf(field("ojhn_doe"), saved), changes = true)
+        blindly(swapped, "john_doe", before)
+        assertEquals(listOf("john_doe"), swapped.set)
+    }
+
+    @Test
+    fun aPasswordTheKeysReplacedIsJudgedByAllItsDots() {
+        fun replace(had: Int, shows: Int) = blindly(
+            FakeScreen(listOf(field(dots(shows), masked = true)), changes = true),
+            "abcdef",
+            listOf(field(dots(had), focused = false, masked = true)),
+        )
+        // Fewer dots than before, and as many as before but too few for the text.
+        assertEquals("5 of the 6 characters $lostOnTheWay", failure { replace(8, 5) })
+        assertEquals("5 of the 6 characters $lostOnTheWay", failure { replace(5, 5) })
+        // All of it: over a longer password, over one as long, and after a shorter one.
+        for ((had, shows) in listOf(8 to 6, 6 to 6, 2 to 8)) replace(had, shows)
+        // Half of the text or less may be what the password field had all along.
+        for ((had, shows) in listOf(8 to 3, 3 to 3)) replace(had, shows)
+    }
+
+    @Test
+    fun anotherPasswordFieldWithFewerDotsSaysNothingOfTheText() {
+        val name = field("", focused = false)
+        val saved = field(dots(8), id = 1, focused = false, masked = true)
+        val cut = saved.copy(text = dots(3))
+        // The app changed it as the name was typed: what the name holds is judged by itself.
+        assertEquals(
+            "7 of the 8 characters $lostOnTheWay",
+            failure { blindly(FakeScreen(listOf(field("ohn_doe"), cut), changes = true), "john_doe", listOf(name, saved)) },
+        )
+        val swapped = FakeScreen(listOf(field("ojhn_doe"), cut), changes = true)
+        blindly(swapped, "john_doe", listOf(name, saved))
+        assertEquals(listOf("john_doe"), swapped.set)
+        blindly(FakeScreen(listOf(field("+15551234567"), cut), changes = true), "+1 555 123 4567", listOf(name, saved))
+    }
+
+    @Test
+    fun passwordFieldsThatAlreadyHeldWhatWasTypedAreNotFailed() {
+        // PIN boxes still filled from the entry before.
+        for (limit in listOf(-1, 1)) {
+            val boxes = (0..3).map { FieldText(it, dots(1), masked = true, maxLength = limit, focused = it == 3) }
+            blindly(FakeScreen(boxes, changes = true), "1234", boxes.map { it.copy(focused = false) })
+        }
+        // A remembered login typed again, with a tab from the name to the password.
+        for (value in listOf("bob\tpass", "a\tpassword")) {
+            val login = listOf(field(value.substringBefore('\t'), focused = false), field(dots(value.substringAfter('\t').length), id = 1, masked = true))
+            blindly(FakeScreen(login, changes = true), value, login.map { it.copy(focused = false) })
+        }
+        // A password that lost its space to the field, typed over itself.
+        val saved = field(dots(8), masked = true)
+        blindly(FakeScreen(listOf(saved), changes = true), "pass word", listOf(saved.copy(focused = false)))
+        // Two filled password fields may hold the text between them.
+        val pair = listOf(field(dots(4), masked = true), field(dots(2), id = 1, focused = false, masked = true))
+        blindly(FakeScreen(pair, changes = true), "123456", pair.map { it.copy(focused = false) })
+    }
+
+    @Test
+    fun aPasswordHintOrALineBreakIsNotTakenForDotsOfTheText() {
+        val nothing = "characters typed reached a field, and the screen did not change"
+        fun still(shown: String, value: String, tellsHint: Boolean) = failure {
+            val saved = field(shown, masked = true)
+            blindly(FakeScreen(listOf(saved), tellsHint = tellsHint), value, listOf(saved.copy(focused = false)))
+        }
+        // Before API 26 an empty password field may read its hint.
+        assertEquals("none of the 4 $nothing", still("PIN", "1234", tellsHint = false))
+        assertEquals("none of the 5 $nothing", still(dots(4), "1234\n", tellsHint = true))
+    }
+
+    @Test
+    fun aFieldThatFillsFromTheRightHoldsTheText() {
+        for ((had, value, shows) in listOf(
+            Triple("0.00", "500", "5.00"),
+            Triple("0.00", "1000", "10.00"),
+            Triple("$0.00", "500", "$5.00"),
+            Triple("00:00", "500", "05:00"),
+            Triple("0.00", "50", "0.50"),
+            Triple("0.00", "0500", "5.00"),
+            Triple("0.10", "10", "10.10"),
+            Triple("0.00", "5,00", "5.00"),
+            Triple("0.00", "100000", "1,000.00"),
+            // The keys replaced what the field held.
+            Triple("12.00", "500", "5.00"),
+            Triple("09:30", "1230", "12:30"),
+        )) {
+            val screen = FakeScreen(listOf(field(shows)), changes = true)
+            blindly(screen, value, listOf(field(had, focused = false)))
+            assertEquals(shows, 0, screen.pauses)
+        }
+    }
+
+    @Test
+    fun aKeyLostInAFieldThatFillsFromTheRightStillFails() {
+        for ((had, value, shows) in listOf(
+            Triple("0.00", "500", "0.50"),
+            Triple("0.00", "5000", "5.00"),
+            // A field that showed no digits before drops none: a lost leading zero is a lost key.
+            Triple("", "0012", "12"),
+            Triple("$", "0012", "$12"),
+            // Not one number: a separator lost between its parts is a lost key.
+            Triple("0.0.0.0", "192.168.1.1", "192.1681.1"),
+            // What could be the old digits with only some keys after them is not taken for replaced.
+            Triple("5.0 kg", "500", "50.0 kg"),
+            Triple("1.5", "1.5", "1.5."),
+            // A comma that groups thousands does not stand for the typed decimal point.
+            Triple("$1,000", "1.250", "$1,250"),
+        )) {
+            val screen = FakeScreen(listOf(field(shows)), changes = true)
+            val error = failure { blindly(screen, value, listOf(field(had, focused = false))) }!!
+            assertTrue(error, error.endsWith(lostOnTheWay))
+        }
+    }
+
+    @Test
+    fun aSeparatorThatMovedIsNotTakenForAFieldThatFillsFromTheRight() {
+        for ((had, value, shows) in listOf(
+            Triple("0", "1.25", ".125"),
+            Triple("0.00", "1.25", "125."),
+            Triple("0.00", "12.5", "1.25"),
+        )) {
+            val screen = FakeScreen(listOf(field(shows)), changes = true)
+            blindly(screen, value, listOf(field(had, focused = false)))
+            assertEquals(shows, listOf(value), screen.set)
+        }
+        for ((had, value, shows) in listOf(Triple("$0.00", "12.50", "$1250"), Triple("0 kg", "007", "07 kg"))) {
+            val screen = FakeScreen(listOf(field(shows)), changes = true)
+            assertTrue(shows, failure { blindly(screen, value, listOf(field(had, focused = false))) }!!.endsWith(lostOnTheWay))
+        }
+    }
+
+    @Test
+    fun aStartThatCameAheadOfASecondTryShortOfAKeyIsNotLeftInTheField() {
+        // "qa@" of the first try, then the second one without its "a".
+        val field = FakeField(email, "q@example.com", stuck = 3)
+        field.typeIn(email)
+        assertEquals(email, field.text)
+        assertEquals(listOf("type $email", "type $email", "set $email"), field.done)
+        // After a single typing the same text is the app's doing.
+        val once = FakeField(onTyped = { "qa@q@example.com" })
+        once.typeIn(email)
+        assertEquals(listOf("type $email"), once.done)
+    }
+
+    @Test
+    fun aStartThatCameAheadOfASecondTryShortOfTwoKeysIsNotLeftInTheField() {
+        // "qa@" or "qa" of the first try, then the second one without two of its keys.
+        for (stuck in listOf(3, 2)) {
+            val field = FakeField(email, "q@exmple.com", stuck = stuck)
+            field.typeIn(email)
+            assertEquals(email, field.text)
+            assertEquals(listOf("type $email", "type $email", "set $email"), field.done)
+        }
+    }
+
+    @Test
+    fun whatAFieldMakesOfASecondTryIsNotTakenForTwoLostKeys() {
+        // A mark doubled by the field; a country code, a year or a label of its own before a text cut
+        // at the end; and a text too short to tell.
+        for ((value, shows) in listOf(
+            "00 a1 b0" to "00  a1 b0", "@hcfe" to "@@hc", "+15550100" to "+1+155501",
+            "20250315" to "20202503", "ID-48213" to "IDID-482", "1234" to "1224",
+        )) {
+            val field = FakeField("", shows)
+            field.typeIn(value)
+            assertEquals(shows, field.text)
+            assertEquals(listOf("type $value", "type $value"), field.done)
+        }
     }
 }

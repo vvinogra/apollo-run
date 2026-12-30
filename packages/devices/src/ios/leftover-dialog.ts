@@ -9,12 +9,6 @@ import { systemClock, type Clock } from '../core/clock.js';
 import { assertAppId } from '../core/quote.js';
 import type { Simctl } from './simctl.js';
 
-/**
- * How long XCTest takes to give up on a dialog, and some room for the runner to print it and exit
- * (measured: 30.5 s after its first output). A first attempt cut shorter would not learn the cause.
- */
-export const DIALOG_DETECT_MS = 35_000;
-
 const BLOCKED = /Failed to background test runner/i;
 
 /** Whether the runner's output says that something on screen, a system dialog, kept it from starting. */

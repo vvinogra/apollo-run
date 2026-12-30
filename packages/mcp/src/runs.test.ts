@@ -62,6 +62,8 @@ interface World {
   poolsCreated: { closeTimeoutMs: number }[];
   /** Each acquire waits for this gate; open by default. */
   gate: Promise<void>;
+  /** Each release of one device waits for this gate; open by default. */
+  releaseGate: Promise<void>;
   /** Planner calls so far (a hanging call counts once it started). */
   plannerCalls: number;
 }
@@ -73,6 +75,9 @@ interface WorldOptions {
   tools?: readonly AnyTool[];
   pricing?: boolean;
   closeTimeoutMs?: number;
+  hurry?: AbortSignal;
+  /** What the pool lists (host sessions pick from it). Default: none. */
+  devices?: DeviceInfo[];
 }
 
 async function world(t: { after(fn: () => Promise<void>): void }, files: Record<string, string>, opts: WorldOptions = {}): Promise<World> {
@@ -89,17 +94,17 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
   const shutdown = new AbortController();
   const inflight = new InflightCalls();
   const calls: unknown[][] = [];
-  const w = { root, home, stderr, shutdown, inflight, released: [], acquired: 0, acquiring: 0, poolReleased: false, poolsCreated: [], gate: Promise.resolve() } as unknown as World;
+  const w = { root, home, stderr, shutdown, inflight, released: [], acquired: 0, acquiring: 0, poolReleased: false, poolsCreated: [], gate: Promise.resolve(), releaseGate: Promise.resolve() } as unknown as World;
   Object.defineProperty(w, 'plannerCalls', { get: () => calls.reduce((n, c) => n + c.length, 0) });
   const pool: McpPool = {
-    list: async () => [],
+    list: async () => opts.devices ?? [],
     acquire: async () => {
       w.acquiring++;
       await w.gate;
       w.acquired++;
       return new FakeApp(counterApp());
     },
-    release: async (d) => { w.released.push(d); },
+    release: async (d) => { await w.releaseGate; w.released.push(d); },
     releaseAll: async () => { w.poolReleased = true; },
   };
   const server = createServer(
@@ -111,6 +116,7 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
       shutdown: shutdown.signal,
       inflight,
       ...(opts.closeTimeoutMs !== undefined ? { closeTimeoutMs: opts.closeTimeoutMs } : {}),
+      ...(opts.hurry ? { hurry: opts.hurry } : {}),
     },
     {
       ...(opts.tools ? { tools: opts.tools } : {}),
@@ -516,6 +522,48 @@ test('run directories are reserved: an existing artifacts/mcp/<id> is never reus
   const full = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'] } });
   assert.equal(full.isError, true);
   assert.match(text(full), /no free run directory under artifacts\/mcp after 5 tries \(the last was 20261214-093000-aaaaaa\)/);
+});
+
+test('a second signal releases the device pool at once, without waiting for the runs to end', async (t) => {
+  const hurry = new AbortController();
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { closeTimeoutMs: 60_000, hurry: hurry.signal });
+  let open!: () => void;
+  w.gate = new Promise((resolve) => (open = resolve));
+  await call(w, 'run_tests', { tests: ['a'] });
+  await until('the run to wait for a device', () => w.acquiring > 0);
+  w.shutdown.abort(new Error('apollo-mcp is shutting down: SIGINT'));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(w.poolReleased, false, 'the run is given time to end');
+  hurry.abort();
+  await until('the pool to be released', () => w.poolReleased);
+  assert.match(w.stderr.join(''), /1 run\(s\) still ending at a signal during the shutdown; releasing the device pool now/);
+  open();
+  await w.inflight.settled();
+});
+
+// The session's own release may reset the app, which a pool release would skip.
+test('a second signal does not release the pool under a host session that is still ending', async (t) => {
+  const hurry = new AbortController();
+  let open!: () => void;
+  const released = new Promise<void>((resolve) => (open = resolve));
+  // Registered before the world's own teardown, which waits for the release: so also after a failure.
+  t.after(() => open());
+  const w = await world(t, { '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\n' }, {
+    closeTimeoutMs: 60_000,
+    hurry: hurry.signal,
+    devices: [{ id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' }],
+  });
+  await call(w, 'acquire_device', { env: 'dev' });
+  w.releaseGate = released;
+  w.shutdown.abort(new Error('apollo-mcp is shutting down: SIGINT'));
+  hurry.abort();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(w.poolReleased, false, 'the session releases its device itself');
+  open();
+  await until('the pool to be released', () => w.poolReleased);
+  assert.equal(w.released.length, 1);
+  assert.doesNotMatch(w.stderr.join(''), /still ending/);
+  await w.inflight.settled();
 });
 
 test('shutdown releases the device pool before its bound, even while a run is still ending', async (t) => {

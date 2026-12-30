@@ -6,6 +6,7 @@
 import { join } from 'node:path';
 import type { RunOptions, RunResult } from '@apollo-run/security';
 import { defaultRunner, type Runner } from '../core/process.js';
+import { assertAppId } from '../core/quote.js';
 import { parseLaunchctlPid, parseVmmapFootprintKb } from './app-data.js';
 
 export interface SimDevice { udid: string; name: string; state: string; runtime: string; osVersion: string; isAvailable: boolean }
@@ -46,17 +47,37 @@ export class Simctl {
     return this.checked(['install', udid, appPath], { signal, timeoutMs: 180_000 });
   }
 
-  async terminate(udid: string, bundleId: string): Promise<void> {
-    const r = await this.run(['terminate', udid, bundleId], { timeoutMs: 15_000 });
+  async terminate(udid: string, bundleId: string, signal?: AbortSignal): Promise<void> {
+    const r = await this.run(['terminate', udid, bundleId], { signal, timeoutMs: 15_000 });
     // "found nothing to terminate" is success for our purposes.
     if (r.code !== 0 && !/found nothing to terminate|not running/i.test(r.stderr)) {
       throw new Error(`simctl terminate ${bundleId} failed: ${r.stderr.trim()}`);
     }
   }
 
-  async listAppIds(udid: string): Promise<string[]> {
-    const plist = await this.checked(['listapps', udid], { timeoutMs: 30_000 });
-    const r = await this.runFn('plutil', ['-convert', 'json', '-', '-o', '-'], { input: plist, timeoutMs: 15_000 });
+  /**
+   * Finishes `privacy grant photos`, which with Xcode 27 reports success while the app still reads
+   * "not determined" and asks: it writes version 1 of the grant, and Allow Full Access in the dialog
+   * writes version 2. simctl has no command for that, so the grant is raised in the simulator's TCC
+   * database, a file on this Mac. Throws when the app's grant is not version 2 afterwards.
+   */
+  async completePhotosGrant(udid: string, bundleId: string, signal?: AbortSignal): Promise<void> {
+    assertAppId(bundleId); // it goes into the SQL text, and an app id holds no quote
+    const env = await this.run(['getenv', udid, 'SIMULATOR_SHARED_RESOURCES_DIRECTORY'], { signal, timeoutMs: 15_000 });
+    const data = env.stdout.trim();
+    if (env.code !== 0 || !data.startsWith('/')) throw new Error(`the simulator's data directory is not known: ${env.stderr.trim().slice(0, 200)}`);
+    const grant = `service = 'kTCCServicePhotos' and client = '${bundleId}' and client_type = 0`;
+    // No ~/.sqliterc: headers or echo set there would be read as the answer.
+    const r = await this.runFn('sqlite3', ['-batch', '-init', '/dev/null', '-cmd', '.timeout 5000', join(data, 'Library/TCC/TCC.db'),
+      `update access set auth_version = 2 where ${grant} and auth_value = 2 and auth_version < 2; select auth_value = 2 and auth_version >= 2 from access where ${grant}`,
+    ], { signal, timeoutMs: 15_000 });
+    if (r.code !== 0) throw new Error(`sqlite3 failed (${r.code}): ${r.stderr.trim().slice(0, 200)}`);
+    if (r.stdout.trim() !== '1') throw new Error('the simulator\'s TCC database holds no such grant');
+  }
+
+  async listAppIds(udid: string, signal?: AbortSignal): Promise<string[]> {
+    const plist = await this.checked(['listapps', udid], { signal, timeoutMs: 30_000 });
+    const r = await this.runFn('plutil', ['-convert', 'json', '-', '-o', '-'], { signal, input: plist, timeoutMs: 15_000 });
     if (r.code !== 0) throw new Error(`plutil failed: ${r.stderr.trim()}`);
     return Object.keys(JSON.parse(r.stdout) as Record<string, unknown>);
   }
@@ -108,8 +129,8 @@ export class Simctl {
     return answers;
   }
 
-  async appDataContainer(udid: string, bundleId: string): Promise<string> {
-    return (await this.checked(['get_app_container', udid, bundleId, 'data'], { timeoutMs: 15_000 })).trim();
+  async appDataContainer(udid: string, bundleId: string, signal?: AbortSignal): Promise<string> {
+    return (await this.checked(['get_app_container', udid, bundleId, 'data'], { signal, timeoutMs: 15_000 })).trim();
   }
 }
 

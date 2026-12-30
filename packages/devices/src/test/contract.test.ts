@@ -196,6 +196,37 @@ test('environment actions: Android uses adb (quoted), iOS uses simctl', async ()
   await ios.driver.dispose();
 });
 
+test('iOS simulator: a photos grant is finished in the TCC database, and one that cannot be fails the action (appolo-n2y.85)', async () => {
+  const { driver, host } = makeIos();
+  await driver.start();
+  let version2 = '1\n';
+  host.hooks.push((c) => {
+    if (c.file === 'sqlite3') return { code: 0, stdout: version2, stderr: '' };
+    if (c.args[1] === 'getenv') return { code: 0, stdout: '/sim/data\n', stderr: '' };
+    return undefined;
+  });
+  const sql = () => host.calls.filter((c) => c.file === 'sqlite3');
+  const set = (permissions: Record<string, 'grant' | 'deny' | 'unset'>) => driver.perform({ type: 'set_permissions', appId: 'com.example.app', permissions });
+
+  // Only a grant of photos needs it.
+  await set({ camera: 'grant' });
+  await set({ photos: 'deny' });
+  await set({ photos: 'unset' });
+  assert.equal(sql().length, 0);
+
+  await set({ photos: 'grant' });
+  const [file, script] = sql()[0]!.args.slice(-2);
+  assert.equal(file, '/sim/data/Library/TCC/TCC.db');
+  assert.match(script!, /^update access set auth_version = 2 where service = 'kTCCServicePhotos' and client = 'com\.example\.app' /);
+  const simctl = host.simctlCommands();
+  assert.ok(simctl.lastIndexOf('simctl privacy AAAA-BBBB grant photos com.example.app') >= 0);
+
+  version2 = ''; // no such grant in the database
+  await assert.rejects(set({ photos: 'grant' }),
+    /set_permissions failed: photos: simctl reports it granted, but the app may still be asked \(the simulator's TCC database holds no such grant\): tap Allow Full Access/);
+  await driver.dispose();
+});
+
 test('permissions: grant, deny and unset reach the Android driver expanded; iOS maps unset to simctl reset (appolo-9al.9)', async () => {
   const android = makeAndroid();
   const ios = makeIos();

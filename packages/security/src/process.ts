@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
 
 export interface RunResult {
@@ -73,17 +74,19 @@ const DEFAULT_KILL_GRACE_MS = 2000;
  * tracked:
  *
  * - on `exit`, every group is SIGKILLed;
- * - on SIGINT, SIGTERM and SIGHUP, every group is SIGKILLed. If nothing else
- *   listens for that signal, the signal is then re-raised with its default
- *   action (this process dies of it, as it would have without us). If the
- *   application has its own listener, exiting is left to it: we never hijack
- *   an app's signal handling.
+ * - on SIGINT, SIGTERM or SIGHUP, if nothing else listens for that signal,
+ *   every group is SIGKILLed and the signal is re-raised with its default
+ *   action (this process dies of it, as it would have without us);
+ * - if the application has its own listener, nothing is killed: what stops,
+ *   and when the process exits, are its own. A kill here would also end the
+ *   commands it runs to clean up, those its listener has just started and
+ *   those under way when a signal comes again.
  *
- * Callers should still abort their AbortSignal on SIGINT.
+ * So an application with a listener aborts its AbortSignal to stop commands.
  */
 const liveGroups = new Set<number>();
 let exitHookInstalled = false;
-const FORWARDED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+const FORWARDED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'] as const;
 type ForwardedSignal = (typeof FORWARDED_SIGNALS)[number];
 const signalHandlers = new Map<ForwardedSignal, () => void>();
 
@@ -94,13 +97,11 @@ function killGroups(): void {
 
 function onSignal(sig: ForwardedSignal): void {
   const own = signalHandlers.get(sig);
+  if (process.listeners(sig).some((l) => l !== own)) return;
+  // Nobody else handles it: die of the signal, as the default action would have.
   killGroups();
-  const others = process.listeners(sig).filter((l) => l !== own);
   uninstallSignalHandlers();
-  if (others.length === 0) {
-    // Nobody else handles it: die of the signal, as the default action would have.
-    process.kill(process.pid, sig);
-  }
+  process.kill(process.pid, sig);
 }
 
 function installSignalHandlers(): void {
@@ -108,7 +109,8 @@ function installSignalHandlers(): void {
   for (const sig of FORWARDED_SIGNALS) {
     const h = (): void => onSignal(sig);
     signalHandlers.set(sig, h);
-    process.on(sig, h);
+    // First in line: a `once` listener of the application's is off the list by the time it runs.
+    process.prependListener(sig, h);
   }
 }
 
@@ -128,6 +130,17 @@ function trackGroup(pid: number): void {
 function untrackGroup(pid: number): void {
   liveGroups.delete(pid);
   if (liveGroups.size === 0) uninstallSignalHandlers();
+}
+
+/**
+ * For a long-lived child the caller started in a process group of its own (`detached`), so that a
+ * signal sent to this process's group does not reach it: its group is killed when this process
+ * exits, or dies of a signal nothing handles. Returns what to call once the child has exited.
+ */
+export function killGroupWithProcess(pid: number): () => void {
+  if (IS_WINDOWS) return () => {};
+  trackGroup(pid);
+  return () => untrackGroup(pid);
 }
 
 /** Kill `pid` and every descendant in its process group (POSIX) or tree (Windows). */
@@ -161,8 +174,39 @@ function abortError(signal: AbortSignal): Error {
  * SIGTERM, then SIGKILL after `killGraceMs`, and the promise settles at most
  * ~`killGraceMs + 500 ms` later even if an escaped grandchild still holds
  * stdout open (its streams are destroyed).
+ *
+ * Within `rerunningSignalled`, a command that a stop signal ends is started again.
  */
 export function run(file: string, args: readonly string[], opts: RunOptions = {}): Promise<RunResult> {
+  return rerunning.getStore() ? runUntilNotSignalled(file, args, opts) : runOnce(file, args, opts);
+}
+
+/** How often a command is started while stop signals keep ending it. */
+const SIGNALLED_ATTEMPTS = 3;
+const rerunning = new AsyncLocalStorage<true>();
+
+/**
+ * Runs `work`, where a command that `run` starts and SIGHUP, SIGINT or SIGTERM ends is started
+ * again. For work that puts something back, whose commands are safe to repeat: a child leaves this
+ * process's group only as it starts, so a signal sent to the group in that moment still ends it,
+ * although the application handles that signal.
+ */
+export function rerunningSignalled<T>(work: () => T): T {
+  return rerunning.run(true, work);
+}
+
+async function runUntilNotSignalled(file: string, args: readonly string[], opts: RunOptions): Promise<RunResult> {
+  let result = await runOnce(file, args, opts);
+  for (let attempt = 1; attempt < SIGNALLED_ATTEMPTS && endedByStopSignal(result); attempt++) result = await runOnce(file, args, opts);
+  return result;
+}
+
+/** A stop signal that is not the one of its own time limit ended it (a cancel rejects instead). */
+function endedByStopSignal({ signal, timedOut }: RunResult): boolean {
+  return !timedOut && (FORWARDED_SIGNALS as readonly string[]).includes(signal ?? '');
+}
+
+function runOnce(file: string, args: readonly string[], opts: RunOptions): Promise<RunResult> {
   assertArgs(file, args);
   const max = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT;
   const grace = opts.killGraceMs ?? DEFAULT_KILL_GRACE_MS;

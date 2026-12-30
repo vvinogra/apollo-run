@@ -89,9 +89,9 @@ export const ERROR_CODES_HELP: readonly (readonly [code: string, exitCode: numbe
   ['network_capture_incomplete', 3, true, 'A test\'s network capture is incomplete or missing; the test\'s own result stands.'],
   ['retry_incomplete', 3, true, 'A retry of a failed test ended in an error, not a verdict, so the failed result stands. Exit 4 when the retry was stopped with the run.'],
   ['push_not_delivered', null, false, 'A warning: a push step without android_action passed on Android, but only the shell posted a notification; the app never received the push.'],
-  ['load_warning', null, false, 'A warning: a test file loaded, but a step of it does less than it reads like, such as a flow call that checks nothing on a platform.'],
+  ['load_warning', null, false, 'A warning: a test file loaded, but a step of it does less than it reads like, such as a flow call that checks nothing on a platform, or the run\'s platform refuses it.'],
   ['teardown_failed', null, false, 'A warning: a test\'s teardown did not pass; the test\'s own result stands.'],
-  ['cancelled_by_signal', 4, true, 'The run was cancelled (Ctrl-C or SIGTERM) before it finished.'],
+  ['cancelled_by_signal', 4, true, 'The run was cancelled (Ctrl-C, SIGTERM, SIGHUP, or the reader of its output left) before it finished.'],
   ['cost_limit_reached', 4, false, 'The run reached its cost limit before it finished.'],
 ];
 
@@ -272,10 +272,16 @@ written as a dot-file and renamed to video.mp4 only once kept.
     text: `Ctrl-C and SIGTERM (apollo-run run)
 
 The first one cancels the run. The devices stop at once (their drivers and recorders), so the step
-in progress is cut short; the reports are still written and the run exits 4.
+in progress is cut short; the reports are still written and the run exits 4. A driver that died is
+replaced where a setting it changed needs it, while the rest is released.
 
 A second one, or one while the devices are released at the end of the run, exits 130 without
-waiting for the run, once the device pool has released its devices (at most 2 seconds).
+waiting for the run, once the device pool has released its devices (at most 2 seconds). No driver
+is replaced then, and one that hangs is waited for at most 1 second. A runner, screen recorder or
+log stream still running is killed before the exit.
+
+SIGHUP, as when the terminal closes, does what the first one does. It can arrive more than once,
+so a repeat changes nothing.
 `,
   },
   'exit-codes': {
@@ -425,9 +431,9 @@ The agent:
                            rewrite the cache of passing tests, dropping entries past their last step.
                            off: do not read or write the cache (.apollo/cache)
   --allow <list>           Let the agent do what it may not by default, comma-separated (repeat to add):
-                           ${wrapList(ALLOW_NAMES_HELP, ' '.repeat(27))}
-                           leave-app, ${HOST_ONLY_ALLOW_NAMES.join(', ')}
-                           change nothing in a run: only the MCP server's host mode reads them
+                           ${wrapList(ALLOW_NAMES_HELP, ' '.repeat(27))}.
+                           In a run, leave-app, ${HOST_ONLY_ALLOW_NAMES.join(', ')}
+                           change nothing: only the MCP server's host mode reads them
 
 Limits and retries:
   --retries <n>            Retry a failed test up to n times, at most 10 (overrides each test's
@@ -561,8 +567,8 @@ A test file that does not compile is listed with its error, and so are two files
 With no paths, --suite, --tag, --exclude-tag or --platform, every suite, flow and env file is
 checked too. In a folder that holds more than one kind of file (the workspace root, or one folder
 for two of tests, flows, env and suites), only a file with a tests: key is a suite and env files
-are not checked on their own. Flows are checked there only in the subfolders of a folder shared
-just with suites or env files, and only the files with a steps: key.
+are not checked on their own. Flows are checked there only when the folder is shared just with
+suites or env files, and only the files with a steps: key.
 
   --suite <name|file>     Only what a run of this suite runs: a name in the suites dir, or a suite
                           file path relative to the current directory; paths and tags narrow it

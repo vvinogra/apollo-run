@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { SHOP_APP, type FakeApp } from '@apollo-run/agent/testing';
 import { HostRecordings } from './host-recording.js';
 import { acquire, call, DEV_ENV, PASSWORD, refused, until, world, type Observed } from './test-support/host-world.js';
@@ -202,6 +203,20 @@ test('record_screen: a recorder whose stop throws, or hangs past the stop timeou
   await call(w, 'release_device', { session });
 });
 
+test('record_screen: a stop that takes 52 s, the most a driver takes, is waited for', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-slow-stop-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'video.mp4');
+  await writeFile(file, 'mp4');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const recordings = new HostRecordings({ driver: { stopRecording: () => new Promise<void>((r) => setTimeout(r, 52_000)) } } as never);
+  recordings.current = { rel: 'video.mp4', file, startedMs: Date.now(), secretSeen: false } as never;
+  const stopped = recordings.stopRunning('stop');
+  await new Promise((r) => setImmediate(r)); // the driver's stop has begun
+  t.mock.timers.tick(52_000);
+  assert.equal((await stopped)!.problem, null);
+});
+
 test('record_screen: release while the driver start is still pending stops and keeps the recording', async (t) => {
   const starts: string[] = [];
   let stops = 0;
@@ -275,4 +290,29 @@ test('record_screen: a dangling symlink at the next recording name is left alone
   await assert.rejects(stat(target), /ENOENT/);
   await call(w, 'record_screen', { session, command: 'stop' });
   await call(w, 'release_device', { session });
+});
+
+test('record_screen stop and release_device send progress while a slow recorder or driver is given time', async (t) => {
+  const slow = (app: FakeApp): void => {
+    Object.assign(app, {
+      startRecording: async (p: string) => { await writeFile(p, 'mp4'); },
+      stopRecording: async () => delay(600),
+    });
+  };
+  const w = await world(t, {}, { driver: slow, host: { progressMs: 50 }, beforeRelease: () => delay(600) });
+  const session = await acquire(w);
+  await call(w, 'record_screen', { session, command: 'start' });
+  // A client whose own limit is shorter than the wait, and which starts it again at each notification.
+  for (const [name, args, what] of [
+    ['record_screen', { session, command: 'stop' }, /^stopping the recording \(\d+ s\)$/],
+    ['release_device', { session }, /^giving the device back \(\d+ s\)$/],
+  ] as const) {
+    const progress: { progress: number; message?: string }[] = [];
+    const result = await w.client.callTool({ name, arguments: args }, { onprogress: (p) => { progress.push(p); }, timeout: 500, resetTimeoutOnProgress: true });
+    assert.equal(result.isError, undefined, JSON.stringify(result.content));
+    assert.ok(progress.some((p) => what.test(p.message ?? '')), `${name}: ${progress.map((p) => p.message).join(', ')}`);
+    const seen = progress.length;
+    await delay(150);
+    assert.equal(progress.length, seen, `${name}: none after the call returned`);
+  }
 });

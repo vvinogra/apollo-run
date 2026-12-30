@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
-import type { DeviceInfo, DevicePool } from '@apollo-run/devices';
+import { DeviceResetError, type DeviceInfo, type DevicePool } from '@apollo-run/devices';
 import { dryRunFromOptions, type DryRunResult } from './dry-run.js';
 import type { ErrorCode } from './error-codes.js';
 import { runResultJson } from './run-result.js';
@@ -268,6 +268,18 @@ test('a run that passes writes its reports', async (t) => {
   assert.deepEqual(JSON.parse(await readFile(result.reports!.json, 'utf8')), result.summary, 'the summary in the result is the one on disk');
   assert.match(w.stdout.text, /^reports:\n {2}.*junit\.xml\n/m);
   assert.doesNotMatch(w.stdout.text, /reports: none/);
+});
+
+test('--capture-network warns when adb\'s server is on another computer: the device\'s own localhost is out of reach', async (t) => {
+  const w = await world(t);
+  const app = Object.assign(new FakeApp(counterApp()), { attachProxy: async () => {}, detachProxy: async () => {}, remoteAdbServer: true });
+  const extra: Partial<RunFromOptionsDeps> = {
+    networkCapture: { ...w.deps.networkCapture, command: process.execPath, commandArgs: [FAKE_MITMDUMP], env: process.env },
+    pool: () => ({ list: async () => [], acquire: async () => app, release: async () => {} }),
+  };
+  const result = await w.run({ captureNetwork: true }, extra);
+  assert.equal(result.exitCode, 0, w.stderr.text);
+  assert.equal(w.stderr.text.match(/^warning: --capture-network: adb's server is on another computer, .*localhost/gm)?.length, 1, w.stderr.text);
 });
 
 test('--capture-network warns once, at the start of the run, that HTTPS is not recorded on Android', async (t) => {
@@ -842,4 +854,99 @@ test('load warnings are printed by a run and a dry run and listed in its reports
   // Not `test_invalid`, the general code of its kind: the test loaded and ran.
   const coded = runResultJson(result, { cwd: w.root, strict: false }).problems.filter((p) => p.testId === 'warned');
   assert.deepEqual(coded.map((p) => [p.code, p.warning]), [['load_warning', true]]);
+});
+
+const OFFLINE_FLOW = 'steps:\n  - device: { network: offline }\n';
+
+test('without --platform, a step the leased device refuses is warned about once, when a run has that device', async (t) => {
+  const files = {
+    '.apollo/flows/offline.yaml': OFFLINE_FLOW,
+    '.apollo/tests/one.yaml': 'name: One\nsteps:\n  - Tap Next\n  - flow: offline\n',
+    '.apollo/tests/two.yaml': 'name: Two\nsteps:\n  - Tap Next\n  - flow: offline\n',
+  };
+  const warning = /^warning: \.apollo\/flows\/offline\.yaml: line 2: this step fails on iOS .*; limit it with platform: android$/gm;
+  const w = await world(t, files);
+  await w.dry({ paths: ['one.yaml', 'two.yaml'] });
+  assert.doesNotMatch(w.stderr.text, /this step fails/, 'no device yet');
+  await w.run({ paths: ['one.yaml', 'two.yaml'] }, { pool: iosPool().pool });
+  assert.equal(w.stderr.text.match(warning)?.length, 1, w.stderr.text);
+  w.stderr.text = '';
+  await w.run({ paths: ['one.yaml', 'two.yaml'] });
+  assert.doesNotMatch(w.stderr.text, /this step fails/, 'an Android device runs it');
+});
+
+test('the warnings about steps a platform refuses are in the reports, from --platform or from the leased device', async (t) => {
+  const files = {
+    '.apollo/flows/offline.yaml': OFFLINE_FLOW,
+    '.apollo/tests/one.yaml': 'name: One\nsteps:\n  - Tap Next\n  - flow: offline\n',
+    '.apollo/tests/two.yaml': 'name: Two\nsteps:\n  - Tap Next\n  - flow: offline\n',
+  };
+  for (const platform of [undefined, 'ios'] as const) {
+    const w = await world(t, files);
+    const result = await w.run({ paths: ['one.yaml', 'two.yaml'], ...(platform ? { platform } : {}) }, { pool: iosPool().pool });
+    const warnings = result.problems.filter((p) => p.warning);
+    // Both tests share the flow: each has the warning, once.
+    assert.deepEqual(warnings.map((p) => [p.code, p.testId]).sort(), [['load_warning', 'one'], ['load_warning', 'two']], `--platform ${platform}`);
+    assert.match(warnings[0]!.message, /^\.apollo\/flows\/offline\.yaml: line 2: this step fails on iOS /);
+    assert.match(await readFile(path.join(w.root, 'artifacts', 'summary.md'), 'utf8'), /### Warnings\n\n- (one|two): .*this step fails on iOS.*\n- (one|two): .*this step fails on iOS/);
+    assert.match(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8'), /this step fails on iOS/);
+  }
+});
+
+test('what cleanup could not do is said when the device reset fails too', async (t) => {
+  const w = await world(t, { '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n' });
+  const { pool } = iosPool();
+  const release = async (): Promise<void> => {
+    throw new DeviceResetError('sim-1', 'the app data stayed', { cause: new AggregateError([new Error('cleanup restore appearance: no such luck')]) });
+  };
+  await w.run({ paths: ['a.yaml'] }, { pool: () => ({ ...pool(), release }) });
+  assert.match(w.stderr.text, /^warning: releasing device sim-1 after test a: cleanup restore appearance: no such luck$/m);
+});
+
+test('a driver that did not stop is warned about once, by the failed reset', async (t) => {
+  const w = await world(t, { '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n' });
+  const { pool } = iosPool();
+  const stuck = new Error('cleanup runner: the XCTest runner did not stop: no answer');
+  const release = async (): Promise<void> => {
+    throw new DeviceResetError('sim-1', `the on-device driver did not stop: ${stuck.message}`, { cause: new AggregateError([stuck]) });
+  };
+  await w.run({ paths: ['a.yaml'] }, { pool: () => ({ ...pool(), release }) });
+  assert.equal(w.stderr.text.split('the XCTest runner did not stop').length - 1, 1, w.stderr.text);
+});
+
+test('dry run: a device behind a tunneled adb server is not usable, and only a dry run looks for a tunnel', async (t) => {
+  const emu: DeviceInfo = { id: 'emu-1', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' };
+  const w = await world(t);
+  const asked: (boolean | undefined)[] = [];
+  const pool: DevicePool = { ...w.deps.pool(), list: async (_signal, opts) => { asked.push(opts?.checkTunnel); return [opts?.checkTunnel ? { ...emu, adbTunneled: true } : emu]; } };
+  const { plan, exitCode } = await w.dry({ platform: 'android' }, { pool: () => pool });
+  assert.equal(exitCode, 3);
+  assert.equal(plan.tests[0]!.device.usable, false);
+  assert.match(plan.tests[0]!.device.reason ?? '', /emu-1 needs action: adb's server seems to be reached through a tunnel.*Run apollo-run there/);
+  assert.doesNotMatch(plan.tests[0]!.device.reason ?? '', /connect or boot/);
+  assert.deepEqual(plan.devices?.map((d) => [d.state, d.usable]), [['needs_action', false]]);
+  assert.deepEqual(asked, [true]);
+  asked.length = 0;
+  await w.run({}, { pool: () => pool });
+  assert.ok(asked.every((a) => a === undefined), JSON.stringify(asked));
+});
+
+test('dry run: a device behind an adb server on another computer is not usable', async (t) => {
+  const emu: DeviceInfo = { id: 'emu-1', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' };
+  for (const state of ['ready', 'booting', 'offline'] as const) {
+    const w = await world(t, {}, [{ ...emu, state, remoteAdbHost: '192.0.2.2' }]);
+    const { plan, exitCode } = await w.dry({ platform: 'android' });
+    assert.equal(exitCode, 3, state);
+    assert.equal(plan.ready, false);
+    assert.equal(plan.tests[0]!.device.usable, false);
+    assert.doesNotMatch(plan.tests[0]!.device.reason ?? '', /connect or boot/, state);
+    assert.match(plan.tests[0]!.device.reason ?? '', /emu-1 needs action: adb's server counts as on another computer \(192\.0\.2\.2\).*name it `localhost`/, state);
+    assert.deepEqual(plan.devices?.map((d) => [d.state, d.usable]), [['needs_action', false]]);
+    assert.deepEqual(plan.problems.map((p) => p.code), ['no_usable_device']);
+    assert.equal(w.acquired(), 0);
+  }
+  // The run itself still leases it: the name may reach this computer.
+  const w = await world(t, {}, [{ ...emu, remoteAdbHost: 'my-mac.local' }]);
+  assert.equal((await w.run({ platform: 'android' })).exitCode, 0);
+  assert.equal(w.acquired(), 1);
 });

@@ -9,6 +9,7 @@ import {
 import { runFlashStep, type FlashEvent } from '../flash.js';
 import { MIN_TARGET_SIZE } from '../observation.js';
 import { PlannerDecision, plannerMessage, plannerSystemPrompt } from '../planner.js';
+import { verifierMessage } from '../verifier.js';
 import { fakeLlm, observation, reply } from '../testing/support.js';
 
 /**
@@ -158,6 +159,13 @@ test('the previous screenshot is dropped last, and an impossible budget ends the
   assert.equal(one.reduced?.droppedScreenshot, true);
   assert.equal(one.value.previousObservation, undefined);
 
+  // One drawn as the current screen costs no image: leaving its note out drops no screenshot.
+  const still = { ...input, previousObservation: screen(1) };
+  const whole = fitPlannerPrompt(still, []);
+  assert.ok(whole.ok && whole.tokens < both.tokens);
+  const noted = fitPlannerPrompt(still, [], cap(whole.tokens - 1));
+  assert.ok(noted.ok && noted.reduced && !noted.reduced.droppedScreenshot);
+
   const { llm, calls } = fakeLlm({ planner: [done()] });
   const res = await runFlashStep({ goal: 'g', driver: new StepDriver(), llm, signal: new AbortController().signal, maxActions: 3, context: cap(500) });
   assert.equal(res.status, 'error');
@@ -181,17 +189,27 @@ test('the earlier screens of a check lose their screenshot, then go whole, befor
   assert.equal(none.value.ended, undefined);
 });
 
-test('the screen after the last wait is the last thing the verifier prompt drops', () => {
+test('the screens seen while waiting are the last thing the verifier prompt drops', () => {
   const alone = { goal: 'g', observation: screen(1), before: screen(0), platform: 'android' as const };
   const floor = fitVerifierPrompt(alone);
-  const all = fitVerifierPrompt({ ...alone, late: screen(2) });
+  const all = fitVerifierPrompt({ ...alone, waits: [screen(2)] });
   assert.ok(floor.ok && all.ok && !all.reduced && all.tokens > floor.tokens + IMAGE_TOKENS);
-  const listOnly = fitVerifierPrompt({ ...alone, late: screen(2) }, cap(all.tokens - 500));
-  assert.ok(listOnly.ok && listOnly.value.lateScreenshot === false && listOnly.reduced?.droppedScreenshot);
-  assert.ok(!('late' in listOnly.value), 'its elements stay');
-  const none = fitVerifierPrompt({ ...alone, late: screen(2) }, cap(floor.tokens + 50));
+  const listOnly = fitVerifierPrompt({ ...alone, waits: [screen(2)] }, cap(all.tokens - 500));
+  assert.ok(listOnly.ok && listOnly.value.waitScreenshot === false && listOnly.reduced?.droppedScreenshot);
+  assert.ok(!('waits' in listOnly.value), 'its elements stay');
+  const none = fitVerifierPrompt({ ...alone, waits: [screen(2)] }, cap(floor.tokens + 50));
   assert.ok(none.ok, 'a budget that fits the check without it');
-  assert.equal(none.value.late, undefined);
+  assert.deepEqual(none.value.waits, []);
+  const newest = fitVerifierPrompt({ ...alone, waits: [screen(2, 40), screen(3)] }, cap(floor.tokens + 300));
+  assert.ok(newest.ok);
+  assert.deepEqual(newest.value.waits?.map((w) => w.screenshot), [screen(3).screenshot], 'the oldest goes first');
+  // An older screen seen while waiting goes before what an earlier step was told.
+  const told = { ...alone, earlier: { steps: [{ number: 1, text: 'open the form '.repeat(100) }], kept: [] } };
+  const one = fitVerifierPrompt({ ...told, waits: [screen(3)] }, cap(fitVerifierPrompt({ ...told, waits: [screen(3)] }).tokens - 500));
+  assert.ok(one.ok);
+  const two = fitVerifierPrompt({ ...told, waits: [screen(2, 200), screen(3)] }, cap(one.tokens + 50));
+  assert.ok(two.ok && two.reduced?.droppedWaitScreens === 1 && !two.reduced.droppedEarlierSteps);
+  assert.equal(two.value.waits?.length, 1);
 });
 
 test('default budget: an ordinary step is sent unchanged under DEFAULT_MAX_PROMPT_TOKENS', async () => {
@@ -608,4 +626,178 @@ test('checkContextOptions rejects a bad maxPromptTokens, keepRecent or imageToke
   assert.throws(() => checkContextOptions({ keepRecent: 0 }), RangeError);
   checkContextOptions(undefined);
   checkContextOptions({ maxPromptTokens: REPAIR_RESERVE + 1, imageTokens: 0, keepRecent: 1 });
+});
+
+test('screenshots of pixel-only wait screens are the first the verifier prompt drops', () => {
+  // Enough elements that trimming the lists alone would also make room.
+  const alone = { goal: 'g', observation: screen(1, 150), before: screen(0), finished: screen(2), platform: 'android' as const };
+  const all = fitVerifierPrompt({ ...alone, drawn: [screen(3)] });
+  assert.ok(all.ok && !all.reduced);
+  const without = fitVerifierPrompt({ ...alone, drawn: [screen(3)] }, cap(all.tokens - 500));
+  assert.ok(without.ok && without.reduced?.droppedScreenshot);
+  assert.deepEqual(without.value.drawn, []);
+  assert.notEqual(without.value.finishedScreenshot, false, 'the screen the action ended on keeps its screenshot');
+  assert.equal(without.value.limits?.maxElements, undefined, 'the element lists are not trimmed for them');
+});
+
+/** The screenshot ids of a message's images, as `screen` numbers them. */
+const shotIds = (parts: readonly unknown[]): number[] => (parts as { type: string; image?: Uint8Array }[])
+  .flatMap((p) => (p.type === 'image' ? [p.image![4]! + 256 * p.image![5]!] : []));
+
+/** `screen(1)`'s elements with the screenshot `shot`: a screen that differs only in what is drawn. */
+const drawnOn = (shot: number): Observation => ({ ...screen(1), screenshot: screen(shot).screenshot });
+
+test('over the budget a check loses the compared screenshots, not those of its end and newest wait screens', () => {
+  // The tap changed no element: the end screen differs from the one before only in what is drawn.
+  const before = screen(1);
+  const after = drawnOn(2);
+  const input = { goal: 'g', observation: screen(3, 150), platform: 'android' as const, observeOnly: true, ended: { before, after, waits: [screen(4), screen(5)], drawn: [after, drawnOn(6)] } };
+  const all = fitPlannerPrompt(input, []);
+  assert.ok(all.ok && !all.reduced);
+  assert.deepEqual(shotIds(plannerMessage(input)), [2, 5, 1, 6, 3]);
+  const without = fitPlannerPrompt(input, [], cap(all.tokens - 500));
+  assert.ok(without.ok && without.reduced?.droppedScreenshot);
+  assert.deepEqual(shotIds(plannerMessage({ ...input, ...without.value })), [2, 5, 3]);
+  assert.equal(without.value.limits?.maxElements, undefined, 'the element lists are not trimmed for them');
+});
+
+test('over the budget a verifier keeps the screenshot of an end screen shown only for its pixels', () => {
+  const after = drawnOn(2);
+  const input = { goal: 'g', observation: screen(3, 150), before: screen(1), waits: [screen(4)], drawn: [after, drawnOn(6)], drawnEnd: after, platform: 'android' as const };
+  const all = fitVerifierPrompt(input);
+  assert.ok(all.ok && !all.reduced);
+  assert.deepEqual(shotIds(verifierMessage(input)), [1, 4, 2, 6, 3]);
+  const without = fitVerifierPrompt(input, cap(all.tokens - 500));
+  assert.ok(without.ok && without.reduced?.droppedScreenshot);
+  assert.deepEqual(shotIds(verifierMessage({ ...input, ...without.value })), [4, 2, 3]);
+});
+
+/** The screenshots sent at each budget from `from` down, without repeats, until nothing fits. */
+function shotsByBudget(from: number, at: (budget: number) => readonly unknown[] | undefined): string[] {
+  const seen = new Set<string>();
+  for (let budget = from; budget > 0; budget -= 200) {
+    const parts = at(budget);
+    if (!parts) break;
+    seen.add(shotIds(parts).join());
+  }
+  return [...seen];
+}
+
+test('over the budget the screenshots go in the order compared, after the first wait, newest wait, end screen', () => {
+  const after = drawnOn(2);
+  const verifier = { goal: 'g', observation: screen(3, 150), before: screen(1), waits: [screen(4)], drawn: [after, drawnOn(6)], drawnEnd: after, platform: 'android' as const };
+  const judged = fitVerifierPrompt(verifier);
+  assert.ok(judged.ok);
+  assert.deepEqual(shotsByBudget(judged.tokens, (budget) => {
+    const fit = fitVerifierPrompt(verifier, cap(budget));
+    return fit.ok ? verifierMessage({ ...verifier, ...fit.value }) : undefined;
+  }), ['1,4,2,6,3', '4,2,3', '2,3', '3']);
+
+  // A check after a step that only waited: `first` is the screen after its own first wait.
+  const ended = { before: screen(1), after: screen(7), first: screen(8), waits: [screen(4)], waited: true };
+  const planner = { goal: 'g', observation: screen(3, 150), observeOnly: true, ended, platform: 'android' as const };
+  const planned = fitPlannerPrompt(planner, []);
+  assert.ok(planned.ok);
+  assert.deepEqual(shotsByBudget(planned.tokens, (budget) => {
+    const fit = fitPlannerPrompt(planner, [], cap(budget));
+    return fit.ok ? plannerMessage({ ...planner, ...fit.value }) : undefined;
+  }), ['7,4,8,3', '7,4,3', '3']);
+
+  const checked = { goal: 'g', observation: screen(3, 150), before: screen(1), finished: screen(7), first: screen(8), waits: [screen(4)], platform: 'android' as const };
+  const full = fitVerifierPrompt(checked);
+  assert.ok(full.ok);
+  assert.deepEqual(shotsByBudget(full.tokens, (budget) => {
+    const fit = fitVerifierPrompt(checked, cap(budget));
+    return fit.ok ? verifierMessage({ ...checked, ...fit.value }) : undefined;
+  }), ['7,4,8,3', '7,4,3', '7,3', '3']);
+});
+
+test('a check does not take the first-wait screen of an earlier look for its own', async () => {
+  const { llm, calls } = fakeLlm({ planner: [done()] });
+  const ended = { before: screen(7), after: screen(8), first: screen(9), changed: true, waited: true };
+  const res = await runFlashStep({ goal: 'g', driver: new StepDriver(), llm, signal: new AbortController().signal, maxActions: 5, platform: 'android', observeOnly: true, ended });
+  assert.equal(res.status, 'passed', res.reason);
+  assert.doesNotMatch(JSON.stringify(calls[0]!.options.prompt), /this check's first wait/);
+});
+
+test('a verifier prompt that only drops the first-wait screenshot says so', () => {
+  const input = { goal: 'g', observation: screen(3, 150), before: screen(1), first: screen(8), platform: 'android' as const, limits: { maxElements: MIN_ELEMENTS } };
+  const all = fitVerifierPrompt(input);
+  assert.ok(all.ok && !all.reduced);
+  const without = fitVerifierPrompt(input, cap(all.tokens - 500));
+  assert.ok(without.ok);
+  assert.equal(without.value.firstScreenshot, false);
+  assert.equal(without.reduced?.droppedScreenshot, true);
+});
+
+test('an end screen that lists what the screen before does is not listed twice', () => {
+  const words = (parts: readonly unknown[]): string => (parts as { type: string; text?: string }[]).map((p) => p.text ?? '').join('\n');
+  const times = (text: string, part: string): number => text.split(part).length - 1;
+  const after = drawnOn(2);
+  const ended = { before: screen(1), after, drawn: [after], waited: true };
+  for (const endedScreenshot of [true, false]) {
+    const parts = plannerMessage({ goal: 'g', observation: screen(3), observeOnly: true, ended, endedScreenshot });
+    assert.equal(times(words(parts), '"Page 1"'), 1);
+    assert.match(words(parts), /Screen after the first wait:\n\(the same element list as the screen before the first wait\)/);
+    assert.equal(shotIds(parts).includes(2), endedScreenshot, 'the screenshot of the first wait stays');
+    const judged = verifierMessage({ goal: 'g', observation: screen(3), before: screen(1), finished: after, finishedScreenshot: endedScreenshot });
+    assert.equal(times(words(judged), '"Page 1"'), 1);
+    assert.match(words(judged), /Screen when the agent finished.*:\n\(the same element list as the screen before the last action\)/);
+    assert.equal(shotIds(judged).includes(2), endedScreenshot);
+  }
+  // A screen that lists something else is still listed whole.
+  const other = { ...ended, after: screen(4), drawn: [] };
+  assert.match(words(plannerMessage({ goal: 'g', observation: screen(3), observeOnly: true, ended: other })), /"Page 4"/);
+  assert.match(words(verifierMessage({ goal: 'g', observation: screen(3), before: screen(1), finished: screen(4) })), /"Page 4"/);
+});
+
+test('the first-wait list is left out only when the prompt already holds it', () => {
+  const words = (parts: readonly unknown[]): string => (parts as { type: string; text?: string }[]).map((p) => p.text ?? '').join('\n');
+  const times = (text: string, part: string): number => text.split(part).length - 1;
+  /** Screen 9's elements, drawn differently. */
+  const first = { ...screen(9), screenshot: screen(8).screenshot };
+  const ended = { before: screen(1), after: screen(2), first, waited: true };
+  const sent = (input: Parameters<typeof plannerMessage>[0]): string => words(plannerMessage({ ...input, observeOnly: true }));
+  // The current screen's list holds its interactive elements only: its title is in no list but this one.
+  for (const firstScreenshot of [true, false]) assert.equal(times(sent({ goal: 'g', observation: screen(9), ended, firstScreenshot }), '"Page 9"'), 1);
+  // Listed whole elsewhere in the prompt: as a screen seen while waiting, or as a current screen of buttons only.
+  assert.equal(times(sent({ goal: 'g', observation: screen(3), ended: { ...ended, waits: [screen(9)] } }), '"Page 9"'), 1);
+  const buttons = (of: Observation): Observation => ({ ...of, hierarchy: of.hierarchy.slice(1) });
+  assert.equal(times(sent({ goal: 'g', observation: buttons(screen(9)), ended: { ...ended, first: buttons(first) } }), 'Button 1 with a fairly long label on page 9'), 1);
+});
+
+test('an end screen drawn as the current screen is does not send that image twice', () => {
+  const words = (parts: readonly unknown[]): string => (parts as { type: string; text?: string }[]).map((p) => p.text ?? '').join('\n');
+  const ended = { before: screen(1), after: screen(2), drawn: [], waited: true };
+  for (const endedScreenshot of [true, false]) {
+    const parts = plannerMessage({ goal: 'g', observation: screen(2), observeOnly: true, ended, endedScreenshot });
+    assert.deepEqual(shotIds(parts), [2]);
+    assert.match(words(parts), /The screenshot after the first wait is the current screenshot\./);
+  }
+  // Drawn differently, it is sent.
+  assert.deepEqual(shotIds(plannerMessage({ goal: 'g', observation: screen(3), observeOnly: true, ended })), [2, 3]);
+});
+
+test('no screenshot is reported dropped when the end screen is the current one', () => {
+  const alone = { goal: 'g', observation: screen(1), observeOnly: true, platform: 'android' as const };
+  const floor = fitPlannerPrompt(alone, []);
+  assert.ok(floor.ok);
+  const none = fitPlannerPrompt({ ...alone, ended: { before: screen(2), after: screen(1) } }, [], cap(floor.tokens + 50));
+  assert.ok(none.ok && none.reduced);
+  assert.equal(none.reduced.droppedScreenshot, undefined);
+});
+
+test('the list of a screen still on display takes only room that is left', () => {
+  // Lines of text that are no control: the planner's list of the current screen holds none of them.
+  const texts = Array.from({ length: MIN_ELEMENTS }, (_, i): UiNode => ({ index: i, role: 'android.widget.TextView', text: `Line ${i}: ${'long text '.repeat(7)}`, bounds: { x: 0, y: 100 + 90 * i, width: 1080, height: 80 }, enabled: true, children: [] }));
+  const input = { goal: 'g', observeOnly: true, observation: { ...screen(1, 0), hierarchy: texts }, previousObservation: screen(2) };
+  const without = fitPlannerPrompt(input, []);
+  assert.ok(without.ok);
+  const whole = fitPlannerPrompt({ ...input, stayed: true }, []);
+  assert.ok(whole.ok);
+  assert.equal(whole.value.stayed, true);
+  assert.ok(whole.tokens > without.tokens);
+  // With room for no more than before, the prompt is as before: nothing is dropped or trimmed for the list.
+  const tight = fitPlannerPrompt({ ...input, stayed: true }, [], { maxPromptTokens: without.tokens + REPAIR_RESERVE });
+  assert.deepEqual(tight, without);
 });

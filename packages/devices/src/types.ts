@@ -21,6 +21,24 @@ export interface DeviceInfo {
   state?: 'ready' | 'offline' | 'unauthorized' | 'booting' | 'shutdown' | 'unsupported' | 'needs_action';
   /** Why the device is not ready, in words a user can act on. */
   stateReason?: string;
+  /**
+   * Android: the other computer its adb server counts as being on (`Adb.remoteHost`), where the
+   * driver's port opens. The pool still leases the device: that name may reach this computer.
+   */
+  remoteAdbHost?: string;
+  /**
+   * Android: its adb server counts as local, yet opens its forwards elsewhere (a tunnel), so no
+   * driver can be reached. Set only by a listing that asked (`ListOptions.checkTunnel`).
+   */
+  adbTunneled?: boolean;
+}
+
+export interface ListOptions {
+  /**
+   * For telling a user of the devices: also find out whether a local adb server is tunneled
+   * (`DeviceInfo.adbTunneled`), which makes a forward on one device and removes it again.
+   */
+  checkTunnel?: boolean;
 }
 
 export interface Point { x: number; y: number }
@@ -76,6 +94,8 @@ export interface Observation {
   hierarchy: UiNode[];
   foregroundApp: string;
   takenAt: number;
+  /** The hierarchy holds only part of the screen: an element not in it may still be on it. */
+  hierarchyTruncated?: boolean;
   /** Logical screen size in the same coordinate space as `UiNode.bounds` and taps. */
   screen?: { width: number; height: number };
 }
@@ -241,6 +261,11 @@ export interface AppPerf {
 /** What a caller should know about an action that went through, such as an effect that does not show yet. */
 export interface PerformResult {
   note?: string;
+  /**
+   * The action went through, but nothing was seen to take its keys (`note` says so), so it may
+   * have had no effect: a caller that judges no screen itself cannot count it as done.
+   */
+  unseen?: boolean;
 }
 
 /** How long the on-device driver took to answer its first real hierarchy read. */
@@ -292,11 +317,22 @@ export interface Driver {
   /** Undo `attachProxy`; does nothing when no proxy is attached. */
   detachProxy?(): Promise<void>;
   /**
-   * The device ports that lead to another port of this computer (Android `adb reverse`), device port
-   * to computer port. Network capture follows them: the app's `localhost` goes through its proxy.
+   * The device ports that lead to this computer (Android `adb reverse`), device port to computer
+   * port. Network capture connects straight to them: the app's `localhost` goes through its proxy.
    * Optional: drivers without it omit it.
    */
   reversedPorts?(signal?: AbortSignal): Promise<ReadonlyMap<number, number>>;
+  /**
+   * Android: adb's server runs on another computer, where `adb reverse` and `adb forward` open. A
+   * capture through it cannot reach the device's own loopback, and warns. Absent otherwise.
+   */
+  readonly remoteAdbServer?: boolean;
+  /**
+   * A new port of this computer that leads to the device's `devicePort` (Android `adb forward`), so
+   * that network capture reaches a server on the device. Only while a proxy is attached;
+   * `detachProxy` and dispose remove it. Absent where this computer could not reach such a port.
+   */
+  forwardToDevice?(devicePort: number): Promise<number>;
   startRecording(path: string): Promise<void>;
   /** Stop the recording. Resolves once its file is final; a driver may say when its recorder was told to stop. */
   stopRecording(): Promise<RecordingStop | void>;
@@ -376,14 +412,23 @@ export interface DeviceFilter {
   ids?: readonly string[];
 }
 
+export interface AcquireOptions {
+  /**
+   * Called once the pool holds a device for this acquire, before it creates the driver (which can
+   * take minutes). What it returns bounds that creation instead of the acquire's `signal`, which
+   * then bounds only the wait for a device.
+   */
+  startSignal?(device: DeviceInfo): AbortSignal;
+}
+
 /** Hands out drivers; one lease per device at a time. */
 export interface DevicePool {
   /**
    * The devices discovery finds, in every state (only `leasable` ones can be leased or waited
    * for). `signal` cancels the listing: an abort rejects instead of waiting out the tools' timeouts.
    */
-  list(signal?: AbortSignal): Promise<DeviceInfo[]>;
-  acquire(filter: DeviceFilter, signal?: AbortSignal): Promise<Driver>;
+  list(signal?: AbortSignal, opts?: ListOptions): Promise<DeviceInfo[]>;
+  acquire(filter: DeviceFilter, signal?: AbortSignal, opts?: AcquireOptions): Promise<Driver>;
   /** Lease one device per filter, all or none, in filter order (multi-device tests). */
   acquireMany?(filters: readonly DeviceFilter[], signal?: AbortSignal): Promise<Driver[]>;
   release(driver: Driver, opts?: ReleaseOptions): Promise<void>;

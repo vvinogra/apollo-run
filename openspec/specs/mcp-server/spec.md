@@ -175,7 +175,7 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** the session leases the other device
 
 #### Scenario: Run behind the host session
-- **WHEN** the host session holds every device one of a new run's tests could use (of the run's platform, else of the test's one platform, else of the platforms its env names an app for; a shut-down simulator, an unauthorized phone or a quarantined device is none)
+- **WHEN** the host session holds every device one of a new run's tests could use (of the run's platform, else of the test's one platform, else of the platforms its env names an app for; a shut-down simulator, an unauthorized phone or a quarantined device is none, nor one of a remote adb server while another matches)
 - **THEN** the run is refused, naming release_device
 
 #### Scenario: Call cut short
@@ -601,7 +601,7 @@ When a tool leaves part of its result out, the result SHALL say how to get it. T
 - **THEN** warnings says how many are not listed and names tests, tags and platform
 
 ### Requirement: Truthful tool annotations
-Every tool's hints SHALL match what it does in its widest use. `readOnlyHint` SHALL be true only when a call changes nothing on a device, in the workspace or on this machine, the session's own bookkeeping aside; `destructiveHint` when it may replace or remove something it does not put back; `openWorldHint` when it calls a model provider or makes the app under test run. `idempotentHint` SHALL be false for a read-only tool whose repeated call reads a different window.
+Every tool's hints SHALL match what it does in its widest use. `readOnlyHint` SHALL be true only when a call changes nothing on a device, in the workspace or on this machine, its bookkeeping and an adb probe forward it removes aside; `destructiveHint` when it may replace or remove something it does not put back; `openWorldHint` when it calls a model provider or makes the app under test run. `idempotentHint` SHALL be false for a read-only tool whose repeated call reads a different window.
 
 #### Scenario: Requests listed again and again
 - **WHEN** the agent calls get_network_requests several times in a captured session
@@ -989,7 +989,7 @@ The bundled skills SHALL include `apollo-explore-app`, which has the agent walk 
 - **THEN** `assertsHold` says it holds, so the agent sees that the test would not fail
 
 ### Requirement: The host is told what the device cannot do
-`acquire_device` SHALL list the kinds of action the leased device cannot do, and `act_on_device` SHALL refuse one of those, naming the device, before anything of the call is performed and whatever the session's opt-ins. `set_network` offline over a network serial is not listed: it fails when performed.
+`acquire_device` SHALL list the kinds of action the leased device cannot do, and `act_on_device` SHALL refuse one of those, naming the device, before anything of the call is performed and whatever the session's opt-ins. On an Android device reached over the network, `set_network` is one of them, and the refusal SHALL say why.
 
 #### Scenario: Real iPhone
 - **WHEN** a host session holds a real iPhone and asks for `set_network`
@@ -999,13 +999,124 @@ The bundled skills SHALL include `apollo-explore-app`, which has the agent walk 
 - **WHEN** a batch holds `back` and then an action the device cannot do
 - **THEN** the whole call is refused and `back` is not performed
 
+#### Scenario: Wireless debugging
+- **WHEN** a host session holds a device with the serial `192.168.1.20:5555` and asks for `set_network`
+- **THEN** the refusal says the device is reached over the network, and nothing is performed
+
 ### Requirement: The limit of acquire_device fits a slow driver start
-`acquire_device` SHALL wait for a device and its driver to start for at most 180 seconds, plus 300 seconds (or the readiness budget, if longer) when it may lease an iOS simulator, plus the amount by which `APOLLO_READINESS_TIMEOUT_MS` exceeds 60000 milliseconds.
+`acquire_device` SHALL wait at most 180 seconds for a device to lease. From when it holds one, it SHALL give that device's driver at most 180 seconds to start, plus 300 seconds (or the readiness budget, if longer) for an iOS simulator, plus the amount by which `APOLLO_READINESS_TIMEOUT_MS` exceeds 60000 milliseconds.
 
 #### Scenario: A slow iOS simulator launch
 - **WHEN** `acquire_device` leases an iOS simulator whose runner takes 230 s to launch
 - **THEN** the session starts
 
 #### Scenario: A raised readiness budget
-- **WHEN** `APOLLO_READINESS_TIMEOUT_MS` is 400000 and `acquire_device` can lease only an Android device
-- **THEN** it waits up to 520 seconds
+- **WHEN** `APOLLO_READINESS_TIMEOUT_MS` is 400000 and `acquire_device` leases an Android device
+- **THEN** its driver may take up to 520 seconds to start
+
+#### Scenario: A device another process holds
+- **WHEN** the only iOS simulator stays locked by another process
+- **THEN** `acquire_device` fails after 180 seconds
+
+#### Scenario: A wait before the start
+- **WHEN** `acquire_device` waits 170 seconds for an iOS simulator whose runner then takes 230 s to launch
+- **THEN** the session starts
+
+### Requirement: acquire_device reports progress
+While `acquire_device` runs for a request that carries a progress token, the server SHALL send progress notifications for that request, the first at once and then at least every 10 seconds, each saying what the call is doing.
+
+#### Scenario: A slow driver start
+- **WHEN** a client asks for progress and the driver takes 60 s to start
+- **THEN** it receives notifications with increasing progress while the call runs
+
+#### Scenario: No progress token
+- **WHEN** the request carries no progress token
+- **THEN** no notification is sent
+
+### Requirement: A part-read screen does not show that an element is gone
+`wait_for_condition` with `gone` SHALL NOT match on a screen read only in part that does not show the element. When such a wait times out on one, `detail` SHALL say that the screen was read only in part.
+
+#### Scenario: Gone on a part-read screen
+- **WHEN** the agent waits for an element to be gone and every screen is read only in part, without it
+- **THEN** wait_for_condition returns not matched, and `detail` says the screen was read only in part
+
+### Requirement: install_app reports progress
+While `install_app` runs for a request that carries a progress token, the server SHALL send progress notifications for that request, the first at once and then at least every 10 seconds, each saying what the call is doing.
+
+#### Scenario: A long install
+- **WHEN** a client asks for progress and the install takes 90 s
+- **THEN** it receives notifications with increasing progress while the call runs
+
+#### Scenario: An install without a progress token
+- **WHEN** the request carries no progress token
+- **THEN** no notification is sent
+
+### Requirement: An exiting server leaves no driver process running
+However `apollo-run mcp serve` comes to exit (its shutdown done or out of time, a second signal, a closed connection, a crash), each process a driver runs for it (runner, port forward, screen recorder, log stream) that is still running SHALL get SIGKILL first. The exit SHALL NOT wait for this. No process the server did not start SHALL be signalled.
+
+#### Scenario: A second signal
+- **WHEN** a recording is on and the server gets a signal twice
+- **THEN** the recorder is killed before the server exits
+
+### Requirement: Devices of an adb server on another computer
+`list_devices` SHALL NOT call a device ready when its adb server counts as on another computer or is found tunneled: one a run would lease or wait for is `needs_action`, with why, unless a host session drives it. `acquire_device` SHALL take a device of a server that counts as remote only when it is named or no other can be leased, now or once free or booted, as a run's pool does.
+
+#### Scenario: Listed
+- **WHEN** `ANDROID_ADB_SERVER_ADDRESS` names another computer and `list_devices` is called
+- **THEN** its Android devices are `needs_action`, with a reason naming the computer
+
+#### Scenario: The only device
+- **WHEN** such a device is the only one and `acquire_device` is called
+- **THEN** its driver is started
+
+#### Scenario: Listed behind a tunnel
+- **WHEN** the adb server is tunneled and `list_devices` is called
+- **THEN** its Android devices are `needs_action`, with a reason naming a tunnel
+
+#### Scenario: A nearer device still booting
+- **WHEN** a remote server's device is ready and a local one is booting, and `acquire_device` is called
+- **THEN** the local one is leased once booted
+
+#### Scenario: A nearer device used by a run
+- **WHEN** a run holds the only local device and a remote server has a free one
+- **THEN** `acquire_device` is refused, saying a run uses the device
+
+### Requirement: A signal during the shutdown lets the devices be released
+When a signal comes while `apollo-run mcp serve` is shutting down, it SHALL release its devices at once and exit when they are released, or after 2 seconds. The signal after that SHALL exit at once. A repeated SIGHUP, as a closing terminal sends it, SHALL count as neither.
+
+#### Scenario: A signal after stdin closed
+- **WHEN** a host closes stdin and sends SIGTERM while a release is under way
+- **THEN** the release finishes before the server exits
+
+#### Scenario: A release that does not finish
+- **WHEN** a second signal comes and a release never finishes
+- **THEN** the server exits within 2 seconds
+
+### Requirement: A gone wait takes two readings
+`wait_for_condition` with `gone` SHALL match only when the element is missing on two readings in a row, at least one poll apart. A screen read only in part, or with no element, is not a reading. When the first of them comes at the timeout, one more SHALL be taken.
+
+#### Scenario: A list caught while it reloads
+- **WHEN** one reading lacks the element and the next one shows it
+- **THEN** the wait does not match on the first
+
+#### Scenario: A screen with no element
+- **WHEN** the screen reads with no element until the timeout
+- **THEN** `gone` does not match, and the result says no element was read
+
+### Requirement: A first signal lets the calls finish
+On a first SIGINT or SIGTERM, `apollo-run mcp serve` SHALL stop its drivers' processes at once and SHALL exit only once its calls under way have ended or the shutdown's time is up. A driver released sooner SHALL NOT end the process.
+
+#### Scenario: A call that ends after its driver is released
+- **WHEN** SIGTERM comes while a call takes longer to end than its driver takes to be released
+- **THEN** the call ends before the server exits
+
+### Requirement: Giving a device back and stopping a recording report progress
+While `release_device`, or `record_screen` with `stop`, runs for a request that carries a progress token, the server SHALL send progress notifications for that request, the first at once and then at least every 10 seconds, each saying what the call is doing.
+
+#### Scenario: A release that starts a driver again
+- **WHEN** a client asks for progress and giving the device back takes 90 s
+- **THEN** it receives notifications with increasing progress while the call runs
+
+#### Scenario: A recorder that does not stop
+- **WHEN** a client asks for progress and the recorder takes 55 s to stop
+- **THEN** it receives notifications with increasing progress while the call runs

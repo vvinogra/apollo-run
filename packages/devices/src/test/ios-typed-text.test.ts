@@ -56,7 +56,7 @@ const CASES: readonly Case[] = [
   ['the wrong order after old text', 'x', 'abc', 'xacb', 'reordered 3 false x'],
   ['a mask formatted the digits', '', '1234567890', '(123) 456-7890', 'changed 0 false '],
   ['autocorrect changed a word', '', 'dont', "don't", 'changed 0 false '],
-  ['nothing arrived', 'abc', 'xyz', 'abc', 'changed 0 false '],
+  ['nothing arrived, which is said', 'abc', 'xyz', 'abc', 'changed+same 0 false '],
   ['the field emptied itself', 'abc', 'xyz', '', 'changed 0 false '],
   ['the app put something else there', '', 'query', 'Results for you', 'changed 0 false '],
   ['the app cut old text', 'hello', 'x', 'hel', 'changed 0 false '],
@@ -69,8 +69,10 @@ const SECURE: readonly (readonly [string, number, number, number, string])[] = [
   ['appended to what was there', 3, 8, 11, 'whole 0 false '],
   ['the field dropped its old text when typing started', 3, 8, 8, 'whole 0 false '],
   ['fewer characters than were typed', 3, 8, 6, 'missing 6 false '],
-  ['nothing arrived', 3, 8, 3, 'changed 0 false '],
-  ['the field emptied itself', 0, 8, 0, 'changed 0 false '],
+  ['nothing arrived, which is said', 3, 8, 3, 'changed+same 0 false '],
+  ['nothing arrived in a field that held as much', 8, 8, 8, 'changed+same 0 false '],
+  ['nothing arrived in a field that held more', 10, 4, 10, 'changed+same 0 false '],
+  ['the field emptied itself, which reads the same', 0, 8, 0, 'changed+same 0 false '],
 ];
 
 /** The built front end, or why it cannot be built on this machine. */
@@ -100,4 +102,39 @@ test('iOS typed text: what counts as lost or reordered keys, and what is the app
   CASES.forEach(([what, , , , want], i) => assert.equal(got[i], want, what));
   const secure = run(binary, ['--secure', ...SECURE.flatMap(([, before, typed, after]) => [String(before), String(typed), String(after)])]);
   SECURE.forEach(([what, , , , want], i) => assert.equal(secure[i], want, what));
+});
+
+/** [what is left after deleting everything, the kind of field, the text left, is it empty] */
+const CLEARED: readonly (readonly [string, 'one-line' | 'multiline', string, boolean])[] = [
+  ['nothing', 'one-line', '', true],
+  ['the empty line of a web editor', 'multiline', '\n', true],
+  ['a character', 'multiline', 'a', false],
+  ['two line breaks', 'multiline', '\n\n', false],
+  ['a line break in a one-line field', 'one-line', '\n', false],
+];
+
+test('iOS typed text: what counts as an emptied field', (t) => {
+  const binary = build(t);
+  if (!binary) return;
+  const got = run(binary, ['--cleared', ...CLEARED.flatMap(([, kind, left]) => [kind, left])]);
+  CLEARED.forEach(([what, , , want], i) => assert.equal(got[i], String(want), what));
+});
+
+/** [what ends a stretch, the kind of field, the text, how many characters are checked before it] */
+const CHECKED: readonly (readonly [string, 'one-line' | 'multiline', string, number])[] = [
+  ['nothing does', 'one-line', 'user@example.com', 16],
+  ['a tab', 'one-line', 'user\tpassword', 4],
+  ['a tab in a multiline field too', 'multiline', 'a\tb', 1],
+  ['a line break submits a one-line field', 'one-line', 'user\npassword', 4],
+  ['and is text in a multiline one', 'multiline', 'see you\nat noon', 15],
+  ['a delete', 'one-line', 'abc\bde', 3],
+  ['a forward delete', 'multiline', 'abc\u007f', 3],
+  ['a key at the start', 'one-line', '\tpassword', 0],
+];
+
+test('iOS typed text: how far a text can be checked in one field', (t) => {
+  const binary = build(t);
+  if (!binary) return;
+  const got = run(binary, ['--checked', ...CHECKED.flatMap(([, kind, text]) => [kind, text])]);
+  CHECKED.forEach(([what, , , want], i) => assert.equal(got[i], String(want), what));
 });

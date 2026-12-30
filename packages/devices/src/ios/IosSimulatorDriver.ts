@@ -20,20 +20,39 @@ import { iosListAppData, iosReadAppData } from './app-data.js';
 import { AppDataError, DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions, type Restore } from '../core/base-driver.js';
 import { CaptureProcess, RecordingSlot, ScreenRecording } from '../core/capture.js';
-import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
+import { DEFAULT_READINESS_TIMEOUT_MS, awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
-import { attachRing, defaultSpawner, LineRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
+import { KILL_WAIT_MS, attachRing, defaultSpawner, LineRing, type ChildHandle, type Spawner } from '../core/process.js';
 import { assertAppId, assertCoordinates, assertLocale } from '../core/quote.js';
 import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { apnsPayload, assertPushContent } from '../core/push.js';
 import { ImageStage } from '../core/image.js';
 import { Simctl, SIMCTL_PRIVACY } from './simctl.js';
-import { AppMetadataError, validateIosApp } from './app-metadata.js';
-import { blockedByDialog, clearLeftoverDialog, DIALOG_DETECT_MS, refusedByOldSpringBoard } from './leftover-dialog.js';
+import { AppMetadataError, readIosAppMetadata, validateIosApp } from './app-metadata.js';
+import { blockedByDialog, clearLeftoverDialog, refusedByOldSpringBoard } from './leftover-dialog.js';
 import { foregroundLookupOrder } from './springboard.js';
+import { launchFailure, xctestOpenFailure } from './launch-failure.js';
 
 export const IOS_DRIVER_RUNNER_BUNDLE_ID = 'app.apollo.iosUITests.xctrunner';
+/**
+ * The simulator runner's own id (build-drivers-ios.sh gives it): iPadOS remembers the window a bundle
+ * id first had, and one that ran a runner without a launch screen keeps failing to start it until the
+ * simulator is erased. A real device keeps `IOS_DRIVER_RUNNER_BUNDLE_ID`, which teams sign.
+ */
+export const IOS_SIMULATOR_RUNNER_BUNDLE_ID = 'app.apollo.iosUITests.simrunner.xctrunner';
+
+/** The id the runner bundle carries: one built before the simulator had its own keeps the old one. */
+function simulatorRunnerId(runnerApp: string): string {
+  try {
+    return readIosAppMetadata(runnerApp).bundleId === IOS_DRIVER_RUNNER_BUNDLE_ID ? IOS_DRIVER_RUNNER_BUNDLE_ID : IOS_SIMULATOR_RUNNER_BUNDLE_ID;
+  } catch {
+    return IOS_SIMULATOR_RUNNER_BUNDLE_ID;
+  }
+}
+
+/** A DriverNotReadyError's own words, to say more after. */
+const detailOf = (e: DriverNotReadyError): string => e.message.replace(/^driver not ready \([^)]*\): /, '');
 
 export interface IosDriverArtifacts {
   runnerApp: string;
@@ -44,13 +63,11 @@ export interface IosDriverArtifacts {
 /** Share of the readiness budget the first attempt may use; the restart gets the rest. */
 // Half: a cold restart costs about as much as the first start (dex verification, first read).
 const FIRST_ATTEMPT_SHARE = 1 / 2;
-/** It gets longer than that to learn that a system dialog blocks the runner, if this share allows it. */
-const FIRST_ATTEMPT_MAX_SHARE = 2 / 3;
-
-function firstAttemptMs(budget: number): number {
-  const half = budget * FIRST_ATTEMPT_SHARE;
-  return Math.ceil(DIALOG_DETECT_MS <= budget * FIRST_ATTEMPT_MAX_SHARE ? Math.max(half, DIALOG_DETECT_MS) : half);
-}
+/**
+ * XCTest gives up on a runner it cannot put in the background 30 s after it began, which is about
+ * when the runner first prints: a first attempt cut sooner never hears why.
+ */
+const HEARS_XCTEST_GIVE_UP_MS = 35_000;
 /**
  * Longest wait for `simctl launch` to bring the runner up, which the readiness budget does not count.
  * A simulator that has just booted on a slow host takes long over it (9 to 230 s on shared CI Macs),
@@ -59,6 +76,12 @@ function firstAttemptMs(budget: number): number {
 export const IOS_LAUNCH_TIMEOUT_MS = 300_000;
 /** Ports tried when the one we picked turns out to serve another session's runner. */
 const PORT_ATTEMPTS = 3;
+/** How long a stop waits, past the start's own wait, for `simctl` to say it records. */
+const RECORDER_READY_AT_STOP_MS = 20_000;
+/** How long `simctl` has to write the video out after SIGINT: over 5 s was seen on a shared CI Mac. */
+const RECORDER_STOP_GRACE_MS = 30_000;
+/** The longest a stopRecording of this driver takes, once its start has settled: what a caller must wait. */
+export const IOS_RECORDING_STOP_MAX_MS = RECORDER_READY_AT_STOP_MS + RECORDER_STOP_GRACE_MS + KILL_WAIT_MS;
 
 export interface IosSimulatorDriverOptions extends Omit<BaseDriverOptions, 'rpc'> {
   rpc?: BaseDriverOptions['rpc'];
@@ -96,6 +119,8 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   private readonly helperInstall: Required<HelperInstallOptions>;
   private runner: ChildHandle | null = null;
   private runnerLog = new LineRing(20);
+  /** What XCTest last printed it could not open. Kept apart from the log, which a new runner replaces. */
+  private openFailure: { appId: string; said: string } | undefined;
   /** When the current runner was launched, and when it was first seen running. */
   private launch: { startedAt: number; upAt: number | null } = { startedAt: 0, upAt: null };
   private readonly launchTimeoutMs: number;
@@ -108,7 +133,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     if (opts.device.kind === 'physical') throw new TypeError('real iOS devices are not supported yet (simulator only)');
     super({ ...opts, rpc: opts.rpc ?? new GrpcDriverClient() });
     this.simctl = opts.simctl ?? new Simctl();
-    this.spawn = opts.spawn ?? defaultSpawner;
+    this.spawn = this.ownSpawner(opts.spawn ?? defaultSpawner);
     this.ports = opts.ports ?? sharedPortAllocator();
     this.artifacts = opts.artifacts ?? resolveIosArtifacts();
     this.readinessTimeoutMs = opts.readinessTimeoutMs ?? readinessTimeoutFromEnv();
@@ -119,14 +144,16 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   }
 
   private get udid(): string { return this.device.id; }
+  private runnerId = IOS_SIMULATOR_RUNNER_BUNDLE_ID;
 
   protected async setup(signal: AbortSignal): Promise<void> {
     if (!existsSync(this.artifacts.runnerApp)) {
       throw new DriverNotReadyError('install_failed', `iOS runner app not found: ${this.artifacts.runnerApp} (run scripts/build-drivers-ios.sh or set APOLLO_IOS_RUNNER_APP)`);
     }
     try {
-      const installs = new InstallPolicy({ ownPackages: [IOS_DRIVER_RUNNER_BUNDLE_ID] });
-      await installHelper(installs, { packageId: IOS_DRIVER_RUNNER_BUNDLE_ID, file: this.artifacts.runnerApp, sha256: this.artifacts.runnerSha256 },
+      this.runnerId = simulatorRunnerId(this.artifacts.runnerApp);
+      const installs = new InstallPolicy({ ownPackages: [this.runnerId] });
+      await installHelper(installs, { packageId: this.runnerId, file: this.artifacts.runnerApp, sha256: this.artifacts.runnerSha256 },
         this.helperInstall.allowUnverified, async (f) => { await this.simctl.install(this.udid, f, signal); }, signal);
     } catch (e) {
       if (signal.aborted) throw e;
@@ -135,9 +162,17 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     this.cleanup.add('port', () => this.ports.release(this.udid));
     this.cleanup.add('runner', () => this.stopRunner({ strict: true }));
     this.cleanup.add('rpc', () => this.rpc.close());
-    // Simulators share the host's loopback, so another runner process may have
-    // probed the same free port at the same moment. Its runner then answers on
-    // that port and rejects our token: move to the next port.
+    // A runner an older version left running is under the older id, which no launch here replaces.
+    if (this.runnerId !== IOS_DRIVER_RUNNER_BUNDLE_ID) await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID, signal).catch(() => undefined);
+    await this.startOnFreePort(signal);
+  }
+
+  /**
+   * Start the runner on a free port. Simulators share the host's loopback, so another runner
+   * process may have probed the same free port at the same moment. Its runner then answers on
+   * that port and rejects our token: move to the next port.
+   */
+  private async startOnFreePort(signal: AbortSignal): Promise<void> {
     const tried = new Set<number>();
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
@@ -169,19 +204,23 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   private async startAndAwaitReady(signal: AbortSignal): Promise<void> {
     const started = this.clock.now();
     let attempts = 1;
-    await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID).catch(() => undefined);
+    await this.simctl.terminate(this.udid, this.runnerId, signal).catch(() => undefined);
+    signal.throwIfAborted();
     this.spawnRunner();
-    const budget = this.readinessTimeoutMs;
     try {
-      await this.awaitReady(signal, firstAttemptMs(budget));
+      const share = Math.ceil(this.readinessTimeoutMs * FIRST_ATTEMPT_SHARE);
+      // A budget under the default is left in halves, so that the restart keeps its own.
+      await this.awaitReady(signal, this.readinessTimeoutMs < DEFAULT_READINESS_TIMEOUT_MS ? share : Math.max(share, HEARS_XCTEST_GIVE_UP_MS));
     } catch (e) {
       if (!(e instanceof DriverNotReadyError) || e.reason === 'aborted' || e.reason === 'identity_mismatch' || signal.aborted) throw e;
       // A launch that never finished would only be waited for all over again.
       const { upAt } = this.launch;
       if (upAt === null && e.reason !== 'process_exited') throw e;
-      const remaining = budget - (upAt === null ? 0 : this.clock.now() - upAt);
+      const remaining = this.readinessTimeoutMs - (upAt === null ? 0 : this.clock.now() - upAt);
       if (remaining <= 0) throw e;
       const blocked = blockedByDialog(this.runnerLog.recent(20));
+      // Said by this runner: the restart may be cut off before XCTest says it again.
+      const hint = this.runnerExitHint();
       await this.stopRunner();
       signal.throwIfAborted();
       // If it cannot be closed, the restart is still worth a try: XCTest gets past some dialogs then.
@@ -201,6 +240,9 @@ export class IosSimulatorDriver extends GrpcDriverBase {
           this.spawnRunner();
           await this.awaitReady(signal, left);
         });
+      } catch (again) {
+        if (!hint || !(again instanceof DriverNotReadyError) || again.reason === 'aborted' || again.message.includes(hint)) throw again;
+        throw new DriverNotReadyError(again.reason, `${detailOf(again)}${hint}`, { cause: again });
       } finally {
         await restorePermissions?.();
       }
@@ -215,7 +257,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   private async syncAppIds(signal?: AbortSignal): Promise<void> {
     let ids: string[];
     try {
-      ids = await this.simctl.listAppIds(this.udid);
+      ids = await this.simctl.listAppIds(this.udid, signal);
     } catch (e) {
       throw new DriverActionError('updateAppIds', `listing installed apps failed: ${(e as Error).message}`, { cause: e });
     }
@@ -235,6 +277,9 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       if (e instanceof AppMetadataError) throw new DriverActionError('install_app', e.message, { cause: e });
       throw e;
     }
+    // A mend still ending an app or replacing the runner would hold up what follows.
+    await this.mended(signal);
+    this.assertAlive(); // released while waiting: nothing is installed then
     try {
       await this.simctl.install(this.udid, path, signal);
     } catch (e) {
@@ -246,7 +291,18 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     return { appId: meta.bundleId, version: meta.version, build: meta.build };
   }
 
+  protected override launchError(e: unknown, appId: string, signal: AbortSignal | undefined): Promise<unknown> {
+    return launchFailure(e, appId, {
+      said: () => (this.openFailure?.appId === appId ? this.openFailure.said : undefined),
+      installedApps: () => this.simctl.listAppIds(this.udid, signal),
+      endApp: () => this.simctl.terminate(this.udid, appId),
+      restartRunner: () => this.restartOnce(signal),
+      abandoned: () => this.mendAfterAbandonedLaunch(() => this.simctl.terminate(this.udid, appId)),
+    }, signal);
+  }
+
   override async perform(action: DriverAction, signal?: AbortSignal): Promise<PerformResult | void> {
+    if (action.type === 'launch_app') this.openFailure = undefined; // only what this launch prints
     const result = await super.perform(action, signal);
     // A launch can install or reveal apps the runner has not been told about.
     if (action.type === 'launch_app') await this.syncAppIds(signal);
@@ -262,8 +318,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
         launch, launchTimeoutMs: this.launchTimeoutMs,
         now: () => this.clock.now(), sleep: (ms, s) => this.clock.sleep(ms, s),
         processExited: () => (child && child.hasExited()
-          ? `XCTest runner exited (code ${String(child.exitCode())}): ${this.runnerLog.recent(5).join(' | ') || 'no output'}${
-            blockedByDialog(this.runnerLog.recent(20)) ? '. Hint: a system dialog is open on the simulator: answer it, then start again' : ''}`
+          ? `XCTest runner exited (code ${String(child.exitCode())}): ${this.runnerLog.recent(5).join(' | ') || 'no output'}${this.runnerExitHint()}`
           : null),
       });
     } catch (e) {
@@ -271,19 +326,28 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       // launch can be told from a hung or crashed runner.
       if (e instanceof DriverNotReadyError && (e.reason === 'grpc_unreachable' || e.reason === 'hierarchy_unavailable')
         && child && !child.hasExited()) {
-        const detail = e.message.replace(/^driver not ready \([^)]*\): /, '');
-        throw new DriverNotReadyError(e.reason, `${detail}; the XCTest runner is still running, its recent output: ${this.runnerLog.recent(5).join(' | ') || 'none'}`, { cause: e });
+        throw new DriverNotReadyError(e.reason, `${detailOf(e)}; the XCTest runner is still running, its recent output: ${this.runnerLog.recent(5).join(' | ') || 'none'}`, { cause: e });
       }
       throw e;
     }
   }
 
+  /**
+   * XCTest could not put the runner in the background. A restart of the simulator closes what is left
+   * open on it, a system dialog for one, and keeps its apps and data, so it comes first.
+   */
+  private runnerExitHint(): string {
+    if (!blockedByDialog(this.runnerLog.recent(20))) return '';
+    return `. Hint: shut the simulator down and boot it again (xcrun simctl shutdown ${this.udid}, then boot), as a system dialog left open can cause this; `
+      + `if that does not help, erase it (xcrun simctl erase ${this.udid}, which deletes its apps and data) or use a new one`;
+  }
+
   private spawnRunner(): void {
     this.assertAlive(); // never start a process once dispose began
-    this.runnerLog = new LineRing(20);
+    this.runnerLog = new LineRing(20, undefined, (line) => { this.openFailure = xctestOpenFailure(line) ?? this.openFailure; });
     // SIMCTL_CHILD_* reaches the runner without the prefix. The token is in the
     // environment, not the command line, so other users cannot read it from ps.
-    const child = this.spawn('xcrun', ['simctl', 'launch', '--console', '--terminate-running-process', this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID], {
+    const child = this.spawn('xcrun', ['simctl', 'launch', '--console', '--terminate-running-process', this.udid, this.runnerId], {
       env: { ...process.env, SIMCTL_CHILD_port: String(this.port), SIMCTL_CHILD_apolloToken: this.sessionToken },
     });
     // `simctl launch --console` prints nothing of its own until the runner exits, so the runner's
@@ -305,9 +369,9 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   private async stopRunner(opts: { strict?: boolean } = {}): Promise<void> {
     const child = this.runner;
     this.runner = null;
-    if (child) await stopChild(child, { graceMs: 2_000 });
+    if (child) await this.endOwnProcess(child, 2_000);
     try {
-      await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID);
+      await this.simctl.terminate(this.udid, this.runnerId);
     } catch (e) {
       if (opts.strict) throw new DriverStopError(this.udid, `the XCTest runner did not stop: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
     }
@@ -315,9 +379,9 @@ export class IosSimulatorDriver extends GrpcDriverBase {
 
   protected async restartDriver(signal: AbortSignal): Promise<void> {
     await this.stopRunner();
-    this.assertAlive();
-    this.rpc.connect('127.0.0.1', this.port, { token: this.sessionToken });
-    await this.startAndAwaitReady(signal);
+    // The port is picked again: another process may have taken ours once the runner had gone.
+    await this.ports.release(this.udid);
+    await this.startOnFreePort(signal);
   }
 
   protected async performOnHost(action: DriverAction, signal?: AbortSignal): Promise<boolean> {
@@ -348,6 +412,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
         return false;
       }
       case 'rotate':
+        // The runner keeps the value from before, over a restart too (SessionState.swift): it is always asked.
         await this.restoreByDriver('orientation', async (s) => { await this.write('setOrientation', { orientation: 'ORIENTATION_UNSPECIFIED' }, s); });
         return false;
       case 'set_permissions':
@@ -355,7 +420,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
         return true;
       case 'kill_app':
         assertAppId(action.appId);
-        try { await this.simctl.terminate(u, action.appId); } catch (e) { throw new DriverActionError('kill_app', (e as Error).message, { cause: e }); }
+        try { await this.simctl.terminate(u, action.appId, signal); } catch (e) { throw new DriverActionError('kill_app', (e as Error).message, { cause: e }); }
         return true;
       case 'biometric':
         await this.biometric(action.result, signal);
@@ -386,7 +451,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       }
       case 'launch_app':
         assertAppId(action.appId);
-        if (action.clearState) await this.clearAppData(action.appId);
+        if (action.clearState) await this.clearAppData(action.appId, signal);
         if (action.permissions) await this.applyPermissions(action.appId, action.permissions, signal);
         return false; // the driver launches through XCUIApplication and verifies it reached the foreground
       default:
@@ -486,8 +551,9 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     assertAppId(bundleId);
     signal?.throwIfAborted();
     try {
-      return await this.simctl.appDataContainer(this.udid, bundleId);
+      return await this.simctl.appDataContainer(this.udid, bundleId, signal);
     } catch (e) {
+      signal?.throwIfAborted();
       throw new AppDataError('not_found', `${bundleId} has no data container on ${this.udid} (is it installed?)`, { cause: e });
     }
   }
@@ -525,11 +591,12 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   }
 
   /** Empty the app's data container (Documents, Library, tmp) without reinstalling it. */
-  private async clearAppData(bundleId: string): Promise<void> {
-    await this.simctl.terminate(this.udid, bundleId).catch(() => undefined);
+  private async clearAppData(bundleId: string, signal?: AbortSignal): Promise<void> {
+    await this.simctl.terminate(this.udid, bundleId, signal).catch(() => undefined);
+    signal?.throwIfAborted();
     let container: string;
     try {
-      container = await this.simctl.appDataContainer(this.udid, bundleId);
+      container = await this.simctl.appDataContainer(this.udid, bundleId, signal);
     } catch (e) {
       throw new DriverActionError('launch_app', `clear state: ${(e as Error).message}`, { cause: e });
     }
@@ -557,6 +624,13 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       });
       const r = await this.simctl.run(['privacy', this.udid, verb, service, appId], { signal });
       if (r.code !== 0) errors.push(`${name}: ${r.stderr.trim().slice(0, 200)}`);
+      else if (service === 'photos' && verb === 'grant') {
+        await this.simctl.completePhotosGrant(this.udid, appId, signal).catch((e: unknown) => {
+          if (signal?.aborted) throw e;
+          errors.push(`${name}: simctl reports it granted, but the app may still be asked (${(e as Error).message}): `
+            + 'tap Allow Full Access in a step instead (--allow set-permissions)');
+        });
+      }
     }
     if (errors.length) throw new DriverActionError('set_permissions', errors.join('; '));
   }
@@ -573,7 +647,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     for (const app of apps) {
       signal.throwIfAborted();
       assertAppId(app);
-      await this.simctl.terminate(this.udid, app);
+      await this.simctl.terminate(this.udid, app, signal);
     }
   }
 
@@ -592,8 +666,8 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     await this.recording.start(() => {
       this.assertAlive(); // never launch a recorder once dispose or a signal's cleanup began
       // It records only once it says so; signalled before that, it dies without writing its file,
-      // and on a loaded machine that takes seconds.
-      return new ScreenRecording({ spawn: this.spawn, label: 'simctl recordVideo', cleanup: this.cleanup, file: 'xcrun', args: ['simctl', 'io', this.udid, 'recordVideo', '--codec=h264', '--force', path], readyText: 'Recording started' });
+      // and on a loaded machine that takes seconds, as writing it out after SIGINT does.
+      return new ScreenRecording({ spawn: this.spawn, label: 'simctl recordVideo', cleanup: this.cleanup, file: 'xcrun', args: ['simctl', 'io', this.udid, 'recordVideo', '--codec=h264', '--force', path], readyText: 'Recording started', readyAtStopMs: RECORDER_READY_AT_STOP_MS, stopGraceMs: RECORDER_STOP_GRACE_MS });
     });
   }
 

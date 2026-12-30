@@ -19,6 +19,7 @@ const hostContext = (ctx: ToolContext): HostCallContext => ({
   attachImage: (image) => ctx.attachImage(image),
   workspace: ctx.workspace,
   toolNames: ctx.toolNames,
+  progress: ctx.progress,
 });
 
 export const recordScreenTool = defineTool({

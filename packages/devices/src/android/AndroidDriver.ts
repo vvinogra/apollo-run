@@ -10,14 +10,14 @@
 // device command goes through the @apollo-run/security shell allowlist.
 //
 // Licensed under the Apache License, Version 2.0.
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { driverRoot } from '../core/driver-root.js';
 import {
   APOLLO_INSTRUMENTATION_CLASS, APOLLO_INSTRUMENTATION_RUNNER, AdbShellPolicy, InstallPolicy,
   EMULATOR_DELAY_PRESETS, EMULATOR_SPEED_PRESETS, androidMediaPath, assertDeepLink, assertPackageName, assertVirtualSceneImagePath,
-  isEmulatorSerial, type RunResult,
+  isEmulatorSerial, rerunningSignalled, type RunResult,
 } from '@apollo-run/security';
 import type { AppDataEntry, AppDataRead, AppPerf, BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState, RecordingStop } from '../types.js';
 import { androidAppPerf, androidListAppData, androidReadAppData } from './app-data.js';
@@ -31,7 +31,7 @@ import { GrpcDriverClient } from '../grpc/client.js';
 import { CaptureProcess, RecordingSlot, ScreenRecording } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
-import { defaultSpawner, LineRing, attachRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
+import { defaultSpawner, LineRing, attachRing, type ChildHandle, type Spawner } from '../core/process.js';
 import { assertCoordinates, assertLocale } from '../core/quote.js';
 import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
 import { Adb, ANDROID_DRIVER_PACKAGE, ANDROID_HELPER_PACKAGES, ANDROID_KEYCODES, ANDROID_PERMISSIONS, ANDROID_TEST_PACKAGE, type TaskActivity } from './adb.js';
@@ -101,8 +101,14 @@ export function resolveAndroidArtifacts(env: NodeJS.ProcessEnv = process.env): A
   };
 }
 
+/** The cleanup entry that puts the rotation back again after the instrumentation's. */
+const ROTATION_ONCE_STOPPED = 'rotation, once the driver stopped';
+
 export class AndroidDriver extends GrpcDriverBase {
-  /** Fingerprint simulation is an emulator console command. */
+  /**
+   * Fingerprint simulation is an emulator console command. Over a network serial (`adb connect`,
+   * wireless debugging) there is no network switch to offer: going offline would cut the connection.
+   */
   readonly unsupportedActions: readonly DriverAction['type'][];
   private readonly baseAdb: Adb;
   private adb: Adb;
@@ -113,11 +119,15 @@ export class AndroidDriver extends GrpcDriverBase {
   private readonly readinessPollMs: number;
   private readonly helperInstall: Required<HelperInstallOptions>;
   private instrumentation: ChildHandle | null = null;
+  /** Set by the first rotation: puts the rotation settings back again and checks them. */
+  private rotationOnceStopped?: (signal: AbortSignal) => Promise<void>;
   private instrumentationLog = new LineRing(80);
   private port = 0;
   /** The local port whose forward this driver created (or may have, if aborted mid-command). */
   private forwardedPort: number | null = null;
   private readonly recording = new RecordingSlot();
+  /** The file of the latest recording, for stopRecording to look for. */
+  private recordingPath: string | null = null;
   private logs: CaptureProcess | null = null;
   /** The capture proxy cleared by `set_network offline`, restored by `online`. */
   private parkedProxy: string | null = null;
@@ -129,14 +139,25 @@ export class AndroidDriver extends GrpcDriverBase {
   /** A `set_location` went to the driver: its release takes the mock provider away. */
   private locationMocked = false;
   private dropProxyCleanup: (() => void) | null = null;
+  /** Ports of this computer forwarded to the device for the capture proxy (`forwardToDevice`). */
+  private readonly captureForwards = new Set<number>();
+  /** `Driver.remoteAdbServer`. */
+  readonly remoteAdbServer?: boolean;
+  /** `Driver.forwardToDevice`; absent with an adb server on another host, where the forward would open. */
+  readonly forwardToDevice?: (devicePort: number) => Promise<number>;
 
   constructor(opts: AndroidDriverOptions) {
     if (opts.device.platform !== 'android') throw new TypeError('AndroidDriver needs an android device');
     super({ ...opts, rpc: opts.rpc ?? new GrpcDriverClient() });
-    this.unsupportedActions = isEmulatorSerial(opts.device.id) ? [] : ['biometric'];
+    this.unsupportedActions = [
+      ...(isWirelessAdbSerial(opts.device.id) ? ['set_network' as const] : []),
+      ...(isEmulatorSerial(opts.device.id) ? [] : ['biometric' as const]),
+    ];
     this.baseAdb = opts.adb ?? new Adb();
     this.adb = this.baseAdb;
-    this.spawn = opts.spawn ?? defaultSpawner;
+    if (this.baseAdb.remoteServer) this.remoteAdbServer = true;
+    else this.forwardToDevice = (devicePort) => this.forwardForProxy(devicePort);
+    this.spawn = this.ownSpawner(opts.spawn ?? defaultSpawner);
     this.ports = opts.ports ?? sharedPortAllocator();
     this.artifacts = opts.artifacts ?? resolveAndroidArtifacts();
     this.readinessTimeoutMs = opts.readinessTimeoutMs ?? readinessTimeoutFromEnv();
@@ -235,6 +256,11 @@ export class AndroidDriver extends GrpcDriverBase {
       this.forwardedPort = null;
       if (port !== null) await this.adb.removeForward(this.serial, port);
     });
+    // The driver's UiAutomation puts back the rotation it found as it goes, which can undo the restore
+    // made while it lived. Added before the instrumentation's entry, so it runs after that one.
+    this.cleanup.add(ROTATION_ONCE_STOPPED, async () => {
+      if (!this.leaseSignal?.aborted) await this.rotationOnceStopped?.(AbortSignal.timeout(10_000));
+    });
     // Not confirmed gone (still running, or adb could not tell): a dispose with reset quarantines the device.
     this.cleanup.add('instrumentation', async () => {
       let gone: boolean;
@@ -260,7 +286,16 @@ export class AndroidDriver extends GrpcDriverBase {
     for (let attempt = 0; ; attempt++) {
       // Reuse the port only while it is still this driver's forward and allocation: an earlier
       // restart that moved port and then failed may have given it up.
-      const reuse = keepPort && attempt === 0 && this.forwardedPort === this.port && this.ports.get(this.serial) === this.port;
+      let reuse = keepPort && attempt === 0 && this.forwardedPort === this.port && this.ports.get(this.serial) === this.port;
+      // An adb server that restarted has dropped the forward, and the port may since have gone to another
+      // session: theirs is not to be used, or removed at dispose. A list that cannot be read says nothing.
+      if (reuse) {
+        const held = await this.adb.listForwards(this.serial, signal).catch(() => undefined);
+        if (held && !held.some((f) => f.local === `tcp:${this.port}`)) {
+          this.forwardedPort = null;
+          reuse = false;
+        }
+      }
       if (!reuse) this.port = await this.forwardFreePort(signal, tried);
       tried.add(this.port);
       this.assertAlive();
@@ -269,7 +304,7 @@ export class AndroidDriver extends GrpcDriverBase {
         await this.startAndAwaitReady(signal);
         return;
       } catch (e) {
-        if (!(e instanceof DevicePortTakenError) || attempt + 1 >= DEVICE_PORT_ATTEMPTS || signal.aborted) throw e;
+        if (!(e instanceof DevicePortTakenError) || attempt + 1 >= DEVICE_PORT_ATTEMPTS || signal.aborted) throw await this.whereThePortIs(e, signal);
         // A live old host would race the next start for UiAutomation.
         if (!(await this.stopInstrumentation(5_000, signal))) throw e;
         const port = this.forwardedPort;
@@ -307,13 +342,45 @@ export class AndroidDriver extends GrpcDriverBase {
         lastError = e;
         continue;
       }
-      const forwards = await this.adb.listForwards(this.serial);
+      const forwards = await this.adb.listForwards(this.serial, signal);
       if (!forwards.some((f) => f.local === `tcp:${port}` && f.remote === `tcp:${port}`)) {
         throw new DriverNotReadyError('grpc_unreachable', `adb forward tcp:${port} -> tcp:${port} is not in 'adb forward --list'`);
       }
       return port;
     }
     throw new DriverNotReadyError('grpc_unreachable', `no free port for adb forward after ${FORWARD_ATTEMPTS} attempts: ${lastError instanceof Error ? lastError.message : String(lastError)}`, { cause: lastError });
+  }
+
+  /** How to name adb's server when it counts as on another computer. */
+  private get elsewhere(): string {
+    return `adb's server counts as on another computer${this.adb.remoteHost ? ` (${this.adb.remoteHost})` : ''}`;
+  }
+
+  /**
+   * A driver nothing answers for, with its forwarded port on another computer: say so. What to do
+   * comes first: progress lines and summary.md show only the start of a message.
+   */
+  private async whereThePortIs(e: unknown, signal?: AbortSignal): Promise<unknown> {
+    if (!(e instanceof DriverNotReadyError) || e.reason !== 'grpc_unreachable') return e;
+    let why: string;
+    if (this.adb.remoteServer) {
+      why = `run apollo-run where the adb server runs, as it counts as on another computer${this.adb.remoteHost ? ` (${this.adb.remoteHost})` : ''}. If it is one, \`adb forward\` opened the driver's port (${this.port}) there, and apollo-run connects to 127.0.0.1.`;
+    } else if (await this.forwardOpenedElsewhere(signal)) {
+      why = `adb's server seems to be reached through a tunnel: run apollo-run where the adb server runs. It lists the forward of port ${this.port}, but nothing listens on it on this computer, so the server is reached from another computer, a container or a VM, and \`adb forward\` opens the driver's port over there.`;
+    } else {
+      return e;
+    }
+    return new DriverNotReadyError(e.reason, `${why} ${e.message.replace(/^driver not ready \(\w+\): /, '')}`, { cause: e });
+  }
+
+  /**
+   * Whether a server that counts as local holds this driver's forward elsewhere: it lists the
+   * forward, which makes a server on this computer listen here, yet nothing does.
+   */
+  private async forwardOpenedElsewhere(signal?: AbortSignal): Promise<boolean> {
+    if (await this.ports.isListening(this.port)) return false;
+    const held = await this.adb.listForwards(this.serial, signal).catch(() => []);
+    return held.some((f) => f.local === `tcp:${this.port}`);
   }
 
   /**
@@ -383,7 +450,7 @@ export class AndroidDriver extends GrpcDriverBase {
     ]);
     this.assertAlive(); // never start a process once dispose began
     this.instrumentationLog = new LineRing(80);
-    const child = this.spawn(this.adb.path, args);
+    const child = this.spawn(this.adb.path, args, { env: this.adb.env });
     attachRing(child, this.instrumentationLog);
     this.instrumentation = child;
   }
@@ -392,7 +459,7 @@ export class AndroidDriver extends GrpcDriverBase {
   private async stopInstrumentation(capMs: number, signal?: AbortSignal): Promise<boolean> {
     const child = this.instrumentation;
     this.instrumentation = null;
-    if (child) await stopChild(child, { graceMs: Math.min(2_000, Math.max(100, capMs / 2)) });
+    if (child) await this.endOwnProcess(child, Math.min(2_000, Math.max(100, capMs / 2)));
     return this.stopStaleDriver(capMs, signal);
   }
 
@@ -403,6 +470,21 @@ export class AndroidDriver extends GrpcDriverBase {
     await this.adb.clearData(this.serial, ANDROID_TEST_PACKAGE, signal).catch(() => undefined);
     // The instrumentation runs in the target package's process (app.apollo.android), not in the test package's.
     return this.adb.waitForProcessGone(this.serial, ANDROID_DRIVER_PACKAGE, Math.min(5_000, capMs), 250, signal, this.clock);
+  }
+
+  protected override putsBack(name: string): boolean {
+    // The proxy and the radios are settings of the device too. The late rotation step has nothing to
+    // put back unless the session rotated.
+    return super.putsBack(name) || name === 'network' || name === 'network-proxy' || (name === ROTATION_ONCE_STOPPED && !!this.rotationOnceStopped);
+  }
+
+  /**
+   * `am instrument -w` holds the UiAutomation the driver acts through: once it has exited, or the
+   * device says that connection is dead, the driver still answers and can change nothing.
+   */
+  protected override lostTheDevice(failure?: unknown): boolean {
+    // The second message is the driver's own, for a read-back that came back empty.
+    return this.instrumentation?.hasExited() === true || /Dead(System|Object)Exception|could not read the permissions of /.test(failure instanceof Error ? failure.message : '');
   }
 
   protected async restartDriver(signal: AbortSignal): Promise<void> {
@@ -516,13 +598,14 @@ export class AndroidDriver extends GrpcDriverBase {
         return true;
       case 'set_location':
         assertCoordinates(action.lat, action.lon);
-        await this.restoreAtDispose('mock location', () => this.readMockLocation(signal), signal);
+        await this.restoreAtDispose('mock location', () => this.readMockLocation(signal), signal, true);
         await this.assertMockLocationAllowed(signal);
         this.locationMocked = true;
+        this.restoresNeedDriver = true; // it is the driver that takes the mock provider away
         return false; // the driver mocks the GPS provider
       case 'set_locale':
         assertLocale(action.locale);
-        await this.restoreAtDispose('system locales', () => this.readLocales(signal), signal);
+        await this.restoreAtDispose('system locales', () => this.readLocales(signal), signal, true);
         return false; // the driver changes the configuration through UiAutomation's shell identity
       case 'rotate':
         await this.restoreAtDispose('rotation', () => this.readRotation(signal), signal);
@@ -627,7 +710,7 @@ export class AndroidDriver extends GrpcDriverBase {
       // Registered before the push, so a push that fails half way is cleaned up too.
       await this.restoreAtDispose(`gallery image ${image.name}`, async () => (sig) => this.removeFromGallery(image.name, sig));
       const dest = await this.adb.pushMedia(s, image.path, image.name, signal);
-      const sdk = Number.parseInt(await this.adb.getprop(s, 'ro.build.version.sdk'), 10);
+      const sdk = Number.parseInt(await this.adb.getprop(s, 'ro.build.version.sdk', { signal }), 10);
       if (Number.isFinite(sdk) && sdk < 29) {
         await this.adb.shellChecked(s, ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', `file://${dest}`, '-p', 'com.android.providers.media'], { signal });
       } else {
@@ -781,7 +864,7 @@ export class AndroidDriver extends GrpcDriverBase {
         if (this.dropProxyCleanup) {
           this.dropProxyCleanup();
           this.dropProxyCleanup = null;
-          await this.resetProxy(port).catch(() => undefined);
+          await rerunningSignalled(() => this.resetProxy(port)).catch(() => undefined);
         }
         this.proxyPort = null;
         throw e;
@@ -791,7 +874,17 @@ export class AndroidDriver extends GrpcDriverBase {
 
   async reversedPorts(signal?: AbortSignal): Promise<ReadonlyMap<number, number>> {
     const reverses = await this.adb.reverses(this.serial, signal);
-    return new Map(reverses.filter((r) => r.device !== r.host).map((r) => [r.device, r.host]));
+    return new Map(reverses.map((r) => [r.device, r.host]));
+  }
+
+  /** In the network chain, so that no forward is made once the proxy's reset has removed them. */
+  private async forwardForProxy(devicePort: number): Promise<number> {
+    return this.inNetworkChain(undefined, async () => {
+      if (this.proxyPort === null) throw new Error('no capture proxy is attached');
+      const local = await this.adb.forwardAnyPort(this.serial, devicePort);
+      this.captureForwards.add(local);
+      return local;
+    });
   }
 
   async detachProxy(): Promise<void> {
@@ -799,18 +892,22 @@ export class AndroidDriver extends GrpcDriverBase {
       const port = this.proxyPort;
       if (port === null || !this.dropProxyCleanup) return;
       // The entry stays until the reset succeeds, so dispose retries a failed one.
-      await this.resetProxy(port);
+      await rerunningSignalled(() => this.resetProxy(port));
       this.dropProxyCleanup?.();
       this.dropProxyCleanup = null;
     }, { whileShuttingDown: true });
   }
 
-  /** `http_proxy :0` and the reverse removed; a proxy parked by offline is dropped too. */
+  /** `http_proxy :0`, the reverse and the proxy's forwards removed; a proxy parked by offline is dropped too. */
   private async resetProxy(port: number): Promise<void> {
     this.parkedProxy = null;
     const errors: unknown[] = [];
     await this.adb.shellChecked(this.serial, ['settings', 'put', 'global', 'http_proxy', ':0'], { timeoutMs: 10_000 }).catch((e) => errors.push(e));
     await this.adb.removeReverse(this.serial, port).catch((e) => errors.push(e));
+    for (const local of [...this.captureForwards]) {
+      // One left behind only keeps a port of this computer open to the device: the proxy is reset all the same.
+      await this.adb.removeForward(this.serial, local).then(() => this.captureForwards.delete(local), () => undefined);
+    }
     if (errors.length) throw errors[0];
     this.proxyPort = null;
   }
@@ -983,11 +1080,22 @@ export class AndroidDriver extends GrpcDriverBase {
       if (value !== 'null' && !/^[0-3]$/.test(value)) throw new Error(`setting ${key} is ${JSON.stringify(value.slice(0, 100))}`);
       before.push([key, value]);
     }
-    return async (s) => {
+    const restore = async (s: AbortSignal): Promise<void> => {
       for (const [key, value] of before) {
         await this.baseAdb.shellChecked(this.serial, value === 'null' ? ['settings', 'delete', 'system', key] : ['settings', 'put', 'system', key, value], { signal: s });
       }
     };
+    this.rotationOnceStopped = async (s) => {
+      await restore(s);
+      // Read back auto-rotate, and the user's rotation where that is what holds the screen.
+      const held = new Map(before).get('accelerometer_rotation') === '0';
+      for (const [key, value] of before) {
+        if (value === 'null' || (key === 'user_rotation' && !held)) continue;
+        const now = (await this.baseAdb.shellChecked(this.serial, ['settings', 'get', 'system', key], { signal: s })).trim();
+        if (now !== value) throw new Error(`left changed: ${key} is ${JSON.stringify(now.slice(0, 100))}, it was ${value}`);
+      }
+    };
+    return restore;
   }
 
   /** The system's locale list. Put back through the driver: writing the setting alone changes nothing. */
@@ -999,6 +1107,7 @@ export class AndroidDriver extends GrpcDriverBase {
       || await this.adb.getprop(this.serial, 'persist.sys.locale', { signal })
       || await this.adb.getprop(this.serial, 'ro.product.locale', { signal });
     if (!locales) throw new Error('the device reports no locale');
+    this.restoresNeedDriver = true; // it is the driver that sets the locale
     return async (s) => {
       // The change may have failed, or set what was there already: then nothing is written.
       if (await stored(this.baseAdb, s) === before) return;
@@ -1010,7 +1119,7 @@ export class AndroidDriver extends GrpcDriverBase {
   private async keepPermissions(appId: string, permissions: string[], signal?: AbortSignal): Promise<void> {
     const fresh = permissions.filter((p) => !this.keptPermissions.has(`${appId} ${p}`));
     if (fresh.length === 0) return;
-    await this.restoreAtDispose(`permissions of ${appId} (${fresh.join(', ')})`, () => this.readPermissions(appId, fresh, signal), signal);
+    await this.restoreAtDispose(`permissions of ${appId} (${fresh.join(', ')})`, () => this.readPermissions(appId, fresh, signal), signal, true);
     for (const p of fresh) this.keptPermissions.add(`${appId} ${p}`);
   }
 
@@ -1031,6 +1140,7 @@ export class AndroidDriver extends GrpcDriverBase {
         before[permission] = sdk >= 30 ? 'unset' : 'deny';
       }
     }
+    if (Object.keys(before).length > 0) this.restoresNeedDriver = true; // it is the driver that sets them
     return async (s) => {
       if (Object.keys(before).length === 0) return;
       await this.write('setPermissions', { packageName: appId, permissions: toProtoPermissions(before) }, s);
@@ -1060,25 +1170,57 @@ export class AndroidDriver extends GrpcDriverBase {
    * start, then stops it. A startRecording while a stop is still finishing waits for that stop
    * before it launches a new recorder (RecordingSlot), and launches none when another stop, dispose
    * or a signal came meanwhile. stopRecording throws when the recorder did not stop cleanly (see
-   * ScreenRecording): the file may be cut short or unplayable.
+   * ScreenRecording): the file may be cut short or unplayable. With adb's server elsewhere, both
+   * say so, and a stop also throws when there is no video (see whyNoVideo).
    */
   async startRecording(path: string): Promise<void> {
-    await this.recording.start(() => {
-      this.assertAlive(); // never launch a recorder once dispose or a signal's cleanup began
-      return new ScreenRecording({ spawn: this.spawn, label: 'scrcpy recording', cleanup: this.cleanup, file: 'scrcpy', args: ['--serial', this.serial, '--no-window', '--no-playback', '--no-control', '--no-audio', '--record', path, '--record-format', 'mp4'] });
-    });
+    let launched = false;
+    try {
+      await this.recording.start(() => {
+        this.assertAlive(); // never launch a recorder once dispose or a signal's cleanup began
+        this.recordingPath = path;
+        launched = true;
+        return new ScreenRecording({ spawn: this.spawn, label: 'scrcpy recording', cleanup: this.cleanup, file: 'scrcpy', args: ['--serial', this.serial, '--no-window', '--no-playback', '--no-control', '--no-audio', '--record', path, '--record-format', 'mp4'], env: this.adb.childEnv() });
+      });
+    } catch (e) {
+      throw launched ? this.whyNoVideo('startRecording', e) : e;
+    }
   }
 
-  stopRecording(): Promise<RecordingStop> {
-    return this.recording.stop();
+  async stopRecording(): Promise<RecordingStop> {
+    const path = this.recordingPath;
+    this.recordingPath = null;
+    let stop: RecordingStop;
+    try {
+      stop = await this.recording.stop();
+    } catch (e) {
+      throw this.whyNoVideo('stopRecording', e);
+    }
+    // Stopped before it gave up on a server elsewhere, scrcpy exits 0 having written nothing.
+    if (this.adb.remoteServer && path !== null && stop.stopSentAt !== undefined && !statSync(path, { throwIfNoEntry: false })?.size) {
+      throw this.whyNoVideo('stopRecording', new Error('scrcpy recording wrote no video'));
+    }
+    return stop;
+  }
+
+  /**
+   * A recorder's error, with why a server elsewhere leaves no video: scrcpy listens here, and what
+   * `adb reverse` gives the device ends on the server's computer. Not refused up front: the server
+   * may only be named as if it were elsewhere.
+   */
+  private whyNoVideo(action: 'startRecording' | 'stopRecording', e: unknown): unknown {
+    const said = (e instanceof Error ? e.message : String(e)).replace(/^\w+Recording failed: /, '');
+    // A recorder that never ran (no scrcpy) has nothing to do with the server.
+    if (!this.adb.remoteServer || /\bspawn \S+ (ENOENT|EACCES)\b/.test(said)) return e;
+    return new DriverActionError(action, `${said}. ${this.elsewhere}: if it is one, scrcpy waits on this computer for the device, whose connection ends on that one, so no video can come back. Run apollo-run on that computer to record`, { cause: e });
   }
 
   async startLogCapture(path: string): Promise<void> {
     if (this.logs?.running) throw new DriverActionError('startLogCapture', 'log capture already running');
     const cap = new CaptureProcess(this.spawn, 'logcat');
     this.cleanup.add('logcat', () => cap.stop().then(() => undefined));
-    await this.adb.run(this.serial, ['logcat', '-c']);
-    await cap.start(this.adb.path, [...this.adb.prefix(this.serial), 'logcat', '-v', 'threadtime'], { pipeStdoutTo: path });
+    await this.adb.run(this.serial, ['logcat', '-c'], { timeoutMs: 15_000 });
+    await cap.start(this.adb.path, [...this.adb.prefix(this.serial), 'logcat', '-v', 'threadtime'], { pipeStdoutTo: path, env: this.adb.env });
     this.logs = cap;
   }
 

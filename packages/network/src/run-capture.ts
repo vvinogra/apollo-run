@@ -21,7 +21,14 @@ export interface CaptureDriver {
   attachProxy?(opts: { port: number; caCertPath?: string }, signal?: AbortSignal): Promise<void>;
   detachProxy?(): Promise<void>;
   reversedPorts?(signal?: AbortSignal): Promise<ReadonlyMap<number, number>>;
+  forwardToDevice?(devicePort: number): Promise<number>;
+  /** adb's server is on another computer (`Driver.remoteAdbServer`). */
+  readonly remoteAdbServer?: boolean;
 }
+
+/** What a capture through an adb server on another computer says: the device's own loopback is out of its reach. */
+export const REMOTE_ADB_CAPTURE_WARNING =
+  'adb\'s server is on another computer, or counts as on one: during network capture the app\'s requests to its own localhost, the ports adb reverse forwards included, go to the computer running apollo-run, where another server may answer';
 
 /** What a finished capture reports (the runner's `NetworkSummary`, structurally). */
 export interface CaptureSummary {
@@ -65,6 +72,8 @@ export interface RunNetworkCaptureOptions extends MitmdumpCommand {
   tmpRoot?: string;
   /** Cancels the preflight and the warm-up. */
   signal?: AbortSignal;
+  /** Told once, when a capture first routes a device with `remoteAdbServer` (REMOTE_ADB_CAPTURE_WARNING). */
+  warn?(message: string): void;
   /**
    * Async cleanup on SIGINT/SIGTERM (default: the process-wide one, which exits the process
    * afterwards; null to opt out, for a caller that cancels gracefully and disposes the capture
@@ -110,6 +119,7 @@ const firstLine = (err: unknown): string => messageOf(err).split('\n')[0]!;
  */
 export class RunNetworkCapture {
   private disposed = false;
+  private warnedRemoteAdb = false;
   /** Every mitmdump of the run not yet disposed: `dispose` and the exit hook kill them. */
   private readonly live = new Set<NetworkCapture>();
   private readonly onExit = (): void => this.disposeSync();
@@ -166,14 +176,18 @@ export class RunNetworkCapture {
     return path.join(this.confdir, 'mitmproxy-ca-cert.pem');
   }
 
-  /** A mitmdump for `device` (none: the warm-up's), which follows the device's `reversedPorts`. */
-  private newCapture(device?: CaptureDriver['device'], reversedPorts?: ReadonlyMap<number, number>): NetworkCapture {
+  /**
+   * A mitmdump for `device` (none: the warm-up's), which reaches the device's loopback through its
+   * `reversedPorts` and `forwardToDevice`.
+   */
+  private newCapture(device?: CaptureDriver['device'], reversedPorts?: ReadonlyMap<number, number>, forwardToDevice?: NetworkCaptureOptions['forwardToDevice']): NetworkCapture {
     const capture = new NetworkCapture({
       ...this.opts.capture,
       // The proxy is on this computer, where 10.0.2.2 is not it: without this, a dev server the app
       // reaches there stops answering. On a physical device the address is some other machine.
       ...(device?.platform === 'android' && device.kind === 'emulator' ? { hostAlias: EMULATOR_HOST_ALIAS } : {}),
       ...(reversedPorts ? { reversedPorts } : {}),
+      ...(forwardToDevice ? { forwardToDevice } : {}),
       ...(this.opts.signalCleanup !== undefined ? { signalCleanup: this.opts.signalCleanup } : {}),
       confdir: this.confdir,
       ...(this.opts.command !== undefined ? { command: this.opts.command } : {}),
@@ -185,6 +199,12 @@ export class RunNetworkCapture {
     });
     this.live.add(capture);
     return capture;
+  }
+
+  private warnRemoteAdb(): void {
+    if (this.warnedRemoteAdb) return;
+    this.warnedRemoteAdb = true;
+    this.opts.warn?.(REMOTE_ADB_CAPTURE_WARNING);
   }
 
   private async release(capture: NetworkCapture): Promise<void> {
@@ -219,7 +239,7 @@ export class RunNetworkCapture {
     return {
       start: async (driver, signal, devices) => {
         if (this.disposed) throw new Error('network capture is closed');
-        return startSession((d, reversed) => this.newCapture(d, reversed), (c) => this.release(c), devices?.length ? devices : [{ driver }], dir, this.caCertPath, signal, opts);
+        return startSession((d, reversed, forward) => this.newCapture(d, reversed, forward), (c) => this.release(c), devices?.length ? devices : [{ driver }], dir, this.caCertPath, signal, () => this.warnRemoteAdb(), opts);
       },
     };
   }
@@ -327,7 +347,7 @@ async function stopTap(tap: Tap, external: boolean, signal: AbortSignal): Promis
     problems.push(`stopping mitmdump failed: ${firstLine(err)}`);
   }
   const crash = tap.capture.crash;
-  // A cancelled run: Ctrl-C in a terminal sends SIGINT to mitmdump too; its clean shutdown is not a crash.
+  // A cancelled run: where a terminal's Ctrl-C reaches mitmdump too (Windows), its clean shutdown is not a crash.
   if (crash && !(signal.aborted && (crash.signal === 'SIGINT' || crash.exitCode === 0))) {
     // Not its stderr: a traceback can print a request with its URL, unmasked.
     const how = crash.signal ? `signal ${crash.signal}` : `code ${String(crash.exitCode)}`;
@@ -351,12 +371,13 @@ function passedThrough(taps: readonly Tap[], scrub: (text: string) => string): R
 }
 
 async function startSession(
-  newCapture: (device: CaptureDriver['device'], reversedPorts?: ReadonlyMap<number, number>) => NetworkCapture,
+  newCapture: (device: CaptureDriver['device'], reversedPorts?: ReadonlyMap<number, number>, forwardToDevice?: NetworkCaptureOptions['forwardToDevice']) => NetworkCapture,
   release: (c: NetworkCapture) => Promise<void>,
   devices: readonly { role?: string; driver: CaptureDriver }[],
   dir: string,
   caCertPath: string,
   signal: AbortSignal,
+  warnRemoteAdb: () => void,
   route: { routing?: 'device-proxy' | 'external'; port?: number } = {},
 ): Promise<CaptureSession> {
   const external = route.routing === 'external';
@@ -378,7 +399,8 @@ async function startSession(
       if (!routable(driver) || taps.some((t) => t.driver.device.id === driver.device.id)) continue;
       // Read before the proxy is set: what `adb reverse` forwards when the capture starts.
       const reversed = external ? undefined : await driver.reversedPorts?.(signal);
-      const tap: Tap = { ...(role !== undefined ? { role } : {}), driver, capture: newCapture(driver.device, reversed), attached: false };
+      const forward = external ? undefined : driver.forwardToDevice?.bind(driver);
+      const tap: Tap = { ...(role !== undefined ? { role } : {}), driver, capture: newCapture(driver.device, reversed, forward), attached: false };
       taps.push(tap);
       for (let attempt = 1; ; attempt++) {
         const { port } = await tap.capture.start({ signal, ...(route.port !== undefined ? { port: route.port } : {}) });
@@ -391,7 +413,7 @@ async function startSession(
           if (route.port !== undefined || attempt >= MAX_ATTACH_ATTEMPTS || signal.aborted || !PORT_TAKEN.test(String(err))) throw err;
           // mitmdump moves too: the device reaches it on the port it listens on.
           await release(tap.capture);
-          tap.capture = newCapture(driver.device, reversed);
+          tap.capture = newCapture(driver.device, reversed, forward);
         }
       }
       tap.attached = true;
@@ -403,6 +425,7 @@ async function startSession(
     if (signal.aborted) throw err;
     throw new Error(firstLine(err), { cause: err });
   }
+  if (!external && taps.some((t) => t.driver.remoteAdbServer)) warnRemoteAdb();
   let finished = false;
   let aborted = false;
   return {

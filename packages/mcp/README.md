@@ -41,9 +41,13 @@ It serves the 2025 protocol (`initialize`) and 2026-07-28 from the same tools. I
 host goes away: stdin closes or fails, stdout breaks (`EPIPE`), or the connection closes itself (a
 line over the 10 MiB limit). It exits 129 on SIGHUP (the terminal or session went away), 130 on
 SIGINT and 143 on SIGTERM. Shutdown aborts every running tool's signal, then waits up to 5 s for
-those calls to finish their cleanup before it exits; calls that arrive meanwhile are refused. A
-second signal exits at once. A write to a closed stdout or stderr is never a crash: logs stop and
-the shutdown above runs. An uncaught exception or unhandled rejection is logged to stderr
+those calls to finish their cleanup before it exits; calls that arrive meanwhile are refused.
+SIGINT and SIGTERM also stop the drivers' processes at once; that alone never ends the server. A
+signal during the shutdown (SIGTERM after stdin closed, or after SIGINT) hurries it: the devices are
+released at once, and the server exits within 2 s; the signal after that exits at once. A repeated
+SIGHUP, as a closing terminal sends, counts as neither. However the server exits, a runner, port forward, screen recorder or
+log stream its drivers still run is killed first. A write to a closed stdout or stderr is never a
+crash: logs stop and the shutdown above runs. An uncaught exception or unhandled rejection is logged to stderr
 (redacted) and always exits 1, within a second: it aborts every running tool's signal first, so
 their abort listeners run, but does not wait for their cleanup.
 
@@ -182,11 +186,11 @@ The order is the one `tools/list` uses: the two always-on tools, then the `tests
 | `answer_run` | tests | Answer the question a run waits on when the calling agent is its model; returns the next question or the end | destructive, open-world |
 | `stop_run` | tests | Cancel a run gracefully (current step is cut short, reports are written) | not destructive, idempotent, closed-world |
 | `inspect_trace` | tests | One test attempt of a run, step by step: verdicts and their source, actions, cache use, cost, the screen a step saw, its screenshot (optionally inline) | read-only, idempotent, closed-world |
-| `list_devices` | device | Android devices and emulators, iOS simulators and devices: state, why not ready, and whether a run or the host session uses them | read-only, idempotent, closed-world |
+| `list_devices` | device | Android devices and emulators, iOS simulators and devices: state, why not ready, and whether a run or the host session uses them. A device of an adb server on another computer, or of one reached through a tunnel, is `needs_action`, not ready. `acquire_device` takes one of a server that counts as remote only when there is no other it could lease or wait for, as a run does | read-only, idempotent, closed-world |
 | `acquire_device` | device | Host-agent mode: lease a device for `observe_device` / `act_on_device` (from the runs' pool); returns a session id | destructive (the device log buffer, the device proxy), closed-world |
 | `observe_device` | device | The session's screen: the agent's compact element list, and the screenshot as an image when asked for or when it tells more than the list (with its pixel size and the scale to screen units); `changes: true` returns only the elements added, re-indexed (`moved`, with their new index) and removed since the previous observation (the whole list on a new screen) | read-only, closed-world |
 | `act_on_device` | device | One action of the planner's schema (`action`), or up to 10 run in order (`actions`), each one flat object (`type` and its fields; an element by `[index]` or a point), under the planner's policy; returns a fresh observation | destructive, open-world |
-| `wait_for_condition` | device | Wait (up to 60 s) for one condition: a log line of the app, a captured request, an element that appears or is gone; returns whether it matched, what matched (masked), the time it took and a fresh observation | read-only, closed-world |
+| `wait_for_condition` | device | Wait (up to 60 s) for one condition: a log line of the app, a captured request, an element that appears or is gone (a screen read only in part, or with no element, does not show it is gone); returns whether it matched, what matched (masked), the time it took and a fresh observation | read-only, closed-world |
 | `get_ui_tree` | device | The whole view hierarchy of the session's screen as an indented tree (ids, roles, texts, bounds, flags, window package), masked, no screenshot | read-only, idempotent, closed-world |
 | `install_app` | device | Install a build of the session's app (a workspace file or the env's `app_file`), checked to be that app, then launch it; optional `symbols` for crash symbolication | destructive, open-world |
 | `save_as_test` | device | The host session's performed actions as a YAML test (natural-language steps, `device:` steps, `assert:` checks), compiled, written only inside the tests directory | destructive (overwrite), closed-world |
@@ -494,17 +498,19 @@ works with no models config at all.
 `acquire_device { platform?, device?, app?, env?, captureNetwork? }` leases a device and starts its driver;
 `observe_device { session, includeScreenshot?, changes? }` and `act_on_device { session, action | actions, includeScreenshot? }` drive
 it; `release_device { session }` gives it back.
-`acquire_device` also answers `unsupportedActions`: what the leased device cannot do (`set_network` on iOS,
-`biometric` on a physical device, ...), which `act_on_device` refuses before anything is performed.
+`acquire_device` also answers `unsupportedActions`: what the leased device cannot do (`set_network` on iOS and on
+an Android device attached with `adb connect` or wireless debugging, `biometric` on a physical device, ...), which `act_on_device` refuses before anything is performed.
 
 - **Sessions.** One at a time per server (a second `acquire_device` is refused, naming the session
   that holds a device). The device comes from the pool the runs use, so a run and the host session
   never hold one device at once: a device a run of this server leases is refused (`list_devices`
   marks it `inUse: run`), and acquire picks another matching device when one is free. A device
-  locked by another process is waited for. `acquire_device` gives up after 180 s, or after 480 s when
-  it may lease an iOS simulator, whose driver waits up to 300 s for its runner to launch; what
-  `APOLLO_READINESS_TIMEOUT_MS` raises the driver's readiness budget above 60 s is added to both. It
-  sends no progress: a client with a shorter request timeout cancels it first. A session ends on `release_device`,
+  locked by another process is waited for, at most 180 s. From when `acquire_device` holds a device,
+  its driver has 180 s to start, or 480 s on an iOS simulator, where it waits up to 300 s for its
+  runner to launch; what `APOLLO_READINESS_TIMEOUT_MS` raises the driver's readiness budget above
+  60 s is added to both. A client that asks for progress is told every 10 s what the call is doing:
+  one with a shorter request timeout keeps the call only if it starts that timeout again at each
+  notification. A session ends on `release_device`,
   after 10 minutes without a host tool call on the session (`save_as_test` alone does not count), or at shutdown (before the pool's release,
   which also waits for a session that was already being given back); a call on an ended session
   says why it ended, and `release_device` on one still being given back resolves once it is. One `observe_device` or `act_on_device` runs at a time per session,
@@ -583,7 +589,8 @@ it; `release_device { session }` gives it back.
   mitmdump or touching the device proxy, and keeps them (at most 2,000 per session). It returns
   method, URL (also through the token patterns), status (0: no response), time, sizes and response
   type, since the last `act_on_device` call (default), the previous `get_network_requests` call (`last_read`) or the session
-  began; capture problems are in `warnings`, and so is what a result left out (requests over
+  began; capture problems are in `warnings` (with adb's server on another computer, also that the app's
+  `localhost` leads to the computer running apollo-run, which `acquire_device`'s `next` says first), and so is what a result left out (requests over
   `limit`, requests the session no longer keeps). mitmdump is spawned with a stdin pipe
   the server holds: if the server dies, even by SIGKILL, mitmdump exits. `release_device` stops
   the capture, resets the proxy and deletes the CA (Android) and every capture file. Without
@@ -610,8 +617,10 @@ it; `release_device { session }` gives it back.
   workspace root and must stay inside it (real paths; the real path checked is the one installed);
   without it the session env's `app_file` for the device's platform. Results name the file
   relative to the workspace (an env `app_file` outside it as `app_file.<platform> of env <name>`),
-  and a driver error has that file's path replaced the same way. `clearState` needs `launch`. The
-  call sends no progress: a client with a 60 s request timeout cancels a long install. Then `launch_app` of the app (unless `launch: false`; `clearState`
+  and a driver error has that file's path replaced the same way. `clearState` needs `launch`. A
+  client that asks for progress is told at once, at each step and every 10 s what the call is doing:
+  one with a 60 s request timeout keeps a long install only if it starts that timeout again at each
+  notification. Then `launch_app` of the app (unless `launch: false`; `clearState`
   needs `clear-state`), and a fresh observation. Its time limit is 5 minutes, not 60 s. Restarting
   without a new build stays `act_on_device {type: "launch_app"}`.
 - **Record.** `record_screen { session, command: "start" | "stop", maxDurationS? }` records the session's screen
@@ -849,7 +858,7 @@ shell (`--json` prints the report as JSON), with `user-config` in place of `mcp-
 | `node` | Node.js older than 22.12 (fail) |
 | `workspace`, `env-files` | No workspace (warn), `apollo.config.yaml` does not parse (fail), an env file does not load (fail), a secret's variable is unset (warn: the secret and variable names) |
 | `models` | No model configured (warn: `apollo-run run` needs one, this server does not), a role's provider key is unset (fail: the variable's name), the models config does not load (fail) |
-| `adb`, `android-sdk` | adb missing, failing or timing out (platform-tools install or `adb kill-server`); `ANDROID_HOME` unset or without an emulator (warn) |
+| `adb`, `android-sdk` | adb missing, failing or timing out (platform-tools install, or `adb kill-server` for a server on this computer); `ANDROID_HOME` unset or without an emulator (warn) |
 | `android-devices` | None connected, or none ready: unauthorized (accept the prompt), offline, booting; listed per device |
 | `android-driver` | The driver APKs are not built (`scripts/build-drivers-android.sh`), or no checksum is pinned |
 | `scrcpy` | Missing or failing (warn: no video) |

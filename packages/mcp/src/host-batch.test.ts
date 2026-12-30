@@ -88,6 +88,16 @@ test('act actions: a fingerprint refused on an adb-connected emulator says which
   await refused(w, 'act_on_device', { session, action: { type: 'biometric', result: 'match' } }, /cannot do biometric.*needs the emulator's own emulator-NNNN serial.*nothing was performed/s);
 });
 
+test('act actions: the network switch refused over adb connect says why', async (t) => {
+  const w = await world(t, {}, {
+    devices: [{ id: '192.168.1.20:5555', platform: 'android', kind: 'physical', name: 'Pixel', osVersion: '14', state: 'ready' }],
+    driver: (app) => { Object.assign(app, { unsupportedActions: ['set_network', 'biometric'] }); },
+  });
+  const session = await acquire(w);
+  await refused(w, 'act_on_device', { session, action: { type: 'set_network', mode: 'offline' } }, /cannot do set_network.*reached over the network.*would disconnect it.*nothing was performed/s);
+  await refused(w, 'act_on_device', { session, action: { type: 'biometric', result: 'match' } }, /cannot do biometric: android physical 192\.168\.1\.20:5555; nothing was performed/);
+});
+
 /** The centre of the first element whose line in get_ui_tree holds `needle`. */
 async function centreOf(w: Awaited<ReturnType<typeof world>>, session: string, needle: string): Promise<{ x: number; y: number }> {
   const { out } = await call<{ tree: string }>(w, 'get_ui_tree', { session });

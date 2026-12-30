@@ -311,12 +311,35 @@ Loading SHALL fail on a `{ns.` or `$ns.` with a reference where its name should 
 - **THEN** loading suggests `${memory.a}` and no secret name
 
 ### Requirement: The check is shown what the last action produced
-When the check-only step follows a plain-language step whose last action (a wait included) changed the screen, it SHALL also be shown the screens before and after that action, if they say more than the current one. A short-lived message the action produced SHALL count, though gone since, only when it was not on the screen before the action and nothing on the current screen contradicts it.
+When the check-only step follows a plain-language step, it SHALL also be shown the screens before and after that step's last action other than a wait, and those seen while waiting since, if they say more than the current one. A short-lived message SHALL count, though gone since, only when it was on a screen from after that action, was not on the screen before it, and nothing on the current screen contradicts it.
 
 #### Scenario: A toast from the last step
 - **WHEN** the last step's last action shows a toast that is gone when the check looks, and `expected_state` asks for it
 - **THEN** the check is shown the screen with the toast
 
+#### Scenario: A toast gone during the last step's wait
+- **WHEN** the last step taps, a toast is on screen, and it is gone after the step's own wait
+- **THEN** the check is shown the screen with the toast as one from after the tap
+
+#### Scenario: A toast an earlier step showed
+- **WHEN** a toast was already on the screen before the last step's last action
+- **THEN** it is shown to the check only as there before that action
+
 #### Scenario: Another kind of step comes last
 - **WHEN** `steps` ends with a `device:`, `assert:` or `remember:` step
-- **THEN** the check is shown only the current screen
+- **THEN** the check is not shown the screens of an earlier step's action
+
+### Requirement: A run platform's refused steps are warned about
+When `list` or a run, dry or not, has a run platform, it SHALL warn about each step, `teardown` included, that runs on a platform that refuses it, naming the platform and the reason. A run without one SHALL warn the same way, once, when a test has its devices. The warning SHALL change neither which tests load or run nor the exit code.
+
+#### Scenario: Cross-platform test listed for iOS
+- **WHEN** a test that can run on both platforms has `device: { network: offline }` and is listed with `--platform ios`
+- **THEN** the test is listed, and a warning says that step fails on iOS
+
+#### Scenario: No run platform
+- **WHEN** the same test is listed without `--platform`
+- **THEN** there is no such warning
+
+#### Scenario: A run without a run platform
+- **WHEN** the same test runs without `--platform` or `--device` and gets an iOS device
+- **THEN** stderr says once that the step fails on iOS

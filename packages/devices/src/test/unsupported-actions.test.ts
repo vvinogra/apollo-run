@@ -12,6 +12,13 @@ test('Android: only fingerprint needs an emulator', () => {
   assert.deepEqual(phone.unsupportedActions, ['biometric']);
 });
 
+test('Android over the network (adb connect, wireless debugging): no network switch either', () => {
+  for (const [kind, id] of [['emulator', '127.0.0.1:5555'], ['physical', '192.168.1.20:5555'], ['physical', 'adb-R58M123-AbCdEf._adb-tls-connect._tcp']] as const) {
+    const driver = new AndroidDriver({ device: device('android', kind, id), helperInstall: {} });
+    assert.deepEqual(driver.unsupportedActions, ['set_network', 'biometric'], id);
+  }
+});
+
 test('iOS: the simulator has no network switch; a real device also has no permissions or Face ID', () => {
   const sim = new IosSimulatorDriver({ device: device('ios', 'simulator', '11111111-2222-3333-4444-555555555555'), helperInstall: {} });
   assert.deepEqual(sim.unsupportedActions, ['set_network']);

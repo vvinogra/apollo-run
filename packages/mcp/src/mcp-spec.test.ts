@@ -604,12 +604,69 @@
 //   packages/devices/src/test/unsupported-actions.test.ts > iOS: the simulator has no network switch; a real device also has no permissions or Face ID
 // Scenario: Batch
 //   packages/mcp/src/host-batch.test.ts > act actions: an action the device cannot do is named by acquire_device and refused before anything runs
+// Scenario: Wireless debugging
+//   packages/mcp/src/host-batch.test.ts > act actions: the network switch refused over adb connect says why
+//   packages/devices/src/test/unsupported-actions.test.ts > Android over the network (adb connect, wireless debugging): no network switch either
 // Requirement: The limit of acquire_device fits a slow driver start
 // Scenario: A slow iOS simulator launch
+//   packages/mcp/src/host.test.ts > host-agent: a driver that takes 230 s to start is leased on an iOS simulator, and refused on a device with no runner launch
 //   packages/mcp/src/host.test.ts > host-agent: acquire_device waits as long as a driver of the device may take to start: an iOS simulator\'s launch and a raised readiness budget are added
 //   packages/devices/src/test/readiness.test.ts > iOS: the time simctl takes to launch the runner does not count against the readiness budget
 // Scenario: A raised readiness budget
 //   packages/mcp/src/host.test.ts > host-agent: acquire_device waits as long as a driver of the device may take to start: an iOS simulator\'s launch and a raised readiness budget are added
+// Scenario: A device another process holds
+//   packages/mcp/src/host.test.ts > host-agent: acquire_device waits as long as a driver of the device may take to start: an iOS simulator\'s launch and a raised readiness budget are added
+//   packages/mcp/src/host.test.ts > host-agent: the limit on a driver\'s start begins when the device is held, not when the wait for it began
+// Scenario: A wait before the start
+//   packages/mcp/src/host.test.ts > host-agent: the limit on a driver\'s start begins when the device is held, not when the wait for it began
+//   packages/devices/src/test/pool.test.ts > startSignal bounds the creation of the driver instead of the signal of the wait
+// Requirement: acquire_device reports progress
+// Scenario: A slow driver start
+//   packages/mcp/src/host.test.ts > host-agent: acquire_device sends progress while it waits for a device and while its driver starts
+// Scenario: No progress token
+//   packages/mcp/src/host.test.ts > host-agent: acquire_device sends no progress to a call that did not ask for it
+// Requirement: A part-read screen does not show that an element is gone
+// Scenario: Gone on a part-read screen
+//   packages/mcp/src/host-wait.test.ts > wait_for_condition gone: an element absent from a screen read only in part is not gone
+//
+// Requirement: install_app reports progress
+// Scenario: A long install
+//   packages/mcp/src/host.test.ts > host-agent: install_app sends progress while the build installs, and none to a call that did not ask
+// Scenario: An install without a progress token
+//   packages/mcp/src/host.test.ts > host-agent: install_app sends progress while the build installs, and none to a call that did not ask
+// Requirement: An exiting server leaves no driver process running
+// Scenario: A second signal
+//   packages/mcp/src/stdio.test.ts > a second signal (${second}) leaves no driver process running
+//   packages/devices/src/test/exit.test.ts > a process that exits on a signal leaves nothing its drivers run
+// Requirement: Devices of an adb server on another computer
+// Scenario: Listed
+//   packages/mcp/src/host.test.ts > host-agent: a device behind an adb server on another computer is not listed as ready, and a reachable one is preferred
+// Scenario: The only device
+//   packages/mcp/src/host.test.ts > host-agent: acquire_device still tries a device behind a server that counts as remote, as its name may reach this computer
+// Scenario: Listed behind a tunnel
+//   packages/mcp/src/host.test.ts > host-agent: list_devices does not call a device of a tunneled adb server ready
+// Scenario: A nearer device still booting
+//   packages/mcp/src/host.test.ts > host-agent: acquire_device waits for a booting device rather than take a remote server's ready one, as a run does
+// Scenario: A nearer device used by a run
+//   packages/mcp/src/host.test.ts > host-agent: a remote server's device is no free one while a run uses a nearer one
+// Requirement: A signal during the shutdown lets the devices be released
+// Scenario: A signal after stdin closed
+//   packages/mcp/src/stdio.test.ts > a signal during the shutdown (${first}, then SIGTERM) lets a release under way finish before the exit
+// Scenario: A release that does not finish
+//   packages/mcp/src/stdio.test.ts > a second signal (${second}) leaves no driver process running
+// Requirement: A gone wait takes two readings
+// Scenario: A list caught while it reloads
+//   packages/mcp/src/host-wait.test.ts > wait_for_condition gone: one reading without the element is not enough (a list caught while it reloads)
+// Scenario: A screen with no element
+//   packages/mcp/src/host-wait.test.ts > wait_for_condition gone: a screen with no element is no reading of it
+// Requirement: A first signal lets the calls finish
+// Scenario: A call that ends after its driver is released
+//   packages/mcp/src/stdio.test.ts > a first ${signal} lets a call finish although its driver is released sooner
+// Requirement: Giving a device back and stopping a recording report progress
+// Scenario: A release that starts a driver again
+//   packages/mcp/src/host-recording.test.ts > record_screen stop and release_device send progress while a slow recorder or driver is given time
+// Scenario: A recorder that does not stop
+//   packages/mcp/src/host-recording.test.ts > record_screen stop and release_device send progress while a slow recorder or driver is given time
 //
 // Requirement text with no scenario of its own: SIGHUP and SIGINT (stdio.test.ts > ${signal} shuts the
 // server down gracefully), no secret value in results (runs.test.ts > secrets: env secret values never

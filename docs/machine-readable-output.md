@@ -86,7 +86,7 @@ One of three tests failed, after a retry:
 | `message` | string | The run in one sentence, for a log line: `3 tests: 2 passed, 1 failed`. For a person: its wording may change. |
 | `outcome` | one of `passed`, `failed`, `config_error`, `infra_error`, `stopped` | The run's outcome, the name of `exitCode`: `passed` (0), `failed` (1), `config_error` (2), `infra_error` (3), `stopped` (4). |
 | `exitCode` | number | The exit code of the command: 0 every test passed, 1 a test failed, 2 a usage or configuration error, 3 an infrastructure error (a device, driver, install or provider), 4 the run was stopped (its cost limit, or a cancel). When several apply, the first of 2, 4, 3, 1 wins. |
-| `cancelled` | boolean | Whether the run was cancelled (Ctrl-C or SIGTERM). |
+| `cancelled` | boolean | Whether the run was cancelled (Ctrl-C, SIGTERM, SIGHUP, or the reader of its output left). |
 | `totals` | object | How many tests ended how. The same numbers as `totals` in `summary.json`. |
 | `totals.tests` | integer | Every test of the run: `passed` + `failed` + `errors` + `skipped`. |
 | `totals.passed` | integer | Tests that passed, the flaky ones included. |
@@ -151,8 +151,8 @@ How to read it:
 - A run that **did not start** (a configuration error, exit 2) still prints a result: `outcome` is
   `config_error`, the totals are zero, `reports` is null and `problems` says why. Nothing was
   written to disk.
-- A run that was **stopped** (exit 4) has a problem that says why: `cancelled_by_signal` (Ctrl-C or
-  SIGTERM; retryable) or `cost_limit_reached` (not retryable: raise the limit or run less).
+- A run that was **stopped** (exit 4) has a problem that says why: `cancelled_by_signal` (Ctrl-C, SIGTERM,
+  SIGHUP, or the reader of its output left; retryable) or `cost_limit_reached` (not retryable: raise the limit or run less).
 - `apollo-run run --last-failed --json` with **nothing to rerun** prints a result with `outcome`
   `passed`, zero totals, `durationMs` null and a `message` that says so. With no usable
   `summary.json` it prints the error document, code `no_previous_run`.
@@ -349,7 +349,7 @@ A test in `tests`:
 | `needs[].role` | string or null | The device role, for a multi-device test. Null for a one-device test. |
 | `needs[].platform` | one of `android`, `ios` or null | The platform the device must be. Null: any. |
 | `device` | object | Whether the test can get its devices now. |
-| `device.usable` | boolean | Whether devices that fit `needs` are connected and usable now (ready, or booting, offline or busy, which a run waits for). |
+| `device.usable` | boolean | Whether devices that fit `needs` are connected and usable now (ready, or booting, offline or busy, which a run waits for). One behind an adb server on another computer is not. |
 | `device.ids` | array of string | The usable devices that fit, by id. A run leases one per role among them. |
 | `device.reason` | string or null | Why not, and what to do. Null when `usable` is true. |
 
@@ -360,7 +360,9 @@ its app id) and checks that the artifacts directory can be made and written.
 
 What a dry run cannot know: whether a device that is connected now is still there when the run
 leases it, whether the app build installs on that device, and whether the model's key works. A device counts as
-usable when a run would lease it or wait for it (`ready`, `booting`, `offline`).
+usable when a run would lease it or wait for it (`ready`, `booting`, `offline`). One behind an adb
+server on another computer, or behind one reached through a tunnel, is `needs_action` and not
+usable, though a run still tries it: the server's name may reach this computer.
 
 When a run would lease devices on its own (no test names a platform and there is no `--platform`),
 it does not list them first, and a missing device shows up as each test's result (`not run: no
@@ -450,9 +452,9 @@ plan, with three more fields:
 | `network_capture_incomplete` | A test's network capture is incomplete or missing; the test's own result stands. | 3 | yes |
 | `retry_incomplete` | A retry of a failed test ended in an error, not a verdict, so the failed result stands. Exit 4 when the retry was stopped with the run. | 3 | yes |
 | `push_not_delivered` | A warning: a push step without android_action passed on Android, but only the shell posted a notification; the app never received the push. | none (a warning) | no |
-| `load_warning` | A warning: a test file loaded, but a step of it does less than it reads like, such as a flow call that checks nothing on a platform. | none (a warning) | no |
+| `load_warning` | A warning: a test file loaded, but a step of it does less than it reads like, such as a flow call that checks nothing on a platform, or the run's platform refuses it. | none (a warning) | no |
 | `teardown_failed` | A warning: a test's teardown did not pass; the test's own result stands. | none (a warning) | no |
-| `cancelled_by_signal` | The run was cancelled (Ctrl-C or SIGTERM) before it finished. | 4 | yes |
+| `cancelled_by_signal` | The run was cancelled (Ctrl-C, SIGTERM, SIGHUP, or the reader of its output left) before it finished. | 4 | yes |
 | `cost_limit_reached` | The run reached its cost limit before it finished. | 4 | no |
 
 Notes:
@@ -534,8 +536,8 @@ could not be loaded; without paths, `--suite`, `--tag`, `--exclude-tag` or `--pl
 suite, flow and env file that does not load and every suite that names no test. In a folder that
 holds more than one kind of file (the workspace root, or one folder for two of tests, flows, env
 and suites), only a file with a `tests:` key is a suite and env files are not checked on their
-own. Flows are checked there only in the subfolders of a folder shared just with suites or env
-files, and only the files with a `steps:` key. With any problem the listing is still printed and the
+own. Flows are checked there only when the folder is shared just with suites or env files, and
+only the files with a `steps:` key. With any problem the listing is still printed and the
 command exits 2. `warnings` (`file`, `message`) names steps of the listed tests that pass but do
 less than they read like, such as a `push` without `android_action`; they do not change the exit
 code, and are also written to stderr.
@@ -561,7 +563,8 @@ code, and are also written to stderr.
 
 `state` is `ready`, `booting`, `offline`, `shutdown`, `unauthorized`, `needs_action` or
 `unsupported`; `stateReason` says what to do when it is not `ready`. Pass a ready device's `id` to
-`apollo-run run --device`.
+`apollo-run run --device`. A ready, booting or offline Android device of an adb server on another
+computer, or of one reached through a tunnel, is `needs_action`: the driver's port opens over there.
 
 ### `doctor --json`
 

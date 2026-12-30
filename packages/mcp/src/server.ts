@@ -43,6 +43,8 @@ export interface ServerBaseDeps {
   inflight?: InflightCalls;
   /** Shutdown's bound, for the RunService the server builds (`RunServiceDeps.closeTimeoutMs`). */
   closeTimeoutMs?: number;
+  /** For the RunService the server builds (`RunServiceDeps.hurry`). */
+  hurry?: AbortSignal;
 }
 
 /**
@@ -155,6 +157,7 @@ export function createServer(deps: ServerDeps, options: CreateServerOptions = {}
       shutdown,
       inflight,
       ...(deps.closeTimeoutMs !== undefined ? { closeTimeoutMs: deps.closeTimeoutMs } : {}),
+      ...(deps.hurry ? { hurry: deps.hurry } : {}),
       log,
       ...(options.runs ? { options: options.runs } : {}),
     });

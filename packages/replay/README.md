@@ -28,8 +28,9 @@ holds a resolved secret value (`SkipReason`).
 For each cached action, `refind(selector, hierarchy)` looks for the element on the live screen: it
 must be visible, at least 4x4 screen units on the screen, and match every stored id, text, label and
 hint (a target with no text or label must also hold the recorded point). The action must also pass
-the live agent's action policy. The first action that fails either check ends the replay, and the
-step runs live from the current screen. If that live run passes, only that step's entry is
+the live agent's action policy. A target that no element matches is looked for again for about
+2.5 s, as a dialog can draw after the screen was judged settled. The first action that fails either
+check ends the replay, and the step runs live from the current screen. If that live run passes, only that step's entry is
 rewritten under the same key (a heal), after the test's result is reported, so a slow write never
 changes the result or the time budget. A cancelled run writes no heal.
 

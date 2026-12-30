@@ -32,6 +32,11 @@
 //   runner/src/replayer.test.ts > a cached action the policy refuses is a miss and is never sent
 // Scenario: App build unknown
 //   cli/src/cli.test.ts > replay cache: with no app_file the cache is written but never read, with one warning saying how to enable it
+// Scenario: Keys nothing was seen to take
+//   runner/src/replayer.test.ts > typing that nothing was seen to take is not a replay hit: the live agent judges the screen
+//   runner/src/replayer.test.ts > after keys that nothing was seen to take, the replay sends nothing more
+// Scenario: Keys that used the last action
+//   runner/src/replayer.test.ts > keys nothing was seen to take that used the last action still get the live agent's look, which acts no more
 // Scenario: Passing test
 //   runner/src/recorder.test.ts > a passing test writes one entry per action step, keyed by the chain over setup, steps and assertions
 // Scenario: Failing test
@@ -102,8 +107,14 @@
 //   runner/src/replayer.test.ts > second run of an unchanged passing test makes no model calls for its steps
 // Scenario: A toast from a replayed action
 //   runner/src/replayer.test.ts > after a replayed step, the look at it and the check are shown what its actions produced
+// Scenario: A wait after the replay stopped
+//   runner/src/replayer.test.ts > a wait made live after a replay took over keeps the replayed tap's message
 // Scenario: The look writes a value down
 //   runner/src/replayer.test.ts > what the look at a replayed step writes down does not stop later steps replaying
+// Scenario: A dialog that draws late
+//   runner/src/replayer.test.ts > a target that draws after the screen was judged settled is looked for again
+// Scenario: Gone for good
+//   runner/src/replayer.test.ts > a target that draws after the screen was judged settled is looked for again
 //
 // Requirement text with no scenario of its own: `--cache off` and `--cache update`
 // (recorder.test.ts > without cache (--cache off) nothing is written; update mode (--cache update)

@@ -11,6 +11,11 @@ export interface AssertionResult {
   passed: boolean;
   /** Why it passed or failed, for logs and reports. */
   reason: string;
+  /**
+   * The screen could not be read well enough to judge: a `not_visible` without a match on a
+   * hierarchy that holds only part of the screen. `passed` is false, and that is no verdict.
+   */
+  noReading?: boolean;
 }
 
 export interface WaitResult extends AssertionResult {
@@ -68,7 +73,8 @@ export interface WaitOptions extends EvaluateOptions {
   /**
    * Least time any observe may take before it is abandoned, even past the deadline: the poll that
    * lands on the deadline has (almost) no time left, and a real capture is not instant. Default
-   * 1000 ms; must be >= 0 (0: an observe gets only the time left, as before).
+   * 1000 ms; must be >= 0 (0: an observe gets only the time left, as before). On a screen that reads
+   * slowly it rises to 1.5 times the slowest earlier reading, up to MAX_SLOW_READING_MS.
    */
   finalReadingMs?: number;
   signal?: AbortSignal;
@@ -81,6 +87,9 @@ export interface WaitOptions extends EvaluateOptions {
 
 /** Default `finalReadingMs`: the least time an observe gets, even when it starts at the deadline. */
 export const DEFAULT_FINAL_READING_MS = 1000;
+
+/** How far slow readings raise the floor: a hung observe is still abandoned. */
+const MAX_SLOW_READING_MS = 15_000;
 
 /** Longest node text quoted in a message or diff; longer text is cut and ends with "…". */
 export const MAX_SHOWN_TEXT = 200;
@@ -116,6 +125,11 @@ export function foregroundAppId(want: string | { android?: string; ios?: string 
   return id.trim();
 }
 
+/** Nothing matched. A screen read only in part cannot say the element is not there. */
+function missing(selector: string, obs: Observation): { passed: false; reason: string } {
+  return { passed: false, reason: `${q(selector)} ${obs.hierarchyTruncated ? 'was not found in the part of the screen that was read' : 'is not visible'}` };
+}
+
 /** Throws `SelectorSyntaxError` for a malformed selector; that is an authoring error, not a failed assertion. */
 export function evaluateAssertion(assertion: Assertion, obs: Observation, opts: EvaluateOptions = {}): AssertionResult {
   const show = (v: string | undefined): string | undefined => shownText(v, opts.scrub);
@@ -139,18 +153,19 @@ export function evaluateAssertion(assertion: Assertion, obs: Observation, opts: 
     const hits = find(assertion.visible);
     return hits.length
       ? { passed: true, reason: `${q(assertion.visible)} is visible (${plural(hits.length, 'match')})` }
-      : { passed: false, reason: `${q(assertion.visible)} is not visible` };
+      : missing(assertion.visible, obs);
   }
   if ('not_visible' in assertion) {
     const hits = find(assertion.not_visible);
-    return hits.length
-      ? { passed: false, reason: `${q(assertion.not_visible)} is visible (${plural(hits.length, 'match')})` }
+    if (hits.length) return { passed: false, reason: `${q(assertion.not_visible)} is visible (${plural(hits.length, 'match')})` };
+    return obs.hierarchyTruncated
+      ? { passed: false, noReading: true, reason: `cannot tell whether ${q(assertion.not_visible)} is visible: the screen was read only in part` }
       : { passed: true, reason: `${q(assertion.not_visible)} is not visible` };
   }
   if ('text_equals' in assertion) {
     const { target, value } = assertion.text_equals;
     const hits = find(target);
-    if (!hits.length) return { passed: false, reason: `${q(target)} is not visible` };
+    if (!hits.length) return missing(target, obs);
     if (hits.length > 1) return ambiguous(target, hits);
     const n = hits[0]!;
     const want = norm(value)!;
@@ -162,7 +177,7 @@ export function evaluateAssertion(assertion: Assertion, obs: Observation, opts: 
   /** A check of the one matched node's own state. */
   const state = (sel: string, judge: (n: UiNode) => AssertionResult): AssertionResult => {
     const hits = find(sel);
-    if (!hits.length) return { passed: false, reason: `${q(sel)} is not visible` };
+    if (!hits.length) return missing(sel, obs);
     if (hits.length > 1) return ambiguous(sel, hits);
     return judge(hits[0]!);
   };
@@ -305,7 +320,7 @@ export interface TextResult extends WaitResult {
 export function readText(selector: string, obs: Observation, opts: EvaluateOptions = {}): AssertionResult & { value?: string } {
   if (!obs.hierarchy.length) return { passed: false, reason: 'hierarchy empty' };
   const hits = findNodes(obs.hierarchy, selector, obs.screen);
-  if (!hits.length) return { passed: false, reason: `${q(selector)} is not visible` };
+  if (!hits.length) return missing(selector, obs);
   if (hits.length > 1) {
     const list = hits.slice(0, 3).map((n) => `${n.role}${n.id ? `#${opts.scrub ? opts.scrub(n.id) : n.id}` : ''}`).join(', ');
     return { passed: false, reason: `${q(selector)}: ambiguous selector (${hits.length} matches): ${list}${hits.length > 3 ? ', ...' : ''}` };
@@ -358,6 +373,8 @@ async function pollFor(
   const start = now();
   let attempts = 0;
   let readings = 0;
+  /** The longest an observe that returned a screen has taken. */
+  let slowestMs = 0;
   let lastWasReading = false;
   let last: Observation | undefined;
   /** When the current run of passing readings that still needs confirming began. */
@@ -375,7 +392,8 @@ async function pollFor(
     attempts++;
     const startedAt = now() - start;
     const left = deadline - startedAt;
-    const limitMs = Math.max(left, finalReadingMs);
+    const floor = finalReadingMs && Math.max(finalReadingMs, Math.min(Math.ceil(1.5 * slowestMs), MAX_SLOW_READING_MS));
+    const limitMs = Math.max(left, floor);
     const out = await observeWithin(driver, limitMs, left, timers, signal);
     let elapsedMs = now() - start;
     if ('timedOut' in out) {
@@ -390,12 +408,13 @@ async function pollFor(
       lastWasReading = false;
       passSince = undefined;
     } else {
-      lastWasReading = mode.anyObservationReads || out.obs.hierarchy.length > 0;
+      slowestMs = Math.max(slowestMs, elapsedMs - startedAt);
+      r = evaluate(out.obs);
+      lastWasReading = !r.noReading && (mode.anyObservationReads || out.obs.hierarchy.length > 0);
       if (lastWasReading) {
         readings++;
         last = out.obs;
       }
-      r = evaluate(out.obs);
       const unstable = (out.obs as Partial<StableObservation>).stable === false;
       if (r.passed) {
         const t = now();

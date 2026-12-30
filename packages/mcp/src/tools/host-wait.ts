@@ -42,7 +42,7 @@ export const waitForConditionTool = defineTool({
     matched: z.boolean(),
     /** The condition waited on: `element "Saved"`. */
     condition: z.string(),
-    /** What matched, masked: the log line, the request (`GET url status`), the element line; for gone the element last seen, or null. */
+    /** What matched, masked: the log line, the request (`GET url status`), the element line; for gone the element last seen, or null. A gone that missed on a part-read screen says so here. */
     detail: z.string().nullable(),
     elapsedMs: z.number(),
     observation: HostObservation,

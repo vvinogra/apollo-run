@@ -58,8 +58,10 @@ on:
 # Least privilege: the workflow only reads the repository and uploads artifacts.
 permissions:
   contents: read
+# A newer push to a pull request replaces its run. Every other run has a group of its own: in a
+# shared group only one run can wait, so main lost the commits that a later push overtook.
 concurrency:
-  group: devices-${{ github.ref }}
+  group: devices-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   android-driver:
@@ -138,7 +140,12 @@ jobs:
       # one request of the sample app through network capture.
       # The script waits a minute first: a freshly booted emulator still changes its configuration for a
       # while (seen up to 43 s after boot), which relaunches the app in front. The app then loses what
-      # a tap just changed and shows a hidden keyboard again.
+      # a tap just changed and shows a hidden keyboard again. How late that can come is not known, so a
+      # sample app test that the event log shows was relaunched like this runs once more
+      # (packages/devices/src/testing/relaunch.ts), as do the capture test and the end-to-end run. The
+      # event log is made bigger so that the list printed after the tests still starts at boot: the
+      # default size drops it in some runs. Each device test file has 20 minutes: the sample app's takes
+      # about six, more when tests run again.
       - name: Smoke tests on the emulator
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
@@ -157,8 +164,9 @@ jobs:
           script: |
             mkdir -p device-artifacts
             adb logcat -c || true
+            adb logcat -b events -G 4M || true
             sleep 60
-            node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 'packages/devices/dist/test/*.device.test.js'; status=$?; adb logcat -d > device-artifacts/logcat.txt; adb logcat -d -b events > device-artifacts/events.txt; echo '--- configuration changes and activity relaunches since boot ---'; grep -hE 'configuration_changed|wm_relaunch' device-artifacts/events.txt | head -40 || true; if [ $status -ne 0 ]; then echo '--- driver log (tail) ---'; grep -iE 'apollo|AndroidRuntime|TestRunner' device-artifacts/logcat.txt | tail -200; echo '--- focus, launches and ANRs ---'; adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true; grep -hE 'ANR in|not responding|ActivityTaskManager: (START|Displayed)|ActivityManager: (Start proc|Killing|Force stopping)' device-artifacts/logcat.txt | tail -60 || true; echo '--- sample app deaths, whole run ---'; grep -hE 'Destroy timeout|Killing .*app\.apollo\.sample|app\.apollo\.sample.* has died|Process: app\.apollo\.sample' device-artifacts/logcat.txt | grep -vE 'due to (from pid|clear data|installPackageLI)' | tail -40 || true; fi; exit $status
+            node --test --test-concurrency=1 --test-reporter=spec --test-timeout=1200000 'packages/devices/dist/test/*.device.test.js'; status=$?; adb logcat -d > device-artifacts/logcat.txt; adb logcat -d -b events > device-artifacts/events.txt; echo '--- configuration changes and activity relaunches since boot ---'; grep -hE 'configuration_changed|wm_relaunch' device-artifacts/events.txt | head -40 || true; if [ $status -ne 0 ]; then echo '--- driver log (tail) ---'; grep -iE 'apollo|AndroidRuntime|TestRunner' device-artifacts/logcat.txt | tail -200; echo '--- focus, launches and ANRs ---'; adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true; grep -hE 'ANR in|not responding|ActivityTaskManager: (START|Displayed)|ActivityManager: (Start proc|Killing|Force stopping)' device-artifacts/logcat.txt | tail -60 || true; echo '--- sample app deaths, whole run ---'; grep -hE 'Destroy timeout|Killing .*app\.apollo\.sample|app\.apollo\.sample.* has died|Process: app\.apollo\.sample' device-artifacts/logcat.txt | grep -vE 'due to (from pid|clear data|installPackageLI)' | tail -40 || true; fi; exit $status
             scripts/e2e/run-android.sh emulator-5554 "$APOLLO_SAMPLE_APK" device-artifacts/e2e
             node --test --test-reporter=spec --test-timeout=600000 packages/runner/dist/network-capture.device.test.js
       - name: Upload device logs

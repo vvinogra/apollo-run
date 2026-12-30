@@ -118,7 +118,7 @@ export const RunResult = z
         'The exit code of the command: 0 every test passed, 1 a test failed, 2 a usage or configuration error, 3 an infrastructure error (a device, driver, install or provider), '
         + '4 the run was stopped (its cost limit, or a cancel). When several apply, the first of 2, 4, 3, 1 wins.',
       ),
-    cancelled: z.boolean().describe('Whether the run was cancelled (Ctrl-C or SIGTERM).'),
+    cancelled: z.boolean().describe('Whether the run was cancelled (Ctrl-C, SIGTERM or SIGHUP).'),
     totals: z
       .strictObject({
         tests: count().describe('Every test of the run: `passed` + `failed` + `errors` + `skipped`.'),
@@ -195,7 +195,7 @@ const PlannedTest = z
       .describe('The devices the test leases, one per role.'),
     device: z
       .strictObject({
-        usable: z.boolean().describe('Whether devices that fit `needs` are connected and usable now (ready, or booting, offline or busy, which a run waits for).'),
+        usable: z.boolean().describe('Whether devices that fit `needs` are connected and usable now (ready, or booting, offline or busy, which a run waits for). One behind an adb server on another computer is not.'),
         ids: z.array(z.string()).describe('The usable devices that fit, by id. A run leases one per role among them.'),
         reason: z.string().nullable().describe('Why not, and what to do. Null when `usable` is true.'),
       })
@@ -302,7 +302,7 @@ export const RunPlanDocument = z
           kind: z.string().describe('`emulator`, `simulator` or `device`.'),
           name: z.string().describe('Its name.'),
           state: z.string().describe('`ready`, or why it is not: `booting`, `offline`, `shutdown`, `unauthorized`, `needs_action`, `unsupported`.'),
-          usable: z.boolean().describe('Whether a run would lease it or wait for it.'),
+          usable: z.boolean().describe('Whether a run would lease it or wait for it, and its driver can be reached: not one behind an adb server on another computer.'),
         }),
       )
       .nullable()

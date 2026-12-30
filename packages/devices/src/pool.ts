@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { DeviceFilter, DeviceInfo, DevicePool, Driver, ReleaseOptions } from './types.js';
+import type { AcquireOptions, DeviceFilter, DeviceInfo, DevicePool, Driver, ListOptions, ReleaseOptions } from './types.js';
 import { DeviceResetError } from './types.js';
 import { sleep, throwIfAborted } from './core/process.js';
 
@@ -331,7 +331,7 @@ export function defaultLockDir(): string {
 }
 
 export interface LocalDevicePoolOptions {
-  discover: (signal?: AbortSignal) => Promise<DeviceInfo[]>;
+  discover: (signal?: AbortSignal, opts?: ListOptions) => Promise<DeviceInfo[]>;
   /**
    * Create the driver for a leased device. `lease.signal` aborts (with
    * `DeviceLockLostError`) if the device lock is lost, e.g. taken over after
@@ -392,6 +392,32 @@ export function usableDevices<D extends Pick<DeviceInfo, 'id' | 'state'>>(device
   return devices.filter((d) => leasable(d) && !quarantined?.has(d.id));
 }
 
+/**
+ * `d` as a user is told of it. A device that a run would lease or wait for is `needs_action`, with
+ * why, when its adb server counts as remote (`remoteAdbHost`) or was found to be tunneled
+ * (`adbTunneled`). Only for telling: the pool still leases it, as a remote name may reach this
+ * computer, and a run's own listing does not look for a tunnel.
+ */
+export function shownDevice(d: DeviceInfo): DeviceInfo {
+  if ((d.remoteAdbHost === undefined && !d.adbTunneled) || !leasable(d)) return d;
+  const stateReason = d.remoteAdbHost !== undefined
+    ? `adb's server counts as on another computer (${d.remoteAdbHost}): if it is one, Android tests cannot drive or record this device, since \`adb forward\` opens ` +
+      'the driver\'s port there. Run apollo-run on that computer; if the server is on this one, name it `localhost`.'
+    : 'adb\'s server seems to be reached through a tunnel or a forwarded port: Android tests cannot drive or record this device, since `adb forward` opens ' +
+      'the driver\'s port where the server runs. Run apollo-run there.';
+  return { ...d, state: 'needs_action', stateReason };
+}
+
+/**
+ * The devices of `devices` a choice is made from: those not behind an adb server on another
+ * computer, or all of them when there is no other. Give it the ones an acquire would lease or wait
+ * for (`usableDevices`, or a leased one).
+ */
+export function preferNear<D extends Pick<DeviceInfo, 'remoteAdbHost'>>(devices: readonly D[]): readonly D[] {
+  const near = devices.filter((d) => d.remoteAdbHost === undefined);
+  return near.length > 0 ? near : devices;
+}
+
 function notReadyReason(d: DeviceInfo): string {
   switch (d.state) {
     case 'unauthorized': return `${d.id} is unauthorized (${d.stateReason ?? (d.platform === 'ios' ? 'unlock the device and tap Trust' : 'accept the USB debugging prompt on the device')})`;
@@ -426,14 +452,16 @@ export class LocalDevicePool implements DevicePool {
   private closing = false;
   /** Aborted by releaseAll: cancels drivers still being created. */
   private readonly shutdown = new AbortController();
+  /** Releases under way; releaseAll waits for them too. */
+  private readonly releases = new Set<Promise<void>>();
   /** Driver creations in flight; releaseAll waits for them (bounded by closeTimeoutMs). */
   private readonly creating = new Set<Promise<unknown>>();
   private discovering: { promise: Promise<DeviceInfo[]>; controller: AbortController; users: number } | undefined;
 
   constructor(private readonly opts: LocalDevicePoolOptions) {}
 
-  list(signal?: AbortSignal): Promise<DeviceInfo[]> {
-    return this.opts.discover(signal);
+  list(signal?: AbortSignal, opts?: ListOptions): Promise<DeviceInfo[]> {
+    return this.opts.discover(signal, opts);
   }
 
   /** Devices this process currently leases. */
@@ -451,15 +479,15 @@ export class LocalDevicePool implements DevicePool {
    * also one from the worker that just released it, cannot take it first); devices released by
    * other processes are found by polling (`pollMs`). Waiting acquires share one discover() call.
    */
-  async acquire(filter: DeviceFilter, signal?: AbortSignal): Promise<Driver> {
-    return this.acquireExcept(filter, signal, new Set());
+  async acquire(filter: DeviceFilter, signal?: AbortSignal, opts: AcquireOptions = {}): Promise<Driver> {
+    return this.acquireExcept(filter, signal, new Set(), opts);
   }
 
   /**
    * `acquire`, ignoring the devices in `exclude` (those an `acquireMany` already leased), so the
    * not-ready timeout sees only devices that could still become available to this acquire.
    */
-  private async acquireExcept(filter: DeviceFilter, signal: AbortSignal | undefined, exclude: ReadonlySet<string>): Promise<Driver> {
+  private async acquireExcept(filter: DeviceFilter, signal: AbortSignal | undefined, exclude: ReadonlySet<string>, opts: AcquireOptions = {}): Promise<Driver> {
     let notReadySince: number | null = null;
     const notReadyTimeoutMs = this.opts.notReadyTimeoutMs ?? 120_000;
     let waiter: Waiter | undefined;
@@ -472,15 +500,19 @@ export class LocalDevicePool implements DevicePool {
         this.throwIfClosing();
         if (filter.id && devices.length === 0) throw new Error(`device ${filter.id} not found`);
         if (filter.ids && devices.length === 0) throw new Error(`none of the devices ${filter.ids.join(', ')} is connected${filter.platform ? ` as an ${filter.platform} device` : ''}`);
-        const usable = devices.filter((d) => (d.state ?? 'ready') === 'ready' && !this.quarantined.has(d.id));
+        // A device behind an adb server on another computer is likely out of reach: it is taken only
+        // when no other matching device can be leased, now or once that one is free.
+        const near = devices.filter((d) => d.remoteAdbHost === undefined && leasable(d) && !this.quarantined.has(d.id));
+        const candidates = near.length > 0 ? near : devices;
+        const usable = candidates.filter((d) => (d.state ?? 'ready') === 'ready' && !this.quarantined.has(d.id));
         if (usable.length === 0 && devices.length > 0 && devices.every((d) => this.quarantined.has(d.id))) {
           throw new DeviceResetError(devices.map((d) => d.id).join(', '), `not leased again: ${devices.map((d) => this.quarantined.get(d.id)).join('; ')}`);
         }
         if (devices.length === 0) throw new Error(`no ${filter.platform ?? 'matching'} device connected`);
         if (usable.length === 0) {
           // Waiting only makes sense for a device that may become ready by itself.
-          const reasons = devices.map(notReadyReason).join('; ');
-          if (!devices.some((d) => d.state !== undefined && TRANSIENT_STATES.has(d.state))) {
+          const reasons = candidates.map(notReadyReason).join('; ');
+          if (!candidates.some((d) => d.state !== undefined && TRANSIENT_STATES.has(d.state))) {
             throw new Error(`no usable ${filter.platform ?? 'matching'} device: ${reasons}`);
           }
           notReadySince ??= Date.now();
@@ -510,7 +542,7 @@ export class LocalDevicePool implements DevicePool {
             if (handed !== undefined && handed !== device.id && !this.leases.has(handed)) this.handOff(handed);
             waiter = undefined;
           }
-          const creation = this.createLeased(device, lease, signal);
+          const creation = this.createLeased(device, lease, signal, opts.startSignal);
           this.creating.add(creation);
           try {
             return await creation;
@@ -542,13 +574,15 @@ export class LocalDevicePool implements DevicePool {
 
   /**
    * Create the driver for a device this acquire just leased. Creation is cancelled when the
-   * caller's signal or the pool's shutdown aborts; on failure or shutdown the device and its lock
-   * are freed before this rejects (with `PoolClosedError` if the pool shut down meanwhile).
+   * caller's signal (with `startSignal`, what it returns instead) or the pool's shutdown aborts;
+   * on failure or shutdown the device and its lock are freed before this rejects (with
+   * `PoolClosedError` if the pool shut down meanwhile).
    */
-  private async createLeased(device: DeviceInfo, lease: { lock: DeviceLock; driver?: Driver }, signal?: AbortSignal): Promise<Driver> {
-    const createSignal = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal;
+  private async createLeased(device: DeviceInfo, lease: { lock: DeviceLock; driver?: Driver }, signal?: AbortSignal, startSignal?: AcquireOptions['startSignal']): Promise<Driver> {
     let driver: Driver;
     try {
+      const bound = startSignal ? startSignal(device) : signal;
+      const createSignal = bound ? AbortSignal.any([bound, this.shutdown.signal]) : this.shutdown.signal;
       driver = await this.opts.createDriver(device, createSignal, { deviceId: device.id, signal: lease.lock.lost });
     } catch (e) {
       this.free(device.id);
@@ -574,6 +608,16 @@ export class LocalDevicePool implements DevicePool {
     const id = this.byDriver.get(driver);
     if (id === undefined) return;
     this.byDriver.delete(driver);
+    const released = this.disposeLeased(driver, id, opts);
+    this.releases.add(released);
+    try {
+      await released;
+    } finally {
+      this.releases.delete(released);
+    }
+  }
+
+  private async disposeLeased(driver: Driver, id: string, opts: ReleaseOptions): Promise<void> {
     try {
       await driver.dispose(opts.reset ? { reset: true } : undefined);
     } catch (e) {
@@ -654,7 +698,8 @@ export class LocalDevicePool implements DevicePool {
   }
 
   /**
-   * Shut the pool down: release every lease. From then on, waiting and new acquires fail with
+   * Shut the pool down: release every lease, and wait for the releases already under way. From then
+   * on, waiting and new acquires fail with
    * `PoolClosedError`, and freed devices are not handed to anyone. Drivers still being created
    * are cancelled (their signal aborts) and awaited, up to `closeTimeoutMs`, so they give their
    * device and lock back before this returns. The pool cannot be reopened.
@@ -668,6 +713,7 @@ export class LocalDevicePool implements DevicePool {
     const cap = new Promise<void>((r) => { timer = setTimeout(r, this.opts.closeTimeoutMs ?? 5_000); });
     try {
       await Promise.all([
+        Promise.allSettled([...this.releases]), // taken before the releases below add to it
         Promise.allSettled([...this.byDriver.keys()].map((d) => this.release(d))),
         Promise.race([inFlight, cap]),
       ]);
@@ -825,7 +871,7 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
 
 /** How constrained a filter is, for leasing order: an id, then a platform, then anything. */
 function rank(f: DeviceFilter): number {
-  return f.id ? 0 : f.ids ? 1 : f.platform ? 2 : 3;
+  return f.id ? 0 : (f.ids ? 2 : 4) - (f.platform ? 1 : 0);
 }
 
 /**

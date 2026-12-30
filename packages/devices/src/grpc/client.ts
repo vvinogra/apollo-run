@@ -51,6 +51,9 @@ export class GrpcDriverClient implements DriverRpc {
     this.token = opts.token;
     const Ctor = driverServiceConstructor();
     this.client = new Ctor(`${host}:${port}`, grpc.credentials.createInsecure(), {
+      // The port is one adb forwards to this computer: never through a proxy, which grpc-js would
+      // take from http_proxy even for 127.0.0.1, and which would get the token and the screens.
+      'grpc.enable_http_proxy': 0,
       'grpc.keepalive_time_ms': 10_000,
       'grpc.keepalive_timeout_ms': 5_000,
       'grpc.max_receive_message_length': 64 * 1024 * 1024,

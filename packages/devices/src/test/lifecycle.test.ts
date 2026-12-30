@@ -82,6 +82,23 @@ test('a restart whose device port is taken moves to another port; a later restar
   assert.equal(a.host.forwards.size, 0);
 });
 
+test('a restart whose forward is gone, its port now another device\'s, forwards another port (appolo-n2y.85)', async () => {
+  const a = makeAndroid();
+  await a.driver.start();
+  const port = a.rpc.connected!.port;
+  // The adb server restarted, which drops every forward, and another session forwarded the same port.
+  const others = `emulator-5556 tcp:${port} tcp:${port}`;
+  a.host.forwards.clear();
+  a.host.forwards.add(others);
+  const refuse = () => { if (a.rpc.connected?.port === port) throw Object.assign(new Error('UNAUTHENTICATED'), { code: 16 }); };
+  a.rpc.on('getHierarchy', () => { refuse(); return { success: true, hierarchy: ANDROID_HIERARCHY, screenWidth: 1, screenHeight: 1 }; });
+  a.rpc.on('getScreenshotAndHierarchy', () => { refuse(); return { success: true, screenshot: 'AQID', hierarchy: ANDROID_HIERARCHY, screenWidth: 1, screenHeight: 1 }; });
+  await a.driver.observe();
+  assert.notEqual(a.rpc.connected?.port, port);
+  await a.driver.dispose();
+  assert.deepEqual([...a.host.forwards], [others], 'the other session keeps its forward');
+});
+
 test('a call that started before a completed restart and fails late does not restart the new driver', async () => {
   const a = makeAndroid();
   await a.driver.start();
@@ -187,6 +204,61 @@ test('iOS: a port answered by another session (UNAUTHENTICATED) moves to the nex
   await i.driver.start();
   assert.equal(rpc.connected?.port, 50_001);
   assert.equal(i.ports.get('AAAA-BBBB'), 50_001);
+  await i.driver.dispose();
+});
+
+test('iOS: a port another session took after the runner died is left for another one (appolo-n2y.85)', async () => {
+  const rpc = new FakeRpc(IOS_HIERARCHY);
+  let taken = false;
+  // Whatever answers on a taken port refuses our token.
+  const refuse = () => { if (taken && rpc.connected?.port === 50_000) throw Object.assign(new Error('UNAUTHENTICATED'), { code: 16 }); };
+  rpc.on('getHierarchy', () => { refuse(); return { success: true, hierarchy: IOS_HIERARCHY, screenWidth: 1, screenHeight: 1 }; });
+  rpc.on('getScreenshotAndHierarchy', () => { refuse(); return { success: true, screenshot: 'AQID', hierarchy: IOS_HIERARCHY, screenWidth: 1, screenHeight: 1 }; });
+  const i = makeIos({ rpc });
+  await i.driver.start();
+  assert.equal(rpc.connected?.port, 50_000);
+  taken = true;
+  await i.driver.observe();
+  assert.equal(rpc.connected?.port, 50_001);
+  assert.equal(i.ports.get('AAAA-BBBB'), 50_001);
+  await i.driver.dispose();
+});
+
+test('iOS: a wait for a stable screen restarts on a port another session took (appolo-n2y.85)', async () => {
+  // Both ways of waiting: on the device in one call, and polled from the host.
+  for (const capabilities of [['observe_when_stable'], []]) {
+    const rpc = new FakeRpc(IOS_HIERARCHY);
+    let taken = false;
+    const refuse = () => { if (taken && rpc.connected?.port === 50_000) throw Object.assign(new Error('UNAUTHENTICATED'), { code: 16 }); };
+    const frame = { success: true, screenshot: 'AQID', hierarchy: IOS_HIERARCHY, screenWidth: 1, screenHeight: 1 };
+    rpc.on('getDriverInfo', () => { refuse(); return { success: true, protocolVersion: 'apollo.driver/1', platform: 'ios', osVersion: '', hierarchyReady: true, deviceId: 'AAAA-BBBB', capabilities }; });
+    rpc.on('getHierarchy', () => { refuse(); return frame; });
+    rpc.on('getRawScreenshot', () => { refuse(); return { success: true, screenshot: new Uint8Array([1]), screenWidth: 1, screenHeight: 1 }; });
+    rpc.on('getScreenshotAndHierarchy', () => { refuse(); return frame; });
+    rpc.on('observeWhenStable', () => { refuse(); return { observation: frame, stable: true, waitedMs: 1, polls: 2, hierarchyMs: 0 }; });
+    const i = makeIos({ rpc });
+    await i.driver.start();
+    taken = true;
+    const obs = await i.driver.waitForStable({ pollMs: 1, capMs: 1_000 });
+    assert.equal(obs.stable, true);
+    assert.equal(rpc.connected?.port, 50_001);
+    await i.driver.dispose();
+  }
+});
+
+test('iOS: an action refused by another session on a taken port fails, is not replayed, and the driver moves (appolo-n2y.85)', async () => {
+  const rpc = new FakeRpc(IOS_HIERARCHY);
+  let taken = false;
+  const refuse = () => { if (taken && rpc.connected?.port === 50_000) throw Object.assign(new Error('UNAUTHENTICATED'), { code: 16 }); };
+  rpc.on('getHierarchy', () => { refuse(); return { success: true, hierarchy: IOS_HIERARCHY, screenWidth: 1, screenHeight: 1 }; });
+  rpc.on('tap', () => { refuse(); return { success: true, x: 1, y: 1 }; });
+  const i = makeIos({ rpc });
+  await i.driver.start();
+  taken = true;
+  await assert.rejects(i.driver.perform({ type: 'tap', target: { x: 1, y: 1 } }), /another session's driver answered on this driver's port, so the action did not run/);
+  assert.equal(rpc.methods().filter((m) => m === 'tap').length, 1);
+  assert.equal(rpc.connected?.port, 50_001);
+  await i.driver.perform({ type: 'tap', target: { x: 1, y: 1 } });
   await i.driver.dispose();
 });
 
@@ -424,4 +496,19 @@ test('Android set_location fails when the driver may not mock locations: Android
   await a.driver.perform({ type: 'set_location', lat: 52.5, lon: 13.4 });
   assert.equal(sent(), 1);
   await a.driver.dispose();
+});
+
+test('Android: a text no field was seen to hold is noted, and does not mark the action unseen', async () => {
+  const { driver, rpc } = makeAndroid();
+  await driver.start();
+  const message = 'no field was seen to hold the text as typed: check that the input had an effect';
+  rpc.on('enterText', () => ({ success: true, message }));
+  // Not `unseen`: a game or a terminal takes text this way, and a replay must not miss each time.
+  assert.deepEqual(await driver.perform({ type: 'input_text', text: 'abc' }), { note: message });
+  rpc.on('enterText', () => ({ success: true, message: '' }));
+  assert.equal(await driver.perform({ type: 'input_text', text: 'abc' }), undefined);
+  // What the driver says about another action is still not for the caller.
+  rpc.on('eraseText', () => ({ success: true, message }));
+  assert.equal(await driver.perform({ type: 'erase_text', count: 1 }), undefined);
+  await driver.dispose();
 });

@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { RunOptions, RunResult } from '@apollo-run/security';
+import { SignalCleanup } from '../core/cleanup.js';
 import { Devicectl } from '../ios/devicectl.js';
 import { IOS_SYSTEM_APP_IDS, IosDeviceDriver, xcodebuildHint } from '../ios/IosDeviceDriver.js';
 import { IOS_DRIVER_RUNNER_BUNDLE_ID } from '../ios/IosSimulatorDriver.js';
@@ -44,7 +46,7 @@ function deviceArtifacts(xctestrun: PlistValue = XCTESTRUN_V2 as PlistValue): { 
   return { xctestrun: file, runnerApp, products };
 }
 
-interface DevState { apps: { bundleIdentifier: string; url?: string }[]; processes: { processIdentifier: number; executable: string }[]; calls: string[][]; fail?: (args: string[]) => string | undefined }
+interface DevState { apps: { bundleIdentifier: string; url?: string }[]; systemApps?: { bundleIdentifier: string; url?: string }[]; processes: { processIdentifier: number; executable: string }[]; calls: string[][]; fail?: (args: string[]) => string | undefined }
 
 function fakeDevicectl(state: DevState): Devicectl {
   const run = async (_f: string, args: readonly string[], _o?: RunOptions): Promise<RunResult> => {
@@ -59,7 +61,7 @@ function fakeDevicectl(state: DevState): Devicectl {
       return { code: 1, stdout: '', stderr: '' };
     }
     let result: unknown = {};
-    if (cmd.includes('apps')) result = { apps: state.apps };
+    if (cmd.includes('apps')) result = { apps: [...state.apps, ...(cmd.includes('--include-all-apps') ? state.systemApps ?? [] : [])] };
     else if (cmd.includes('processes')) result = { runningProcesses: state.processes };
     else if (cmd.includes('terminate')) {
       const pid = Number(cmd[cmd.indexOf('--pid') + 1]);
@@ -74,7 +76,7 @@ function fakeDevicectl(state: DevState): Devicectl {
   return new Devicectl({ run, tempRoot: testTempDir('apollo-devctl-') });
 }
 
-function makeDevice(opts: { artifacts?: ReturnType<typeof deviceArtifacts> & { runnerBundleId?: string }; state?: Partial<DevState>; rpc?: FakeRpc; readinessTimeoutMs?: number; fromEnv?: boolean; ports?: number[]; clock?: FakeClock } = {}) {
+function makeDevice(opts: { artifacts?: ReturnType<typeof deviceArtifacts> & { runnerBundleId?: string }; state?: Partial<DevState>; rpc?: FakeRpc; readinessTimeoutMs?: number; fromEnv?: boolean; ports?: number[]; clock?: FakeClock; signals?: SignalCleanup } = {}) {
   const host = new FakeHost();
   const rpc = opts.rpc ?? new FakeRpc(IOS_HIERARCHY);
   rpc.deviceId ??= UDID;
@@ -85,7 +87,7 @@ function makeDevice(opts: { artifacts?: ReturnType<typeof deviceArtifacts> & { r
   const devicePorts = [...(opts.ports ?? [23_456, 24_567, 25_678])];
   const driver = new IosDeviceDriver({
     device: phone, rpc, devicectl: fakeDevicectl(state), spawn: host.spawn, ports: testPorts(),
-    artifacts: { xctestrun: art.xctestrun, runnerApp: art.runnerApp, ...(art.runnerBundleId ? { runnerBundleId: art.runnerBundleId } : {}) }, signals: sig.signals, tempRoot,
+    artifacts: { xctestrun: art.xctestrun, runnerApp: art.runnerApp, ...(art.runnerBundleId ? { runnerBundleId: art.runnerBundleId } : {}) }, signals: opts.signals ?? sig.signals, tempRoot,
     // `fromEnv`: the budget the driver takes on its own, from the environment or its default.
     ...(opts.fromEnv ? {} : { readinessTimeoutMs: opts.readinessTimeoutMs ?? 2_000 }), readinessPollMs: 10,
     ...(opts.clock ? { clock: opts.clock } : {}),
@@ -461,6 +463,19 @@ test('host port taken by another process: iproxy bind failure or a foreign token
   assert.equal(spawned(always.host, 'iproxy').length, 3, 'gives up after three ports');
 });
 
+test('host port taken after the start: the restart moves to another port (appolo-n2y.85)', async () => {
+  const { driver, rpc } = makeDevice();
+  let taken = false;
+  const refuse = () => { if (taken && rpc.connected?.port === 50_000) throw Object.assign(new Error('rejected'), { code: 16 }); };
+  rpc.on('getHierarchy', () => { refuse(); return { success: true, hierarchy: IOS_HIERARCHY, screenWidth: 390, screenHeight: 844 }; });
+  rpc.on('getScreenshotAndHierarchy', () => { refuse(); return { success: true, screenshot: 'AQID', hierarchy: IOS_HIERARCHY, screenWidth: 390, screenHeight: 844 }; });
+  await driver.start();
+  taken = true;
+  await driver.observe();
+  assert.deepEqual(rpc.connected, { host: '127.0.0.1', port: 50_001 });
+  await driver.dispose();
+});
+
 test('SIGINT or abort during readiness stops processes, releases the port and removes the token files', async () => {
   for (const how of ['sigint', 'abort'] as const) {
     const { driver, host, rpc, sig, tempRoot } = makeDevice({ readinessTimeoutMs: 60_000 });
@@ -607,6 +622,25 @@ test('reset on a real device ends the processes of the apps the session launched
   assert.deepEqual(state.processes.map((p) => p.processIdentifier), [42], 'only the launched app was ended');
 });
 
+test('an app of Apple\'s on a real device is looked for among all apps: a hung one is stopped, a missing one not called installed', async () => {
+  const lost = Object.assign(new Error('14 UNAVAILABLE: Connection dropped'), { code: 14 });
+  const { driver, rpc, state } = makeDevice({
+    state: { systemApps: [{ bundleIdentifier: 'com.apple.mobilesafari', url: 'file:///Applications/MobileSafari.app/' }] },
+  });
+  await driver.start();
+  state.processes = [
+    { processIdentifier: 51, executable: 'file:///Applications/MobileSafari.app/MobileSafari' },
+    { processIdentifier: 52, executable: 'file:///Applications/Preferences.app/Preferences' },
+  ];
+  rpc.on('launchApp', () => { throw Object.assign(new Error('4 DEADLINE_EXCEEDED'), { code: 4 }); });
+  await assert.rejects(driver.perform({ type: 'launch_app', appId: 'com.apple.mobilesafari' }), { message: /it was stopped and the driver restarted$/ });
+  assert.deepEqual(state.processes.map((p) => p.processIdentifier), [52]);
+  rpc.on('launchApp', () => { throw lost; });
+  await assert.rejects(driver.perform({ type: 'launch_app', appId: 'com.apple.mobilesafari' }), { message: /driver connection lost during the action/ });
+  await assert.rejects(driver.perform({ type: 'launch_app', appId: 'com.apple.Missing' }), { message: /com\.apple\.Missing could not be launched; it may not be installed/ });
+  await driver.dispose();
+});
+
 test('a real device takes APOLLO_READINESS_TIMEOUT_MS as its budget, and names it when the runner is not ready', async () => {
   const before = process.env['APOLLO_READINESS_TIMEOUT_MS'];
   process.env['APOLLO_READINESS_TIMEOUT_MS'] = '900';
@@ -621,4 +655,293 @@ test('a real device takes APOLLO_READINESS_TIMEOUT_MS as its budget, and names i
     if (before === undefined) delete process.env['APOLLO_READINESS_TIMEOUT_MS'];
     else process.env['APOLLO_READINESS_TIMEOUT_MS'] = before;
   }
+});
+
+test('a runner replaced mid-session is still asked to put the appearance and orientation back', async () => {
+  const { driver, rpc } = makeDevice({ state: { apps: [{ bundleIdentifier: IOS_DRIVER_RUNNER_BUNDLE_ID, url: RUNNER_URL }, { bundleIdentifier: 'com.example.app', url: 'file:///private/var/containers/Bundle/Application/B/Example.app/' }] } });
+  rpc.on('setOrientation', () => ({ success: true, orientation: 'Landscape' }));
+  await driver.start();
+  await driver.perform({ type: 'set_appearance', mode: 'dark' });
+  await driver.perform({ type: 'rotate', orientation: 'landscape' });
+  rpc.on('launchApp', () => { throw Object.assign(new Error('4 DEADLINE_EXCEEDED'), { code: 4 }); });
+  // devicectl lists no com.apple app: nothing of it can be stopped, and the message does not say it was.
+  await assert.rejects(driver.perform({ type: 'launch_app', appId: 'com.apple.mobilesafari' }),
+    { message: 'launchApp failed: com.apple.mobilesafari did not finish launching in time; the driver was restarted, but the app could not be stopped' });
+  await assert.rejects(driver.perform({ type: 'launch_app', appId: 'com.example.app' }), { message: /it was stopped and the driver restarted$/ });
+  const before = rpc.calls.length;
+  await driver.dispose();
+  const restores = rpc.calls.slice(before).filter((c) => c.method === 'setAppearance' || c.method === 'setOrientation').map((c) => Object.values(c.req as object)[0]);
+  assert.deepEqual(restores, ['ORIENTATION_UNSPECIFIED', 'APPEARANCE_UNSPECIFIED']);
+});
+
+const lostDriver = (): Error => Object.assign(new Error('14 UNAVAILABLE: Connection dropped'), { code: 14 });
+
+test('the simulated location is sent again to a runner that replaced the one it was set on', async () => {
+  const { driver, rpc } = makeDevice();
+  await driver.start();
+  await driver.perform({ type: 'set_location', lat: 52.52, lon: 13.405 });
+  let died = false;
+  rpc.on('getScreenshotAndHierarchy', () => {
+    if (!died) { died = true; throw lostDriver(); }
+    return { success: true, screenshot: 'AQID', hierarchy: IOS_HIERARCHY, screenWidth: 390, screenHeight: 844 };
+  });
+  const from = rpc.calls.length;
+  await driver.observe();
+  const after = rpc.calls.slice(from);
+  const sent = after.findIndex((c) => c.method === 'setLocation');
+  assert.ok(sent > 0 && sent < after.length - 1, `before the read is repeated: ${after.map((c) => c.method).join(' ')}`);
+  assert.deepEqual(after[sent]!.req, { latitude: 52.52, longitude: 13.405 });
+  // A runner that does not take it is no runner to go on with.
+  rpc.on('setLocation', () => ({ success: false, message: 'not authorized' }));
+  died = false;
+  await assert.rejects(driver.observe(), { message: 'set_location failed: the simulated location could not be set again on the restarted driver: not authorized' });
+  await driver.dispose();
+});
+
+test('a changed language alone starts no runner at release; an app launched after it does', async () => {
+  for (const launches of [false, true]) {
+    const { driver, rpc, host } = makeDevice();
+    await driver.start();
+    await driver.perform({ type: 'set_locale', locale: 'de_DE' });
+    if (launches) await driver.perform({ type: 'launch_app', appId: 'com.example.app' });
+    const before = spawned(host, 'xcodebuild').length;
+    let dead = true;
+    rpc.on('getDriverInfo', () => {
+      if (dead) { dead = false; throw lostDriver(); }
+      return { success: true, protocolVersion: 'apollo.driver/1', platform: 'ios', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: UDID };
+    });
+    const from = rpc.calls.length;
+    await driver.dispose();
+    assert.equal(spawned(host, 'xcodebuild').length - before, launches ? 1 : 0, `launched after it: ${launches}`);
+    assert.equal(rpc.calls.slice(from).some((c) => c.method === 'killApp'), launches);
+  }
+});
+
+test('Ctrl-C replaces a dead runner to stop the apps launched in a changed language, and sends no location', async () => {
+  const { driver, rpc, host, sig } = makeDevice();
+  await driver.start();
+  await driver.perform({ type: 'set_locale', locale: 'de_DE' });
+  await driver.perform({ type: 'launch_app', appId: 'com.example.app' });
+  await driver.perform({ type: 'set_location', lat: 52.52, lon: 13.405 });
+  const before = spawned(host, 'xcodebuild').length;
+  let dead = true;
+  rpc.on('getDriverInfo', () => {
+    if (dead) { dead = false; throw lostDriver(); }
+    return { success: true, protocolVersion: 'apollo.driver/1', platform: 'ios', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: UDID };
+  });
+  const from = rpc.calls.length;
+  await sig.signals.handle('SIGINT');
+  assert.equal(spawned(host, 'xcodebuild').length - before, 1);
+  assert.ok(rpc.calls.slice(from).some((c) => c.method === 'killApp'));
+  assert.ok(!rpc.calls.slice(from).some((c) => c.method === 'setLocation'), 'the runner that only restores is not sent the location');
+  await driver.dispose();
+});
+
+test('a runner that is hung at release is replaced, so that the restores are made', async () => {
+  const { driver, rpc, host } = makeDevice();
+  await driver.start();
+  await driver.perform({ type: 'set_appearance', mode: 'dark' });
+  const hung = (): boolean => spawned(host, 'xcodebuild').length === 1;
+  rpc.on('getDriverInfo', () => {
+    if (hung()) throw Object.assign(new Error('4 DEADLINE_EXCEEDED'), { code: 4 });
+    return { success: true, protocolVersion: 'apollo.driver/1', platform: 'ios', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: UDID };
+  });
+  rpc.on('setAppearance', () => {
+    if (hung()) throw Object.assign(new Error('4 DEADLINE_EXCEEDED'), { code: 4 });
+    return { success: true };
+  });
+  await driver.dispose();
+  assert.equal(spawned(host, 'xcodebuild').length, 2);
+});
+
+test('what the iOS driver says about a text that did not arrive is passed on', async () => {
+  const { driver, rpc } = makeDevice();
+  await driver.start();
+  rpc.on('enterText', () => ({ success: true, message: 'the field reads as it did before typing' }));
+  assert.deepEqual(await driver.perform({ type: 'input_text', text: 'abc' }), { note: 'the field reads as it did before typing' });
+  let limit = 0;
+  rpc.on('enterText', (_req, opts) => { limit = opts?.timeoutMs ?? 0; return { success: true }; });
+  assert.equal(await driver.perform({ type: 'input_text', text: 'abc' }), undefined);
+  assert.ok(limit >= 60_000, `a very deep screen takes seconds to read, several times over: ${limit}`);
+  await driver.dispose();
+});
+
+test('what the iOS driver says about a key or a counted erase that nothing was seen to take is passed on', async () => {
+  const { driver, rpc } = makeDevice();
+  await driver.start();
+  const message = 'no keyboard, and no field that takes input, is to be seen: check that the input had an effect';
+  for (const [method, action] of [['pressKey', { type: 'press_key', key: 'delete' }], ['eraseText', { type: 'erase_text', count: 2 }]] as const) {
+    rpc.on(method, () => ({ success: true, message }));
+    // Marked, so that a replay, which looks at nothing, does not count the action as done.
+    assert.deepEqual(await driver.perform(action), { note: message, unseen: true }, method);
+    rpc.on(method, () => ({ success: true }));
+    assert.equal(await driver.perform(action), undefined, method);
+  }
+  rpc.on('enterText', () => ({ success: true, message }));
+  assert.deepEqual(await driver.perform({ type: 'input_text', text: 'abc' }), { note: message, unseen: true });
+  await driver.dispose();
+});
+
+test('a screen the driver read only in part is marked so', async () => {
+  const { driver, rpc } = makeDevice();
+  await driver.start();
+  const reply = { success: true, screenshot: 'AQID', hierarchy: IOS_HIERARCHY, screenWidth: 390, screenHeight: 844 };
+  rpc.on('getScreenshotAndHierarchy', () => ({ ...reply, hierarchyTruncated: true }));
+  assert.equal((await driver.observe()).hierarchyTruncated, true);
+  rpc.on('getScreenshotAndHierarchy', () => ({ ...reply, hierarchyTruncated: false }));
+  assert.equal('hierarchyTruncated' in await driver.observe(), false);
+  await driver.dispose();
+});
+
+test('a runner that dies while release stops the apps launched in a changed language is replaced', async () => {
+  const { driver, rpc, host } = makeDevice();
+  await driver.start();
+  await driver.perform({ type: 'set_locale', locale: 'de_DE' });
+  await driver.perform({ type: 'launch_app', appId: 'com.example.app' });
+  const before = spawned(host, 'xcodebuild').length;
+  const connects = rpc.connects;
+  let broken = false;
+  const check = (): void => { if (broken && rpc.connects === connects) throw lostDriver(); };
+  rpc.on('getDriverInfo', () => { check(); return { success: true, protocolVersion: 'apollo.driver/1', platform: 'ios', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: UDID }; });
+  const killed: string[] = [];
+  rpc.on('killApp', (req) => {
+    broken = true;
+    check();
+    killed.push((req as { packageName: string }).packageName);
+    return { success: true };
+  });
+  await driver.dispose();
+  assert.deepEqual(killed, ['com.example.app']);
+  assert.equal(spawned(host, 'xcodebuild').length - before, 1);
+});
+
+test('a runner that cannot be replaced at release is tried once, however many restores need it', async () => {
+  const started: number[] = [];
+  for (const actions of [['rotate'], ['rotate', 'appearance']] as const) {
+    const { driver, rpc, host } = makeDevice();
+    rpc.on('setOrientation', () => ({ success: true, orientation: 'Landscape' }));
+    await driver.start();
+    for (const action of actions) await driver.perform(action === 'rotate' ? { type: 'rotate', orientation: 'landscape' } : { type: 'set_appearance', mode: 'dark' });
+    const before = spawned(host, 'xcodebuild').length;
+    let broken = false;
+    const lose = (): never => { broken = true; throw lostDriver(); };
+    // Every runner started from then on is lost too.
+    rpc.on('getDriverInfo', () => (broken ? lose() : { success: true, protocolVersion: 'apollo.driver/1', platform: 'ios', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: UDID }));
+    rpc.on('setOrientation', lose);
+    rpc.on('setAppearance', lose);
+    await assert.rejects(driver.dispose(), /restore orientation: /);
+    started.push(spawned(host, 'xcodebuild').length - before);
+  }
+  assert.ok(started[0]! > 0, 'it was tried');
+  assert.equal(started[1], started[0]);
+});
+
+test('a second Ctrl-C ends the wait for a runner that hangs, releases the rest and says what stayed changed', async () => {
+  type Hang = 'getDriverInfo' | 'setOrientation' | 'setAppearance';
+  const cases: { name: string; hung: Hang[]; fails?: boolean; releasing?: boolean; said: RegExp[] }[] = [
+    { name: 'nothing answers', hung: ['getDriverInfo', 'setOrientation', 'setAppearance'], said: [/restore orientation: left changed/, /restore appearance: left changed/] },
+    { name: 'the first restore hangs', hung: ['setOrientation', 'setAppearance'], said: [/restore orientation: not finished/, /restore appearance: left changed/] },
+    { name: 'the second hangs after the first failed', hung: ['setAppearance'], fails: true, said: [/restore orientation: .*no such luck/, /restore appearance: not finished/] },
+    { name: 'a release is restoring', hung: ['setOrientation', 'setAppearance'], releasing: true, said: [/restore orientation: not finished/, /restore appearance: left changed/] },
+  ];
+  for (const c of cases) {
+    const said: string[] = [];
+    const signals = new SignalCleanup(new EventEmitter() as unknown as NodeJS.Process, () => {}, 20_000, (m) => said.push(m));
+    const { driver, rpc, host, tempRoot } = makeDevice({ signals });
+    // A hung call ends only when the connection is dropped, as the runner's stop does.
+    const waiting: ((e: Error) => void)[] = [];
+    const hang = () => new Promise<never>((_, reject) => { waiting.push(reject); });
+    const close = rpc.close.bind(rpc);
+    rpc.close = () => { close(); for (const reject of waiting.splice(0)) reject(Object.assign(new Error('dropped'), { code: 14 })); };
+    await driver.start();
+    await driver.perform({ type: 'set_appearance', mode: 'dark' });
+    await driver.perform({ type: 'rotate', orientation: 'landscape' });
+    const before = rpc.calls.length;
+    if (c.fails) rpc.on('setOrientation', () => { throw new Error('no such luck'); });
+    for (const method of c.hung) rpc.on(method, hang);
+    const released = c.releasing ? driver.dispose().catch(() => undefined) : undefined;
+    let handled: Promise<void> | undefined;
+    if (!c.releasing) handled = signals.handle('SIGINT');
+    await new Promise((r) => setTimeout(r, 50));
+    signals.hurry();
+    handled ??= signals.handle('SIGINT');
+    let timer: NodeJS.Timeout | undefined;
+    const ended = await Promise.race([handled.then(() => 'ended'), new Promise((r) => { timer = setTimeout(r, 1_800, 'still waiting'); })]);
+    clearTimeout(timer);
+    assert.equal(ended, 'ended', c.name);
+    for (const expected of c.said) assert.match(said.join('\n'), expected, c.name);
+    // One signal can be what hurries a cleanup (the MCP server after stdin closed): none is counted.
+    assert.doesNotMatch(said.join('\n'), /second signal/, c.name);
+    // Nothing more is tried on a driver that was given up.
+    const tried = rpc.calls.slice(before).filter((call) => call.method === 'setAppearance').length;
+    assert.equal(tried, c.said.some((e) => e.source.includes('appearance: left changed')) ? 0 : 1, c.name);
+    assert.deepEqual(readdirSync(tempRoot), [], c.name);
+    assert.ok(host.spawned.every((child) => child.hasExited()), c.name);
+    await (released ?? driver.dispose().catch(() => undefined));
+  }
+});
+
+test('a restore about to finish is not cut by a second Ctrl-C', async () => {
+  const said: string[] = [];
+  const signals = new SignalCleanup(new EventEmitter() as unknown as NodeJS.Process, () => {}, 20_000, (m) => said.push(m));
+  const { driver, rpc } = makeDevice({ signals });
+  await driver.start();
+  await driver.perform({ type: 'set_appearance', mode: 'dark' });
+  await driver.perform({ type: 'rotate', orientation: 'landscape' });
+  const before = rpc.calls.length;
+  rpc.on('setOrientation', () => new Promise((r) => setTimeout(r, 200, { success: true, orientation: 'Portrait' })));
+  signals.hurry();
+  await signals.handle('SIGINT');
+  assert.deepEqual(rpc.calls.slice(before).map((c) => c.method).filter((m) => m.startsWith('set')), ['setOrientation', 'setAppearance']);
+  assert.deepEqual(said, []);
+  await driver.dispose();
+});
+
+test('a second Ctrl-C kills a runner that ignores SIGTERM before the process exits', async () => {
+  const signals = new SignalCleanup(new EventEmitter() as unknown as NodeJS.Process, () => {}, 20_000, () => {});
+  const { driver, host, state } = makeDevice({ signals });
+  await driver.start();
+  for (const child of host.spawned) child.ignoresSigterm = true;
+  state.processes = [{ processIdentifier: 777, executable: RUNNER_URL + 'apollo-ios-test-Runner' }];
+  const handled = signals.handle('SIGINT');
+  await new Promise((r) => setTimeout(r, 50));
+  signals.hurry();
+  let timer: NodeJS.Timeout | undefined;
+  const ended = await Promise.race([handled.then(() => 'ended'), new Promise((r) => { timer = setTimeout(r, 1_500, 'still waiting'); })]);
+  clearTimeout(timer);
+  assert.equal(ended, 'ended');
+  for (const child of host.spawned) assert.deepEqual(child.signals, ['SIGTERM', 'SIGKILL'], child.file);
+  assert.ok(state.calls.some((c) => c.includes('terminate') && c.at(-1) === '777'), 'the runner on the phone is ended too');
+  await driver.dispose().catch(() => undefined);
+});
+
+test('the log stream of a phone is killed before a second signal ends the process', async () => {
+  const { driver, host, sig, tempRoot } = makeDevice();
+  await driver.start();
+  await driver.startLogCapture(join(tempRoot, 'device.log'));
+  sig.signals.killNow();
+  assert.deepEqual(host.spawned.filter((child) => !child.hasExited()).map((child) => child.file), []);
+  await driver.dispose().catch(() => undefined);
+});
+
+test('an install after a launch the caller gave up on waits for the new runner', async () => {
+  const { driver, rpc, host } = makeDevice();
+  await driver.start();
+  const app = join(testTempDir('apollo-devapp-'), 'Example.app');
+  mkdirSync(app);
+  writeFileSync(join(app, 'Info.plist'), makeXmlPlist({ CFBundleIdentifier: 'com.example.app', CFBundleSupportedPlatforms: ['iPhoneOS'], DTPlatformName: 'iphoneos', MinimumOSVersion: '17.0', CFBundleShortVersionString: '1.0' }));
+  const runners = spawned(host, 'xcodebuild').length;
+  const abort = new AbortController();
+  rpc.on('launchApp', (_req, opts) => new Promise<never>((_, reject) => {
+    opts?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('1 CANCELLED: Cancelled on client'), { code: 1 })), { once: true });
+    abort.abort(new Error('cancelled'));
+  }));
+  // XCTest keeps the runner inside the launch: it answers nothing until another one is up.
+  const held = (): void => { if (spawned(host, 'xcodebuild').length === runners) throw Object.assign(new Error('4 DEADLINE_EXCEEDED'), { code: 4 }); };
+  rpc.on('getDriverInfo', () => { held(); return { success: true, protocolVersion: 'apollo.driver/1', platform: 'ios', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: UDID }; });
+  rpc.on('updateAppIds', () => { held(); return { success: true }; });
+  await assert.rejects(driver.perform({ type: 'launch_app', appId: 'com.example.app' }, abort.signal));
+  await driver.installApp(app);
+  assert.equal(spawned(host, 'xcodebuild').length, runners + 1);
+  await driver.dispose();
 });

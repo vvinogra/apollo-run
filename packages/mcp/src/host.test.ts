@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from
 import * as http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { FakeApp, loginApp, reply, SHOP_APP, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
 import { parseHierarchy, type DeviceInfo, type Driver, type Observation, type UiNode } from '@apollo-run/devices';
 import { findWorkspace } from '@apollo-run/spec';
@@ -594,6 +595,22 @@ test('host-agent: a call that does not finish in time is cancelled; the next wai
   await call(w2, 'release_device', { session: s2 });
   assert.deepEqual(w2.resets, [app2]);
   finish2();
+});
+
+test('host-agent: a call that launches an app is given longer than the launch itself, so the driver can recover', async (t) => {
+  const w = await world(t, {}, { host: { callTimeoutMs: 100, pendingWaitMs: 50 } });
+  const session = await acquire(w);
+  await call(w, 'observe_device', { session, includeScreenshot: false });
+  const app = w.drivers[0]!;
+  const perform = app.perform.bind(app);
+  // As a driver whose own launch limit has to pass before it can stop the app and restart.
+  app.perform = async (action, signal) => {
+    if (action.type === 'launch_app') await new Promise((resolve) => setTimeout(resolve, 300));
+    return perform(action, signal);
+  };
+  const launched = await call<Acted>(w, 'act_on_device', { session, action: { type: 'launch_app', appId: SHOP_APP } });
+  assert.deepEqual(launched.out.performed, [`launch_app appId="${SHOP_APP}"`]);
+  await call(w, 'release_device', { session });
 });
 
 test('host-agent: an acquire cancelled while the device is being leased gives the device back', async (t) => {
@@ -1835,6 +1852,41 @@ test('get_network_requests: when mitmdump dies, the next act_on_device resets th
 
 // ---- install_app (appolo-q7y.5) ----
 
+test('host-agent: install_app sends progress while the build installs, and none to a call that did not ask', async (t) => {
+  const w = await world(t, { '.apollo/env/dev.yaml': APP_ENV, 'build/app.apk': 'apk' }, {
+    host: { progressMs: 50 },
+    driver: (app) => Object.assign(app, {
+      installApp: async (_file: string, o: { expectedAppId?: string }) => {
+        await delay(600);
+        return { appId: o.expectedAppId! };
+      },
+    }),
+  });
+  const session = await acquire(w);
+  const progress: { progress: number; message?: string }[] = [];
+  // A client whose own limit is shorter than the install, and which starts it again at each notification.
+  const result = await w.client.callTool(
+    { name: 'install_app', arguments: { session, file: 'build/app.apk' } },
+    { onprogress: (p) => { progress.push(p); }, timeout: 500, resetTimeoutOnProgress: true },
+  );
+  assert.equal(result.isError, undefined, result.isError ? text(result) : '');
+  assert.ok(progress.every((p, i) => i === 0 || p.progress > progress[i - 1]!.progress), 'progress only grows');
+  assert.ok(progress.some((p) => /^installing the app on emulator-5554 \(\d+ s\)$/.test(p.message ?? '')), progress[0]?.message);
+  assert.ok(progress.some((p) => p.message?.startsWith('launching the app')));
+  const seen = progress.length;
+  await delay(150);
+  assert.equal(progress.length, seen, 'none after the call returned');
+  const notified: string[] = [];
+  const transport = w.client.transport!;
+  const receive = transport.onmessage!.bind(transport);
+  transport.onmessage = (message, extra) => {
+    if ('method' in message) notified.push(message.method);
+    receive(message, extra);
+  };
+  await call(w, 'install_app', { session, file: 'build/app.apk' });
+  assert.deepEqual(notified.filter((m) => m === 'notifications/progress'), []);
+});
+
 test('install_app: installs a workspace build or the env app_file as the session app, then launches it; paths and clearState are guarded', async (t) => {
   const installs: { file: string; expectedAppId: string | undefined }[] = [];
   const w = await world(t, { '.apollo/env/dev.yaml': `${APP_ENV}app_file:\n  android: ../../build/app.apk\n`, 'build/app.apk': 'apk', 'build/other.apk': 'apk' }, {
@@ -1876,8 +1928,10 @@ test('host-agent: acquire_device waits as long as a driver of the device may tak
     { id: 'phone-1', platform: 'ios', kind: 'physical', name: 'iPhone', osVersion: '18.2', state: 'ready' },
   ];
   const files = { '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n' };
-  // Every limit anything sets, so the acquire's own can be found among them.
+  // Every limit anything sets: the wait's own is set before the pool leases, the driver's once it holds a device.
   const limits: number[] = [];
+  let waited = 0;
+  const beforeLease = async (): Promise<void> => { waited = Math.max(...limits); };
   const timeout = AbortSignal.timeout.bind(AbortSignal);
   t.mock.method(AbortSignal, 'timeout', (ms: number) => (limits.push(ms), timeout(ms)));
   const acquiring = async (w: Awaited<ReturnType<typeof world>>, device: 'emulator-5554' | 'sim-1' | 'phone-1'): Promise<number> => {
@@ -1885,17 +1939,156 @@ test('host-agent: acquire_device waits as long as a driver of the device may tak
     const session = await acquire(w, { app: SHOP_APP, device });
     const longest = Math.max(...limits);
     await call(w, 'release_device', { session });
+    assert.equal(waited, 180_000, `${device} is waited for no longer than this`);
     return longest;
   };
-  const byDefault = await world(t, files, { devices, env: { PATH: process.env.PATH ?? '' } });
+  const byDefault = await world(t, files, { devices, beforeLease, env: { PATH: process.env.PATH ?? '' } });
   assert.equal(await acquiring(byDefault, 'emulator-5554'), 180_000);
   // 180 s and the 300 s the simulator driver waits for simctl to launch its runner.
   assert.equal(await acquiring(byDefault, 'sim-1'), 480_000);
   assert.equal(await acquiring(byDefault, 'phone-1'), 180_000, 'a real iPhone launches no simulator runner');
-  const slow = await world(t, files, { devices, env: { PATH: process.env.PATH ?? '', APOLLO_READINESS_TIMEOUT_MS: '400000' } });
+  const slow = await world(t, files, { devices, beforeLease, env: { PATH: process.env.PATH ?? '', APOLLO_READINESS_TIMEOUT_MS: '400000' } });
   assert.equal(await acquiring(slow, 'emulator-5554'), 520_000);
   assert.equal(await acquiring(slow, 'sim-1'), 920_000);
   // A budget no timer can hold is cut to the longest one can, not turned into an immediate refusal.
-  const endless = await world(t, files, { devices, env: { PATH: process.env.PATH ?? '', APOLLO_READINESS_TIMEOUT_MS: '99999999999' } });
+  const endless = await world(t, files, { devices, beforeLease, env: { PATH: process.env.PATH ?? '', APOLLO_READINESS_TIMEOUT_MS: '99999999999' } });
   assert.equal(await acquiring(endless, 'sim-1'), 2_147_483_647);
+});
+
+test('host-agent: the limit on a driver\'s start begins when the device is held, not when the wait for it began', async (t) => {
+  const slowly = (ms: number) => (signal?: AbortSignal): Promise<void> => delay(ms, undefined, { signal });
+  // The wait and the start each fit their limit; together they are longer than either.
+  const limits = { acquireTimeoutMs: 1_000, startTimeoutMs: 1_000 };
+  const fits = await world(t, {}, { host: limits, beforeLease: slowly(700), beforeStart: slowly(700) });
+  await call(fits, 'release_device', { session: await acquire(fits) });
+  const locked = await world(t, {}, { host: limits, beforeLease: slowly(30_000) });
+  await refused(locked, 'acquire_device', { app: SHOP_APP }, /no device was leased within 1 s/);
+  const stuck = await world(t, {}, { host: limits, beforeStart: slowly(30_000) });
+  await refused(stuck, 'acquire_device', { app: SHOP_APP }, /the driver of emulator-5554 did not start within 1 s/);
+});
+
+test('host-agent: acquire_device sends progress while it waits for a device and while its driver starts', async (t) => {
+  const w = await world(t, {}, { host: { progressMs: 50 }, beforeLease: () => delay(600), beforeStart: () => delay(600) });
+  const progress: { progress: number; message?: string }[] = [];
+  // A client whose own limit is shorter than the start, and which starts it again at each notification.
+  const result = await w.client.callTool(
+    { name: 'acquire_device', arguments: { platform: 'android', app: SHOP_APP } },
+    { onprogress: (p) => { progress.push(p); }, timeout: 500, resetTimeoutOnProgress: true },
+  );
+  assert.equal(result.isError, undefined, result.isError ? text(result) : '');
+  assert.ok(progress.every((p, i) => i === 0 || p.progress > progress[i - 1]!.progress), 'progress only grows');
+  assert.ok(progress.some((p) => /waiting for a device \(\d+ s\)/.test(p.message ?? '')), progress[0]?.message);
+  // The seconds are the step's own: the start has only just begun, however long the wait was.
+  assert.equal(progress.find((p) => p.message?.startsWith('starting'))?.message, 'starting the driver of emulator-5554 (0 s)');
+  const seen = progress.length;
+  await delay(150);
+  assert.equal(progress.length, seen, 'none after the call returned');
+});
+
+test('host-agent: acquire_device sends no progress to a call that did not ask for it', async (t) => {
+  const w = await world(t, {}, { host: { progressMs: 20 }, beforeStart: () => delay(100) });
+  const notified: string[] = [];
+  const transport = w.client.transport!;
+  const receive = transport.onmessage!.bind(transport);
+  transport.onmessage = (message, extra) => {
+    if ('method' in message) notified.push(message.method);
+    receive(message, extra);
+  };
+  await call(w, 'release_device', { session: await acquire(w) });
+  assert.deepEqual(notified.filter((m) => m === 'notifications/progress'), []);
+  // The same observer sees them when the call asks.
+  await w.client.callTool({ name: 'acquire_device', arguments: { app: SHOP_APP } }, { onprogress: () => undefined });
+  assert.ok(notified.includes('notifications/progress'));
+});
+
+test('host-agent: a driver that takes 230 s to start is leased on an iOS simulator, and refused on a device with no runner launch', async (t) => {
+  const devices: DeviceInfo[] = [
+    { id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' },
+    { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' },
+  ];
+  const files = { '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n' };
+  // A thousand times faster: the acquire's own limit and the start both count in milliseconds.
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => timeout(ms >= 180_000 ? ms / 1000 : ms));
+  const start = (signal?: AbortSignal): Promise<void> => delay(230, undefined, { signal });
+  const w = await world(t, files, { devices, env: { PATH: process.env.PATH ?? '' }, beforeStart: start });
+  const session = await acquire(w, { app: SHOP_APP, device: 'sim-1' });
+  await call(w, 'release_device', { session });
+  await refused(w, 'acquire_device', { app: SHOP_APP, device: 'emulator-5554' }, /the driver of emulator-5554 did not start within 180 s/);
+});
+
+test('host-agent: a device behind an adb server on another computer is not listed as ready, and a reachable one is preferred', async (t) => {
+  const far = { id: 'emulator-5554', platform: 'android' as const, kind: 'emulator' as const, name: 'Pixel', osVersion: '14', state: 'ready' as const, remoteAdbHost: '10.0.0.2' };
+  const near = { id: 'SIM-1', platform: 'ios' as const, kind: 'simulator' as const, name: 'iPhone', osVersion: '18', state: 'ready' as const };
+  const w = await world(t, { '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n' }, { devices: [far, near] });
+  const listed = await call<{ devices: { id: string; state: string; stateReason: string | null }[] }>(w, 'list_devices', {});
+  assert.deepEqual(listed.out.devices.map((d) => [d.id, d.state]), [['emulator-5554', 'needs_action'], ['SIM-1', 'ready']]);
+  assert.match(listed.out.devices[0]!.stateReason ?? '', /another computer \(10\.0\.0\.2\).*cannot drive.*`adb forward`.*localhost/s);
+  assert.equal(listed.out.devices[1]!.stateReason, null);
+  const picked = await call<{ device: { id: string } }>(w, 'acquire_device', {});
+  assert.equal(picked.out.device.id, 'SIM-1');
+});
+
+test('host-agent: list_devices does not call a device of a tunneled adb server ready', async (t) => {
+  const w = await world(t, {}, { tunneled: true });
+  const listed = await call<{ devices: { state: string; stateReason: string | null }[] }>(w, 'list_devices', {});
+  assert.deepEqual(listed.out.devices.map((d) => d.state), ['needs_action']);
+  assert.match(listed.out.devices[0]!.stateReason ?? '', /tunnel.*cannot drive.*Run apollo-run there/s);
+});
+
+const REMOTE: DeviceInfo = { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready', remoteAdbHost: '192.0.2.2' };
+
+test('host-agent: acquire_device waits for a booting device rather than take a remote server\'s ready one, as a run does', async (t) => {
+  const near: DeviceInfo = { id: 'emulator-5556', platform: 'android', kind: 'emulator', name: 'Pixel 2', osVersion: '14', state: 'booting' };
+  // The pool waits for it to boot; here it has once the pool looks.
+  const w = await world(t, {}, { devices: [REMOTE, near], beforeLease: async () => { near.state = 'ready'; } });
+  const got = await call<{ device: { id: string } }>(w, 'acquire_device', { app: SHOP_APP });
+  assert.equal(got.out.device.id, 'emulator-5556');
+});
+
+test('host-agent: a remote server\'s device is no free one while a run uses a nearer one', async (t) => {
+  const near: DeviceInfo = { id: 'emulator-5556', platform: 'android', kind: 'emulator', name: 'Pixel 2', osVersion: '14', state: 'ready' };
+  const w = await world(t, { '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n' }, { devices: [REMOTE, near], scripts: { a: ['hang'] } });
+  const { out: run } = await call<{ runId: string }>(w, 'run_tests', { tests: ['a.yaml'] });
+  await until('the run to lease its device', () => w.drivers.length === 1);
+  assert.equal(w.drivers[0]!.device.id, 'emulator-5556');
+  await refused(w, 'acquire_device', { app: SHOP_APP }, /^busy: device emulator-5556 is in use by a run of this server/);
+  // Named, it is still tried.
+  const { out } = await call<{ device: { id: string } }>(w, 'acquire_device', { app: SHOP_APP, device: 'emulator-5554' });
+  assert.equal(out.device.id, 'emulator-5554');
+  await call(w, 'stop_run', { runId: run.runId });
+  await call(w, 'get_run', { runId: run.runId, waitS: 10 });
+});
+
+test('host-agent: the busy refusal does not call a remote server\'s free device busy', async (t) => {
+  const near = (id: string): DeviceInfo => ({ id, platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' });
+  const files = { '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n', '.apollo/tests/b.yaml': 'name: B\nsteps:\n  - Tap Next\n' };
+  const w = await world(t, files, { devices: [REMOTE, near('emulator-5556'), near('emulator-5558')], scripts: { a: ['hang'], b: ['hang'] } });
+  const { out: run } = await call<{ runId: string }>(w, 'run_tests', { tests: ['a.yaml', 'b.yaml'], shards: 2 });
+  await until('the run to lease both nearer devices', () => w.drivers.length === 2);
+  await refused(w, 'acquire_device', { app: SHOP_APP }, /^busy: every usable matching device not behind a remote adb server \(emulator-5556, emulator-5558\) is in use/);
+  await call(w, 'stop_run', { runId: run.runId });
+  await call(w, 'get_run', { runId: run.runId, waitS: 10 });
+});
+
+test('host-agent: a run is refused when only a remote server\'s device is left beside the held one, as it would wait for that one', async (t) => {
+  const sim: DeviceInfo = { id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' };
+  const files = { '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n', '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n' };
+  const w = await world(t, files, { devices: [REMOTE, sim] });
+  const session = await acquire(w, { app: SHOP_APP, platform: 'ios' });
+  await refused(w, 'run_tests', { tests: ['a.yaml'] }, new RegExp(`the only device not behind a remote adb server, sim-1, is held by host session ${session} .*release_device`));
+  assert.equal(w.drivers.length, 1, 'no run leased a device');
+});
+
+test('host-agent: acquire_device still tries a device behind a server that counts as remote, as its name may reach this computer', async (t) => {
+  const far = { id: 'emulator-5554', platform: 'android' as const, kind: 'emulator' as const, name: 'Pixel', osVersion: '14', state: 'ready' as const, remoteAdbHost: 'my-mac.local' };
+  const w = await world(t, {}, { devices: [far] });
+  for (const args of [{}, { device: 'emulator-5554' }]) {
+    const got = await call<{ session: string; device: { id: string } }>(w, 'acquire_device', args);
+    assert.equal(got.out.device.id, 'emulator-5554');
+    // Its session drives it, so it was reached: not called undrivable meanwhile.
+    const listed = await call<{ devices: { state: string; stateReason: string | null; inUse: string | null }[] }>(w, 'list_devices', {});
+    assert.deepEqual(listed.out.devices.map((d) => [d.state, d.stateReason, d.inUse]), [['ready', null, 'host']]);
+    await call(w, 'release_device', { session: got.out.session });
+  }
 });

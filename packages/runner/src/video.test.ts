@@ -324,6 +324,20 @@ test('a recorder that does not answer: each call is bounded, a warning, the test
   }
 });
 
+test('a recording that takes 52 s to stop, the most a driver takes, keeps its video by default', async (t) => {
+  const h = await harness([tap(), done()]);
+  t.after(() => cleanup(h));
+  h.driver.record = 'ok';
+  const stop = h.driver.stopRecording.bind(h.driver);
+  h.driver.stopRecording = () => new Promise((resolve, reject) => { h.clock.setTimeout(() => { stop().then(resolve, reject); }, 52_000); });
+  const input = h.input();
+  delete input.recordingTimeoutMs;
+  const r = await driveClock(h.clock, runTest(input), 1_000);
+  assert.equal(r.status, 'passed', r.message);
+  assert.deepEqual(ofType(h.events, 'recording'), []);
+  assert.equal(ofType(h.events, 'video').length, 1);
+});
+
 test('a start that does not answer never fails the test: the test\'s timeout clock is paused while it waits; a cancel stops the wait', async (t) => {
   // The start takes longer than the whole test may: still a warning only.
   const h = await harness([tap(), done()], compiled({ timeout_s: 1 }));

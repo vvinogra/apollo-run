@@ -1,10 +1,11 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { adbShellArgs } from '@apollo-run/security';
 import { AndroidDriver } from '../android/AndroidDriver.js';
 import type { Driver, Observation, UiNode } from '../types.js';
+import { deviceAdb, rerunAfterSystemRelaunch } from '../testing/relaunch.js';
 
 /**
  * On-device tests against the sample app (drivers/android/sample). Skipped unless both are set:
@@ -18,6 +19,21 @@ const sampleApk = process.env['APOLLO_SAMPLE_APK'];
 const skip = !(serial && sampleApk) && 'set APOLLO_SMOKE_ANDROID=<serial> and APOLLO_SAMPLE_APK=<path>';
 
 const run = promisify(execFile);
+
+/** `body`, run once more when the system relaunched the sample app under it (see relaunch.ts). */
+function unrelaunched(t: TestContext, body: () => Promise<void>): Promise<void> {
+  return rerunAfterSystemRelaunch(t, deviceAdb(serial!), SAMPLE, body);
+}
+
+/** A test of what the sample app shows after something is done to it. */
+function appTest(name: string, body: (t: TestContext) => Promise<void>): void {
+  void test(name, { skip }, (t) => unrelaunched(t, () => body(t)));
+}
+
+/** A subtest of that kind: the rerun is of the subtest, which starts the app itself. */
+function appSubtest(t: TestContext, name: string, body: () => Promise<void>): Promise<void> {
+  return t.test(name, (s) => unrelaunched(s, body));
+}
 
 /** The node with this resource id (the driver strips the `package:id/` prefix). */
 function byId(obs: Observation, id: string): UiNode {
@@ -75,7 +91,7 @@ async function inputLog(): Promise<string> {
   ].join('\n---\n');
 }
 
-test('sample app on Android: launch, read the screen, type and tap', { skip }, async () => {
+appTest('sample app on Android: launch, read the screen, type and tap', async () => {
   await run('adb', ['-s', serial!, 'install', '-r', '-g', sampleApk!]);
   const driver = await new AndroidDriver({
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
@@ -157,7 +173,7 @@ async function keyboardShown(): Promise<boolean> {
   return /mInputShown=true/.test(stdout);
 }
 
-test('sample app on Android: input_text with clear replaces the text while the keyboard is up', { skip }, async () => {
+appTest('sample app on Android: input_text with clear replaces the text while the keyboard is up', async () => {
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
@@ -197,7 +213,7 @@ async function startSampleWith(...extras: string[]): Promise<void> {
   await run('adb', ['-s', serial!, ...start], { timeout: 120_000 });
 }
 
-test('sample app on Android: a key lost in the middle of input_text is put right', { skip }, async () => {
+appTest('sample app on Android: a key lost in the middle of input_text is put right', async () => {
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
@@ -218,7 +234,7 @@ test('sample app on Android: a key lost in the middle of input_text is put right
   }
 });
 
-test('sample app on Android: characters a field refuses are not forced into it', { skip }, async () => {
+appTest('sample app on Android: characters a field refuses are not forced into it', async () => {
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
@@ -263,27 +279,27 @@ async function sampleDriver(): Promise<Driver> {
 test('sample app on Android: input_text types over a default the field puts back, keeping its key rules', { skip }, async (t) => {
   const driver = await sampleDriver();
   try {
-    await t.test('with clear', async () => {
+    await appSubtest(t, 'with clear', async () => {
       await tapField(driver, 'email', 'refill');
       await driver.perform({ type: 'input_text', text: 'qa@example.com', clear: true });
       await assertText(driver, 'email', 'qa@example.com');
     });
-    await t.test('with clear, into a field that refuses a character', async () => {
+    await appSubtest(t, 'with clear, into a field that refuses a character', async () => {
       await tapField(driver, 'email', 'refill', 'refuse_a');
       await driver.perform({ type: 'input_text', text: 'qa@example.com', clear: true });
       await assertText(driver, 'email', 'q@exmple.com');
     });
-    await t.test('when the default appears as the field is emptied to type again', async () => {
+    await appSubtest(t, 'when the default appears as the field is emptied to type again', async () => {
       await tapField(driver, 'email', 'refill', 'refuse_a');
       await driver.perform({ type: 'input_text', text: 'qa@example.com' });
       await assertText(driver, 'email', 'q@exmple.com');
     });
-    await t.test('with clear, a prefix that comes back over the first key', async () => {
+    await appSubtest(t, 'with clear, a prefix that comes back over the first key', async () => {
       await tapField(driver, 'email', 'prefix');
       await driver.perform({ type: 'input_text', text: '5551234', clear: true });
       await assertText(driver, 'email', '+1 5551234');
     });
-    await t.test('after a lost key', async () => {
+    await appSubtest(t, 'after a lost key', async () => {
       await tapField(driver, 'email', 'lose_a_key', 'refill');
       await driver.perform({ type: 'input_text', text: 'qa@example.com' });
       await assertText(driver, 'email', 'qa@example.com');
@@ -297,17 +313,17 @@ test('sample app on Android: input_text types over a default the field puts back
 test('sample app on Android: input_text is not a success when no key arrived', { skip }, async (t) => {
   const driver = await sampleDriver();
   try {
-    await t.test('the keys of the first try are lost', async () => {
+    await appSubtest(t, 'the keys of the first try are lost', async () => {
       await tapField(driver, 'email', 'lose_first_try');
       await driver.perform({ type: 'input_text', text: 'qa@example.com' });
       await assertText(driver, 'email', 'qa@example.com');
       await assertText(driver, 'status', 'A key was lost');
     });
-    await t.test('a field no key reaches fails', async () => {
+    await appSubtest(t, 'a field no key reaches fails', async () => {
       await tapField(driver, 'email', 'deaf');
       await assert.rejects(driver.perform({ type: 'input_text', text: 'qa@example.com' }), /none of the 14 characters typed reached the field/);
     });
-    await t.test('a field that submits and empties itself is typed into once', async () => {
+    await appSubtest(t, 'a field that submits and empties itself is typed into once', async () => {
       await tapField(driver, 'code', 'auto_submit');
       await driver.perform({ type: 'input_text', text: '123456' });
       await assertText(driver, 'status', 'Submitted 1');
@@ -320,23 +336,27 @@ test('sample app on Android: input_text is not a success when no key arrived', {
 test('sample app on Android: a lost key is put right in a field that holds text, and in a password field', { skip }, async (t) => {
   const driver = await sampleDriver();
   try {
-    await t.test('a field with text', async () => {
+    await appSubtest(t, 'a field with text', async () => {
       await tapField(driver, 'email', 'prefilled', 'lose_a_key');
       await driver.perform({ type: 'input_text', text: 'example.com' });
       await assertText(driver, 'email', 'me@example.com');
       await assertText(driver, 'status', 'A key was lost');
     });
-    await t.test('a field with text keeps its key rules', async () => {
+    await appSubtest(t, 'a field with text keeps its key rules', async () => {
       await tapField(driver, 'email', 'prefilled', 'refuse_a');
       await driver.perform({ type: 'input_text', text: 'qa' });
       await assertText(driver, 'email', 'me@q');
     });
-    await t.test('a password field', async () => {
+    await appSubtest(t, 'a password field', async () => {
       await tapField(driver, 'email', 'password', 'lose_a_key');
       await driver.perform({ type: 'input_text', text: 's3cretpw' });
       const obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'sign_in'));
       await driver.perform({ type: 'tap', target: centre(byId(obs, 'sign_in')) });
       await assertText(driver, 'status', 'Welcome, s3cretpw');
+    });
+    await appSubtest(t, 'a password field whose first try arrives with the second', async () => {
+      await tapField(driver, 'email', 'password', 'late_first_try');
+      await assert.rejects(driver.perform({ type: 'input_text', text: 's3cretpw' }), /16 characters arrived for the 8 typed: they were typed twice/);
     });
   } finally {
     await driver.dispose();
@@ -351,10 +371,10 @@ test('sample app on Android: input_text with clear keeps the first key over a pr
     await assertText(driver, 'email', shown);
   };
   try {
-    await t.test('a prefix whose field formats what follows', () => cleared('5551234567', '+1 (555) 123-4567', 'prefix', 'mask'));
-    await t.test('a text that starts with the prefix', () => cleared('+1 5551234', '+1 5551234', 'prefix'));
-    await t.test('a default that rejects the first key is typed over, not after', () => cleared('25', '105', 'minimum'));
-    await t.test('a default that cannot be selected, in a field that upper-cases', async () => {
+    await appSubtest(t, 'a prefix whose field formats what follows', () => cleared('5551234567', '+1 (555) 123-4567', 'prefix', 'mask'));
+    await appSubtest(t, 'a text that starts with the prefix', () => cleared('+1 5551234', '+1 5551234', 'prefix'));
+    await appSubtest(t, 'a default that rejects the first key is typed over, not after', () => cleared('25', '105', 'minimum'));
+    await appSubtest(t, 'a default that cannot be selected, in a field that upper-cases', async () => {
       await tapField(driver, 'email', 'refill', 'no_select', 'all_caps');
       await assert.rejects(driver.perform({ type: 'input_text', text: 'abc', clear: true }), /the text was typed next to it/);
     });
@@ -366,13 +386,13 @@ test('sample app on Android: input_text with clear keeps the first key over a pr
 test('sample app on Android: input_text does not send a message or make a tag twice', { skip }, async (t) => {
   const driver = await sampleDriver();
   try {
-    await t.test('a field that sends at a line break', async () => {
+    await appSubtest(t, 'a field that sends at a line break', async () => {
       await tapField(driver, 'email', 'composer');
       await driver.perform({ type: 'input_text', text: 'hello\nworld' });
       await assertText(driver, 'email', 'world');
       await assertText(driver, 'status', 'Sent 1');
     });
-    await t.test('a field that makes a tag at a comma', async () => {
+    await appSubtest(t, 'a field that makes a tag at a comma', async () => {
       await tapField(driver, 'email', 'tags');
       await driver.perform({ type: 'input_text', text: 'red,green' });
       await assertText(driver, 'email', 'green');
@@ -383,7 +403,7 @@ test('sample app on Android: input_text does not send a message or make a tag tw
   }
 });
 
-test('sample app on Android: a field that strips spaces keeps its text after a lost key', { skip }, async () => {
+appTest('sample app on Android: a field that strips spaces keeps its text after a lost key', async () => {
   const driver = await sampleDriver();
   try {
     await tapField(driver, 'email', 'no_spaces', 'lose_a_key');
@@ -396,7 +416,7 @@ test('sample app on Android: a field that strips spaces keeps its text after a l
 });
 
 // The first key gives the first field focus, and that field then loses the next one.
-test('sample app on Android: input_text with no field focused is checked in the field that takes focus', { skip }, async () => {
+appTest('sample app on Android: input_text with no field focused is checked in the field that takes focus', async () => {
   const driver = await sampleDriver();
   try {
     // A touch puts the device in touch mode, where a screen that opens gives no field focus by itself.
@@ -410,28 +430,57 @@ test('sample app on Android: input_text with no field focused is checked in the 
   }
 });
 
+// Nothing on the screen can take the keys, and the field's own text is not what was typed.
+appTest('sample app on Android: input_text with no field focused fails when nothing takes it, or a field with text loses a key', async () => {
+  const driver = await sampleDriver();
+  try {
+    await tapField(driver, 'status', 'no_focus');
+    await startSampleWith('no_focus');
+    await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
+    await assert.rejects(driver.perform({ type: 'input_text', text: 'qa@example.com' }), /reached a field, and the screen did not change/);
+
+    // A screen that takes the keys itself, as a game does: no field shows the text, and the action says so.
+    await startSampleWith('draws_keys');
+    await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
+    assert.deepEqual(
+      await driver.perform({ type: 'input_text', text: '123' }),
+      { note: 'no field was seen to hold the text as typed: check that the input had an effect' },
+    );
+    await assertText(driver, 'status', 'Keys: 3');
+
+    // The keys above left touch mode: a touch brings it back, or the next screen gives a field focus by itself.
+    await tapField(driver, 'status', 'prefilled');
+    await startSampleWith('prefilled', 'lose_a_key');
+    const obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
+    assert.ok(!byId(obs, 'email').focused, 'no field has focus before typing');
+    await assert.rejects(driver.perform({ type: 'input_text', text: 'qa@example.com' }), /13 of the 14 characters arrived in a field that took focus/);
+  } finally {
+    await driver.dispose();
+  }
+});
+
 test('sample app on Android: input_text judges line breaks, separators and filtered characters', { skip }, async (t) => {
   const driver = await sampleDriver();
   try {
-    await t.test('a field that drops characters of a text with a line break', async () => {
+    await appSubtest(t, 'a field that drops characters of a text with a line break', async () => {
       await tapField(driver, 'email', 'digits');
       await driver.perform({ type: 'input_text', text: '1,000\n' });
       await assertText(driver, 'email', '1000');
     });
-    await t.test('a lost space at the start', async () => {
+    await appSubtest(t, 'a lost space at the start', async () => {
       await tapField(driver, 'email', 'lose_a_space');
       await driver.perform({ type: 'input_text', text: 'hello' });
       await driver.perform({ type: 'input_text', text: ' world' });
       await assertText(driver, 'status', 'A key was lost');
       await assertText(driver, 'email', 'hello world');
     });
-    await t.test('a tag field that loses a key after the comma', async () => {
+    await appSubtest(t, 'a tag field that loses a key after the comma', async () => {
       await tapField(driver, 'email', 'tags', 'lose_a_b');
       await assert.rejects(driver.perform({ type: 'input_text', text: 'apple,banana' }), /may have made a tag at a comma/);
       await assertText(driver, 'email', 'anana');
       await assertText(driver, 'status', 'A key was lost');
     });
-    await t.test('a filtering field that takes focus while the text is typed', async () => {
+    await appSubtest(t, 'a filtering field that takes focus while the text is typed', async () => {
       await tapField(driver, 'status', 'no_spaces');
       await startSampleWith('no_spaces');
       const before = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
@@ -444,7 +493,7 @@ test('sample app on Android: input_text judges line breaks, separators and filte
   }
 });
 
-test('sample app on Android: input_text fails when a field that lost a key cannot be cleared', { skip }, async () => {
+appTest('sample app on Android: input_text fails when a field that lost a key cannot be cleared', async () => {
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
@@ -460,7 +509,7 @@ test('sample app on Android: input_text fails when a field that lost a key canno
   }
 });
 
-test('sample app on Android: long text arrives whole; a field that keeps less is reported', { skip }, async () => {
+appTest('sample app on Android: long text arrives whole; a field that keeps less is reported', async () => {
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
@@ -489,7 +538,7 @@ test('sample app on Android: long text arrives whole; a field that keeps less is
   }
 });
 
-test('sample app on Android: checked state only on checkable nodes, editable and hint (appolo-gmd.1)', { skip }, async () => {
+appTest('sample app on Android: checked state only on checkable nodes, editable and hint (appolo-gmd.1)', async () => {
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
@@ -520,7 +569,7 @@ test('sample app on Android: checked state only on checkable nodes, editable and
   }
 });
 
-test('sample app on Android: clickable flag on buttons, toggles and a clickable text, not on plain text (appolo-xcf.9)', { skip }, async () => {
+appTest('sample app on Android: clickable flag on buttons, toggles and a clickable text, not on plain text (appolo-xcf.9)', async () => {
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
@@ -629,7 +678,26 @@ test('Android: a swipe right after Home is not refused', { skip }, async () => {
   }
 });
 
-test('sample app on Android: a screenshot taken right after a screen opens or closes shows the screen its elements are from', { skip }, async (t) => {
+// The screen is busy by itself: Home pressed while a finger dragged another app left the launcher not
+// responding, and its dialog over everything that ran next.
+appTest('sample app on Android: Home on a screen that is never idle does not wait 10 s for it', async (t) => {
+  const driver = await sampleDriver();
+  try {
+    await startSampleWith('ticking');
+    await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
+    const started = Date.now();
+    await driver.perform({ type: 'home' });
+    const ms = Date.now() - started;
+    t.diagnostic(`home ${ms} ms`);
+    // It waits 5 s for a quiet screen before the key: a faster one means the screen was idle.
+    assert.ok(ms >= 4_000, `the screen was idle: Home took ${ms} ms`);
+    assert.ok(ms <= 9_000, `Home took ${ms} ms`);
+  } finally {
+    await driver.dispose();
+  }
+});
+
+appTest('sample app on Android: a screenshot taken right after a screen opens or closes shows the screen its elements are from', async (t) => {
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },

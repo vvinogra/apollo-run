@@ -20,7 +20,7 @@ import { keyboardTop } from './keyboard.js';
 import { validateTarget } from './validator.js';
 import { verify, type VerifierAction } from './verifier.js';
 import { checkContextOptions, fitGrounderPrompt, fitPlannerPrompt, fitVerifierPrompt, type ContextOptions, type ContextReduction, type HistoryTurn } from './context.js';
-import { actionCost, actionsCost, changesOnlyPixels, deviceActionCount, NoProgressGuard, screenFingerprint, type ProgressOptions, type Stuck } from './progress.js';
+import { actionCost, actionsCost, changesOnlyPixels, deviceActionCount, elementFingerprint, NoProgressGuard, screenFingerprint, type ProgressOptions, type Stuck } from './progress.js';
 import { MIN_SCRUBBABLE_SECRET_LENGTH } from '@apollo-run/spec';
 import { scrubEvents, secretsForStep, type ScrubEventsOptions, type StepSecretsSource } from './secrets.js';
 
@@ -301,10 +301,13 @@ export interface FlashStepInput {
   maxActions: number;
   /**
    * Actions a replay already performed for this step before it stopped (they are not in the step's
-   * result, and `maxActions` is what is left after them). They open the planner's history and the
+   * result, and `maxActions` is what is left after them, which may be none: the planner then only judges
+   * the screen, as after its own last action). They open the planner's history and the
    * verifier's action list, so the planner goes on from there instead of doing them again.
    */
   performed?: readonly ResolvedAction[];
+  /** What the driver said of the last of `performed`, shown to the planner with it. */
+  performedNote?: string;
   /**
    * The step only looks: the planner may `wait` for the screen (at most MAX_OBSERVE_WAITS times,
    * counted against nothing) and judge. Any other action it sends is not performed and fails the
@@ -318,8 +321,13 @@ export interface FlashStepInput {
    * and the screen now differs from the one it produced.
    */
   ended?: ActionScreens;
-  /** Called after each turn of device actions, with the screens around it; not by an observe-only step. */
+  /** Called after each turn of device actions, with the screens around it; by an observe-only step only when `ended` was given. */
   onActionScreens?: (screens: ActionScreens) => void;
+  /**
+   * Without observeOnly: the screens around the actions already performed in this step (by a replay),
+   * which a wait made now adds to.
+   */
+  acted?: ActionScreens;
   /**
    * The app ids of the test (the app under test first). They are the only apps `launch_app`,
    * `kill_app` and `set_permissions` may name, and, when not empty (and unless `allow.leaveApp`),
@@ -605,6 +613,52 @@ export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promi
 const differs = (a: Observation, b: Observation): boolean =>
   a === b ? false : screenshotHash(a) !== screenshotHash(b) || screenFingerprint(a) !== screenFingerprint(b);
 
+/** Screens kept from the waits after an action, the newest ones: two for each wait a check may make. */
+const MAX_WAIT_SCREENS = 2 * MAX_OBSERVE_WAITS;
+
+/**
+ * Screens kept from those waits that list no new element but differ in pixels (a toast that is not in
+ * the element tree), the newest ones. Each is sent as a screenshot, and animations make many.
+ */
+const MAX_DRAWN_SCREENS = 2;
+
+const samePixels = (a: Observation, b: Observation): boolean => a === b || screenshotHash(a) === screenshotHash(b);
+
+/**
+ * The screens to look back on after one more turn. A device action starts over. A wait adds what was
+ * seen before and after it to the screens of the action before it: in `waits` where the elements are
+ * new, in `drawn` where only the pixels are. With no action before it, the first wait stands for one,
+ * when `starts` says so or it changed the pixels.
+ */
+export function screensAfter(
+  previous: ActionScreens | undefined,
+  turn: { wait: boolean; before: Observation; after: Observation; changed: boolean },
+  starts = turn.changed,
+): ActionScreens | undefined {
+  const { wait, before, after, changed } = turn;
+  if (!wait) return { before, after, changed };
+  const last = previous ?? (starts || !samePixels(before, after) ? { before, after, changed, waited: true } : undefined);
+  if (!last) return undefined;
+  let waits = last.waits ?? [];
+  let drawn = last.drawn ?? [];
+  // A first wait that stands for an action is walked from its start; an action's screens end on `after`.
+  const order = [...(last.order ?? [elementFingerprint(last.before)])];
+  const shown = (print: string): void => { if (order.at(-1) !== print) order.push(print); };
+  if (previous && !last.order) shown(elementFingerprint(last.after));
+  let added = 0;
+  for (const seen of [before, after]) {
+    // By the elements alone: on an opaque screen the fingerprint holds the pixels too.
+    const print = elementFingerprint(seen);
+    shown(print);
+    const listed = [last.before, last.after, ...waits];
+    if (!listed.some((o) => elementFingerprint(o) === print)) {
+      waits = [...waits, seen].slice(-MAX_WAIT_SCREENS);
+      added++;
+    } else if ([...listed, ...drawn].every((o) => !samePixels(o, seen))) drawn = [...drawn, seen].slice(-MAX_DRAWN_SCREENS);
+  }
+  return { ...last, waits, drawn, order, ...(last.first ? { sinceFirst: (last.sinceFirst ?? 0) + added } : {}) };
+}
+
 /** Usage a model error reports for calls that were charged before it failed. */
 const usageOfError = (err: unknown): Usage | undefined =>
   err instanceof LlmError || err instanceof GroundingError ? err.usage : undefined;
@@ -872,7 +926,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
     input = { ...input, resolve: fromVault.resolve, scrub: input.scrub ? (t) => callerScrub(fromVault.scrub(t)) : fromVault.scrub };
   }
   const { goal, driver, llm, signal, maxActions } = input;
-  if (!Number.isInteger(maxActions) || maxActions < 1) throw new RangeError(`maxActions must be a positive integer, got ${maxActions}`);
+  // None left after what a replay performed: the planner still gets its turn, to judge the screen.
+  if (!Number.isInteger(maxActions) || maxActions < (input.performed?.length ? 0 : 1)) throw new RangeError(`maxActions must be a positive integer, got ${maxActions}`);
   const policy = flashPolicy(input);
   const allowedApps = policy.appIds ?? [];
   const unsupported = driver.unsupportedActions?.length ? { unsupported: driver.unsupportedActions } : {};
@@ -979,10 +1034,45 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
    * Pro: the step's last device action, with the screen it was computed on and the screen it left
    * (both stable or fresh observations), and whether it changed the screen. Unset until one runs.
    */
-  let lastAct: ActionScreens | undefined;
-  /** `input.ended`, when this step only checks and its action's screen says more than `now` does. */
-  const endedShown = (now: Observation): ActionScreens | undefined =>
-    input.observeOnly && input.ended?.changed && differs(input.ended.after, now) ? input.ended : undefined;
+  let lastAct: ActionScreens | undefined = input.observeOnly ? input.ended : input.acted;
+  /** A check after a step that only waited has no device action before it either: its first wait is still to come. */
+  let ownWait = input.observeOnly === true && input.ended?.waited === true;
+  /** With observeOnly: the screen after this check's own first wait. */
+  let firstWaited: Observation | undefined;
+  // An earlier look's own first wait is not this one's: `ended` may carry it.
+  if (lastAct?.first) {
+    const { first: _earlier, sinceFirst: _since, ...screens } = lastAct;
+    lastAct = screens;
+  }
+  /**
+   * `lastAct` as a look at `now` needs it: of the screens seen while waiting, those that say what neither
+   * end nor `now` does. A step that only checks looks back only when that or the action's screen says more.
+   */
+  const lookBack = (now: Observation): ActionScreens | undefined => {
+    if (!lastAct) return undefined;
+    const { before, after, changed, waited } = lastAct;
+    // Shown on its own, unless `before`, `after` or `now` already says it.
+    const own = lastAct.first;
+    const first = own && [before, after, now].every((o) => differs(own, o)) ? own : undefined;
+    const shown = [before, after, now, ...(first ? [first] : [])];
+    const waits: Observation[] = [];
+    for (const seen of lastAct.waits ?? []) if ([...shown, ...waits].every((o) => differs(seen, o))) waits.push(seen);
+    const later = lastAct.sinceFirst ? (lastAct.waits ?? []).slice(-lastAct.sinceFirst) : [];
+    const sinceFirst = waits.filter((seen) => later.includes(seen)).length;
+    // `first` stays among the drawn ones, so the screen from before is still sent to compare it with.
+    const drawn = (lastAct.drawn ?? [])
+      .map((seen) => (first && samePixels(seen, first) ? first : seen))
+      .filter((seen) => [before, after, now, ...waits].every((o) => !samePixels(seen, o)));
+    // With no element changed, a toast outside the list may be on this screen and no other, and only the
+    // screen from before tells whether it is new. By the elements alone, as a canvas changes every time.
+    for (const kept of [first, after]) {
+      if (kept && !drawn.includes(kept) && elementFingerprint(before) === elementFingerprint(kept) && !samePixels(before, kept) && !samePixels(kept, now)) drawn.unshift(kept);
+    }
+    if (input.observeOnly && !first && !waits.length && !drawn.length && !(changed && differs(after, now))) return undefined;
+    // The current screen is given last, so it says itself when it was on.
+    const order = lastAct.order?.at(-1) === elementFingerprint(now) ? lastAct.order.slice(0, -1) : lastAct.order;
+    return { before, after, changed, waits, drawn, ...(order ? { order } : {}), ...(first ? { first, sinceFirst } : {}), ...(waited ? { waited } : {}) };
+  };
   try {
     signal.throwIfAborted();
     let current: Observation = await stable();
@@ -999,9 +1089,9 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       input.onEvent?.({ type: 'batch-dropped', dropped, reason: why });
       return `the ${dropped} remaining action(s) of your last turn were not performed: ${why}`;
     };
-    for (const p of input.performed ?? []) {
+    for (const [i, p] of (input.performed ?? []).entries()) {
       const changed = p.before !== p.after;
-      note(replayedLine(p, changed ? 'done' : 'done, screen unchanged'), changed ? 'ok' : 'unchanged');
+      note(replayedLine(p, changed ? 'done' : 'done, screen unchanged'), changed ? 'ok' : 'unchanged', i === input.performed!.length - 1 ? input.performedNote : undefined);
       verified.push({ type: p.action.type as ActionIntent['type'], ...(p.selector?.role ? { target: { role: p.selector.role } } : {}), outcome: changed ? 'ok' : 'screen unchanged' });
     }
     /** Set while the foreground app is outside the app ids: only launch_app of one of them may follow. */
@@ -1038,7 +1128,9 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         const fit = fitPlannerPrompt({
           goal, observation: current, policy, scrub,
           ...(input.observeOnly ? { observeOnly: true } : {}),
-          ...(endedShown(current) ? { ended: endedShown(current)! } : {}),
+          ...(input.observeOnly && lookBack(current) ? { ended: lookBack(current)! } : {}),
+          // That screen may be dropped from `ended` as the one now, whose list holds the interactive elements only.
+          ...(firstWaited && elementFingerprint(firstWaited) === elementFingerprint(current) ? { stayed: true } : {}),
           ...unsupported,
           ...(previous ? { previousObservation: previous } : {}),
           ...(lastPlan ? { lastPlan } : {}),
@@ -1101,15 +1193,16 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
           const away = outsideApp(final, 'when verifying');
           if (away) return result('failed', `cannot pass while ${away} (planner said: ${d.reason})`);
           // An observe-only step's own turns are waits: the action to look back on is the step before's.
-          const act = endedShown(final) ?? lastAct;
-          // With the step before's screens taking that place, the screen this step's last wait changed to
-          // is shown besides them, chosen as `finished` is: what it brought up (a late toast) may be gone.
-          const late = act !== lastAct && lastAct?.changed && [act!.after, final].every((o) => differs(lastAct!.after, o)) ? lastAct.after : undefined;
+          const act = lookBack(final);
           const verifierInput = {
             goal, history: verified, observation: final, scrub,
             ...(act ? { before: act.before } : {}),
             ...(act?.changed && differs(act.after, final) ? { finished: act.after } : {}),
-            ...(late ? { late } : {}),
+            ...(act?.waits?.length ? { waits: act.waits } : {}),
+            ...(act?.order ? { order: act.order } : {}),
+            ...(act?.drawn?.length ? { drawn: act.drawn } : {}),
+            ...(act?.drawn?.includes(act.after) ? { drawnEnd: act.after } : {}),
+            ...(act?.first ? { first: act.first, sinceFirst: act.sinceFirst ?? 0 } : {}),
             ...(input.expected !== undefined ? { expected: input.expected } : {}),
             ...(input.earlier ? { earlier: input.earlier } : {}),
             ...(input.platform ? { platform: input.platform } : {}),
@@ -1301,13 +1394,17 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       const attempted = failed ? [...turn, { action: failed, ...(node && failed === steps[0] && failed.type !== 'input_text' ? { selector: selectorOf(node, scrub) } : {}) }] : turn;
       // After a purely visual action (dark mode) the hierarchy may not move while the pixels do.
       const changed = fingerprintBefore !== fingerprint || (attempted.some((a) => changesOnlyPixels(a.action)) && before !== after);
-      // A wait that changed nothing brought nothing up: the screens stay those of the action before it,
-      // which may hold a message that action showed. A step that only checks has nothing but waits.
-      if (input.observeOnly || changed || attempted.some((a) => a.action.type !== 'wait')) {
-        lastAct = { before: actOn, after: current, changed };
-        // An observe-only step's turns are waits: what a later check would look back on is another step's.
-        if (!input.observeOnly) input.onActionScreens?.(lastAct);
+      // A check's first wait stands for an action when none came before it, changed or not.
+      const wait = attempted.every((a) => a.action.type === 'wait');
+      lastAct = screensAfter(lastAct, { wait, before: actOn, after: current, changed }, input.observeOnly || changed);
+      if (input.observeOnly && wait) firstWaited ??= current;
+      if (ownWait && wait && lastAct) {
+        ownWait = false;
+        if (differs(actOn, current)) lastAct = { ...lastAct, first: current };
       }
+      // An observe-only step's turns are waits: it has screens to pass on only when it was given an
+      // action's (the look at a replayed step, which the check comes after), with its own added.
+      if (lastAct && (!input.observeOnly || input.ended)) input.onActionScreens?.(lastAct);
       stuck = guard?.record(attempted, changed);
       if (stuck) input.onEvent?.({ type: 'stuck', ...stuck });
       // A hostile screen, a wrong tap or kill_app can leave the app under test: from there only

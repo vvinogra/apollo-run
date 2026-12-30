@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FakeApp, fakeLlm, loginApp, SHOP_APP, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
-import { DeviceResetError, type DeviceFilter, type DeviceInfo, type Driver } from '@apollo-run/devices';
+import { DeviceResetError, leasable, preferNear, type DeviceFilter, type DeviceInfo, type Driver } from '@apollo-run/devices';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { InflightCalls } from '../registry.js';
@@ -51,8 +51,10 @@ export interface WorldOptions {
   userConfigInWorkspace?: boolean;
   /** Make the directory holding the workspace and the home directory one git checkout (HOME in the checkout). */
   checkout?: boolean;
-  /** Awaited by the pool's acquire before it leases (a slow device). */
-  beforeLease?: () => Promise<void>;
+  /** Awaited by the pool's acquire before it leases (a slow device, or one locked elsewhere). */
+  beforeLease?: (signal?: AbortSignal) => Promise<unknown>;
+  /** Awaited once the pool holds the device, under what bounds its driver's creation (a slow driver start). */
+  beforeStart?: (signal?: AbortSignal) => Promise<unknown>;
   /** Awaited by the pool's release before it records the release (a slow reset). */
   beforeRelease?: () => Promise<void>;
   /** The fake app each leased driver runs (default: loginApp). */
@@ -65,6 +67,8 @@ export interface WorldOptions {
   toolGroups?: readonly ToolGroup[];
   /** The agent names the project (`--choose-workspace`); the server starts in the home directory. */
   chooseWorkspace?: boolean;
+  /** The adb server is tunneled: a listing that asks marks its Android devices. */
+  tunneled?: boolean;
 }
 
 export const DEV_ENV = 'app:\n  android: com.example.shop\nsecrets:\n  password: ${APP_PASSWORD}\n  unset: ${NOT_SET_HERE}\n';
@@ -92,18 +96,24 @@ export async function world(t: { after(fn: () => Promise<void>): void }, files: 
   const leases = new Map<string, FakeApp>();
   const matches = (d: DeviceInfo, f: DeviceFilter): boolean => (!f.platform || d.platform === f.platform) && (!f.id || d.id === f.id) && (!f.ids || f.ids.includes(d.id));
   const pool: McpPool = {
-    list: async () => devices,
+    list: async (_signal, listing) => (opts.tunneled && listing?.checkTunnel ? devices.map((d) => (d.platform === 'android' ? { ...d, adbTunneled: true } : d)) : devices),
     leased: () => [...leases.keys()],
     quarantinedDevices: () => w.quarantined,
-    acquire: async (filter) => {
-      await opts.beforeLease?.();
+    acquire: async (filter, signal, hooks) => {
+      await opts.beforeLease?.(signal);
       // As LocalDevicePool: a quarantined device is never leased; when it is every matching one, the acquire says so.
       const candidates = devices.filter((d) => matches(d, filter));
       if (candidates.length > 0 && candidates.every((d) => w.quarantined.has(d.id))) {
         throw new DeviceResetError(candidates.map((d) => d.id).join(', '), `not leased again: ${candidates.map((d) => w.quarantined.get(d.id)).join('; ')}`);
       }
-      const device = candidates.find((d) => !leases.has(d.id) && !w.quarantined.has(d.id) && (d.state ?? 'ready') === 'ready');
+      // As LocalDevicePool: one behind a remote adb server only when there is no other.
+      const choice = preferNear(candidates.filter((d) => !w.quarantined.has(d.id) && leasable(d)));
+      const device = choice.find((d) => !leases.has(d.id) && (d.state ?? 'ready') === 'ready');
       if (!device) throw new Error(`no free device for ${JSON.stringify(filter)}`);
+      // As LocalDevicePool: once the device is held, startSignal bounds its driver's creation.
+      const starting = hooks?.startSignal?.(device) ?? signal;
+      // No await between the choice and leases.set unless a test asks: two acquires at once never take one device.
+      if (opts.beforeStart) await opts.beforeStart(starting);
       const app = new FakeApp(opts.app?.() ?? loginApp({ email: EMAIL, password: PASSWORD }));
       const setLockedPackage = (appId: string | undefined, o?: { allowedSchemes?: readonly string[] }): void => {
         w.locks.push({ appId, schemes: [...(o?.allowedSchemes ?? [])] });

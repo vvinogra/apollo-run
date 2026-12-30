@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { StructuredOutputError, toProviderJsonSchema } from '@apollo-run/providers';
 import { DEVICE_SETTINGS_ACTIONS, EARLIER_KEPT_MAX_CHARS, keepsNotes, plan, plannerMessage, plannerSystemPrompt, PlannerDecision, policyViolation, PolicyViolationError, trimEarlier } from '../planner.js';
 import { ACTION_VARIANTS, ActionIntent, actionCatalog } from '../intents.js';
+import { screensAfter } from '../flash.js';
+import { verifierMessage } from '../verifier.js';
 import { fakeLlm, node, observation, PLANNER_MODEL, promptOf, reply, signal } from '../testing/support.js';
 
 const screen = observation([node({ index: 4, role: 'android.widget.Button', text: 'Sign in' })]);
@@ -244,6 +246,81 @@ test('previous observation adds a second screenshot before the current one', asy
   assert.deepEqual(kinds, ['text', 'previous', 'image', 'current', 'image']);
   const imgs = user.content.filter((p) => p.type === 'file').map((p) => JSON.stringify(p.data));
   assert.ok(imgs[0]!.includes('"4":9') && imgs[1]!.includes('"4":1'), 'first image is the previous screenshot');
+});
+
+test('a previous screenshot drawn as another one of the message is not sent twice', () => {
+  const shot = (text: string, n: number) => ({ ...observation([node({ index: 0, role: 'android.widget.TextView', text })]), screenshot: new Uint8Array([0x89, 0x50, 0x4e, 0x47, n]) });
+  const images = (parts: ReturnType<typeof plannerMessage>) => parts.filter((p) => p.type === 'image').length;
+  const text = (parts: ReturnType<typeof plannerMessage>) => parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n');
+  const also = '(your previous screenshot, the screen before your last action, is drawn exactly the same):';
+  // The last action changed nothing drawn.
+  const same = plannerMessage({ goal: 'g', observation: shot('a', 1), previousObservation: shot('a', 1) });
+  assert.equal(images(same), 1);
+  assert.ok(text(same).includes(`Current screenshot ${also}`), text(same));
+  assert.doesNotMatch(text(same), /Previous screenshot/);
+  // A check: the screen before its last wait is one seen while waiting.
+  const ended = { before: shot('start', 4), after: shot('end', 5), changed: true, waits: [shot('toast', 2)] };
+  const check = plannerMessage({ goal: 'g', observeOnly: true, observation: shot('now', 3), previousObservation: shot('toast', 2), ended });
+  assert.equal(images(check), 3);
+  assert.ok(text(check).includes(`Screenshot seen while waiting since ${also}`), text(check));
+  assert.doesNotMatch(text(check), /Previous screenshot/);
+  // Drawn as the current screen and as an earlier one: the current screen says it.
+  const both = plannerMessage({ goal: 'g', observeOnly: true, observation: shot('now', 2), previousObservation: shot('toast', 2), ended });
+  assert.ok(text(both).includes(`Current screenshot ${also}`), text(both));
+  // The one it was drawn as is not sent: it goes as before.
+  const unsent = plannerMessage({ goal: 'g', observeOnly: true, observation: shot('now', 3), previousObservation: shot('end', 5), ended, endedScreenshot: false });
+  assert.match(text(unsent), /Previous screenshot \(before your last action\):/);
+});
+
+test('a waited screen the app came back to is marked, as the list keeps its first place', () => {
+  const at = (text: string, n: number) => ({ ...observation([node({ index: 0, role: 'android.widget.TextView', text })]), screenshot: new Uint8Array([0x89, 0x50, 0x4e, 0x47, n]) });
+  const form = at('Form', 1), saved = at('Saved', 2), error = at('Server error', 3), spinner = at('Saving', 4);
+  const wait = (screens: ReturnType<typeof screensAfter>, before: typeof form, after: typeof form) => screensAfter(screens, { wait: true, before, after, changed: true });
+  const textOf = (parts: ReturnType<typeof plannerMessage>) => parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n');
+  const plannerOf = (screens: ReturnType<typeof screensAfter>) => textOf(plannerMessage({ goal: 'g', observeOnly: true, observation: at('Home', 5), ended: screens! }));
+  let screens = screensAfter(undefined, { wait: false, before: form, after: saved, changed: true });
+  screens = wait(screens, saved, error);
+  // Gone forward only: the list says it, and no heading needs more.
+  assert.doesNotMatch(plannerOf(screens), /came back|seen 1st|went back/);
+  // Back to where the action ended: the list alone would end on the error.
+  screens = wait(screens, error, at('Saved', 2));
+  assert.match(plannerOf(screens), /Screen that action ended on \(the app came back to it later\):/);
+  assert.doesNotMatch(plannerOf(screens), /seen 1st|went back/);
+  // The screen changed again after that: each heading says when, as a new screen is listed last too.
+  screens = wait(screens, saved, spinner);
+  assert.deepEqual(screens?.waits, [error, spinner]);
+  const planner = plannerOf(screens);
+  assert.match(planner, /The app went back to a screen, so each heading says when its screen was on/);
+  assert.match(planner, /Screen before that action \(element list only; seen 1st\):/);
+  assert.match(planner, /Screen that action ended on \(the app came back to it later; seen 2nd and 4th\):/);
+  const verifier = textOf(verifierMessage({ goal: 'g', observation: at('Home', 5), before: form, finished: saved, waits: screens!.waits!, order: screens!.order! }));
+  assert.match(verifier, /Screen when the agent finished \(the app came back to it later; seen 2nd and 4th\):/);
+  // A screen seen while waiting and the one from before the action are marked the same way.
+  screens = wait(screens, spinner, error);
+  screens = wait(screens, error, form);
+  const marked = textOf(verifierMessage({ goal: 'g', observation: at('Home', 5), before: form, waits: screens!.waits!, order: screens!.order! }));
+  assert.match(marked, /Screen before the last action \(element list only, no screenshot; the app came back to it later; seen 1st and 7th\):/);
+  assert.match(marked, /Screen seen while waiting \(element list only, no screenshot; the app came back to it later; seen 3rd and 6th\):\n(?:[^\n]*\n){3}[^\n]*Server error/);
+  // The check's own first wait showed the screen from before the action again, at the later place.
+  let own = screensAfter(undefined, { wait: false, before: form, after: saved, changed: true });
+  own = { ...wait(own, saved, at('Form', 1))!, first: at('Form', 1) };
+  own = wait(own, at('Form', 1), error);
+  assert.match(plannerOf(own), /Screen before that action \(element list only; the app came back to it later; seen 1st and 3rd\):/);
+  // A first wait with no action before it goes forward: nothing came back.
+  assert.doesNotMatch(plannerOf(screensAfter(undefined, { wait: true, before: form, after: saved, changed: true })), /came back/);
+});
+
+test('a second return to a screen is told, and in which order the screens were on', () => {
+  const at = (text: string, n: number) => ({ ...observation([node({ index: 0, role: 'android.widget.TextView', text })]), screenshot: new Uint8Array([0x89, 0x50, 0x4e, 0x47, n]) });
+  const form = at('Form', 1), saved = at('Saved', 2), error = at('Server error', 3), retrying = at('Retrying', 4);
+  let screens = screensAfter(undefined, { wait: false, before: form, after: saved, changed: true });
+  for (const [before, after] of [[saved, error], [error, retrying], [retrying, saved], [saved, error]] as const) {
+    screens = screensAfter(screens, { wait: true, before, after, changed: true });
+  }
+  const textOf = (parts: ReturnType<typeof plannerMessage>) => parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n');
+  const planner = textOf(plannerMessage({ goal: 'g', observeOnly: true, observation: at('Home', 5), ended: screens! }));
+  assert.match(planner, /Screen that action ended on \(the app came back to it later; seen 2nd and 5th\):/);
+  assert.match(planner, /Screen seen while waiting since \(element list only; the app came back to it later; seen 3rd and 6th\):\n(?:[^\n]*\n){3}[^\n]*Server error/);
 });
 
 test('invalid model output surfaces StructuredOutputError after the providers repair retry', async () => {

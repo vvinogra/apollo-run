@@ -1,0 +1,5 @@
+- [x] Start driver children outside the terminal's process group
+- [x] Replace a driver that lost the device; fail an unreadable permission change
+- [x] Restore rotation again once the driver stopped
+- [x] Print what a forced exit leaves
+- [x] Check on an emulator and a simulator with a real terminal

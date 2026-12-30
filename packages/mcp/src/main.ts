@@ -1,6 +1,7 @@
 // The `apollo-mcp` process: wires runStdio to the real process and owns how it exits. bin.ts calls
 // main(); tests run the same main() with extra tools from a fixture bin.
 import { homedir } from 'node:os';
+import { sharedSignalCleanup } from '@apollo-run/devices';
 import { envSecretRedactor } from './redaction.js';
 import type { Output } from './server.js';
 import { routeConsoleToStderr, runStdio, type StdioOptions } from './stdio.js';
@@ -58,6 +59,13 @@ export function main({ cwd = process.cwd(), chooseWorkspace = false, ...options 
     }
     stderr.write(line);
   };
+  // Held for the life of the process, beside runStdio's own: a signal with no listener would end the
+  // process with no 'exit' event, and nothing would kill what the drivers still run. That happens on a
+  // second signal while a command runs, which `@apollo-run/security` raises again when nobody listens.
+  for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM'] as const) process.on(signal, () => {});
+  // The drivers' cleanups run on a signal but end nothing: runStdio's shutdown does, after the calls
+  // under way have written what they write.
+  sharedSignalCleanup().leaveExitToOwner();
   process.on('uncaughtException', (err) => crash('uncaught exception', err));
   process.on('unhandledRejection', (reason) => crash('unhandled rejection', reason));
   runStdio(

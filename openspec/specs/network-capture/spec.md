@@ -153,24 +153,104 @@ times in all.
 - **THEN** mitmdump is started on another port, the device points at it and the test runs
 
 ### Requirement: Reversed ports stay reachable
-While an Android device's traffic goes through the capture proxy, a request for the device's own loopback (`localhost`, a `127.x` address, `::1`, `0.0.0.0`, or a name that resolves to such addresses only and whose first label is not the computer's) at a port that `adb reverse` forwards to another port of the computer SHALL reach that port, and `network.har` SHALL record the address and port the app used. The forwards are those the device has when the capture starts.
+While an Android device's traffic goes through the capture proxy, a request for the device's own loopback (`localhost`, `127.x`, `::1`, `0.0.0.0`, or a name with no other addresses whose first label is not the computer's) at a port `adb reverse` forwards to the computer SHALL reach the port that forward named when the capture started, and `network.har` SHALL record the address and port the app used.
 
 #### Scenario: A forward to another port
 - **WHEN** the device has `adb reverse tcp:3000 tcp:8081` and the app requests `http://localhost:3000/me` during a test with capture on
 - **THEN** the computer's server on port 8081 answers, and `network.har` holds `http://localhost:3000/me` with its status
 
+#### Scenario: A forward to the same port
+- **WHEN** the device has `adb reverse tcp:3000 tcp:3000` and the app requests `http://localhost:3000/me`
+- **THEN** the computer's server on port 3000 answers, and `network.har` holds `http://localhost:3000/me`
+
+#### Scenario: Another server at the port over IPv6
+- **WHEN** servers listen on 127.0.0.1 and on ::1 at a reversed port
+- **THEN** the one on 127.0.0.1 answers, as it does without capture
+
 #### Scenario: HTTPS over a forward
-- **WHEN** the app requests `https://localhost:3000/me` with the same forward
-- **THEN** the TLS connection reaches the computer's server on port 8081 unchanged, and the test's result lists `localhost:3000` as not captured
+- **WHEN** the app requests `https://localhost:3000/me` with a forward of port 3000
+- **THEN** the TLS connection reaches the computer's server unchanged, and the test's result lists `localhost:3000` as not captured
 
 #### Scenario: A port with no forward
 - **WHEN** the app requests `http://localhost:4000/me` and the device forwards no port 4000
-- **THEN** the proxy connects to port 4000 of the computer
+- **THEN** the request goes to port 4000 of the device, not to the computer's
 
 #### Scenario: A name with other addresses too
 - **WHEN** the app requests the computer by its own name (bare or `.local`) at port 3000, even where that name resolves to loopback on the computer
-- **THEN** the forward does not apply
+- **THEN** neither a forward of port 3000 nor the device's port 3000 applies
 
 #### Scenario: Another host at a forwarded port
 - **WHEN** the app requests `http://10.0.2.2:3000/me` or `http://example.com:3000/me` with the forward of port 3000
 - **THEN** the forward does not apply
+
+### Requirement: The device's own servers stay reachable
+While an Android device's traffic goes through the capture proxy and adb's server is on this computer, a request for the device's own loopback at a port that `adb reverse` did not forward when the capture started SHALL reach that port of the device, over an `adb forward` removed with the device proxy, and SHALL be recorded as asked. A request that cannot reach the device SHALL fail; it SHALL NOT go to the computer.
+
+#### Scenario: A server on the device
+- **WHEN** a server listens on port 3000 of the device, no forward exists for that port, and the app requests `http://localhost:3000/me` during a test with capture on
+- **THEN** the device's server answers, and `network.har` holds `http://localhost:3000/me` with its status
+
+#### Scenario: A forward added during the capture
+- **WHEN** `adb reverse tcp:3000 tcp:8081` is run after the capture started and the app requests `http://localhost:3000/me`
+- **THEN** the computer's server on port 8081 answers, and the request is recorded
+
+#### Scenario: An adb server on another computer
+- **WHEN** adb's server runs on another computer and the app requests `http://localhost:3000/me` with no forward of that port
+- **THEN** the proxy connects to port 3000 of this computer
+
+#### Scenario: Capture ends
+- **WHEN** the test ends, fails or is interrupted
+- **THEN** the `adb forward` entries the capture made are removed
+
+#### Scenario: The forward cannot be made
+- **WHEN** `adb forward` fails
+- **THEN** the app's request fails, and no server of the computer receives it
+
+### Requirement: An adb server on another computer is warned about
+When a capture routes an Android device reached through an adb server on another computer, apollo-run SHALL warn that the app's requests to its own `localhost`, the ports `adb reverse` forwards included, go to the computer running apollo-run.
+
+#### Scenario: A run
+- **WHEN** `run --capture-network` starts a capture for a device of such a server
+- **THEN** stderr holds that warning once for the run
+
+#### Scenario: A host session
+- **WHEN** `acquire_device` with `captureNetwork` leases a device of such a server
+- **THEN** its result, and each `get_network_requests` result of the session, holds that warning
+
+#### Scenario: A local adb server
+- **WHEN** adb's server is on this computer
+- **THEN** there is no such warning
+
+### Requirement: Which adb servers are on another computer
+A server SHALL count as on another computer when what `adb` goes by is not this computer. Without `-H` and `-P` that is `ADB_SERVER_SOCKET`, if set, unless it is a loopback `tcp:` address (`0.0.0.0` included) or a Unix socket such as `localfilesystem:`. Otherwise it is a host that is not loopback, from `-H` or `ADB_SERVER_HOST`, else from `ANDROID_ADB_SERVER_ADDRESS`. For such a server a capture SHALL make no `adb forward`.
+
+#### Scenario: A server named by ANDROID_ADB_SERVER_ADDRESS
+- **WHEN** `ANDROID_ADB_SERVER_ADDRESS` names another computer and neither `-H` nor `ADB_SERVER_SOCKET` is given
+- **THEN** apollo-run treats the server as on another computer
+
+#### Scenario: ADB_SERVER_SOCKET without -P
+- **WHEN** `ADB_SERVER_SOCKET` names a loopback `tcp:` address and neither `-H` nor `-P` is given
+- **THEN** `ANDROID_ADB_SERVER_ADDRESS` is not read
+
+#### Scenario: ADB_SERVER_SOCKET passed over
+- **WHEN** `ADB_SERVER_SOCKET` names another computer, `ANDROID_ADB_SERVER_PORT` is set and no host is named
+- **THEN** apollo-run treats the server as on this computer, as `adb` uses the local one
+
+#### Scenario: A socket on 0.0.0.0
+- **WHEN** `ADB_SERVER_SOCKET` is `tcp:0.0.0.0:5037` and neither `-H` nor `-P` is given
+- **THEN** apollo-run treats the server as on this computer
+
+#### Scenario: A Unix socket
+- **WHEN** `ADB_SERVER_SOCKET` is `localfilesystem:/tmp/adb.sock` and neither `-H` nor `-P` is given
+- **THEN** apollo-run treats the server as on this computer
+
+### Requirement: This computer however its address is written
+A host SHALL count as this computer when it is `localhost` in any case, with or without a final dot, or any way of writing an address in `127.0.0.0/8`, `::1` or `0.0.0.0`, whether `-H`, `ADB_SERVER_HOST`, `ANDROID_ADB_SERVER_ADDRESS` or a `tcp:` socket names it.
+
+#### Scenario: A short loopback address
+- **WHEN** `ANDROID_ADB_SERVER_ADDRESS` is `127.1`
+- **THEN** apollo-run treats the server as on this computer
+
+#### Scenario: A name that only starts like loopback
+- **WHEN** the host is `127.example.com` or `localhost.example.com`
+- **THEN** apollo-run treats the server as on another computer

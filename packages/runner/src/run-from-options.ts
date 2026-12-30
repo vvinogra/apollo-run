@@ -307,14 +307,18 @@ const someOf = (names: readonly string[]): string =>
 /** Longest discovery reason (`stateReason`) a skip reason quotes. */
 const MAX_STATE_REASON = 100;
 
+/** Whether `d` is not usable only for being behind an adb server elsewhere (`shownDevice`). */
+const behindAdbElsewhere = (d: DeviceInfo): boolean => (d.remoteAdbHost !== undefined || d.adbTunneled === true) && d.state === 'needs_action';
+
 /**
  * A device that cannot be leased, in a few words, and what to do about it: discovery's
  * `stateReason` (fixed strings in packages/devices, never the device's name), else a fixed hint.
  */
 function unusable(d: DeviceInfo, quarantined: boolean): { what: string; hint?: string } {
   if (quarantined) return { what: 'is quarantined', hint: 'its reset failed; check it, then restart the server to use it again' };
-  // One line, and short: the reason may quote what the device reports (its OS version).
-  const reason = d.stateReason?.replace(/[\p{Cc}\s]+/gu, ' ').trim().slice(0, MAX_STATE_REASON) || undefined;
+  // One line, and short: the reason may quote what the device reports (its OS version). The one for
+  // an adb server elsewhere (`shownDevice`) quotes at most that server's name and ends with what to do.
+  const reason = d.stateReason?.replace(/[\p{Cc}\s]+/gu, ' ').trim().slice(0, behindAdbElsewhere(d) ? undefined : MAX_STATE_REASON) || undefined;
   switch (d.state) {
     case 'shutdown': return { what: 'is shut down', hint: reason ?? 'boot it first' };
     case 'unauthorized': return { what: 'is unauthorized', hint: reason ?? (d.platform === 'ios' ? 'unlock the device and tap Trust' : 'accept the USB debugging prompt on the device') };
@@ -331,7 +335,9 @@ function unusable(d: DeviceInfo, quarantined: boolean): { what: string; hint?: s
  * first time it comes up, its hint (`sim-1 is shut down: boot it first; sim-2 is shut down`).
  */
 function noUsable(p: Platform | undefined, listed: readonly DeviceInfo[], quarantined: ReadonlyMap<string, string>, others: readonly Platform[]): string {
-  const todo = `connect or boot one${others.length === 1 ? `, or pass --platform ${others[0]} to run only the ${others[0]} tests` : ''}`;
+  // Every Android device comes from the one adb server: behind a remote one, another does not help.
+  const more = p === 'android' && listed.length > 0 && listed.every(behindAdbElsewhere) ? '' : 'connect or boot one';
+  const todo = [more, others.length === 1 ? `pass --platform ${others[0]} to run only the ${others[0]} tests` : ''].filter(Boolean).join(', or ');
   const device = p ? `${p} device` : 'device';
   if (listed.length === 0) return `no ${device} connected; ${todo}`;
   const hinted = new Set<string>();
@@ -343,7 +349,7 @@ function noUsable(p: Platform | undefined, listed: readonly DeviceInfo[], quaran
     return `${d.id} ${what}${fresh ? `: ${hint}` : ''}`;
   });
   if (listed.length > MAX_NAMED_DEVICES) named.push(`and ${listed.length - MAX_NAMED_DEVICES} more`);
-  return `no usable ${device} (${named.join('; ')}); ${todo}`;
+  return `no usable ${device} (${named.join('; ')})${todo ? `; ${todo}` : ''}`;
 }
 
 /**
@@ -577,6 +583,13 @@ export interface ResolvedRun {
   listError?: string;
   /** `--capture-network`, in a run: the capture, opened. A dry run only checks mitmdump. */
   capture?: RunNetworkCapture;
+  /**
+   * Writes the step warnings of `tests` for the platforms `on`, each one once a run. Returns those
+   * of them that the platform added, for the reports.
+   */
+  warnSteps(tests: readonly CompiledTest[], on: Parameters<typeof stepWarnings>[2]): { testId: string; message: string }[];
+  /** What `warnSteps` returned for the run's platform. */
+  planWarnings: readonly { testId: string; message: string }[];
   /** Masks the env's secrets (its vault). */
   scrub(text: string): string;
   /** A debug line (scrubbed, held until the env is loaded); undefined without `deps.debug`. */
@@ -659,7 +672,8 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
       try {
         const pool = deps.pool();
         debug?.('devices: listing the devices of the pool');
-        const devices = await pool.list(deps.signal);
+        // A dry run tells the user what a run would get, so it also looks for a tunneled adb server.
+        const devices = await pool.list(deps.signal, mode.dryRun ? { checkTunnel: true } : undefined);
         debug?.(`devices: ${devices.length} listed${devices.length ? `: ${devices.slice(0, 12).map((d) => `${d.id} (${d.platform} ${d.kind}, ${d.state ?? 'ready'})`).join(', ')}${devices.length > 12 ? ', ...' : ''}` : ''}`);
         return { devices, quarantined: new Map(pool.quarantinedDevices?.() ?? []) };
       } catch (err) {
@@ -839,9 +853,33 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
 
   for (const note of buildNotes) stderr.write(`warning: ${scrub(note)}\n`);
   // Before anything runs, and in a dry run: steps that will pass but do less than they read like.
-  if (plan && workspace) {
-    for (const w of stepWarnings(plan.selected, workspace.root, platform)) stderr.write(`warning: ${scrub(printable(`${w.file}: ${w.message}`))}\n`);
-  }
+  // Each line is printed once, and reported for every test it is true of, once: without a run
+  // platform, the refused steps are known only test by test.
+  const printed = new Set<string>();
+  const reported = new Set<string>();
+  const warnSteps = (tests: readonly CompiledTest[], on: Parameters<typeof stepWarnings>[2]): { testId: string; message: string }[] => {
+    const added: { testId: string; message: string }[] = [];
+    if (!workspace) return added;
+    for (const t of tests) {
+      // What is said of the test on any platform is in the reports already, as `load_warning` or,
+      // for a push the app never got, `push_not_delivered`: only what the platform adds is returned.
+      const onAny = new Set(stepWarnings([t], workspace.root).map((w) => `${w.file}: ${w.message}`));
+      for (const w of stepWarnings([t], workspace.root, on)) {
+        const message = `${w.file}: ${w.message}`;
+        const line = `warning: ${scrub(printable(message))}\n`;
+        if (!printed.has(line)) {
+          printed.add(line);
+          stderr.write(line);
+        }
+        const key = JSON.stringify([t.id, message]);
+        if (onAny.has(message) || reported.has(key)) continue;
+        reported.add(key);
+        added.push({ testId: t.id, message });
+      }
+    }
+    return added;
+  };
+  const planWarnings = plan ? warnSteps(plan.selected, platform) : [];
   if (plan && workspace) deps.onPlan?.(plan, workspace);
   for (const s of plan?.skipped ?? []) info(scrub(`skipped ${s.test.id}: ${s.reason}\n`));
 
@@ -915,6 +953,7 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
             env: deps.networkCapture?.env ?? env,
             signalCleanup: null,
             ...(deps.signal ? { signal: deps.signal } : {}),
+            warn: (message) => stderr.write(`warning: --capture-network: ${message}\n`),
           });
           stderr.write('warning: --capture-network does not record HTTPS on Android: apps do not trust the capture\'s certificate, so HTTPS passes through undecrypted and only plain HTTP is in network.har\n');
         }
@@ -973,6 +1012,8 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
     ...(listed ? { listed } : {}),
     ...(listError !== undefined ? { listError } : {}),
     ...(capture ? { capture } : {}),
+    warnSteps,
+    planWarnings,
     scrub,
     ...(debug ? { debug } : {}),
     info,
@@ -983,7 +1024,7 @@ export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps,
 export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsDeps): Promise<RunFromOptionsResult> {
   const { stdout, stderr, env, cwd } = deps;
   const resolved = await resolveRun(opts, deps);
-  const { artifactsDir, workspace, plan, platform, models, allow, tests, notRerun, problems, capture, scrub, debug, info } = resolved;
+  const { artifactsDir, workspace, plan, platform, models, allow, tests, notRerun, problems, capture, warnSteps, planWarnings, scrub, debug, info } = resolved;
   const vault = plan?.env.vault;
 
   const app = plan?.env.app ?? {};
@@ -1076,6 +1117,10 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       return {};
     } catch (err) {
       if (err instanceof DeviceResetError) {
+        // What cleanup could not do comes as the cause. The reset's reason says one of them, a driver
+        // that did not stop, and that one is not said twice.
+        const rest = err.cause instanceof AggregateError ? err.cause.errors.map(messageOf).filter((m) => !err.message.includes(m)) : [];
+        if (rest.length > 0) warn(`releasing device ${who} after test ${testId}: ${rest.join('; ')}`);
         quarantined.set(driver.device.id, err.message);
         const message = `device ${who} is quarantined after test ${testId}, later tests do not use it: ${err.message}`;
         warn(message);
@@ -1198,6 +1243,40 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     };
   };
 
+  const leaseTest = async (test: CompiledTest, signal: AbortSignal | undefined): Promise<DriverLease> => {
+    const p = deps.pool();
+    if (test.devices) return leaseRoles(p, test, signal);
+    // A test whose `platforms:` lists one platform leases only a device of it, as a role does: it
+    // never runs on a platform it excludes. (With a run platform, planRun skipped it.)
+    const need = deviceNeeds(test, platform)[0]!;
+    const filter: DeviceFilter = {
+      ...(need.platform ? { platform: need.platform } : {}),
+      ...(opts.devices?.length ? { ids: opts.devices } : {}),
+    };
+    debug?.(`lease: test ${test.id} needs a device matching ${JSON.stringify(filter)}`);
+    const driver = await p.acquire(filter, signal).catch((err: unknown) => { throw leaseError(err); });
+    debug?.(`lease: test ${test.id} leased ${driver.device.id} (${driver.device.platform} ${driver.device.kind}, ${driver.device.name}, OS ${driver.device.osVersion}); its driver is started`);
+    // Hash this platform's build and install it before the test (and its budget) starts.
+    // pinBuild never rejects; a failed install makes this test an infra error.
+    try {
+      if (cache) await pinBuild(driver.device.platform);
+      await installer?.ensure(driver, signal);
+    } catch (err) {
+      debug?.(`lease: preparing ${driver.device.id} for test ${test.id} failed: ${messageOf(err)}`);
+      // runSuite releases only the leases it gets: give the device back here.
+      await p.release(driver).catch((releaseErr: unknown) => {
+        stderr.write(`warning: ${scrub(`releasing ${driver.device.id} after its install failed: ${messageOf(releaseErr)}`)}\n`);
+      });
+      throw err;
+    }
+    return {
+      driver,
+      platform: driver.device.platform,
+      appIds: appIdsOn(driver.device.platform),
+      release: ({ reset }) => giveBack(p, driver, reset, test.id),
+    };
+  };
+
   const result = await runSuite({
     suiteName: workspace ? path.basename(workspace.root) : 'apollo',
     ...(plan?.suite ? { suite: { name: plan.suite.name, ...(plan.suite.description !== undefined ? { description: plan.suite.description } : {}) } } : {}),
@@ -1207,37 +1286,14 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     ...(plan?.skipped.length ? { skipped: plan.skipped } : {}),
     ...(notRerun.length ? { notRerun } : {}),
     acquireDriver: async (test, signal): Promise<DriverLease> => {
-      const p = deps.pool();
-      if (test.devices) return leaseRoles(p, test, signal);
-      // A test whose `platforms:` lists one platform leases only a device of it, as a role does: it
-      // never runs on a platform it excludes. (With a run platform, planRun skipped it.)
-      const need = deviceNeeds(test, platform)[0]!;
-      const filter: DeviceFilter = {
-        ...(need.platform ? { platform: need.platform } : {}),
-        ...(opts.devices?.length ? { ids: opts.devices } : {}),
-      };
-      debug?.(`lease: test ${test.id} needs a device matching ${JSON.stringify(filter)}`);
-      const driver = await p.acquire(filter, signal).catch((err: unknown) => { throw leaseError(err); });
-      debug?.(`lease: test ${test.id} leased ${driver.device.id} (${driver.device.platform} ${driver.device.kind}, ${driver.device.name}, OS ${driver.device.osVersion}); its driver is started`);
-      // Hash this platform's build and install it before the test (and its budget) starts.
-      // pinBuild never rejects; a failed install makes this test an infra error.
-      try {
-        if (cache) await pinBuild(driver.device.platform);
-        await installer?.ensure(driver, signal);
-      } catch (err) {
-        debug?.(`lease: preparing ${driver.device.id} for test ${test.id} failed: ${messageOf(err)}`);
-        // runSuite releases only the leases it gets: give the device back here.
-        await p.release(driver).catch((releaseErr: unknown) => {
-          stderr.write(`warning: ${scrub(`releasing ${driver.device.id} after its install failed: ${messageOf(releaseErr)}`)}\n`);
-        });
-        throw err;
-      }
-      return {
-        driver,
-        platform: driver.device.platform,
-        appIds: appIdsOn(driver.device.platform),
-        release: ({ reset }) => giveBack(p, driver, reset, test.id),
-      };
+      const lease = await leaseTest(test, signal);
+      // Without a run platform, what each step runs on is known only now.
+      if (platform) return lease;
+      const refused = warnSteps([test], (role) => {
+        const device = role === undefined ? lease : lease.devices?.[role];
+        return device?.platform ?? device?.driver.device?.platform;
+      });
+      return refused.length ? { ...lease, stepWarnings: refused.map((w) => w.message) } : lease;
     },
     llm,
     budget: resolved.budget,
@@ -1255,6 +1311,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
         kind: 'spec', code: 'load_warning', testId: t.id, warning: true,
         message: `${workspace ? toPosix(path.relative(workspace.root, source.file)) : source.file}: ${source.line === undefined ? '' : `line ${source.line}: `}${message}`,
       }))),
+      ...planWarnings.map((w): RunProblem => ({ kind: 'spec', code: 'load_warning', warning: true, testId: w.testId, message: scrub(w.message) })),
     ],
     ...(workspace ? { filePathPrefix: toPosix(path.relative(workspace.root, workspace.testsDir)) } : {}),
     testOptions: {

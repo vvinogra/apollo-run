@@ -4,11 +4,11 @@
  * pool with per-device leases.
  */
 export * from './types.js';
-export { AndroidDriver, ANDROID_DRIVER_PACKAGE, ANDROID_TEST_PACKAGE, resolveAndroidArtifacts } from './android/AndroidDriver.js';
+export { AndroidDriver, ANDROID_DRIVER_PACKAGE, ANDROID_TEST_PACKAGE, resolveAndroidArtifacts, isWirelessAdbSerial } from './android/AndroidDriver.js';
 export type { AndroidDriverOptions, AndroidDriverArtifacts } from './android/AndroidDriver.js';
 export { Adb, parseAdbDevices, resolveAdbPath, ANDROID_HELPER_PACKAGES } from './android/adb.js';
 export type { AdbOptions, AdbDevice } from './android/adb.js';
-export { IosSimulatorDriver, IOS_DRIVER_RUNNER_BUNDLE_ID, IOS_LAUNCH_TIMEOUT_MS, resolveIosArtifacts } from './ios/IosSimulatorDriver.js';
+export { IosSimulatorDriver, IOS_DRIVER_RUNNER_BUNDLE_ID, IOS_SIMULATOR_RUNNER_BUNDLE_ID, IOS_LAUNCH_TIMEOUT_MS, IOS_RECORDING_STOP_MAX_MS, resolveIosArtifacts } from './ios/IosSimulatorDriver.js';
 export type { IosSimulatorDriverOptions, IosDriverArtifacts } from './ios/IosSimulatorDriver.js';
 export { IOS_SYSTEM_ALERT_ROLE, SPRINGBOARD, frontApp, iosSystemAlerts } from './ios/springboard.js';
 export { Simctl, parseSimctlList } from './ios/simctl.js';
@@ -28,7 +28,7 @@ export type { ZipEntry } from './core/zip.js';
 export { discoverDevices, discoverAndroid, discoverIos, discoverIosDevices } from './discovery.js';
 export { Devicectl, DevicectlError, MIN_IOS_DEVICE_MAJOR, assertUdid, deviceStateOf, notReadyReason, isDevicectlMissing, parseDevicectlDevices, parseDeviceApps, parseDeviceProcesses } from './ios/devicectl.js';
 export type { CoreDevice, DeviceApp, DeviceProcess, DevicectlOptions } from './ios/devicectl.js';
-export { LocalDevicePool, DeviceLock, DeviceLockLostError, PoolClosedError, defaultLockDir, processStartTime, leasable, LEASABLE_STATES, usableDevices } from './pool.js';
+export { LocalDevicePool, DeviceLock, DeviceLockLostError, PoolClosedError, defaultLockDir, processStartTime, leasable, LEASABLE_STATES, preferNear, shownDevice, usableDevices } from './pool.js';
 export type { LocalDevicePoolOptions, DeviceLockOptions, DeviceLease } from './pool.js';
 export { GrpcDriverBase } from './core/base-driver.js';
 export { CleanupStack, SignalCleanup, sharedSignalCleanup } from './core/cleanup.js';

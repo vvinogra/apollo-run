@@ -265,12 +265,17 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         // apollo-run: honour should_erase_text / erase_count. When the old text cannot be
         // removed nothing is typed, so it is never appended to.
         let result = await MainActor.run { () -> (Bool, String) in
+            let count = request.hasEraseCount ? Int(request.eraseCount) : 0
+            // Clearing the whole field says itself that there is none.
+            let clearsAll: Bool = request.shouldEraseText && count <= 0
+            let sendsKeys: Bool = request.shouldEraseText || !request.value.isEmpty
+            let taker: KeyTaker = !clearsAll && sendsKeys ? keyTaker() : .possible
+            if taker == .untapped { return (false, noFieldHasTheKeyboard) }
             if request.shouldEraseText {
-                let count = request.hasEraseCount ? Int(request.eraseCount) : 0
                 let erased = count > 0 ? performDeleteSync(count: count) : clearFocusedField()
                 if !erased.0 { return erased }
             }
-            return typeCheckedSync(request.value)
+            return noted(typeCheckedSync(request.value), taker)
         }
         
         var response = APActionResponse()
@@ -282,7 +287,10 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
     nonisolated func eraseText(request: APEraseTextRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
         // apollo-run: honour `count`; 0/unset clears the whole focused field.
         let result = await MainActor.run { () -> (Bool, String) in
-            request.hasCount && request.count > 0 ? performDeleteSync(count: Int(request.count)) : clearFocusedField()
+            guard request.hasCount && request.count > 0 else { return clearFocusedField() }
+            let taker = keyTaker()
+            if taker == .untapped { return (false, noFieldHasTheKeyboard) }
+            return noted(performDeleteSync(count: Int(request.count)), taker)
         }
         
         var response = APActionResponse()
@@ -297,9 +305,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         let result = await MainActor.run { () -> (Bool, String) in
             let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds)
                 ?? XCViewHierarchyManager.springboardApplication
-            guard XCViewHierarchyManager.canFindElements(in: app) else {
-                return (false, "Back not available: the screen is too deep for XCTest to find its buttons; tap the back button")
-            }
+            guard XCViewHierarchyManager.canFindElements(in: app) else { return ApolloActions.backByTouch(in: app) }
             guard let backButton = navigationBackButton(in: app) else {
                 return (false, "Back not available: no navigation bar back button on screen")
             }
@@ -313,7 +319,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
     }
     
     nonisolated func home(request: APHomeRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
-        let why = await MainActor.run { ApolloActions.failure(of: { XCUIDevice.shared.press(.home) }) }
+        let why = await MainActor.run { pressHome() }
         
         var response = APActionResponse()
         response.success = why == nil
@@ -390,21 +396,28 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             var success = true
             var message = ""
             
+            // apollo-run: with nothing to take them these keys go nowhere, and XCTest still calls them typed.
+            let taker: KeyTaker = ["enter", "return", "delete", "backspace"].contains(key) ? keyTaker() : .possible
+            if taker == .untapped { return (false, noFieldHasTheKeyboard) }
+
             switch key {
             case "home":
-                if let why = ApolloActions.failure(of: { XCUIDevice.shared.press(.home) }) {
+                if let why = pressHome() {
                     success = false
                     message = why
                 }
+            // apollo-run: typed, as text is, which waits for XCTest and says when it could not. A key event
+            // of its own (typeKey) did not reach the app (seen on iOS 26.1), and XCTest still called it done.
             case "enter", "return":
-                performKeyPressSync(key: XCUIKeyboardKey.return.rawValue)
+                success = performEnterTextSync(text: "\n")
+                if !success { message = "the Return key could not be typed" }
             case "delete", "backspace":
-                performKeyPressSync(key: XCUIKeyboardKey.delete.rawValue)
+                (success, message) = performDeleteSync(count: 1)
             default:
                 success = false
                 message = "Unsupported key: \(key)"
             }
-            return (success, message)
+            return noted((success, message), taker)
         }
         
         var response = APActionResponse()
@@ -622,7 +635,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
 
         // One main-actor turn for the whole wait: XCUI calls are main-actor isolated, and the
         // frames never leave it (only strings and numbers come back).
-        let result = await MainActor.run { () -> (shot: String, hierarchy: String, size: CGSize, time: String, tz: String, fg: String, stable: Bool, waited: Int, polls: Int, treeMs: Int)? in
+        let result = await MainActor.run { () -> (shot: String, hierarchy: String, size: CGSize, time: String, tz: String, fg: String, stable: Bool, waited: Int, polls: Int, treeMs: Int, partial: Bool)? in
             let started = Date()
             let elapsedMs = { Int(Date().timeIntervalSince(started) * 1000) }
             var previous: [UInt8]? = nil
@@ -656,10 +669,11 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
                 hierarchyJson = String(data: data, encoding: .utf8) ?? "[]"
             }
             let treeMs = Int(Date().timeIntervalSince(treeStarted) * 1000)
+            let partial = XCViewHierarchyManager.partialRead
             let formatter = ISO8601DateFormatter()
             formatter.timeZone = TimeZone.current
             return (jpeg.base64EncodedString(), hierarchyJson, screenSize, formatter.string(from: Date()), TimeZone.current.identifier,
-                    fg?.id ?? "", stable, waited, polls, treeMs)
+                    fg?.id ?? "", stable, waited, polls, treeMs, partial)
         }
 
         var observation = APScreenshotResponse()
@@ -675,6 +689,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             observation.deviceTime = r.time
             observation.timezone = r.tz
             observation.foregroundApp = r.fg
+            observation.hierarchyTruncated = r.partial
             response.stable = r.stable
             response.waitedMs = Int32(r.waited)
             response.polls = Int32(r.polls)
@@ -726,16 +741,17 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
     }
     
     nonisolated func getHierarchy(request: APGetHierarchyRequest, context: GRPCCore.ServerContext) async throws -> APScreenshotResponse {
-        let result = await MainActor.run { () -> (hierarchy: String, screenSize: CGSize) in
+        let result = await MainActor.run { () -> (hierarchy: String, screenSize: CGSize, partial: Bool) in
             // Use getForegroundApp for consistency
             let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds) 
                 ?? XCViewHierarchyManager.springboardApplication
             let flattenedHierarchy = XCViewHierarchyManager.getFlattenedHierarchy()
+            let partial = XCViewHierarchyManager.partialRead
             var hierarchyJson = "[]"
             if let jsonData = try? JSONEncoder().encode(flattenedHierarchy) {
                 hierarchyJson = String(data: jsonData, encoding: .utf8) ?? "[]"
             }
-            return (hierarchyJson, XCViewHierarchyManager.screenSize(of: app))
+            return (hierarchyJson, XCViewHierarchyManager.screenSize(of: app), partial)
         }
         
         var response = APScreenshotResponse()
@@ -744,6 +760,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         if !response.success { response.message = "XCTest returned an empty hierarchy" }
         else { ApolloActions.hierarchyReady.set(true) }
         response.hierarchy = result.hierarchy
+        response.hierarchyTruncated = result.partial
         response.screenWidth = Int32(result.screenSize.width)
         response.screenHeight = Int32(result.screenSize.height)
         return response
@@ -753,7 +770,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         let quality = request.hasQuality ? Int(request.quality) : 5
         logRpc("getScreenshotAndHierarchy", params: "quality=\(quality)")
         
-        let result = await MainActor.run { () -> (String, String, CGSize, String, String, String)? in
+        let result = await MainActor.run { () -> (String, String, CGSize, String, String, String, Bool)? in
             // apollo-run: the foreground app is looked up once per observation (each lookup asks
             // every known app for its state), and its frame once.
             let fg = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds)
@@ -770,6 +787,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             
             // Get hierarchy (synchronous call)
             let flattenedHierarchy = XCViewHierarchyManager.getFlattenedHierarchy(app: app, screenSize: screenSize)
+            let partial = XCViewHierarchyManager.partialRead
             var hierarchyJson = "[]"
             if let jsonData = try? JSONEncoder().encode(flattenedHierarchy) {
                 hierarchyJson = String(data: jsonData, encoding: .utf8) ?? "[]"
@@ -780,7 +798,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             let deviceTime = formatter.string(from: Date())
             let timezone = TimeZone.current.identifier
             
-            return (base64, hierarchyJson, screenSize, deviceTime, timezone, fg?.id ?? "")
+            return (base64, hierarchyJson, screenSize, deviceTime, timezone, fg?.id ?? "", partial)
         }
         
         var response = APScreenshotResponse()
@@ -791,6 +809,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         response.foregroundApp = result?.5 ?? ""
         response.screenshot = result?.0 ?? ""
         response.hierarchy = result?.1 ?? "[]"
+        response.hierarchyTruncated = result?.6 ?? false
         response.screenWidth = Int32(result?.2.width ?? 0)
         response.screenHeight = Int32(result?.2.height ?? 0)
         response.deviceTime = result?.3 ?? ""
@@ -1074,7 +1093,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
 
 // apollo-run: a point of the tree as XCTest takes a touch (ScreenPoint.swift).
 @MainActor
-private func screenPoint(_ point: CGPoint, of app: XCUIApplication) -> CGPoint {
+func screenPoint(_ point: CGPoint, of app: XCUIApplication) -> CGPoint {
     // XCTest's own, and private: without it, the point as it is.
     guard app.responds(to: NSSelectorFromString("interfaceOrientation")),
           let turned = app.value(forKey: "interfaceOrientation") as? Int, turned > 1 else { return point }
@@ -1174,10 +1193,7 @@ private func performEnterTextSync(text: String) -> Bool {
 
 // apollo-run: going back.
 
-/// The navigation bar's back button, never another button of the bar (Edit, Cancel, Done...).
-/// iOS 26 names it "BackButton". Before that it has no identifier and is the one button flush
-/// with a side of its bar (the right side in right-to-left languages): other items are inset.
-/// A back button an app draws itself is found by its label "Back".
+/// The navigation bar's back button (DeepControls.isBackButton says which that is).
 @MainActor
 private func navigationBackButton(in app: XCUIApplication) -> XCUIElement? {
     // A sheet or a pushed screen can leave a covered bar behind: only a hittable button counts.
@@ -1185,9 +1201,7 @@ private func navigationBackButton(in app: XCUIApplication) -> XCUIElement? {
         let edge = bar.frame
         for button in bar.buttons.allElementsBoundByIndex {
             let frame = button.frame
-            let flush = frame.width < edge.width / 2
-                && (abs(frame.minX - edge.minX) < 1 || abs(frame.maxX - edge.maxX) < 1)
-            if (button.identifier == "BackButton" || button.label == "Back" || flush) && button.isHittable { return button }
+            if DeepControls.isBackButton(identifier: button.identifier, label: button.label, frame: frame, bar: edge) && button.isHittable { return button }
         }
     }
     return nil
@@ -1202,24 +1216,50 @@ private func fieldText(_ snapshot: XCUIElementSnapshot) -> String {
     return value == snapshot.placeholderValue ? "" : value ?? ""
 }
 
+/// What has the keyboard, read afresh at each call: by a query, or, on a screen too deep for XCTest
+/// to answer one, from the tree read in pieces. Nil when nothing has it; `nothingSeen` is then set
+/// if a whole read in pieces showed no keyboard either.
+@MainActor
+private func focusedElement(in app: XCUIApplication, nothingSeen: inout Bool) -> (@MainActor () -> XCUIElementSnapshot?)? {
+    let element = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
+    // Right after a tap the focus may still be on its way, and keys sent before it are lost.
+    if element.waitForExistence(timeout: 2) { return { try? element.snapshot() } }
+    let reading: DeepSnapshot.Reading? = DeepSnapshot.read(app)
+    guard let first = reading?.focused, let piece = reading?.focusedPiece else {
+        if XCViewHierarchyManager.readInPieces, let reading, reading.complete {
+            nothingSeen = !XCViewHierarchyManager.holds(reading.tree, .keyboard)
+                && !XCViewHierarchyManager.springboardApplication.keyboards.firstMatch.exists
+        }
+        return nil
+    }
+    // A read of a very deep screen takes seconds: the one that found the field is the first answer,
+    // and the next ask only for the piece it was in (the whole screen once the field left it).
+    var unused = true
+    return {
+        if unused {
+            unused = false
+            return first
+        }
+        return DeepSnapshot.focused(inPiece: piece) ?? DeepSnapshot.read(app)?.focused
+    }
+}
+
 /// The field that has the keyboard before typing, told apart by what it was: a code split over
 /// several boxes moves the keyboard on, and the next box is not this one.
 @MainActor
 private struct TypingField {
-    private let element: XCUIElement
+    private let current: @MainActor () -> XCUIElementSnapshot?
     private let original: XCUIElementSnapshot
     /// Its text before typing.
     let text: String
     var isSecure: Bool { original.elementType == .secureTextField }
     var isMultiline: Bool { original.elementType == .textView }
 
-    init?(in app: XCUIApplication) {
-        let element = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
-        // Right after a tap the focus may still be on its way, and keys sent before it are lost.
-        guard element.waitForExistence(timeout: 2), let snapshot = try? element.snapshot(),
-              [.textField, .secureTextField, .searchField, .textView, .comboBox].contains(snapshot.elementType)
+    init?(in app: XCUIApplication, nothingSeen: inout Bool) {
+        guard let current = focusedElement(in: app, nothingSeen: &nothingSeen), let snapshot = current(),
+              DeepSnapshot.textTypes.contains(snapshot.elementType)
         else { return nil }
-        self.element = element
+        self.current = current
         original = snapshot
         text = fieldText(snapshot)
     }
@@ -1227,7 +1267,7 @@ private struct TypingField {
     /// Its text now; nil once another element, or none, has the keyboard. A field may grow from
     /// its top or its bottom as it is typed into.
     func read() -> String? {
-        guard let now = try? element.snapshot(),
+        guard let now = current(),
               now.elementType == original.elementType, now.identifier == original.identifier,
               abs(now.frame.minX - original.frame.minX) < 1, abs(now.frame.width - original.frame.width) < 1,
               abs(now.frame.minY - original.frame.minY) < 1 || abs(now.frame.maxY - original.frame.maxY) < 1
@@ -1261,21 +1301,78 @@ private struct TypingField {
 @MainActor
 private func typeCheckedSync(_ value: String) -> (Bool, String) {
     // XCUITest types CR LF as two returns: a composer would send an empty message after each line.
-    let text = value.replacingOccurrences(of: "\r\n", with: "\n")
-    let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds)
-        ?? XCViewHierarchyManager.springboardApplication
-    // A tab moves on, a delete takes away and a newline submits: the field cannot tell what arrived.
-    // A field the driver cannot read is typed into unchecked.
-    guard !text.isEmpty, !text.contains(where: { "\t\u{8}\u{7F}".contains($0) }),
-          let field = TypingField(in: app), field.isMultiline || !text.contains(where: \.isNewline)
-    else { return (performEnterTextSync(text: text), "") }
+    var left = value.replacingOccurrences(of: "\r\n", with: "\n")[...]
+    var said = ""
+    var moved = false
+    while true {
+        let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds)
+            ?? XCViewHierarchyManager.springboardApplication
+        var nothingSeen = false
+        // A field the driver cannot read is typed into unchecked.
+        guard !left.isEmpty, let field = TypingField(in: app, nothingSeen: &nothingSeen) else {
+            guard performEnterTextSync(text: String(left)) else { return (false, "") }
+            // On a screen read in pieces nothing is asked about who takes keys before they are sent
+            // (keyTaker), so it is said from the read just made.
+            return (true, said.isEmpty && nothingSeen && !left.isEmpty ? nothingSeenToTakeKeys : said)
+        }
+        // A tab moves on, a delete takes away and, in a one-line field, a newline submits: what arrived
+        // cannot be read after one. What stands before the first of them is checked.
+        let multiline = field.isMultiline
+        let end = left.firstIndex { TypedText.endsCheck($0, multiline: multiline) } ?? left.endIndex
+        if end > left.startIndex {
+            let typed = typeChecked(String(left[..<end]), into: field)
+            guard typed.0 else {
+                return (false, moved && !typed.1.isEmpty ? "\(typed.1) (of what followed a Return, a tab or a delete)" : typed.1)
+            }
+            if said.isEmpty { said = typed.1 }
+            left = left[end...]
+        }
+        // Those keys go by themselves, and what follows them is checked in the field that then has
+        // the keyboard: never in this one before the keyboard had time to leave it.
+        let next = left.firstIndex { !TypedText.endsCheck($0, multiline: multiline) } ?? left.endIndex
+        if next > left.startIndex {
+            guard performEnterTextSync(text: String(left[..<next])) else { return (false, "") }
+            left = left[next...]
+            moved = true
+            if !left.isEmpty { waitForFocusToSettle(in: app) }
+        }
+        if left.isEmpty { return (true, said) }
+    }
+}
+
+/// Until two looks find the same element with the keyboard, or none both times.
+@MainActor
+private func waitForFocusToSettle(in app: XCUIApplication) {
+    // A look takes seconds on a screen read in pieces: one pause is all it gets.
+    if XCViewHierarchyManager.readInPieces { Thread.sleep(forTimeInterval: 0.5); return }
+    func holder() -> String {
+        let element = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
+        guard element.exists, let now = try? element.snapshot() else { return "" }
+        return "\(now.elementType.rawValue) \(now.identifier) \(now.frame)"
+    }
+    var last = holder()
+    for _ in 0..<10 {
+        Thread.sleep(forTimeInterval: 0.3)
+        let now = holder()
+        if now == last { return }
+        last = now
+    }
+}
+
+/// Type `text` into `field` and compare what it then holds with what was typed.
+@MainActor
+private func typeChecked(_ text: String, into field: TypingField) -> (Bool, String) {
     guard performEnterTextSync(text: text) else { return (false, "") }
 
     let before = field.text
     guard let first = field.settled({ field.compare(before: before, typed: text, after: $0).outcome == .whole })
     else { return (true, "") }
     let result = field.compare(before: before, typed: text, after: first)
-    guard result.outcome == .missing || result.outcome == .reordered else { return (true, "") }
+    guard result.outcome == .missing || result.outcome == .reordered else {
+        // A field that empties itself looks the same, so this is said, not failed or typed again.
+        let unchanged = result.outcome == .changed && TypedText.readsAsBefore(before: before, after: first, secure: field.isSecure)
+        return (true, unchanged ? "the field reads as it did before typing" : "")
+    }
     let short = "only \(result.arrived) of \(text.count) characters arrived"
     let swapped = "the \(text.count) characters typed arrived in the wrong order"
     let problem = result.outcome == .missing ? short : swapped
@@ -1336,23 +1433,104 @@ private func performShortcutSync(_ key: String, modifiers: KeyModifierFlags) {
     _ = semaphore.wait(timeout: .now() + 5.0)
 }
 
+private let noFieldHasTheKeyboard = "no field has the keyboard; tap the field first"
+private let nothingSeenToTakeKeys = "no keyboard, and no field that takes input, is to be seen: check that the input had an effect"
+
+/// Who takes keys, as far as XCTest can tell.
+private enum KeyTaker {
+    /// Something has the keyboard, or it cannot be told.
+    case possible
+    /// A field is there to tap, and neither it nor anything else is seen to have the keyboard.
+    case untapped
+    /// Nothing is seen to take keys, and there is no field to tap: an input the app hides looks the same.
+    case unseen
+}
+
+/// Success said of keys that nothing was seen to take says so.
+private func noted(_ result: (Bool, String), _ taker: KeyTaker) -> (Bool, String) {
+    taker == .unseen && result.0 && result.1.isEmpty ? (true, nothingSeenToTakeKeys) : result
+}
+
+/// Presses Home and waits for the app that was in front to leave: XCTest returns before it has, and
+/// the next observation and the next keys would be judged against that app. Why the press failed, if it did.
+@MainActor
+private func pressHome() -> String? {
+    let front = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds)
+    if let why = ApolloActions.failure(of: { XCUIDevice.shared.press(.home) }) { return why }
+    guard let front, front.id != XCViewHierarchyManager.springboardBundleId else { return nil }
+    let pressed = Date()
+    let deadline = pressed.addingTimeInterval(5)
+    while front.app.state == .runningForeground && Date() < deadline {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+    }
+    os_log("keys: Home waited %{public}.1f s for %{public}@", log: serverLogger, type: .error, Date().timeIntervalSince(pressed), front.id)
+    return nil
+}
+
+/// Search on the home screen is an app of its own, with the field and the keyboard, while SpringBoard
+/// says it is in front.
+@MainActor
+private func homeSearchHasKeyboard() -> Bool {
+    let search = XCUIApplication(bundleIdentifier: "com.apple.Spotlight")
+    return (search.state == .runningForeground || search.state == .runningBackground) && search.keyboards.firstMatch.exists
+}
+
+/// An input that is hidden, clear or of no size is not in XCTest's tree, and keys reach it all the
+/// same, with no keyboard up when the app has keys of its own or a hardware keyboard is connected.
+/// So typing is refused only where there is a field to tap instead.
+@MainActor
+private func keyTaker() -> KeyTaker {
+    // Which check answered goes to the system log: what XCTest says of an app that is coming or going
+    // is not always so, and the answer alone does not tell.
+    func say(_ taker: KeyTaker, _ why: String) -> KeyTaker {
+        os_log("keys: %{public}@, %{public}@", log: serverLogger, type: .error, "\(taker)", why)
+        return taker
+    }
+    // Not on a screen last read in pieces: each query there takes seconds to fail.
+    if XCViewHierarchyManager.readInPieces { return say(.possible, "screen read in pieces") }
+    // With no app in front it is the home screen, as for everything else the runner does: there
+    // SpringBoard may not say it is in front either (seen on iOS 18.5).
+    let front: (id: String, app: XCUIApplication) = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds)
+        ?? (XCViewHierarchyManager.springboardBundleId, XCViewHierarchyManager.springboardApplication)
+    // SpringBoard can say it is in front while an app the runner does not know is open: not certain,
+    // so nothing is refused there, and keys nothing is seen to take are only said to be.
+    let springboard = front.id == XCViewHierarchyManager.springboardBundleId
+    let app = front.app
+    let field = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
+    let keyboard = app.keyboards.firstMatch
+    // The ordinary case, answered at once: a wait takes a second before it first looks.
+    if field.exists || keyboard.exists { return say(.possible, "\(front.id) has a focused field or a keyboard") }
+    // On a screen too deep for XCTest a query finds nothing that is there.
+    guard (try? app.snapshot()) != nil else { return say(.possible, "\(front.id) cannot be read") }
+    // Right after a tap the focus may still be on its way.
+    if field.waitForExistence(timeout: 2) || keyboard.exists { return say(.possible, "\(front.id) had one late") }
+    if XCViewHierarchyManager.springboardApplication.keyboards.firstMatch.exists { return say(.possible, "SpringBoard has a keyboard") }
+    if springboard { return homeSearchHasKeyboard() ? say(.possible, "home search has a keyboard") : say(.unseen, "home screen") }
+    // Not a text view, which may be one that is only read, such as terms with links in them.
+    let enabled = NSPredicate(format: "enabled == true")
+    let toTap = [app.textFields, app.secureTextFields, app.searchFields]
+        .contains { (fields: XCUIElementQuery) -> Bool in fields.matching(enabled).firstMatch.exists }
+    return say(toTap ? .untapped : .unseen, "\(front.id) has neither")
+}
+
 /// Empty the field that has the keyboard, and check that it is empty.
 @MainActor
 private func clearFocusedField() -> (Bool, String) {
     let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds)
         ?? XCViewHierarchyManager.springboardApplication
-    let field = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
-    // Right after a tap the focus may still be on its way.
-    guard field.waitForExistence(timeout: 2) else {
-        return (false, "cannot clear: no field has the keyboard; tap the field first")
+    var nothingSeen = false
+    guard let field = focusedElement(in: app, nothingSeen: &nothingSeen) else {
+        // An input the app hides can have the keyboard and is in no list XCTest makes: tapping cannot
+        // help there, and erasing a count of characters does not need to read it.
+        return (false, "cannot clear: no field has the keyboard that can be read; tap a field first, or, for an input the app hides, use erase_text with a count")
     }
     // One snapshot a read: querying a field that went away records a test failure and reads as empty.
-    /// The field's value, and the text in it; nil once no field has the keyboard.
-    func read() -> (value: String?, text: String)? {
-        guard let snapshot = try? field.snapshot() else { return nil }
+    /// The field's value, the text in it and whether it holds lines; nil once no field has the keyboard.
+    func read() -> (value: String?, text: String, multiline: Bool)? {
+        guard let snapshot = field() else { return nil }
         let value = snapshot.value as? String
         // An empty field reports its placeholder as the value.
-        return (value, value == snapshot.placeholderValue ? "" : value ?? "")
+        return (value, value == snapshot.placeholderValue ? "" : value ?? "", snapshot.elementType == .textView)
     }
     // The keys can still be arriving when they have been sent: wait until the text stops changing.
     func settledText() -> String? {
@@ -1385,23 +1563,13 @@ private func clearFocusedField() -> (Bool, String) {
         if now == left { break }
         left = now
     }
-    return left.isEmpty ? (true, "") : (false, "cannot clear: the field still holds \(left.count) characters after deleting")
-}
-
-@MainActor
-private func performKeyPressSync(key: String) {
-    var eventPath = PointerEventPath.pathForTextInput()
-    eventPath.typeKey(key)
-    // Use actual device orientation instead of hardcoded .portrait
-    let interfaceOrientation = getCurrentInterfaceOrientation()
-    let eventRecord = EventRecord(orientation: interfaceOrientation)
-    _ = eventRecord.add(eventPath)
-    RunnerDaemonProxy().synthesize(eventRecord: eventRecord) { _ in }
+    return TypedText.isCleared(left, multiline: before.multiline)
+        ? (true, "") : (false, "cannot clear: the field still holds \(left.count) characters after deleting")
 }
 
 /// Converts the current UIDeviceOrientation to UIInterfaceOrientation for EventRecord
 @MainActor
-private func getCurrentInterfaceOrientation() -> UIInterfaceOrientation {
+func getCurrentInterfaceOrientation() -> UIInterfaceOrientation {
     let deviceOrientation = XCUIDevice.shared.orientation
     switch deviceOrientation {
     case .portrait:

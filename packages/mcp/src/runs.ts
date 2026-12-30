@@ -12,7 +12,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { Profile, StructuredLlm } from '@apollo-run/agent';
-import { createDevicePool, usableDevices, type DeviceInfo, type DevicePool } from '@apollo-run/devices';
+import { createDevicePool, preferNear, usableDevices, type DeviceInfo, type DevicePool } from '@apollo-run/devices';
 import { createLlmClient, type CostMeter, type Env, type ProvidersConfig } from '@apollo-run/providers';
 import {
   defaultUserConfigPath,
@@ -71,7 +71,7 @@ export interface RunServiceOptions {
   /** Makes a run. Default: `runFromOptions` (tests replace it to reach what a real run cannot, such as a throw). */
   runner?(opts: RunFromOptions, deps: RunFromOptionsDeps): Promise<RunFromOptionsResult>;
   /** Host-agent sessions (`HostSessionsDeps`): idle timeout, acquire timeout, stability polling. Tests shorten them. */
-  host?: Pick<HostSessionsDeps, 'idleMs' | 'acquireTimeoutMs' | 'stable' | 'callTimeoutMs' | 'pendingWaitMs' | 'networkCapture' | 'iosNetwork'>;
+  host?: Pick<HostSessionsDeps, 'idleMs' | 'acquireTimeoutMs' | 'startTimeoutMs' | 'progressMs' | 'stable' | 'callTimeoutMs' | 'pendingWaitMs' | 'networkCapture' | 'iosNetwork'>;
   /** `diagnose_setup`: how its host commands run and what host it believes it is on, and its time limits. Tests inject fakes. */
   doctor?: Pick<DoctorOptions, 'run' | 'hostPlatform' | 'nodeVersion' | 'timeoutMs' | 'deadlineMs' | 'helperInstall'>;
 }
@@ -96,6 +96,8 @@ export interface RunServiceDeps {
    * DEFAULT_CLOSE_TIMEOUT_MS.
    */
   closeTimeoutMs?: number;
+  /** Aborted by a signal during the shutdown: the pool's release no longer waits for the runs. */
+  hurry?: AbortSignal;
   log(line: string): void;
   options?: RunServiceOptions;
 }
@@ -761,17 +763,20 @@ export class RunService {
     for (const test of plan.selected) {
       for (const need of deviceNeeds(test, request.platform)) {
         const platforms: readonly string[] | undefined = need.platform ? [need.platform] : appPlatforms.length ? appPlatforms : undefined;
-        const matching = devices.filter((d) => !platforms || platforms.includes(d.platform));
+        // As the pool chooses: a device behind a remote adb server is no alternative to a nearer one.
+        const all = devices.filter((d) => !platforms || platforms.includes(d.platform));
+        const matching = preferNear(all);
         if (matching.length === 0 || !matching.every((d) => d.id === id)) continue;
         const which = platforms?.length === 1 ? `${platforms[0]} ` : '';
         const why = need.from === 'test'
           ? ` (test ${test.id} runs on ${need.platform} only)`
           : need.from === 'role'
             ? ` (device role "${need.role}" of test ${test.id} runs on ${need.platform})`
-            : !need.platform && platforms ? ` (the env's app is ${platforms.join(' and ')} only)` : '';
+            : !need.platform && platforms?.length === 1 ? ` (the env's app is ${platforms[0]} only)` : '';
+        const where = matching.length < all.length ? ' not behind a remote adb server' : '';
         // A test id or role comes from a test file: scrubbed with the env's vault, as the run's reports are.
         throw new Error(plan.env.vault.scrub(
-          `the only ${which}device${why}, ${id}, is held by host session ${held.id} (acquire_device), ` +
+          `the only ${which}device${where}${why}, ${id}, is held by host session ${held.id} (acquire_device), ` +
             `so the run would wait for it; ${release}`,
         ));
       }
@@ -964,9 +969,9 @@ export class RunService {
 
   /**
    * Shutdown: cancel every run and end the host session, wait for them, then release the pool. If
-   * runs are still ending `poolReleaseDelayMs(closeTimeoutMs)` after shutdown began, the release
-   * starts anyway, so it starts before shutdown's bound ends the process; from then on no pool is
-   * created.
+   * runs are still ending `poolReleaseDelayMs(closeTimeoutMs)` after shutdown began, or when `hurry`
+   * aborts and the host session has ended, the release starts anyway, so it starts before the
+   * process ends; from then on no pool is created.
    */
   #close(): void {
     const reason = this.#deps.shutdown.reason instanceof Error ? this.#deps.shutdown.reason.message : 'the server is shutting down';
@@ -978,9 +983,17 @@ export class RunService {
     this.#deps.inflight.track(
       (async () => {
         let timer: NodeJS.Timeout | undefined;
+        const hurry = this.#deps.hurry;
         const late = await Promise.race([
           Promise.allSettled([...running.map((r) => r.done), hostReleased]).then(() => false),
-          new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(true), delayMs))),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(true), delayMs);
+            // Hurried, the runs are not waited for. The host session still is: it releases its own
+            // device, maybe with a reset that a release of the whole pool would skip.
+            const now = (): void => void hostReleased.then(() => resolve(running.some((r) => !r.ended)));
+            if (hurry?.aborted) now();
+            else hurry?.addEventListener('abort', now, { once: true });
+          }),
         ]);
         clearTimeout(timer);
         this.#poolClosed = true;
@@ -988,7 +1001,7 @@ export class RunService {
         if (late) {
           const ending = running.filter((r) => !r.ended).length;
           this.#deps.log(
-            `${ending} run(s) still ending ${delayMs} ms after shutdown began; ` +
+            `${ending} run(s) still ending ${hurry?.aborted ? 'at a signal during the shutdown' : `${delayMs} ms after shutdown began`}; ` +
               (pool?.releaseAll ? 'releasing the device pool now' : 'no device pool to release, and none is created from now on'),
           );
         }

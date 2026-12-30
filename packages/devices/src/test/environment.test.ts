@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { FINGER_HOLD_MS, fingerprintEnrolled, isWirelessAdbSerial } from '../android/AndroidDriver.js';
 import { FakeClock, FakeHost } from '../testing/fakes.js';
 import { DriverActionError, DriverNotReadyError } from '../types.js';
-import { androidDevice, makeAndroid, makeIos } from './helpers.js';
+import { androidDevice, makeAndroid, makeIos, testTempDir } from './helpers.js';
 
 const ENROLLED = 'Fingerprint Manager state:\n{"service":"Fingerprint Manager","prints":[{"id":0,"count":1,"accept":3,"reject":0,"acceptCrypto":0,"rejectCrypto":0,"lockout":0,"permanentLockout":0}]}';
 const EMPTY = '{"service":"Fingerprint Manager","prints":[{"id":0,"count":0,"accept":0,"reject":0}]}';
@@ -489,7 +489,7 @@ test('android camera: the emulator virtual scene shows the image; physical devic
     await phone.driver.dispose();
   }
   const remoteHost = new FakeHost();
-  const remote = makeAndroid({ host: remoteHost, adb: new Adb({ adbPath: 'adb', run: remoteHost.run, env: { ADB_SERVER_HOST: '10.0.0.2' } }) });
+  const remote = makeAndroid({ host: remoteHost, adb: new Adb({ adbPath: 'adb', run: remoteHost.run, env: { ADB_SERVER_HOST: '192.0.2.2' } }) });
   await remote.driver.start();
   try {
     await assert.rejects(remote.driver.perform({ type: 'inject_image', path: img.png, to: 'camera' }), /needs a local adb server/);
@@ -655,16 +655,71 @@ test('android capture proxy: stale loopback proxy cleared, reverse + proxy set, 
   }
 });
 
-test('android capture proxy: the reversed ports are those adb forwards to another port', async () => {
+test('android capture proxy: the reversed ports are all that adb reverse forwards', async () => {
   const { host } = proxyHost(':0');
   host.hooks.unshift((c) => (c.args.join(' ').endsWith('reverse --list') ? { code: 0, stdout: 'UsbFfs tcp:7777 tcp:7777\nUsbFfs tcp:3000 tcp:8081\n', stderr: '' } : undefined));
   const { driver } = makeAndroid({ host });
   await driver.start();
   try {
-    assert.deepEqual([...await driver.reversedPorts()], [[3000, 8081]]);
+    assert.deepEqual([...await driver.reversedPorts()], [[7777, 7777], [3000, 8081]]);
   } finally {
     await driver.dispose();
   }
+});
+
+test('android capture proxy: forwards to the device are made while it is attached and removed with it', async () => {
+  const { host } = proxyHost(':0');
+  let local = 41000;
+  host.hooks.unshift((c) => (c.args.includes('forward') && c.args.includes('tcp:0') ? { code: 0, stdout: `${++local}\n`, stderr: '' } : undefined));
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  const removed = (port: number): boolean => host.adbCommands().includes(`forward --remove tcp:${port}`);
+  try {
+    await assert.rejects(driver.forwardToDevice!(3000), /no capture proxy is attached/);
+    await driver.attachProxy({ port: 8080 });
+    assert.equal(await driver.forwardToDevice!(3000), 41001);
+    assert.equal(await driver.forwardToDevice!(3001), 41002);
+    assert.ok(host.adbCommands().includes('forward tcp:0 tcp:3000'));
+    await driver.detachProxy();
+    assert.ok(removed(41001) && removed(41002));
+    await assert.rejects(driver.forwardToDevice!(3000), /no capture proxy is attached/);
+    await driver.attachProxy({ port: 8081 });
+    await driver.forwardToDevice!(3000);
+  } finally {
+    await driver.dispose();
+  }
+  assert.ok(removed(41003), 'dispose removes those of a proxy still attached');
+});
+
+test('android capture proxy: no forwards to the device with an adb server on another host', () => {
+  const host = new FakeHost();
+  const { driver } = makeAndroid({ host, adb: new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_HOST: '192.0.2.2' } }) });
+  assert.equal(driver.forwardToDevice, undefined);
+  assert.equal(driver.remoteAdbServer, true, 'so a capture can say the device\'s own localhost is out of reach');
+  const named = makeAndroid({ host, adb: new Adb({ adbPath: 'adb', run: host.run, env: { ANDROID_ADB_SERVER_ADDRESS: '192.0.2.2' } }) });
+  assert.equal(named.driver.forwardToDevice, undefined, 'a forward would open on the other computer');
+  assert.equal(named.driver.remoteAdbServer, true);
+  assert.equal(makeAndroid({ host: new FakeHost() }).driver.remoteAdbServer, undefined);
+});
+
+test('android recording: scrcpy gets the adb server that -H and -P give adb, through variables adb reads', async () => {
+  const scrcpyEnv = async (env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv | undefined> => {
+    const host = new FakeHost();
+    const { driver } = makeAndroid({ host, adb: new Adb({ adbPath: 'adb', run: host.run, env }) });
+    const video = join(testTempDir('apollo-rec-'), 'v.mp4');
+    await driver.startRecording(video);
+    writeFileSync(video, 'video'); // else a recording through a server elsewhere reports it wrote none
+    await driver.stopRecording();
+    await driver.dispose();
+    return host.spawned.find((c) => c.file === 'scrcpy')!.env;
+  };
+  const socket = { ADB_SERVER_SOCKET: 'tcp:10.0.0.9:5037', PATH: '/bin' };
+  // scrcpy runs adb without flags: the socket adb passes over for -P must not reach it.
+  assert.deepEqual(await scrcpyEnv({ ...socket, ANDROID_ADB_SERVER_PORT: '5038' }), { PATH: '/bin', ANDROID_ADB_SERVER_PORT: '5038', ADB: 'adb' });
+  // ADB_SERVER_HOST is apollo-run's variable, so scrcpy's adb is told in its own.
+  assert.deepEqual(await scrcpyEnv({ ...socket, ADB_SERVER_HOST: '192.0.2.2' }), { PATH: '/bin', ADB_SERVER_HOST: '192.0.2.2', ANDROID_ADB_SERVER_ADDRESS: '192.0.2.2', ADB: 'adb' });
+  // Neither -H nor -P: the environment says the same to both, socket and all.
+  assert.deepEqual(await scrcpyEnv(socket), { ...socket, ADB: 'adb' });
 });
 
 test('android capture proxy: dispose resets it; detaching while offline keeps the device unproxied when it comes back', async () => {

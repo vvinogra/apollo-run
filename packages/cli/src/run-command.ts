@@ -27,7 +27,7 @@ import {
 import { MAX_RETRIES } from '@apollo-run/spec';
 import { parseAllowFlag } from './allow.js';
 import { EXIT_USAGE, UsageError, codeLine, commandError, errorText, nonEmpty, parseFlags, tagList, type CodedShownError } from './args.js';
-import type { CliDeps, CliPool } from './main.js';
+import type { CliDeps, CliPool, Output } from './main.js';
 import { createRunOutput, type DebugLog } from './output.js';
 import { defaultCreatePool } from './pool.js';
 import { RUN_FLAGS } from './run-flags.js';
@@ -174,6 +174,20 @@ const jsonText = (document: unknown): string => `${JSON.stringify(document, null
 type ListedProblem = CodedShownError & { warning: boolean };
 
 /**
+ * A terminal that hung up fails every later write to it with EIO. A pipe fails with EPIPE once its
+ * reader is gone: the signal that stops a run ends the reader too (`| tee`), or the reader has seen
+ * enough (`| head`). With no listener either one would end the process, in the middle of releasing
+ * the devices. `readerGone` is called on each EPIPE.
+ */
+function outliveLostOutput(stream: Output, readerGone: () => void): void {
+  stream.on?.('error', (error) => {
+    if (error.code === 'EIO') return;
+    if (error.code !== 'EPIPE') throw error;
+    readerGone();
+  });
+}
+
+/**
  * Run the tests `opts` select, or with `--dry-run` print the plan of that run: returns the exit
  * code. Calls `deps.exit` on a second Ctrl-C only. `debug` gets the run's debug lines (`--debug`,
  * APOLLO_DEBUG).
@@ -235,14 +249,25 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
       .catch(() => {});
     return releasing;
   };
+  // The pool's drivers stop their recorders, port forwards and driver processes on the first signal
+  // too, but never exit the process (the default SignalCleanup does, before any sink finished):
+  // the run's own cancel drives the stop, and a second signal still exits at once.
+  const driverSignals = new SignalCleanup(deps.signals, () => {}, undefined, (message) => stderr.write(`warning: ${message}\n`));
   let interrupts = 0;
   let exited = false;
   const exitOnce = (): void => {
     if (exited) return;
     exited = true;
+    // What a release above did not get to put back or stop stays that way: say what.
+    for (const line of driverSignals.whatIsLeft()) stderr.write(`warning: ${line}\n`);
+    // What the drivers run and the release above did not get to end.
+    driverSignals.killNow();
     deps.exit(EXIT_INTERRUPTED);
   };
-  const onSignal = (): void => {
+  const onSignal = (signal: NodeJS.Signals): void => {
+    // SIGHUP is the terminal closing, which the shell and then the kernel can both send: a repeat is
+    // not a second Ctrl-C.
+    if (signal === 'SIGHUP' && interrupts > 0) return;
     interrupts++;
     if (interrupts === 1) {
       // The pool's drivers stop on this signal too (driverSignals below): a step on a real device
@@ -251,8 +276,12 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
         ? '\napollo-run: cancelling the dry run; press Ctrl-C again to exit now\n'
         : '\napollo-run: cancelling the run (stopping the devices, writing reports); press Ctrl-C again to exit now\n');
       controller.abort(new Error('cancelled by signal'));
+      // The drivers' own cleanup listens for SIGINT and SIGTERM only.
+      if (signal === 'SIGHUP') void driverSignals.handle(signal);
     } else if (interrupts === 2) {
       stderr.write('\napollo-run: exiting now\n');
+      // The drivers stop waiting for their on-device driver, so that the rest is released in time.
+      driverSignals.hurry();
       // Best effort: give the pool up to RELEASE_ON_EXIT_MS to free its devices, then exit.
       // A further signal exits at once; exitOnce keeps deps.exit to a single call.
       // releaseOnce runs releaseAll on a later tick, so a synchronous throw becomes a rejection.
@@ -266,12 +295,20 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
       exitOnce();
     }
   };
+  // A reader that left: cancelled as by a first Ctrl-C, so nothing is spent on output nobody reads.
+  // It is not a signal, so one that follows still counts as the first. After a signal, or once the
+  // run is over, there is nothing left to cancel.
+  const readerGone = (): void => {
+    if (interrupts > 0 || controller.signal.aborted) return;
+    // Aborted first: a write to a lost stream fails too and calls this again.
+    controller.abort(new Error('cancelled: the reader of the output is gone'));
+    stderr.write(`\napollo-run: the reader of its output is gone; cancelling the ${dryRun ? 'dry run' : 'run'} (stopping the devices, writing reports)\n`);
+  };
+  outliveLostOutput(deps.stdout, readerGone);
+  outliveLostOutput(deps.stderr, readerGone);
   deps.signals.on('SIGINT', onSignal);
   deps.signals.on('SIGTERM', onSignal);
-  // The pool's drivers stop their recorders, port forwards and driver processes on the first signal
-  // too, but never exit the process (the default SignalCleanup does, before any sink finished):
-  // the cancel above drives the stop, and a second signal still exits at once.
-  const driverSignals = new SignalCleanup(deps.signals, () => {});
+  deps.signals.on('SIGHUP', onSignal);
   // Ref'd on purpose: the run's own timers may be unref'd, and the process must not exit mid-run.
   const keepAlive = setInterval(() => {}, 60_000);
 
@@ -349,6 +386,7 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
     await releaseOnce();
     deps.signals.off('SIGINT', onSignal);
     deps.signals.off('SIGTERM', onSignal);
+    deps.signals.off('SIGHUP', onSignal);
   }
   if (printed !== undefined) deps.stdout.write(printed);
   return exitCode;

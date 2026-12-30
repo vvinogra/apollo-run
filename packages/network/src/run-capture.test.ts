@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defaultSpawner } from '@apollo-run/devices';
 import { MitmdumpUnavailableError } from './capture.js';
-import { NETWORK_HAR_FILE, RunNetworkCapture, type CaptureDriver, type RunNetworkCaptureOptions } from './run-capture.js';
+import { NETWORK_HAR_FILE, REMOTE_ADB_CAPTURE_WARNING, RunNetworkCapture, type CaptureDriver, type RunNetworkCaptureOptions } from './run-capture.js';
 
 const FAKE = fileURLToPath(new URL('./test-support/fake-mitmdump.js', import.meta.url));
 const SECRET = 'sk-live-0123456789';
@@ -72,7 +72,7 @@ function device(platform: 'android' | 'ios' = 'android', attach?: (port: number)
 
 const signal = (): AbortSignal => new AbortController().signal;
 
-test('the ports a device reverses to others reach its mitmdump, also after a taken port', async (t) => {
+test('a device\'s reversed ports and forwarder reach its mitmdump, also after a taken port', async (t) => {
   const root = await tmp(t);
   const args: (readonly string[])[] = [];
   const spawn: typeof defaultSpawner = (command, a, opts) => {
@@ -83,14 +83,27 @@ test('the ports a device reverses to others reach its mitmdump, also after a tak
   t.after(() => run.dispose());
   let tries = 0;
   const forwards = async (): Promise<ReadonlyMap<number, number>> => new Map([[3000, 8081], [4000, 4001]]);
-  const d = Object.assign(device('android', async () => { if (++tries === 1) throw new Error(TAKEN); }), { reversedPorts: forwards });
+  const d = Object.assign(device('android', async () => { if (++tries === 1) throw new Error(TAKEN); }), { reversedPorts: forwards, forwardToDevice: async () => 41000 });
   args.length = 0;
   await (await run.hook(path.join(root, 'a')).start(d, signal())).finish(scrub);
   assert.equal(args.length, 2);
-  for (const a of args) assert.ok(a.includes('apollo_reverse_ports=3000:8081,4000:4001'), a.join(' '));
+  for (const a of args) assert.ok(a.includes('apollo_reverse_ports=3000:8081,4000:4001') && a.some((x) => /^apollo_forwards=.*forwards-\d+\.txt$/.test(x)), a.join(' '));
   args.length = 0;
   await (await run.hook(path.join(root, 'b')).start(device('android'), signal())).finish(scrub);
-  assert.ok(!args.flat().some((x) => x.startsWith('apollo_reverse_ports=')), 'no forwards, no option');
+  assert.ok(!args.flat().some((x) => x.startsWith('apollo_reverse_ports=') || x.startsWith('apollo_forwards=')), 'none, no option');
+});
+
+test('a capture of a device whose adb server is on another computer warns once; a local one does not', async (t) => {
+  const root = await tmp(t);
+  const warnings: string[] = [];
+  const run = await RunNetworkCapture.open(options(root, '', { warn: (m) => warnings.push(m) }));
+  t.after(() => run.dispose());
+  await (await run.hook(path.join(root, 'a')).start(device('android'), signal())).finish(scrub);
+  assert.deepEqual(warnings, []);
+  const remote = (): FakeDevice => Object.assign(device('android'), { remoteAdbServer: true });
+  for (const dir of ['b', 'c']) await (await run.hook(path.join(root, dir)).start(remote(), signal())).finish(scrub);
+  assert.deepEqual(warnings, [REMOTE_ADB_CAPTURE_WARNING]);
+  assert.match(REMOTE_ADB_CAPTURE_WARNING, /or counts as on one/);
 });
 
 test('a session writes a redacted network.har (0600) and returns its summary; nothing is left behind', async (t) => {

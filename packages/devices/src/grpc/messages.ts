@@ -15,6 +15,8 @@ export interface ScreenshotResponse extends Ack {
   deviceTime?: string;
   timezone?: string;
   foregroundApp?: string;
+  /** The hierarchy holds only part of the screen (iOS, a very large deep screen). */
+  hierarchyTruncated?: boolean;
 }
 export interface RawScreenshotResponse extends Ack { screenshot?: Uint8Array; screenWidth: number; screenHeight: number }
 /** apollo-run: ObserveWhenStable. `observation` carries its own success and message. */

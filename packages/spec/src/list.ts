@@ -167,7 +167,8 @@ async function hasKey(file: string, key: 'tests' | 'steps'): Promise<boolean> {
     const { data } = await YamlSource.read(file);
     return typeof data === 'object' && data !== null && key in data;
   } catch {
-    return new RegExp(`^${key}[ \\t]*:`, 'm').test(await readFile(file, 'utf8').catch(() => ''));
+    // The key may be quoted, and a byte order mark may come before the first line's.
+    return new RegExp(`^\\uFEFF?(["']?)${key}\\1[ \\t]*:`, 'm').test(await readFile(file, 'utf8').catch(() => ''));
   }
 }
 
@@ -205,11 +206,11 @@ async function listSuites(
 }
 
 /**
- * Load every flow a `flow:` value can name; one that a test's problem already names is not repeated.
- * With `belowTop` the folder also holds suites or env files: only a file in a subfolder with a `steps:`
- * key is a flow on its own, since `--suite <path>` and `--env <path>` read theirs from anywhere.
+ * Load every flow a `flow:` value can name; one that another problem already names is not repeated.
+ * With `shared` the folder also holds suites or env files: only a file with a `steps:` key is a flow
+ * on its own, at the top or below, since neither a suite nor an env file has that key.
  */
-async function checkFlows(ws: Workspace, flows: FlowLibrary, problems: TestListing['problems'], signal: AbortSignal | undefined, belowTop: boolean): Promise<void> {
+async function checkFlows(ws: Workspace, flows: FlowLibrary, problems: TestListing['problems'], signal: AbortSignal | undefined, shared: boolean): Promise<void> {
   // Other folders under the flows dir are not flows; one the flows dir sits in is no reason to skip it.
   const exclude = [ws.envDir, ws.suitesDir, ws.testsDir, ...(ws.configPath ? [ws.configPath] : [])].filter((p) => !isWithin(p, ws.flowsDir));
   // One file per name, the one the library loads: `x.yaml` before `x.yml`.
@@ -220,7 +221,7 @@ async function checkFlows(ws: Workspace, flows: FlowLibrary, problems: TestListi
   }
   for (const [name, file] of byName) {
     signal?.throwIfAborted();
-    if (!FLOW_NAME.test(name) || (belowTop && !(name.includes('/') && (await hasKey(file, 'steps'))))) continue;
+    if (!FLOW_NAME.test(name) || (shared && !(await hasKey(file, 'steps')))) continue;
     try {
       await flows.load(name);
     } catch (err) {

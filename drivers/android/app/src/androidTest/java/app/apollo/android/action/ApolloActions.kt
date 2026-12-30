@@ -7,11 +7,13 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.LocaleList
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.InputDevice
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityEvent
@@ -37,6 +39,8 @@ object ApolloActions {
     private const val FRAME_MS = 16L
     /** At most this long from injecting a key press until Android has handled it. */
     private const val KEY_MS = 150L
+    /** The default cap of a settle wait: what Home and hiding the keyboard wait at most for a quiet screen. */
+    private const val QUIET_BEFORE_KEY_MS = 5_000L
 
     private fun now() = SystemClock.uptimeMillis()
 
@@ -61,11 +65,29 @@ object ApolloActions {
         return MotionEvent.obtain(downTime, now(), action, 1, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
     }
 
-    /** UiDevice.pressKeyCode, clear of the Home key's deadline (see [AppSwitchGuard]). */
+    /**
+     * UiDevice.pressKeyCode, clear of the Home key's deadline (see [AppSwitchGuard]). It waits up to
+     * 10 s for a quiet screen first, which lets an app that ignores a key while it loads finish. No app
+     * sees Home, which the system takes itself, so that key waits less.
+     */
     fun pressKeyCode(code: Int): Boolean {
-        if (code == KeyEvent.KEYCODE_HOME) return appSwitchGuard.homeKey { DeviceCache.uiDevice.pressKeyCode(code) }
+        if (code == KeyEvent.KEYCODE_HOME) {
+            DeviceCache.uiDevice.waitForIdle(QUIET_BEFORE_KEY_MS)
+            return appSwitchGuard.homeKey { injectKey(code) }
+        }
         appSwitchGuard.beforeInput(KEY_MS)
         return DeviceCache.uiDevice.pressKeyCode(code)
+    }
+
+    /** A key down and up as UiDevice.pressKeyCode sends them, without its wait. */
+    private fun injectKey(code: Int): Boolean {
+        val downTime = now()
+        return listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP).all { action ->
+            val event = KeyEvent(
+                downTime, now(), action, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD,
+            )
+            DeviceCache.uiAutomation.injectInputEvent(event, true)
+        }
     }
 
     private fun checkOnScreen(vararg points: Pair<Int, Int>) {
@@ -184,9 +206,14 @@ object ApolloActions {
 
     fun hideKeyboard() {
         if (!keyboardShown()) return
+        // Not UiDevice.pressBack and its 10 s: the keyboard takes this key, and whether it closed is
+        // checked below. It may close by itself during the wait; Back would then leave the screen.
+        DeviceCache.uiDevice.waitForIdle(QUIET_BEFORE_KEY_MS)
+        if (!keyboardShown()) return
         appSwitchGuard.beforeInput(KEY_MS)
-        DeviceCache.uiDevice.pressBack()
-        val deadline = now() + 2_000
+        injectKey(KeyEvent.KEYCODE_BACK)
+        // pressBack also waited up to 1 s for the screen to change, so as long as before in all.
+        val deadline = now() + 3_000
         while (keyboardShown() && now() < deadline) SystemClock.sleep(100)
         check(!keyboardShown()) { "keyboard is still shown" }
         // The keyboard's window goes before the app has laid itself out again; without this the
@@ -251,12 +278,80 @@ object ApolloActions {
     }
 
     /**
-     * After typing with no field focused: checks the one that has focus by now, if any (a key can give a
-     * field focus), with [app.apollo.android.action.checkBlindTyping].
+     * Types [value] with [type] while no field has focus, then checks where it went: see
+     * [app.apollo.android.action.checkBlindTyping], whose note is returned.
      */
-    fun checkWhatTookFocus(value: String) {
-        val field = focusedTextField() ?: return
-        checkBlindTyping(typedField(field) { _, _ -> }, value, ::debugLog)
+    fun typeBlind(value: String, type: () -> Unit): String? {
+        val before = textFields().map { it.second }
+        val picture = screenPicture()
+        type()
+        awaitQuiet()
+        val screen = object : BlindScreen {
+            private val nodes = mutableMapOf<Any, AccessibilityNodeInfo>()
+
+            override val tellsHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+
+            override fun fields() = textFields().map { (node, field) -> field.also { nodes[it.id] = node } }
+
+            override fun changed(): Boolean {
+                val now = screenPicture()
+                return picture == null || now == null || !now.sameAs(picture)
+            }
+
+            override fun set(id: Any, text: String): Boolean {
+                val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+                return nodes[id]?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args) == true
+            }
+
+            override fun pause() = SystemClock.sleep(100)
+        }
+        return checkBlindTyping(screen, before, value, ::debugLog)
+    }
+
+    /** Every text field on screen, in screen order, the on-screen keyboard's own aside. */
+    private fun textFields(): List<Pair<AccessibilityNodeInfo, FieldText>> {
+        val automation = DeviceCache.uiAutomation
+        ensureInteractiveWindows()
+        val windows = try { automation.windows } catch (_: Exception) { emptyList<AccessibilityWindowInfo>() }
+        val roots = if (windows.isEmpty()) {
+            listOf(automation.rootInActiveWindow)
+        } else {
+            windows.filter { it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD }.map { it.root }
+        }
+        val found = mutableListOf<Pair<AccessibilityNodeInfo, FieldText>>()
+        fun scan(node: AccessibilityNodeInfo?) {
+            if (node == null) return
+            if (isTextField(node)) {
+                found.add(node to FieldText(node, shownText(node), node.isPassword, node.maxTextLength, node.isFocused))
+            }
+            for (i in 0 until node.childCount) scan(node.getChild(i))
+        }
+        roots.forEach(::scan)
+        return found
+    }
+
+    /**
+     * The screen without the status and navigation bars, whose clock and icons change by themselves. Null
+     * when it cannot tell one screen from another: no picture, or one colour, as a secure window gives.
+     */
+    private fun screenPicture(): Bitmap? {
+        val full = DeviceActions.takeScreenshotWithRetry() ?: return null
+        val resources = DeviceCache.context.resources
+        fun bar(name: String): Int {
+            val id = resources.getIdentifier(name, "dimen", "android")
+            return if (id > 0) resources.getDimensionPixelSize(id) else 0
+        }
+        val top = bar("status_bar_height")
+        val height = full.height - top - bar("navigation_bar_height")
+        if (height <= 0) return null
+        val picture = Bitmap.createBitmap(full, 0, top, full.width, height)
+        val row = IntArray(picture.width)
+        val colour = picture.getPixel(0, 0)
+        val plain = (0 until picture.height).all { y ->
+            picture.getPixels(row, 0, row.size, 0, y, row.size, 1)
+            row.all { it == colour }
+        }
+        return picture.takeUnless { plain }
     }
 
     private fun typedField(field: AccessibilityNodeInfo, type: (text: String, replacesAll: Boolean) -> Unit): TypedField =
@@ -520,6 +615,9 @@ object ApolloActions {
      */
     private fun permissionStates(packageName: String): Map<String, PermissionState> {
         val dump = shell("dumpsys", "package", packageName)
+        // Nothing comes back once the UiAutomation connection is gone: that is no answer, not a
+        // package that requested no permission.
+        check(dump.contains("Package [$packageName]")) { "could not read the permissions of $packageName back: dumpsys package did not list it" }
         val line = Regex("""^\s*([A-Za-z0-9_.]+): granted=(true|false)(?:, flags=\[\s*([^\]]*)\])?""")
         val out = mutableMapOf<String, PermissionState>()
         var inRuntime = false

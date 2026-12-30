@@ -1,3 +1,4 @@
+import type { SignalCleanup } from '../core/cleanup.js';
 import { after } from 'node:test';
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -48,6 +49,8 @@ export interface MakeOptions {
   launchTimeoutMs?: number; readinessPollMs?: number;
   /** Virtual time for readiness deadlines (see `FakeClock`). Default: wall clock. */
   clock?: Clock;
+  /** A signal registry of the test's own in place of `sig.signals`. */
+  signals?: SignalCleanup;
 }
 
 export function makeAndroid(opts: MakeOptions = {}) {
@@ -61,7 +64,7 @@ export function makeAndroid(opts: MakeOptions = {}) {
   rpc.deviceId ??= device.id;
   const driver = new AndroidDriver({
     device, rpc, adb: opts.adb ?? new Adb({ adbPath: 'adb', run: host.run, env: {} }), spawn: host.spawn, ports,
-    artifacts: opts.artifacts ?? { driverApk: art.driverApk, testApk: art.testApk }, signals: sig.signals, tempRoot,
+    artifacts: opts.artifacts ?? { driverApk: art.driverApk, testApk: art.testApk }, signals: opts.signals ?? sig.signals, tempRoot,
     readinessTimeoutMs: opts.readinessTimeoutMs ?? 2_000, readinessPollMs: 10,
     helperInstall: opts.helperInstall ?? { allowUnverified: true },
     ...(opts.leaseSignal ? { leaseSignal: opts.leaseSignal } : {}),
@@ -81,7 +84,7 @@ export function makeIos(opts: Omit<MakeOptions, 'artifacts'> & { artifacts?: Ios
   rpc.deviceId ??= device.id;
   const driver = new IosSimulatorDriver({
     device, rpc, simctl: new Simctl(host.run), spawn: host.spawn, ports,
-    artifacts: opts.artifacts ?? { runnerApp: art.runnerApp }, signals: sig.signals, tempRoot,
+    artifacts: opts.artifacts ?? { runnerApp: art.runnerApp }, signals: opts.signals ?? sig.signals, tempRoot,
     readinessTimeoutMs: opts.readinessTimeoutMs ?? 2_000, readinessPollMs: opts.readinessPollMs ?? 10,
     helperInstall: opts.helperInstall ?? { allowUnverified: true },
     ...(opts.clock ? { clock: opts.clock } : {}),

@@ -6,6 +6,7 @@
  * planner's schema, given as one flat object (../host-action.ts), under the planner's ActionPolicy,
  * and `release_device` gives the device back. See `../host.ts`.
  */
+import { shownDevice } from '@apollo-run/devices';
 import { z } from 'zod';
 import { HOST_SESSION_ID, HostObservation, HostScreenshot, MAX_ACT_BATCH, type HostCallContext } from '../host.js';
 import { HostActionArg, hostAction } from '../host-action.js';
@@ -23,6 +24,7 @@ const DeviceIdArg = z
 
 const hostContext = (ctx: ToolContext): HostCallContext => ({
   signal: ctx.signal,
+  progress: ctx.progress,
   redact: ctx.redact,
   addSecret: ctx.addSecret,
   attachImage: (image) => ctx.attachImage(image),
@@ -62,22 +64,26 @@ export const listDevicesTool = defineTool({
   hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async run(input, ctx) {
     const pool = ctx.runs.pool();
-    const devices = await pool.list();
+    const devices = await pool.list(undefined, { checkTunnel: true });
     const leased = new Set(pool.leased?.() ?? []);
     const host = ctx.runs.host.active;
     return {
       devices: devices
         .filter((d) => !input.platform || d.platform === input.platform)
-        .map((d) => ({
-          id: d.id,
-          platform: d.platform,
-          kind: d.kind,
-          name: d.name,
-          osVersion: d.osVersion,
-          state: d.state ?? 'ready',
-          stateReason: d.stateReason ?? null,
-          inUse: host?.device.id === d.id ? ('host' as const) : leased.has(d.id) ? ('run' as const) : null,
-        })),
+        .map((d) => {
+          // A device the host session drives was reached after all.
+          const shown = host?.device.id === d.id ? d : shownDevice(d);
+          return {
+            id: d.id,
+            platform: d.platform,
+            kind: d.kind,
+            name: d.name,
+            osVersion: d.osVersion,
+            state: shown.state ?? 'ready',
+            stateReason: shown.stateReason ?? null,
+            inUse: host?.device.id === d.id ? ('host' as const) : leased.has(d.id) ? ('run' as const) : null,
+          };
+        }),
       hostSession: host ? { session: host.id, device: host.device.id } : null,
     };
   },
@@ -184,6 +190,7 @@ export const acquireDeviceTool = defineTool({
       networkCapture: s.network !== undefined,
       networkSetup: s.network?.setup ?? null,
       next:
+        (s.network?.routeNotes().map((note) => `Warning: ${note}. `).join('') ?? '') +
         (s.network?.setup?.mode === 'wifi-proxy'
           ? 'Ask the user to set the iPhone\'s Wi-Fi proxy and trust the certificate (networkSetup.steps) before the app\'s requests can be listed; after the session, to turn the proxy off (networkSetup.undo). '
           : '') +
@@ -210,7 +217,7 @@ export const releaseDeviceTool = defineTool({
   }),
   hints: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async run(input, ctx) {
-    const { deviceId, alreadyEnded, reminder } = await ctx.runs.host.release(input.session);
+    const { deviceId, alreadyEnded, reminder } = await ctx.runs.host.release(input.session, undefined, ctx.progress);
     return { session: input.session, device: deviceId, alreadyEnded, ...(reminder ? { reminder } : {}) };
   },
 });

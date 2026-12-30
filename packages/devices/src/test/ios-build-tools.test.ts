@@ -3,11 +3,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sha256Artifact } from '../core/integrity.js';
 import { serializeXmlPlist } from '../core/plist.js';
 import { runnerBundleIdFromXctestrun } from '../ios/IosDeviceDriver.js';
+import { IOS_SIMULATOR_RUNNER_BUNDLE_ID } from '../ios/IosSimulatorDriver.js';
 import { testTempDir } from './helpers.js';
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -219,4 +221,38 @@ test('runner bundle id comes from the .xctestrun (custom bundle prefix), else un
   writeFileSync(join(dir, 'c.xctestrun'), serializeXmlPlist({ T: { TestHostBundleIdentifier: 'com.apple.Preferences' } }));
   assert.equal(runnerBundleIdFromXctestrun(join(dir, 'c.xctestrun')), undefined);
   assert.equal(runnerBundleIdFromXctestrun(join(dir, 'missing.xctestrun')), undefined);
+});
+
+test('build script: the staged simulator runner has a launch screen, and its checksum is of that bundle', async () => {
+  // A copy of the script and stand-ins for the tools, so nothing in this repo is built or removed.
+  const dir = testTempDir('apollo-runner-');
+  mkdirSync(join(dir, 'scripts'));
+  copyFileSync(buildScript, join(dir, 'scripts', 'build-drivers-ios.sh'));
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  const tool = (name: string, body: string): void => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  tool('protoc', 'for a in "$@"; do case "$a" in --swift_out=*) out="${a#--swift_out=}";; esac; done\nmkdir -p "$out/apollo"; : > "$out/apollo/driver.pb.swift"; : > "$out/apollo/driver.grpc.swift"');
+  tool('protoc-gen-swift', 'exit 0');
+  tool('protoc-gen-grpc-swift-2', 'exit 0');
+  // The runner as Xcode leaves it: from its template, with no launch screen.
+  tool('xcodebuild', `[ "$1" = -version ] && { echo 'Xcode 16.4'; exit 0; }
+while [ $# -gt 0 ]; do [ "$1" = -derivedDataPath ] && dd="$2"; shift; done
+p="$dd/Build/Products/Debug-iphonesimulator"
+mkdir -p "$p/apollo-ios.app" "$p/apollo-ios-test-Runner.app/Frameworks/XCTest.framework"
+printf '%s' '<plist version="1.0"><dict><key>CFBundleName</key><string>runner</string></dict></plist>' > "$p/apollo-ios-test-Runner.app/Info.plist"`);
+  tool('node', `exec '${process.execPath}' "$@"`);
+  // plutil is macOS only: the stand-in makes the one edit the script may ask for.
+  tool('plutil', `case "$1 $2 $3" in
+  '-replace UILaunchScreen -xml') sed 's#<dict>#<dict><key>UILaunchScreen</key><dict/>#' "$5" > "$5.new" && mv "$5.new" "$5" ;;
+  '-replace CFBundleIdentifier -string') sed "s#<dict>#<dict><key>CFBundleIdentifier</key><string>$4</string>#" "$5" > "$5.new" && mv "$5.new" "$5" ;;
+  *) exit 9 ;;
+esac`);
+  const r = spawnSync(join(dir, 'scripts', 'build-drivers-ios.sh'), [], { env: { PATH: `${bin}:/usr/bin:/bin`, APOLLO_IOS_ANY_CODEGEN: '1' }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const staged = join(dir, 'resources', 'ios', 'apollo-ios-test-Runner.app');
+  assert.match(readFileSync(join(staged, 'Info.plist'), 'utf8'), /<key>UILaunchScreen<\/key>/);
+  // The id the driver starts it by.
+  assert.ok(readFileSync(join(staged, 'Info.plist'), 'utf8').includes(`<key>CFBundleIdentifier</key><string>${IOS_SIMULATOR_RUNNER_BUNDLE_ID}</string>`));
+  const pinned = JSON.parse(readFileSync(join(dir, 'resources', 'ios', 'apollo-checksums.json'), 'utf8')) as Record<string, string>;
+  assert.equal(pinned['apollo-ios-test-Runner.app'], await sha256Artifact(staged));
 });

@@ -65,7 +65,7 @@ export interface AssertionRunnerOptions {
    * Least time an observation gets before it is abandoned, even past the timeout, so the poll that
    * lands on the deadline still yields a reading (`waitForAssertion`'s `finalReadingMs`). Its
    * settle wait is still capped by the time actually left, so at the deadline it is a single
-   * capture. Default 1000 ms.
+   * capture. Default 1000 ms; on a screen that reads slowly it rises, up to 15 s.
    */
   finalReadingMs?: number;
 }
@@ -129,7 +129,8 @@ export function assertionDiff(assertion: Assertion, obs: Observation | undefined
  * `app_in_foreground`). A pass on a frame that was not stable counts only once the next reading
  * confirms it; the wait may run up to one poll interval past the timeout for that reading. An
  * observation that starts with less than `finalReadingMs` left (the poll that lands on the
- * deadline) is a single capture that may take up to `finalReadingMs`, even past the timeout, so a
+ * deadline) is a single capture that may take up to `finalReadingMs`, even past the timeout (more
+ * on a screen that reads slowly: 1.5 times the slowest earlier reading, up to 15 s), so a
  * failing assertion ends `failed` with a diff rather than `error` from an observe cut to 0 ms. A
  * failure whose final attempt was a reading is `failed` with a diff from that reading. It is
  * `error` when no reading ever came back (driver errors, observes that time out, a screen that

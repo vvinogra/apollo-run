@@ -46,8 +46,25 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
   `simctl io recordVideo`, `log stream`) through a `Spawner` that also refuses a
   shell. Arguments for `adb shell` are quoted for the device's `sh`, and app ids,
   locales and URLs are validated.
+- **adb**: the one under `ANDROID_HOME` / `ANDROID_SDK_ROOT`, else on `PATH`, run by its full
+  path; `scrcpy` is given it in `ADB`, and every `adb` process gets the `Adb`'s environment.
 - **adb server**: `-H`/`-P` come from options or `ADB_SERVER_HOST` /
-  `ANDROID_ADB_SERVER_PORT`, and `-s <serial>` is always passed.
+  `ANDROID_ADB_SERVER_PORT`, and `-s <serial>` is always passed. `adb` itself also reads
+  `ADB_SERVER_SOCKET` (only when given no `-H` or `-P`) and `ANDROID_ADB_SERVER_ADDRESS`; a server
+  that they or `-H` name on another computer is treated as remote (no host paths for it, no
+  forwards for network capture); any way of writing this computer counts as this one, and so do its host
+  name, its addresses and a Unix socket (`ADB_SERVER_SOCKET=localfilesystem:...`). The pool leases a
+  remote server's device only when no other matching one can be leased. Discovery names such a server's computer on
+  each device (`remoteAdbHost`), and `shownDevice` is how a listing tells of one. `scrcpy` is told
+  what `-H` and `-P` say through `adb`'s own variables, so a recording asks the same server. The
+  driver's port is reached on `127.0.0.1` and `scrcpy` gets no `--tunnel-host`, so neither works
+  through a server on another computer, and their errors say so: connecting straight there would send
+  the session token, typed text and the screen unencrypted. A server behind a tunnel counts as this
+  computer: a driver that does not answer while the server lists its forward and nothing listens on
+  the port here fails saying so. For telling a user of the devices, `list(signal, { checkTunnel:
+  true })` finds that out before any driver starts and marks them `adbTunneled`: a `forward tcp:0`
+  to a socket name of its own on one ready device, a connection to the port adb chose, and the
+  forward's removal. A pool's own listings while it leases leave it out.
 - **Ports**: one allocator per process; the same port is used on both sides of
   the forward, the forward is checked in `adb forward --list`, and only our own
   forward is removed (never `--remove-all`).
@@ -59,7 +76,13 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
   `install_failed`, `aborted` or `timeout`.
 - **Cleanup**: every resource (temp dir, port, forward, driver process, rpc
   channel, recording, log capture) is registered before it is created. Ctrl-C,
-  an aborted `AbortSignal`, a setup failure and `dispose()` run the same stack.
+  an aborted `AbortSignal`, a setup failure and `dispose()` run the same stack. On Ctrl-C a driver
+  that died is replaced where a restore needs it, while what needs no driver is released. A second
+  signal (`SignalCleanup.hurry`) stops the replacement and, 1 s later, the wait for a driver that
+  hangs, and what was not put back is said. What failed is printed, or, where the process goes on,
+  reported by the `dispose()` that follows. After `hurry` a driver's runner and port forward get
+  300 ms from SIGTERM to SIGKILL. A caller about to exit runs `SignalCleanup.killNow`, which kills
+  every process the drivers still run (also recorders and log streams).
 - **Screen recording** (`ScreenRecording` in `core/capture.ts`): the recorder
   is known as soon as its start is asked for, so `stopRecording` while the start
   is still settling waits for it, then stops it (never a no-op that leaves it
@@ -78,7 +101,9 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
 - **Signals**: drivers register their cleanup with a `SignalCleanup`
   (`createDevicePool({ signals })`; default `sharedSignalCleanup()`, which exits
   the process after cleanup). The CLI passes one that never exits, so its own
-  cancel finishes each test's artifacts before the process ends.
+  cancel finishes each test's artifacts before the process ends. When a process
+  using the shared one exits, however it comes to, what its drivers still run is
+  killed first; with a registry of your own, call its `killNow` before you exit.
 - **Recovery**: if the driver dies, read-only calls (observe, screenshots) are
   retried once after a restart; state-changing actions are never replayed: they
   fail with "not replayed" after the restart. Restarts are

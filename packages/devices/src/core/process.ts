@@ -1,6 +1,6 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import type { Readable } from 'node:stream';
-import { run as securityRun, type RunOptions, type RunResult } from '@apollo-run/security';
+import { killGroupWithProcess, run as securityRun, type RunOptions, type RunResult } from '@apollo-run/security';
 
 /**
  * Process seams for the device adapters. Short commands go through
@@ -44,15 +44,19 @@ export const defaultSpawner: Spawner = (file, args, opts = {}) => {
   for (const a of [file, ...args]) {
     if (typeof a !== 'string' || a.includes('\0')) throw new TypeError(`invalid argument: ${JSON.stringify(a)}`);
   }
-  const child = nodeSpawn(file, args, { cwd: opts.cwd, env: opts.env, shell: false, windowsHide: true, stdio: [opts.stdin ?? 'ignore', 'pipe', 'pipe'] });
+  // Its own process group on POSIX: a terminal's Ctrl-C, or its closing, signals this process's
+  // group and must not reach the instrumentation or the runner, which the restores still need.
+  const detached = process.platform !== 'win32';
+  const child = nodeSpawn(file, args, { cwd: opts.cwd, env: opts.env, shell: false, windowsHide: true, detached, stdio: [opts.stdin ?? 'ignore', 'pipe', 'pipe'] });
+  const release = detached && child.pid !== undefined ? killGroupWithProcess(child.pid) : () => {};
   // Never written to; an EPIPE once the child has gone must not throw.
   child.stdin?.on('error', () => undefined);
   let exited = false;
   let code: number | null | undefined;
   let startError: Error | undefined;
   const done = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
-    child.once('error', (err) => { startError = err; exited = true; code = -1; resolve({ code: -1, signal: null }); });
-    child.once('exit', (c, s) => { exited = true; code = c; resolve({ code: c, signal: s }); });
+    child.once('error', (err) => { release(); startError = err; exited = true; code = -1; resolve({ code: -1, signal: null }); });
+    child.once('exit', (c, s) => { release(); exited = true; code = c; resolve({ code: c, signal: s }); });
   });
   return {
     pid: child.pid,
@@ -72,7 +76,8 @@ export const defaultHost: HostProcess = { run: defaultRunner, spawn: defaultSpaw
 export class LineRing {
   private readonly lines: string[] = [];
   private partial = '';
-  constructor(private readonly max = 50, private readonly maxLineLength = 2000) {}
+  /** `onLine` is told of each line as it is kept, for what must outlast the ring. */
+  constructor(private readonly max = 50, private readonly maxLineLength = 2000, private readonly onLine?: (line: string) => void) {}
 
   push(chunk: Buffer | string): void {
     const text = this.partial + chunk.toString();
@@ -82,6 +87,7 @@ export class LineRing {
       const line = raw.trim();
       if (!line) continue;
       this.lines.push(line.slice(0, this.maxLineLength));
+      this.onLine?.(line.slice(0, this.maxLineLength));
       if (this.lines.length > this.max) this.lines.shift();
     }
   }
@@ -94,8 +100,18 @@ export function attachRing(child: ChildHandle, ring: LineRing): void {
   child.stderr?.on('data', (d: Buffer) => ring.push(d));
 }
 
+/** The grace a child still gets once `hurried` aborts: the caller's process is about to end. */
+const HURRIED_GRACE_MS = 300;
+
+export interface EndOptions {
+  signal?: NodeJS.Signals;
+  graceMs?: number;
+  /** Once aborted, SIGKILL follows within `HURRIED_GRACE_MS`, whatever `graceMs` allows. */
+  hurried?: AbortSignal;
+}
+
 /** Kill a child and wait (bounded) for it to exit. SIGTERM first, SIGKILL after `graceMs`. True once it exited. */
-export async function stopChild(child: ChildHandle, opts: { signal?: NodeJS.Signals; graceMs?: number } = {}): Promise<boolean> {
+export async function stopChild(child: ChildHandle, opts: EndOptions = {}): Promise<boolean> {
   return (await endChild(child, opts)) !== 'stuck';
 }
 
@@ -106,21 +122,31 @@ export async function stopChild(child: ChildHandle, opts: { signal?: NodeJS.Sign
 export type ChildEnd = 'already-exited' | 'exited' | 'killed' | 'stuck';
 
 /** stopChild, saying how the child ended: a recorder that needed SIGKILL never finalised its file. */
-export async function endChild(child: ChildHandle, opts: { signal?: NodeJS.Signals; graceMs?: number } = {}): Promise<ChildEnd> {
+export async function endChild(child: ChildHandle, opts: EndOptions = {}): Promise<ChildEnd> {
   if (child.hasExited()) return 'already-exited';
   child.kill(opts.signal ?? 'SIGTERM');
-  if (await raceTimeout(child.exited, opts.graceMs ?? 3000)) return 'exited';
+  if (await raceTimeout(child.exited, opts.graceMs ?? 3000, opts.hurried)) return 'exited';
   child.kill('SIGKILL');
-  return (await raceTimeout(child.exited, 2000)) ? 'killed' : 'stuck';
+  return (await raceTimeout(child.exited, KILL_WAIT_MS)) ? 'killed' : 'stuck';
 }
 
-async function raceTimeout(p: Promise<unknown>, ms: number): Promise<boolean> {
+/** How long endChild waits for a process it has sent SIGKILL. */
+export const KILL_WAIT_MS = 2_000;
+
+async function raceTimeout(p: Promise<unknown>, ms: number, hurried?: AbortSignal): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<false>((r) => { timer = setTimeout(() => r(false), ms); });
+  let cut = (): void => {};
+  const timeout = new Promise<false>((r) => {
+    timer = setTimeout(r, ms, false);
+    cut = () => { clearTimeout(timer); timer = setTimeout(r, Math.min(ms, HURRIED_GRACE_MS), false); };
+  });
+  if (hurried?.aborted) cut();
+  else hurried?.addEventListener('abort', cut, { once: true });
   try {
     return await Promise.race([p.then(() => true as const), timeout]);
   } finally {
     clearTimeout(timer);
+    hurried?.removeEventListener('abort', cut);
   }
 }
 

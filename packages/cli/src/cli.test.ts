@@ -457,6 +457,134 @@ test('device reset: a test cancelled by Ctrl-C resets its device', async (t) => 
   assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
 });
 
+test('SIGHUP cancels the run as Ctrl-C does, and a terminal that sends it again does not force the exit', async (t) => {
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
+  const log: string[] = [];
+  let cleaned = false;
+  w.deps.createPool = ({ signals }) => loggingPool(log, (app) => {
+    const stack = new CleanupStack();
+    stack.add('runner', () => { cleaned = true; });
+    signals.register(stack);
+    const perform = app.perform.bind(app);
+    // A closing terminal can send it twice: from the shell, then from the kernel.
+    app.perform = async (a, s) => { w.signals.emit('SIGHUP', 'SIGHUP'); w.signals.emit('SIGHUP', 'SIGHUP'); await perform(a, s); };
+  });
+  assert.equal(await main(['run'], w.deps), 4, w.stderr.text + w.stdout.text);
+  assert.ok(cleaned, 'the drivers cleaned up at the signal');
+  assert.deepEqual(w.exits, []);
+  assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
+});
+
+/** stdout or stderr whose writes fail with `code` once `lost` says so, as Node's streams do: the write returns, and the stream errs afterwards. */
+function losableStream(code: string, lost: () => boolean): EventEmitter & { write(text: string): void } {
+  return Object.assign(new EventEmitter(), {
+    write(this: EventEmitter): void {
+      if (lost()) process.nextTick(() => this.emit('error', Object.assign(new Error(`write ${code}`), { code })));
+    },
+  });
+}
+
+const writeError = (code: string): Error => Object.assign(new Error(`write ${code}`), { code });
+
+// A terminal that is gone fails with EIO; a pipe whose reader the same hang-up ended, with EPIPE.
+for (const code of ['EIO', 'EPIPE']) {
+  test(`a run goes on when a hang-up makes writing its output fail with ${code}`, async (t) => {
+    const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
+    let hungUp = false;
+    const [stdout, stderr] = [losableStream(code, () => hungUp), losableStream(code, () => hungUp)];
+    Object.assign(w.deps, { stdout, stderr });
+    const log: string[] = [];
+    w.deps.createPool = () => loggingPool(log, (app) => {
+      const perform = app.perform.bind(app);
+      app.perform = async (a, s) => { hungUp = true; w.signals.emit('SIGHUP', 'SIGHUP'); await perform(a, s); };
+    });
+    assert.equal(await main(['run'], w.deps), 4);
+    assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
+    // Any other failure to write still ends the command as before.
+    assert.throws(() => stderr.emit('error', writeError('ENOSPC')), /ENOSPC/);
+  });
+}
+
+// Ctrl-C and a group's SIGTERM reach the whole pipeline, so `| tee` is gone when the notice is written.
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  test(`a run goes on when the ${signal} that stops it also ends the reader of its output`, async (t) => {
+    const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
+    let lost = false;
+    const [stdout, stderr] = [losableStream('EPIPE', () => lost), losableStream('EPIPE', () => lost)];
+    Object.assign(w.deps, { stdout, stderr });
+    const log: string[] = [];
+    w.deps.createPool = () => loggingPool(log, (app) => {
+      const perform = app.perform.bind(app);
+      app.perform = async (a, s) => { lost = true; w.signals.emit(signal, signal); await perform(a, s); };
+    });
+    assert.equal(await main(['run'], w.deps), 4);
+    assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
+  });
+}
+
+// `apollo-run run | head -1`: no signal, only a reader that has seen enough.
+for (const lostOne of ['stdout', 'stderr'] as const) {
+  test(`a run whose ${lostOne} reader leaves without a signal is cancelled and releases its devices`, async (t) => {
+    const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A'), '.apollo/tests/b.yaml': TEST_YAML('B') });
+    let gone = false;
+    const streams = { stdout: losableStream('EPIPE', () => gone && lostOne === 'stdout'), stderr: losableStream('EPIPE', () => gone && lostOne === 'stderr') };
+    let said = '';
+    const stderr = streams.stderr.write.bind(streams.stderr);
+    streams.stderr.write = (text: string): void => { said += text; stderr(text); };
+    Object.assign(w.deps, streams);
+    const log: string[] = [];
+    w.deps.createPool = () => loggingPool(log, (app) => {
+      const perform = app.perform.bind(app);
+      app.perform = async (a, s) => {
+        gone = true;
+        streams[lostOne].emit('error', writeError('EPIPE'));
+        await perform(a, s);
+      };
+    });
+    assert.equal(await main(['run'], w.deps), 4, said);
+    assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
+    assert.equal(said.match(/the reader of its output is gone; cancelling the run/g)?.length, 1, said);
+    assert.equal((await readSummary(w)).totals.tests, 2);
+    // Any other failure to write still ends the command as before.
+    assert.throws(() => streams[lostOne].emit('error', writeError('ENOSPC')), /ENOSPC/);
+  });
+}
+
+test('a signal after the reader left counts as the first one', async (t) => {
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
+  const stderr = losableStream('EPIPE', () => false);
+  let said = '';
+  stderr.write = (text: string): void => { said += text; };
+  Object.assign(w.deps, { stderr });
+  const log: string[] = [];
+  w.deps.createPool = () => loggingPool(log, (app) => {
+    const perform = app.perform.bind(app);
+    app.perform = async (a, s) => {
+      // The reader went first: the write fails while the signal still waits for its turn.
+      stderr.emit('error', writeError('EPIPE'));
+      await new Promise(setImmediate);
+      w.signals.emit('SIGINT', 'SIGINT');
+      await perform(a, s);
+    };
+  });
+  assert.equal(await main(['run'], w.deps), 4);
+  assert.deepEqual(w.exits, [], said);
+  assert.doesNotMatch(said, /exiting now/);
+  assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
+});
+
+test('a reader that leaves once the run is over changes nothing', async (t) => {
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
+  const [stdout, stderr] = [losableStream('EPIPE', () => true), losableStream('EPIPE', () => false)];
+  let said = '';
+  stderr.write = (text: string): void => { said += text; };
+  Object.assign(w.deps, { stdout, stderr });
+  assert.equal(await main(['run', '--json'], w.deps), 0, said);
+  // The one write to stdout is the last thing the command does: it fails after that.
+  await new Promise(setImmediate);
+  assert.doesNotMatch(said, /cancelling/);
+});
+
 test('device reset: a timed-out attempt is reset before the retry leases a device', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': 'name: A\ntimeout_s: 0.2\nsteps:\n  - Tap Next\n' });
   const log: string[] = [];
@@ -1973,18 +2101,50 @@ test('exit is called at most once across signals', async (t) => {
 test('second signal releases the pool (best effort) before exiting', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
   const events: string[] = [];
+  let driverSignals: { hurried: AbortSignal } | undefined;
   w.deps.exit = (code) => { events.push(`exit ${code}`); };
-  w.deps.createPool = () => ({
-    ...hangingPool(() => setImmediate(() => {
-      w.signals.emit('SIGINT');
-      w.signals.emit('SIGINT');
-    })),
-    releaseAll: async () => { events.push('releaseAll'); },
-  });
+  w.deps.createPool = ({ signals }) => {
+    driverSignals = signals;
+    return {
+      ...hangingPool(() => setImmediate(() => {
+        w.signals.emit('SIGINT');
+        assert.equal(signals.hurried.aborted, false, 'the first signal lets a dead driver be replaced');
+        w.signals.emit('SIGINT');
+      })),
+      releaseAll: async () => { events.push('releaseAll'); },
+    };
+  };
   await main(['run'], w.deps);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(events[0], 'releaseAll');
   assert.deepEqual(events.filter((e) => e.startsWith('exit')), ['exit 130']);
+  assert.equal(driverSignals?.hurried.aborted, true, 'the drivers wait for no replacement any more');
+});
+
+test('a second signal kills what the drivers run before the process exits, whatever the release did', async (t) => {
+  for (const release of ['done', 'hangs'] as const) {
+    const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
+    const events: string[] = [];
+    w.deps.exit = (code) => { events.push(`exit ${code}`); };
+    w.deps.createPool = ({ signals }) => {
+      signals.atExit(() => { events.push('runner killed'); });
+      signals.tellsWhatIsLeft(() => ['dev: cleanup restore system locales: not finished']);
+      return {
+        ...hangingPool(() => setImmediate(() => {
+          w.signals.emit('SIGINT');
+          assert.deepEqual(events, [], 'the first signal lets the run end on its own');
+          w.signals.emit('SIGINT');
+          // A third one exits at once, without waiting for the release.
+          if (release === 'hangs') w.signals.emit('SIGINT');
+        })),
+        releaseAll: () => (release === 'done' ? Promise.resolve() : new Promise<void>((r) => setImmediate(r))),
+      };
+    };
+    await main(['run'], w.deps);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(events, ['runner killed', 'exit 130'], release);
+    assert.match(w.stderr.text, /^warning: dev: cleanup restore system locales: not finished$/m, release);
+  }
 });
 
 test('a signal while the devices are released at the end of the run exits 130, after the release; the handlers stay until then', async (t) => {

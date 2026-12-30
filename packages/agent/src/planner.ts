@@ -7,6 +7,7 @@ import type { LlmClient, MessagePart, Usage } from '@apollo-run/providers';
 import type { DriverAction, Observation, Platform } from '@apollo-run/devices';
 import { ActionIntent, actionCatalog, BatchedAction, offeredVariants, orNull, type ActionIntentType } from './intents.js';
 import { formatObservation, type ObservationLimits, type Scrub } from './observation.js';
+import { elementFingerprint } from './progress.js';
 import { renderPrompt } from './prompts.js';
 
 /** The one structured-call method the planner and grounder need; a fake can implement it. */
@@ -325,6 +326,28 @@ export interface ActionScreens {
   after: Observation;
   /** Whether the action changed the screen. */
   changed: boolean;
+  /** The screens seen around the waits that followed it, oldest first, that list new elements. */
+  waits?: readonly Observation[];
+  /**
+   * Screens from after the action that list no new element and differ only in pixels, oldest first:
+   * seen around the waits, and `after` itself when the action changed no element.
+   */
+  drawn?: readonly Observation[];
+  /** No action came first: `before` and `after` are those of a check's first wait. */
+  waited?: boolean;
+  /**
+   * With `waited`, when an earlier step made those waits: the screen after the check's own first wait,
+   * which keeps its screenshot as `after` does.
+   */
+  first?: Observation;
+  /** With `first`: how many of `waits`, the newest ones, were seen after it. The others are older. */
+  sinceFirst?: number;
+  /**
+   * Set by the waits: the screens in the order they were on, by elementFingerprint, one entry each time
+   * the elements changed. A screen is listed once, at its first place, so the list alone would not say
+   * the app came back to it.
+   */
+  order?: readonly string[];
 }
 
 export interface PlanInput {
@@ -351,12 +374,16 @@ export interface PlanInput {
   /** The turn only checks the screen (FlashStepInput.observeOnly); the planner is told so. */
   observeOnly?: boolean;
   /** With observeOnly: the screens around the last action of the step before (FlashStepInput.ended). */
-  ended?: Pick<ActionScreens, 'before' | 'after'>;
+  ended?: Pick<ActionScreens, 'before' | 'after' | 'waits' | 'drawn' | 'waited' | 'first' | 'sinceFirst' | 'order'>;
+  /** With observeOnly: the screen after the check's first wait is still on display, so its list is the current screen's. */
+  stayed?: boolean;
   /**
    * Whether `ended.after` is shown with its screenshot (default true). False: its element list only,
    * which the context budget falls back to when the prompt would not fit otherwise.
    */
   endedScreenshot?: boolean;
+  /** Whether `ended.first` is shown with its screenshot (default true), as `endedScreenshot` for `ended.after`. */
+  firstScreenshot?: boolean;
   signal: AbortSignal;
   /** Replaces secret values with their placeholders before anything reaches the prompt. */
   scrub?: Scrub;
@@ -426,7 +453,13 @@ export const MAX_OBSERVE_WAITS = 5;
 
 const OBSERVE_ONLY_RULE = `This step only checks: answer done or failed from the screen as it is. You may wait for it, at most ${MAX_OBSERVE_WAITS} times, up to 30 s each. Any other action (tapping, scrolling, typing, closing the keyboard) is not performed and fails the step.`;
 /** The verifier's rule for a short-lived message, said to a check that looks after the step that made it. */
-const ENDED_RULE = 'The screens below are from the last action performed before this check: the screen it was performed on and the screen it ended on. A short-lived message (a toast, a snackbar) that may be gone now counts as shown only when it is on the screen that action ended on, was not on the screen before the action, and nothing on the current screen contradicts it. Judge everything else from the current screen.';
+const ENDED_RULE = 'The screens below are from the last action performed before this check: the screen it was performed on, the screen it ended on and any seen while waiting since. A short-lived message (a toast, a snackbar) that may be gone now counts as shown only when it is on a screen from after that action was performed, was not on the screen before it, and nothing on the current screen contradicts it. Judge everything else from the current screen.';
+const WAITED_RULE = 'The screens below were seen while waiting, with no other action before the wait: the screen before the first wait and those seen since. A short-lived message (a toast, a snackbar) that may be gone now counts as shown only when it is on one of the later ones, was not on the screen before the first wait, and nothing on the current screen contradicts it. Judge everything else from the current screen.';
+/** Said after the name of a listed screen that was seen again later (ActionScreens.order). */
+export const CAME_BACK = 'the app came back to it later';
+/** Said with WAITED_RULE or ENDED_RULE when the headings below say when each screen was on. */
+const ORDER_RULE = 'The app went back to a screen, so each heading says when its screen was on: 1st is the oldest, and the current screen came after all of them.';
+const DRAWN_RULE = 'Some screens list no new element, so compare what is drawn: the screenshot from before follows, then any not shown above. A short-lived message drawn on a later one and not on the one from before was on screen.';
 
 /**
  * The user message: goal, history, policy, the earlier steps and what they kept, the planner's last plan and
@@ -448,7 +481,7 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
     ...(input.limits ? { limits: input.limits } : {}),
     ...(input.platform ? { platform: input.platform } : {}),
   });
-  const policy = input.policy ? `\n\nAllowed outside the current screen:\n${describePolicy(input.policy, input.unsupported)}` : '';
+  const policy = input.policy ? `\n\nAllowed outside the current screen:\n${describePolicy(input.policy, input.unsupported, input.platform)}` : '';
   const memory = [
     ...earlierSections(input.earlier, scrub),
     ...(input.lastPlan ? [`${LAST_PLAN_LABEL}\n${oneLine(scrub(input.lastPlan))}`] : []),
@@ -457,29 +490,116 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
   // Every action is still in the reply schema, so the message says which ones this turn takes.
   const looking = input.observeOnly ? `\n\n${OBSERVE_ONLY_RULE}` : '';
   const parts: MessagePart[] = [{ type: 'text', text: `Goal:\n${scrub(input.goal)}\n\nHistory:\n${history}${policy}${looking}${memory}` }];
+  // Every element with text, as the verifier gets them: a toast is no interactive element.
+  const listed = (obs: Observation) => formatObservation(obs, {
+    mode: 'grounder',
+    scrub,
+    ...(input.limits ? { limits: input.limits } : {}),
+    ...(input.platform ? { platform: input.platform } : {}),
+  });
   if (input.ended) {
-    // Every element with text, as the verifier gets them: a toast is no interactive element.
-    const listed = (obs: Observation) => formatObservation(obs, {
-      mode: 'grounder',
-      scrub,
-      ...(input.limits ? { limits: input.limits } : {}),
-      ...(input.platform ? { platform: input.platform } : {}),
-    });
-    const head = `${ENDED_RULE}\n\nScreen before that action (element list only):\n${listed(input.ended.before).text}\n\nScreen that action ended on:\n`;
+    const { waited, drawn = [], order = [] } = input.ended;
+    const noted = screenNotes(order);
+    const [rule, was, end] = waited
+      ? [WAITED_RULE, 'before the first wait', 'after the first wait']
+      : [ENDED_RULE, 'before that action', 'that action ended on'];
+    const before = listed(input.ended.before);
     const after = listed(input.ended.after);
-    if (input.endedScreenshot === false) parts.push({ type: 'text', text: `${head}${after.text}` });
-    else parts.push({ type: 'text', text: `${head}${after.text}\n\nScreenshot that action ended on:` }, after.image);
+    // A change that is only drawn leaves the list as it was: said once, the screenshots get the room.
+    const ended = after.text === before.text ? `(the same element list as the screen ${was})` : after.text;
+    const head = `${rule}${saysWhen(order) ? ` ${ORDER_RULE}` : ''}\n\nScreen ${was}${noted(input.ended.before, 'element list only')}:\n${before.text}\n\nScreen ${end}${noted(input.ended.after)}:\n${ended}`;
+    // As the verifier, which leaves such a screen out: the same image is not sent twice.
+    if (Buffer.compare(input.ended.after.screenshot, input.observation.screenshot) === 0) parts.push({ type: 'text', text: `${head}\n\nThe screenshot ${end} is the current screenshot.` });
+    else if (input.endedScreenshot === false) parts.push({ type: 'text', text: head });
+    else parts.push({ type: 'text', text: `${head}\n\nScreenshot ${end}:` }, after.image);
+    const { first, sinceFirst = 0, waits = [] } = input.ended;
+    const ownFirst = (): void => {
+      if (!first) return;
+      const seen = listed(first);
+      // On a dense screen a list said twice costs more than the screenshot. Only the lists this message
+      // holds count: of the current screen it holds the interactive elements (`current`).
+      const said = [before, after, ...waits.map(listed), current].some((o) => o.text === seen.text);
+      const list = said ? undefined : seen.text;
+      if (input.endedScreenshot === false || input.firstScreenshot === false) {
+        if (list) parts.push({ type: 'text', text: `Screen after this check's first wait${noted(first, 'element list only')}:\n${list}` });
+      } else if (list) parts.push({ type: 'text', text: `Screen after this check's first wait${noted(first)}:\n${list}\n\nScreenshot after this check's first wait:` }, seen.image);
+      else parts.push({ type: 'text', text: 'Screenshot after this check\'s first wait, which lists no new element:' }, seen.image);
+    };
+    // Where it was seen: the screens read as oldest first.
+    const firstAt = Math.max(0, waits.length - sinceFirst);
+    for (const [i, obs] of waits.entries()) {
+      if (i === firstAt) ownFirst();
+      const seen = listed(obs);
+      // As the verifier: the newest keeps its screenshot, for what is drawn but in no element list.
+      if (input.endedScreenshot === false || i < waits.length - 1) parts.push({ type: 'text', text: `Screen seen while waiting since${noted(obs, 'element list only')}:\n${seen.text}` });
+      else parts.push({ type: 'text', text: `Screen seen while waiting since${noted(obs)}:\n${seen.text}\n\nScreenshot seen while waiting since:` }, seen.image);
+    }
+    if (firstAt === waits.length) ownFirst();
+    if (drawn.length) {
+      parts.push({ type: 'text', text: `${DRAWN_RULE}\n\nScreenshot ${was}:` }, before.image);
+      for (const seen of drawn) if (seen !== input.ended.after && seen !== first) parts.push({ type: 'text', text: 'Screenshot seen while waiting since:' }, listed(seen).image);
+    }
   }
+  if (input.stayed) {
+    const full = listed(input.observation);
+    const more = [...full.listed.values()].some((n) => (n.text || n.label || n.hint) && !current.listed.has(n.index));
+    if (more && !parts.some((p) => p.type === 'text' && p.text.includes(full.text))) parts.push({ type: 'text', text: `The current screen is the one this check's first wait ended on. Its full element list, with text that the list under Current screen leaves out:\n${full.text}` });
+  }
+  const now: MessagePart[] = [{ type: 'text', text: `Current screen:\n${current.text}\n\nCurrent screenshot:` }, current.image];
   if (input.previousObservation) {
-    parts.push({ type: 'text', text: 'Previous screenshot (before your last action):' });
-    parts.push(formatObservation(input.previousObservation, { mode: 'planner' }).image);
+    const { image } = formatObservation(input.previousObservation, { mode: 'planner' });
+    // An image the message holds already is not sent again: its heading says what else it is. The current
+    // screen is looked at first, as that says nothing drawn changed.
+    if (!sayOn(now, image) && !sayOn(parts, image)) parts.push({ type: 'text', text: 'Previous screenshot (before your last action):' }, image);
   }
-  parts.push({ type: 'text', text: `Current screen:\n${current.text}\n\nCurrent screenshot:` });
-  parts.push(current.image);
+  parts.push(...now);
   return parts;
 }
 
-function describePolicy(p: ActionPolicy, unsupported: readonly string[] = []): string {
+const ordinal = (n: number): string => `${n}${(n % 100 > 10 && n % 100 < 14 ? undefined : ['th', 'st', 'nd', 'rd'][n % 10]) ?? 'th'}`;
+
+/**
+ * Whether the list and CAME_BACK would not tell the order of `order` (ActionScreens.order): the screen
+ * changed again after the app first went back to one.
+ */
+const saysWhen = (order: readonly string[]): boolean => {
+  const back = order.findIndex((print, i) => order.indexOf(print) < i);
+  return back >= 0 && back < order.length - 1;
+};
+
+/**
+ * The parenthesis after a listed screen's name: what is left out of it, that the app came back to it
+ * and, when saysWhen, when it was on. Empty with none of these.
+ */
+export const screenNotes = (order: readonly string[] = []) => {
+  const when = saysWhen(order);
+  return (obs: Observation, about?: string): string => {
+    const print = order.length ? elementFingerprint(obs) : undefined;
+    const at = order.flatMap((p, i) => (p === print ? [ordinal(i + 1)] : []));
+    const notes = [
+      ...(about ? [about] : []),
+      ...(at.length > 1 ? [CAME_BACK] : []),
+      ...(when && at.length ? [`seen ${at.length > 1 ? `${at.slice(0, -1).join(', ')} and ` : ''}${at.at(-1)}`] : []),
+    ];
+    return notes.length ? ` (${notes.join('; ')})` : '';
+  };
+};
+
+/** Whether two image parts hold the same bytes. */
+const sameImage = (a: MessagePart, b: MessagePart): boolean =>
+  a.type === 'image' && b.type === 'image' && Buffer.compare(a.image as Uint8Array, b.image as Uint8Array) === 0;
+
+/** Say on the heading of the image of `parts` that is `previous` that it is the previous screenshot too. */
+function sayOn(parts: MessagePart[], previous: MessagePart): boolean {
+  const at = parts.findIndex((p) => sameImage(p, previous));
+  const heading = parts[at - 1];
+  if (heading?.type !== 'text') return false;
+  // A heading ends with the colon its image follows.
+  parts[at - 1] = { ...heading, text: `${heading.text.slice(0, -1)} (your previous screenshot, the screen before your last action, is drawn exactly the same):` };
+  return true;
+}
+
+function describePolicy(p: ActionPolicy, unsupported: readonly string[] = [], platform?: Platform): string {
   const apps = p.appIds?.length ? p.appIds.join(', ') : 'none';
   const yn = (b: boolean | undefined) => (b ? 'yes' : 'no');
   const can = (action: string): boolean => !unsupported.includes(action);
@@ -492,6 +612,9 @@ function describePolicy(p: ActionPolicy, unsupported: readonly string[] = []): s
     `leave the app (home, press_key ${LEAVE_APP_KEYS.join(' / ')}): ${yn(p.allowLeaveApp)}`,
     `device settings (${DEVICE_SETTINGS_ACTIONS.filter(can).join(', ')}): ${yn(p.allowDeviceSettings)}`,
     can('biometric') ? `biometric: ${yn(p.allowBiometrics)}` : undefined,
+    // An Android driver refuses the network switch only for a device reached over the network, where
+    // switching it off by hand would cut the connection just the same.
+    platform === 'android' && !can('set_network') ? 'network: this device is reached over the network, so the device\'s own network must stay on. Do not turn it off in the Settings app or quick settings either (airplane mode, Wi-Fi off): that cuts the connection to the device. When the Goal needs the device itself offline, answer failed and say this device cannot go offline' : undefined,
     p.allowedActions ? `only these actions: ${p.allowedActions.filter(can).join(', ')}` : undefined,
   ].filter(Boolean).map((l) => `* ${l}`).join('\n');
 }

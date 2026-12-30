@@ -374,3 +374,79 @@ test('ScreenRecording.stop reports when SIGINT was first sent: by itself, or ear
   assert.ok(later.stopSentAt !== undefined && later.stopSentAt >= disposeFrom && later.stopSentAt <= disposeTo);
   assert.deepEqual(host.spawned[1]!.signals, ['SIGINT']);
 });
+
+// ---- simctl recordVideo: signalled only once it records, and given time to finalise (appolo-mb4) ----
+
+/** Lets pending promise and stream callbacks run; `setImmediate` is not one of the mocked timers. */
+const settle = (): Promise<void> => new Promise((r) => setImmediate(r));
+
+test('iOS: a recorder that has not said it records is not signalled, and one slow to finalise is waited for', async (t) => {
+  const { driver, host } = makeIos();
+  await driver.start();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  host.recorderOutput = null;
+  const starting = driver.startRecording(join(testTempDir('apollo-rec-'), 'v.mp4'));
+  const rec = host.spawned.at(-1)!;
+  slowToStop(rec, 12_000);
+  t.mock.timers.tick(8_000);
+  await starting;
+  const stopping = driver.stopRecording();
+  await settle();
+  t.mock.timers.tick(10_000);
+  await settle();
+  assert.deepEqual(rec.signals, [], 'signalled now, simctl would die by the signal and write nothing');
+  rec.stderr.write('Recording started\n');
+  await settle();
+  await settle();
+  assert.deepEqual(rec.signals, ['SIGINT']);
+  t.mock.timers.tick(6_000);
+  await settle();
+  t.mock.timers.tick(6_000);
+  await stopping;
+  assert.deepEqual(rec.signals, ['SIGINT'], 'twelve seconds to write the file is not a hang');
+  t.mock.timers.reset();
+  await driver.dispose();
+});
+
+test('iOS: dispose ends a recorder that does not stop, within the time a signal leaves', async (t) => {
+  const { driver, host } = makeIos();
+  await driver.start();
+  await driver.startRecording(join(testTempDir('apollo-rec-'), 'v.mp4'));
+  const rec = host.spawned.at(-1)!;
+  ignoreSigint(rec);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stopping = driver.stopRecording().then(() => 'clean', (e: Error) => e.message);
+  await settle();
+  const disposing = driver.dispose();
+  await settle();
+  t.mock.timers.tick(4_000);
+  await settle();
+  assert.deepEqual(rec.signals, ['SIGINT'], 'not yet');
+  t.mock.timers.tick(1_000);
+  await settle();
+  assert.deepEqual(rec.signals, ['SIGINT', 'SIGKILL']);
+  assert.match(await stopping, /did not stop cleanly \(it was killed, as cleanup could not wait longer/);
+  t.mock.timers.reset();
+  await disposing;
+});
+
+test('a recorder that never says it records is signalled after the wait, and the error says it never did', async () => {
+  const host = new FakeHost();
+  host.recorderOutput = null;
+  const rec = new ScreenRecording({ spawn: host.spawn, label: 'simctl recordVideo', cleanup: new CleanupStack(), file: 'xcrun', args: ['simctl', 'io', 'x', 'recordVideo'], readyText: 'Recording started', readyTimeoutMs: 20, readyAtStopMs: 20 });
+  await rec.started;
+  host.spawned[0]!.sigintExitCode = null;
+  await assert.rejects(rec.stop(), /the stop signal ended it before it could finish, and it never said "Recording started"/);
+  assert.deepEqual(host.spawned[0]!.signals, ['SIGINT']);
+});
+
+test('a recorder that dies while a stop waits for it to record is not waited for further', async () => {
+  const host = new FakeHost();
+  host.recorderOutput = null;
+  const rec = new ScreenRecording({ spawn: host.spawn, label: 'simctl recordVideo', cleanup: new CleanupStack(), file: 'xcrun', args: ['simctl', 'io', 'x', 'recordVideo'], readyText: 'Recording started', readyTimeoutMs: 20, readyAtStopMs: 60_000 });
+  await rec.started;
+  const stopping = rec.stop();
+  setTimeout(() => host.spawned[0]!.exit(16), 20);
+  await assert.rejects(stopping, /ended with code 16/);
+  assert.deepEqual(host.spawned[0]!.signals, []);
+});

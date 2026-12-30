@@ -73,6 +73,11 @@ The host SHALL drive only a driver it launched: every RPC carries a per-session 
 - **WHEN** another runner process holds the forward or the loopback port this driver picked
 - **THEN** the driver moves to another port or fails with `identity_mismatch`, and never drives the other runner's device
 
+#### Scenario: Port taken after the start
+- **WHEN** another session's driver comes to answer on this driver's port, after its runner died or the adb server dropped its forward
+- **THEN** a call refused for the token counts as a lost driver: the driver is restarted, on another port where that one is taken, and the restart leaves the other session's forward in place
+- **AND** a refused read, the wait for a stable screen included, is made again, and a refused action fails without being replayed, since a restart may change the screen
+
 ### Requirement: Helper install consent
 The host SHALL install the driver helpers only with explicit consent and only when their SHA-256 matches the value pinned at build time.
 
@@ -369,6 +374,14 @@ A driver SHALL restore, when it is released, the appearance, language, rotation 
 #### Scenario: A restore that fails on Ctrl-C
 - **WHEN** a setting cannot be put back as `apollo-run run` is cancelled with Ctrl-C
 - **THEN** it is reported once, by the release of the device
+
+### Requirement: A permission reported granted is granted
+A `set_permissions` grant that succeeds SHALL leave the app with the permission. Where the platform's own command reports a grant the app does not get, the driver SHALL finish it, or fail the action and name what to do instead.
+
+#### Scenario: Photos on the iOS simulator
+- **WHEN** a test grants `photos`
+- **THEN** the app reads full access and is not asked
+- **AND** where the grant cannot be finished, the action fails and says to allow it in the dialog
 
 ### Requirement: A hung iOS runner is replaced at release
 On iOS, a runner that no longer answers at release SHALL be replaced when restores need it, and a changed language with no app launched in it SHALL start none.

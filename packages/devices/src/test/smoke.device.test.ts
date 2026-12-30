@@ -80,7 +80,7 @@ async function smokeApp(): Promise<string> {
   writeFileSync(plist, makeXmlPlist({
     CFBundleIdentifier: 'app.apollo.smokeapp', CFBundleExecutable: 'SmokeApp', CFBundleName: 'SmokeApp', CFBundlePackageType: 'APPL',
     CFBundleShortVersionString: '1.0', CFBundleVersion: '1', CFBundleSupportedPlatforms: ['iPhoneSimulator'],
-    DTPlatformName: 'iphonesimulator', MinimumOSVersion: '17.0',
+    DTPlatformName: 'iphonesimulator', MinimumOSVersion: '17.0', NSPhotoLibraryUsageDescription: 'The smoke test reads the access it was given.',
   }));
   // Without a launch screen the app runs in a smaller window.
   await run('plutil', ['-replace', 'UILaunchScreen', '-xml', '<dict/>', plist]);
@@ -220,8 +220,12 @@ test('smoke: iOS simulator', { skip: !ios && 'set APOLLO_SMOKE_IOS=<udid>' }, as
     // A form of the repo's own (drivers/ios/smoke-app): a Done over the keyboard, and a Return that
     // moves on to a field that takes five characters.
     await driver.installApp(await smokeApp());
+    // A grant the app gets: `simctl privacy grant photos` alone does not give it on every Xcode.
+    await driver.perform({ type: 'set_permissions', appId: 'app.apollo.smokeapp', permissions: { photos: 'grant' } });
     await driver.perform({ type: 'launch_app', appId: 'app.apollo.smokeapp' });
-    const user = (await driver.waitForStable({ capMs: 5_000 })).hierarchy.find((n) => n.id === 'user');
+    const form = (await driver.waitForStable({ capMs: 5_000 })).hierarchy;
+    assert.equal(form.find((n) => n.id === 'photos')?.label, 'photos=3', 'the app has full access to the photo library');
+    const user = form.find((n) => n.id === 'user');
     assert.ok(user, 'the form shows its first field');
     await driver.perform({ type: 'tap', target: { x: user.bounds.x + user.bounds.width / 2, y: user.bounds.y + user.bounds.height / 2 } });
     const typing = (await driver.waitForStable({ capMs: 5_000 })).hierarchy;

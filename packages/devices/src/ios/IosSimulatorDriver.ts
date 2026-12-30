@@ -163,9 +163,15 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     this.cleanup.add('rpc', () => this.rpc.close());
     // A runner an older version left running is under the older id, which no launch here replaces.
     if (this.runnerId !== IOS_DRIVER_RUNNER_BUNDLE_ID) await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID, signal).catch(() => undefined);
-    // Simulators share the host's loopback, so another runner process may have
-    // probed the same free port at the same moment. Its runner then answers on
-    // that port and rejects our token: move to the next port.
+    await this.startOnFreePort(signal);
+  }
+
+  /**
+   * Start the runner on a free port. Simulators share the host's loopback, so another runner
+   * process may have probed the same free port at the same moment. Its runner then answers on
+   * that port and rejects our token: move to the next port.
+   */
+  private async startOnFreePort(signal: AbortSignal): Promise<void> {
     const tried = new Set<number>();
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
@@ -354,9 +360,9 @@ export class IosSimulatorDriver extends GrpcDriverBase {
 
   protected async restartDriver(signal: AbortSignal): Promise<void> {
     await this.stopRunner();
-    this.assertAlive();
-    this.rpc.connect('127.0.0.1', this.port, { token: this.sessionToken });
-    await this.startAndAwaitReady(signal);
+    // The port is picked again: another process may have taken ours once the runner had gone.
+    await this.ports.release(this.udid);
+    await this.startOnFreePort(signal);
   }
 
   protected async performOnHost(action: DriverAction, signal?: AbortSignal): Promise<boolean> {
@@ -599,6 +605,13 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       });
       const r = await this.simctl.run(['privacy', this.udid, verb, service, appId], { signal });
       if (r.code !== 0) errors.push(`${name}: ${r.stderr.trim().slice(0, 200)}`);
+      else if (service === 'photos' && verb === 'grant') {
+        await this.simctl.completePhotosGrant(this.udid, appId, signal).catch((e: unknown) => {
+          if (signal?.aborted) throw e;
+          errors.push(`${name}: simctl reports it granted, but the app may still be asked (${(e as Error).message}): `
+            + 'tap Allow Full Access in a step instead (--allow set-permissions)');
+        });
+      }
     }
     if (errors.length) throw new DriverActionError('set_permissions', errors.join('; '));
   }

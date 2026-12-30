@@ -430,6 +430,19 @@ export abstract class GrpcDriverBase implements Driver {
   async waitForStable(opts: WaitForStableOptions = {}): Promise<StableObservation> {
     const leased = this.withLease(opts.signal);
     opts = { ...opts, ...(leased ? { signal: leased } : {}) };
+    const generation = this.generation;
+    try {
+      return await this.settle(opts);
+    } catch (e) {
+      // Another session's driver refuses at once and goes on refusing, and a caller may only ever wait:
+      // ours is restarted here, outside the cap, and the wait made again.
+      if (!isRejected(e) || opts.signal?.aborted || this.isShutDown()) throw e;
+      await this.restartOnce(opts.signal, generation);
+      return this.settle(opts);
+    }
+  }
+
+  private async settle(opts: WaitForStableOptions): Promise<StableObservation> {
     if (this.capabilities.has(OBSERVE_WHEN_STABLE)) {
       const settled = await this.observeWhenStable(opts);
       if (settled) return settled;
@@ -623,7 +636,7 @@ export abstract class GrpcDriverBase implements Driver {
     try {
       return await this.rpc.call(method, req, callOpts);
     } catch (e) {
-      if (!isDriverGone(e) || opts.signal?.aborted || opts.restart === false || this.isShutDown()) throw e;
+      if (!(isDriverGone(e) || isRejected(e)) || opts.signal?.aborted || opts.restart === false || this.isShutDown()) throw e;
       await this.restartOnce(opts.signal, generation);
       return this.rpc.call(method, req, callOpts);
     }
@@ -706,8 +719,9 @@ export abstract class GrpcDriverBase implements Driver {
         await this.rpc.call('getDriverInfo', {}, { timeoutMs: 5_000 });
         return;
       } catch (e) {
-        // A driver that no longer answers in time is as much use to the restores as a dead one.
-        if (!isDriverGone(e) && (e as { code?: unknown }).code !== 4 /* DEADLINE_EXCEEDED */) return;
+        // A driver that no longer answers in time, or another session's on the port, is as much use to
+        // the restores as a dead one.
+        if (!isDriverGone(e) && !isRejected(e) && (e as { code?: unknown }).code !== 4 /* DEADLINE_EXCEEDED */) return;
       }
     }
     await this.restartOnce(undefined, generation).catch(() => undefined);
@@ -789,7 +803,9 @@ export abstract class GrpcDriverBase implements Driver {
   /**
    * State-changing RPC. Never replayed: if the driver died mid-action we
    * cannot know whether the tap/text/launch happened, so we restart the
-   * driver for the next step and report this action as failed.
+   * driver for the next step and report this action as failed. A refused
+   * one did not run, but is not replayed either: a restarted iOS runner
+   * leaves the home screen in front, where a tap would land on something else.
    */
   protected async write<M extends RpcMethod>(method: M, req: RpcMap[M][0], signal?: AbortSignal, timeoutMs = 30_000): Promise<RpcMap[M][1]> {
     signal = this.withLease(signal);
@@ -799,10 +815,12 @@ export abstract class GrpcDriverBase implements Driver {
     try {
       res = await this.rpc.call(method, req, { signal, timeoutMs });
     } catch (e) {
-      if (isDriverGone(e) && !signal?.aborted) {
+      if ((isDriverGone(e) || isRejected(e)) && !signal?.aborted) {
         if (this.isShutDown()) throw new DriverActionError(method, 'driver connection lost: the driver was disposed', { cause: e });
         await this.restartOnce(signal, generation).catch(() => undefined);
-        throw new DriverActionError(method, 'driver connection lost during the action; the driver was restarted but the action was not replayed', { cause: e });
+        throw new DriverActionError(method, isRejected(e)
+          ? 'another session\'s driver answered on this driver\'s port, so the action did not run; the driver was restarted'
+          : 'driver connection lost during the action; the driver was restarted but the action was not replayed', { cause: e });
       }
       throw e;
     }
@@ -855,6 +873,14 @@ async function unlessAborted(shared: Promise<void>, signal: AbortSignal | undefi
   } finally {
     if (onAbort) signal.removeEventListener('abort', onAbort);
   }
+}
+
+/**
+ * UNAUTHENTICATED: what answers on the port is another session's driver, which refused our token and
+ * ran nothing. Ours is gone from that port.
+ */
+function isRejected(e: unknown): boolean {
+  return (e as { code?: unknown })?.code === 16;
 }
 
 export function isDriverGone(e: unknown): boolean {

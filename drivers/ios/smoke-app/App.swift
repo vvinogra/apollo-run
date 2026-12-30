@@ -2,8 +2,10 @@
 // (packages/devices/src/test/smoke.device.test.ts builds it with swiftc).
 //
 // Two fields, the first moving on at Return and the second taking five characters, a bar with a Done
-// button over the first field's keyboard, and a label that shows what the fields hold.
+// button over the first field's keyboard, a label that shows what the fields hold, and one that shows
+// whether the app may use the photo library.
 
+import Photos
 import UIKit
 
 final class Form: UIViewController, UITextFieldDelegate {
@@ -31,6 +33,10 @@ final class Form: UIViewController, UITextFieldDelegate {
         bar.sizeToFit()
         user.inputAccessoryView = bar
         changed()
+        let photos = UILabel(frame: CGRect(x: 20, y: 260, width: 340, height: 40))
+        photos.accessibilityIdentifier = "photos"
+        photos.text = "photos=\(PHPhotoLibrary.authorizationStatus(for: .readWrite).rawValue)"
+        view.addSubview(photos)
     }
 
     func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
